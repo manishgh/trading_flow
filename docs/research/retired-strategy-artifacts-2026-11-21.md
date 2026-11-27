@@ -6,6 +6,16 @@ The operator chose the retrospective October 2026 diagnostic. Plan 77 supplies t
 
 The independent engineering and research reviewers checked the restored bytes, live catalog identities, mode restrictions and plan settings. The focused Release suite passed 136 tests covering catalog selection, operational grants, opening-range rules, workflows, replay profiles and research screens.
 
+The operator database now holds the following October diagnostics. All three were saved and reopened through the installed planning services. The current wishlist matched all 25 original symbols. Excluding SOXL and retaining the original group seed 20261109 reproduced the five groups exactly.
+
+| Saved plan | Version | Execution policy | Original settings |
+|---|---|---|---|
+| 63064 | 1.2.0 | Five-minute next-bar market entry | Plan 77, 25% position cap, four concurrent positions |
+| 63065 | 2.0.0 | Five-minute stop-market entry | Plan 105, 100% position cap, 20 concurrent positions |
+| 63066 | 2.1.0 | Five-minute stop-market entry | Plan 105, 100% position cap, 20 concurrent positions |
+
+Each group starts with $10,000 and uses 1% account risk. The 1.2.0 profile file acquired a new hash when a comment changed and an unrelated retired default strategy was removed. Its resolved costs and execution settings matched plan 77. Both 2.x plans matched the original plan 105 profile hash. Saving these plans created zero ORB jobs. The running site retains its previously loaded catalog until its next restart.
+
 The user retired the opening-range breakout versions and the three ETF strategies on
 21 November 2026, confirming in the Claude Code session that day that the removal made in
 commit `b98c08e` ("UI-9 … disabled YAML cleanup") on branch `ui/redesign-v2` was requested.
