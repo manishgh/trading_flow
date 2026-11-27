@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable><EnableDefaultCompileItems>false</EnableDefaultCompileItems><LeanBin Condition="'$(LeanBin)' == ''">$(MSBuildThisFileDirectory)..\..\..\.tmp\lean-comparison-host\bin\LeanHost\release</LeanBin></PropertyGroup>
+  <ItemGroup><Compile Include="PolicyModels.cs" /><Compile Include="CsvInputs.cs" /><Compile Include="IndependentOrbPolicy.cs" /><Compile Include="OrbComparisonAlgorithm.cs" /><Compile Include="ReplayFillModel.cs" />
+    <Reference Include="$(LeanBin)\QuantConnect.*.dll" /><Reference Include="$(LeanBin)\NodaTime.dll" /><Reference Include="$(LeanBin)\Newtonsoft.Json.dll" /><Reference Include="$(LeanBin)\Python.Runtime.dll" />
+  </ItemGroup>
+</Project>
