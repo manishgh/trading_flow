@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace TradingFlow.SavedPlanChain;
 
@@ -8,16 +9,53 @@ public sealed record ChainExecution(Guid JobId, IReadOnlyList<string> VariantKey
 public sealed record ChainJobStatus(Guid JobId, string Status);
 public sealed record ChainPlan(long PlanId, string PlanSha256, string StartId, string FrozenRequestSha256,
     DateTimeOffset ObservationCutoffUtc, IReadOnlyList<ChainExecution> Executions, string? StartKey = null, string? BindingSha256 = null);
-public sealed record ChainManifest(string CodeSha256, ChainRoots Roots, IReadOnlyList<ChainPlan> Plans);
+public sealed record ChainPredecessor(string ManifestPath, string ManifestSha256)
+{
+    /// <summary>The previous release owns its completion receipt and has bound every published plan by then.</summary>
+    public string ReadStatus()
+    {
+        ChainJson.RequireHash(ManifestSha256);
+        if (!Path.IsPathFullyQualified(ManifestPath)) throw new InvalidDataException("The predecessor manifest needs an absolute path.");
+        var manifest = ChainStateStore.Read<ChainManifest>(ManifestPath);
+        var state = ChainStateStore.Read<ChainState>(ManifestPath + ".state.json");
+        if (ChainJson.Hash(manifest) != ManifestSha256 || state.ManifestSha256 != ManifestSha256)
+            throw new InvalidDataException("The predecessor manifest or its state changed identity.");
+        if (state.Status == "active") return "active";
+        if (state.Status == "stopped") throw new InvalidDataException("The predecessor stopped: " + state.Detail);
+        if (state.Status != "complete" || state.CurrentPlanIndex != manifest.Plans.Count || state.Bindings is null)
+            throw new InvalidDataException("The predecessor completion receipt is incomplete.");
+        foreach (var plan in manifest.Plans)
+        {
+            if (!state.Bindings.TryGetValue(plan.StartId, out var hash) || (plan.BindingSha256 is not null && plan.BindingSha256 != hash))
+                throw new InvalidDataException("Missing or changed predecessor research binding.");
+            ChainJson.RequireHash(hash);
+        }
+        return "complete";
+    }
+}
+public sealed record ChainManifest(string CodeSha256, ChainRoots Roots, IReadOnlyList<ChainPlan> Plans,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainPredecessor? After = null);
 public sealed record ChainState(string ManifestSha256, int CurrentPlanIndex = 0, string Status = "active", string? Detail = null,
     IReadOnlyDictionary<string, string>? Bindings = null);
 public sealed record ChainPlanInspection(string PlanSha256, string StartId, string FrozenRequestSha256, string CodeSha256,
     DateTimeOffset ObservationCutoffUtc, IReadOnlyList<ChainExecution> Executions, IReadOnlyList<ChainJobStatus> Jobs,
     string? StartState = null, string? BindingSha256 = null, IReadOnlyList<ChainJobStatus>? Outcomes = null);
 public sealed record ChainTickResult(ChainState State, long? SubmittedPlanId = null, string Outcome = "waiting");
-public sealed record ChainSeedPlan(long PlanId, string PlanSha256, string? StartKey = null, string? StartId = null, string? BindingSha256 = null);
+public sealed record ChainSeedPlan(long PlanId, string PlanSha256, string? StartKey = null, string? StartId = null, string? BindingSha256 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? ObservationCutoffUtc = null)
+{
+    /// <summary>Keeps existing seeds' shared cutoff while allowing an exact saved plan to pin its own exclusive UTC boundary.</summary>
+    public DateTimeOffset ResolveObservationCutoff(DateTimeOffset fallback)
+    {
+        var cutoff = ObservationCutoffUtc ?? fallback;
+        if (cutoff == default || cutoff.Offset != TimeSpan.Zero)
+            throw new InvalidDataException($"Saved plan {PlanId} needs an explicit non-default UTC observation cutoff.");
+        return cutoff;
+    }
+}
 public sealed record ChainSeed(string CodeSha256, ChainRoots Roots, DateTimeOffset ObservationCutoffUtc,
-    ChainSeedPlan Baseline, IReadOnlyList<ChainSeedPlan> Successors);
+    ChainSeedPlan Baseline, IReadOnlyList<ChainSeedPlan> Successors,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainPredecessor? After = null);
 
 public interface IChainWorkflow
 {
@@ -25,6 +63,17 @@ public interface IChainWorkflow
     Task<ChainPlanInspection> InspectAsync(ChainPlan plan, CancellationToken token);
     Task<bool> HasCapacityAsync(int requiredJobs, CancellationToken token);
     Task StartAsync(ChainPlan plan, CancellationToken token);
+}
+
+public static class ChainAdmissionPreflight
+{
+    /// <summary>Refuses an inevitably inadmissible diagnostic before publishing a manifest; this never grants admission.</summary>
+    public static void RequireFrozenInputs(long planId, IReadOnlyList<bool> frozenVariants)
+    {
+        if (frozenVariants.Count == 0 || frozenVariants.Any(frozen => !frozen))
+            throw new InvalidDataException($"Saved plan {planId} cannot be armed for a diagnostic run: its variants lack exact frozen market inputs. " +
+                "A saved wishlist preserves its stocks and cohorts but does not freeze market datasets. Keep this plan as an inactive seed entry until ordinary admission prerequisites are satisfied; no start was reserved.");
+    }
 }
 
 public static class ChainJson

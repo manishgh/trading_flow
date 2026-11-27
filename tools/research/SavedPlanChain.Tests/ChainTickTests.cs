@@ -14,14 +14,14 @@ public sealed class ChainTickTests
     {
         var jobs = Enumerable.Range(1, 10).Select(i =>
             new ChainExecution(Guid.Parse($"{number:x8}-0000-0000-0000-{i:x12}"), [$"variant-{i}"])).ToArray();
-        return new(number, new string((char)('0' + number), 64), $"saved-plan-{number}",
-            new string((char)('c' + number), 64), Cutoff, jobs,
+        return new(number, ChainJson.Hash("synthetic-plan-" + number), $"saved-plan-{number}",
+            ChainJson.Hash("synthetic-request-" + number), Cutoff, jobs,
             number == 1 ? null : $"stable-plan-{number}", number == 1 ? Binding : null);
     }
 
-    // Supply three reviewed synthetic plans. The adapter never opens an operator file.
-    private static ChainManifest MakeManifest() => new(Code,
-        new("bin", "repo", "data", "cache", "registry", "reviews"), [MakePlan(1), MakePlan(2), MakePlan(3)]);
+    // Supply reviewed synthetic plans of the requested chain length without opening operator files.
+    private static ChainManifest MakeManifest(int plans = 3) => new(Code,
+        new("bin", "repo", "data", "cache", "registry", "reviews"), Enumerable.Range(1, plans).Select(MakePlan).ToArray());
 
     private sealed class FakeWorkflow : IChainWorkflow
     {
@@ -134,6 +134,103 @@ public sealed class ChainTickTests
         Assert.Equal(2, flow.SubmittedKeys.Count);
     }
 
+    /// <summary>Extends the existing sequence to six exact plans while keeping one submission per tick and stable crash recovery keys.</summary>
+    [Fact]
+    public async Task SixPlans_KeepSequentialAdmissionAndNeverReplaySuccessors()
+    {
+        var manifest = MakeManifest(6);
+        var tailCutoff = new DateTimeOffset(2026, 11, 1, 4, 0, 0, TimeSpan.Zero);
+        manifest = manifest with { Plans = manifest.Plans.Select((plan, index) => index >= 3
+            ? plan with { ObservationCutoffUtc = tailCutoff } : plan).ToArray() };
+        var flow = new FakeWorkflow();
+        flow.Observed[1] = FakeWorkflow.Snapshot(manifest.Plans[0], "Admitted");
+        var state = new ChainState(ChainJson.Hash(manifest));
+        for (var index = 1; index < manifest.Plans.Count; index++)
+        {
+            var beforeSubmission = state;
+            var submitted = await Tick(manifest, flow, state);
+            Assert.Equal("submitted", submitted.Outcome);
+            Assert.Equal(manifest.Plans[index].PlanId, submitted.SubmittedPlanId);
+            Assert.Equal(index, flow.SubmittedKeys.Count);
+            var recovered = await Tick(manifest, flow, beforeSubmission);
+            Assert.Equal("waiting", recovered.Outcome);
+            Assert.Equal(index, flow.SubmittedKeys.Count);
+            var current = manifest.Plans[index];
+            var completed = FakeWorkflow.Snapshot(current, "Admitted");
+            flow.Observed[current.PlanId] = completed with { Outcomes = completed.Outcomes!.SkipLast(1).ToArray() };
+            Assert.Equal("waiting", (await Tick(manifest, flow, recovered.State)).Outcome);
+            Assert.Equal(index, flow.SubmittedKeys.Count);
+            flow.Observed[current.PlanId] = completed;
+            state = recovered.State;
+        }
+        var finished = await Tick(manifest, flow, state);
+        Assert.Equal("complete", finished.Outcome);
+        Assert.Equal(6, finished.State.CurrentPlanIndex);
+        Assert.Equal(Enumerable.Range(2, 5).Select(number => "stable-plan-" + number), flow.SubmittedKeys);
+        Assert.Equal("complete", (await Tick(manifest, flow, finished.State)).Outcome);
+        Assert.Equal(5, flow.SubmittedKeys.Count);
+    }
+
+    /// <summary>Preserves legacy three-plan manifests and permits a positive successor count without a second chain workflow.</summary>
+    [Theory]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(6)]
+    public void Manifest_AcceptsPositiveSuccessorCounts(int plans)
+    {
+        var manifest = MakeManifest(plans);
+        ChainTickRunner.ValidateManifest(manifest, new(ChainJson.Hash(manifest)));
+    }
+
+    /// <summary>A baseline alone is not a chain and cannot silently become a completed scheduling request.</summary>
+    [Fact]
+    public void Manifest_RejectsMissingSuccessors()
+    {
+        var manifest = MakeManifest(1);
+        Assert.Throws<InvalidDataException>(() => ChainTickRunner.ValidateManifest(manifest, new(ChainJson.Hash(manifest))));
+    }
+
+    /// <summary>A changed cutoff on an October successor stops the entire chain before any normal admission call.</summary>
+    [Fact]
+    public async Task SixPlans_ChangedTailCutoffStopsBeforeAdmission()
+    {
+        var manifest = MakeManifest(6);
+        var flow = new FakeWorkflow();
+        var tail = FakeWorkflow.Snapshot(manifest.Plans[3], null);
+        flow.Observed[4] = tail with { ObservationCutoffUtc = Cutoff.AddDays(1) };
+        flow.Observed[1] = FakeWorkflow.Snapshot(manifest.Plans[0], "Admitted");
+        Assert.Equal("stopped", (await Tick(manifest, flow)).Outcome);
+        Assert.Empty(flow.SubmittedKeys);
+    }
+
+    /// <summary>Old seed entries retain their JSON hash and shared cutoff; new entries may explicitly pin a different UTC cutoff.</summary>
+    [Fact]
+    public void SeedPlan_PerPlanCutoffPreservesLegacyFallbackAndSerialization()
+    {
+        var legacy = new ChainSeedPlan(4, Code, "stable-tail-key");
+        Assert.Equal(Cutoff, legacy.ResolveObservationCutoff(Cutoff));
+        Assert.Equal(ChainJson.Hash(new { legacy.PlanId, legacy.PlanSha256, legacy.StartKey, legacy.StartId, legacy.BindingSha256 }), ChainJson.Hash(legacy));
+        var octoberCutoff = new DateTimeOffset(2026, 11, 1, 4, 0, 0, TimeSpan.Zero);
+        var tailored = legacy with { ObservationCutoffUtc = octoberCutoff };
+        var json = System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(tailored, ChainJson.Options);
+        var reopened = System.Text.Json.JsonSerializer.Deserialize<ChainSeedPlan>(json, ChainJson.Options)!;
+        Assert.Equal(octoberCutoff, reopened.ResolveObservationCutoff(Cutoff));
+        Assert.Throws<InvalidDataException>(() => (tailored with { ObservationCutoffUtc = octoberCutoff.ToOffset(TimeSpan.FromHours(1)) }).ResolveObservationCutoff(Cutoff));
+        Assert.Throws<InvalidDataException>(() => legacy.ResolveObservationCutoff(default));
+    }
+
+    /// <summary>Wishlist membership is insufficient to arm a diagnostic; the preflight identifies its saved plan without granting anything.</summary>
+    [Fact]
+    public void DiagnosticPreflight_RefusesUnfrozenWishlistVariants()
+    {
+        var refused = Assert.Throws<InvalidDataException>(() => ChainAdmissionPreflight.RequireFrozenInputs(456, [true, false]));
+        Assert.Contains("456", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("inactive seed", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("no start was reserved", refused.Message, StringComparison.Ordinal);
+        Assert.Throws<InvalidDataException>(() => ChainAdmissionPreflight.RequireFrozenInputs(456, []));
+        ChainAdmissionPreflight.RequireFrozenInputs(456, [true, true]);
+    }
+
     [Theory]
     [InlineData("hash")]
     [InlineData("code")]
@@ -171,6 +268,41 @@ public sealed class ChainTickTests
         var result = await Tick(manifest, flow);
         Assert.Equal("stopped", result.State.Status);
         Assert.Empty(flow.SubmittedKeys);
+    }
+
+    [Fact]
+    public async Task DeferredReleaseRequiresCompletedPinnedPredecessorAndRecoversFirstStart()
+    {
+        var folder = Directory.CreateTempSubdirectory("chain-handoff-");
+        try
+        {
+            var path = Path.Combine(folder.FullName, "before.json");
+            var before = MakeManifest();
+            ChainStateStore.Create(path, before);
+            var hash = ChainJson.Hash(before);
+            var original = MakeManifest();
+            var after = original with
+            {
+                Plans = [original.Plans[0] with { StartKey = "first-after-release", BindingSha256 = null }, .. original.Plans.Skip(1)],
+                After = new(path, hash)
+            };
+            var flow = new FakeWorkflow();
+            ChainStateStore.Save(path, new(hash));
+            Assert.Equal("waiting", (await Tick(after, flow)).Outcome);
+            ChainStateStore.Save(path, new(hash, Status: "stopped", Detail: "failed job"));
+            Assert.Equal("stopped", (await Tick(after, flow)).Outcome);
+            ChainStateStore.Save(path, new(hash, 3, "complete"));
+            Assert.Equal("stopped", (await Tick(after, flow)).Outcome);
+            Assert.Empty(flow.SubmittedKeys);
+            ChainStateStore.Save(path, new(hash, 3, "complete", Bindings: before.Plans.ToDictionary(p => p.StartId, _ => Binding)));
+            Assert.Equal("submitted", (await Tick(after, flow)).Outcome);
+            Assert.Equal("waiting", (await Tick(after, flow)).Outcome);
+            Assert.Equal(["first-after-release"], flow.SubmittedKeys);
+        }
+        finally
+        {
+            folder.Delete(recursive: true);
+        }
     }
 
     [Fact]

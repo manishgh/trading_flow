@@ -51,7 +51,12 @@ public sealed record BacktestResult(
     public IReadOnlyList<BacktestHistoryEligibility> HistoryEligibility { get; init; } = [];
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DecisionContextEvidenceProvenance? DecisionContextEvidence { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RetrospectiveWishlistProvenance? RetrospectiveWishlist { get; init; }
 }
+
+public sealed record RetrospectiveWishlistProvenance(string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc,
+    Guid UniverseSnapshotId, string PreparedSnapshotSha256, string EvidenceNote);
 
 /// <summary>Identifies the verified context graph actually loaded by the runner without exposing server storage paths.</summary>
 public sealed record DecisionContextEvidenceProvenance(string ManifestSha256, string DependencyGraphSha256,

@@ -1,26 +1,71 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using TradingFlow.SavedPlanChain;
+using TradingFlow.Data.Evidence.Governance;
+using TradingFlow.Domain.Research;
 
 return await RunAsync(args);
 
 /// <summary>Runs one explicit initialization or tick; complete/stopped have distinct scheduler-friendly exit codes.</summary>
 static async Task<int> RunAsync(string[] arguments)
 {
-    if ((arguments.Length != 3 || arguments[0] != "init") && (arguments.Length != 2 || arguments[0] != "tick"))
+    var staged = arguments.Length == 4 && arguments[0] == "init-staged";
+    var guard = arguments.Length == 2 && arguments[0] == "switch-check";
+    if (!staged && !guard && (arguments.Length != 3 || arguments[0] != "init") && (arguments.Length != 2 || arguments[0] != "tick"))
     {
-        Console.Error.WriteLine("Usage: TradingFlow.SavedPlanChain init <seed.json> <chain.json> | tick <chain.json>");
+        Console.Error.WriteLine("Usage: TradingFlow.SavedPlanChain init <seed.json> <chain.json> | init-staged <seed.json> <chain.json> <release-bin> | tick <chain.json>");
         return 64;
     }
     try
     {
-        if (arguments[0] == "init")
+        if (guard)
+        {
+            var manifest = ChainStateStore.Read<ChainManifest>(Path.GetFullPath(arguments[1]));
+            if (manifest.After is null) throw new InvalidDataException("Worker switching requires a pinned predecessor.");
+            if (manifest.After.ReadStatus() != "complete") { Console.WriteLine("Waiting for swing publications."); return 11; }
+            using var db = new SqliteConnection(new SqliteConnectionStringBuilder {
+                DataSource = Path.Combine(manifest.Roots.DataRoot, "tradingflow.db"),
+                Mode = SqliteOpenMode.ReadOnly, Pooling = false }.ToString());
+            await db.OpenAsync();
+            var prior = ChainStateStore.Read<ChainManifest>(manifest.After.ManifestPath);
+            var receipt = ChainStateStore.Read<ChainState>(manifest.After.ManifestPath + ".state.json");
+            var registry = new SqliteResearchTrialRegistry(new(prior.Roots.RegistryPath, ResearchTrialRegistryOpenMode.OpenExisting), ResearchAdmissionReviews.Empty);
+            var ledger = await registry.ReadLedgerAsync(default);
+            foreach (var plan in prior.Plans)
+            {
+                var start = ledger.Starts.SingleOrDefault(entry => entry.Start.Binding.Request.StartId == plan.StartId);
+                if (start?.Start.State != ResearchStartState.Admitted ||
+                    EvidenceCanonicalJson.ComputeSha256(start.Start.Binding) != receipt.Bindings![plan.StartId] ||
+                    EvidenceCanonicalJson.ComputeSha256(start.Start.Binding.Request) != plan.FrozenRequestSha256)
+                    throw new InvalidDataException($"Predecessor {plan.PlanId} lost its exact admission binding.");
+                var outcomes = start.Executions.GroupBy(item => item.ExecutionId).ToDictionary(group => group.Key, group => group.Last());
+                using var jobs = db.CreateCommand();
+                foreach (var execution in plan.Executions)
+                {
+                    if (!outcomes.TryGetValue(execution.JobId.ToString("N"), out var published) || published.State != "completed" ||
+                        published.ArtifactSha256 is null || published.Publication?.ManifestSha256 is null)
+                        throw new InvalidDataException($"Predecessor {plan.PlanId} lost its published execution evidence.");
+                    jobs.Parameters.AddWithValue("$j" + jobs.Parameters.Count, execution.JobId);
+                }
+                var names = jobs.Parameters.Cast<SqliteParameter>().Select(p => p.ParameterName);
+                jobs.CommandText = $"SELECT COUNT(*) FROM Jobs WHERE Id IN ({String.Join(",", names)}) AND JobType='backtest' AND Status='completed'";
+                if (Convert.ToInt64(await jobs.ExecuteScalarAsync()) != plan.Executions.Count)
+                    throw new InvalidDataException($"Predecessor {plan.PlanId} lost a completed durable job.");
+            }
+            using var count = db.CreateCommand();
+            count.CommandText = "SELECT COUNT(*) FROM Jobs WHERE Status IS NULL OR Status NOT IN ('completed','cancelled','failed','interrupted')";
+            if (Convert.ToInt64(await count.ExecuteScalarAsync()) != 0) { Console.WriteLine("Waiting for the durable job queue to drain."); return 11; }
+            Console.WriteLine("All predecessor results published and the durable job queue is idle.");
+            return 0;
+        }
+        if (arguments[0] == "init" || staged)
         {
             var seed = ChainStateStore.Read<ChainSeed>(Path.GetFullPath(arguments[1]));
             var output = Path.GetFullPath(arguments[2]);
             using var exclusive = ChainStateStore.Lock(output);
             if (File.Exists(output)) throw new InvalidDataException("The immutable chain manifest already exists and will not be overwritten.");
-            var workflow = new InstalledChainWorkflow(seed.Roots, seed.CodeSha256, readOnly: true);
+            if (staged && seed.After is null) throw new InvalidDataException("Only a deferred chain can be initialized against a staged release.");
+            var workflow = new InstalledChainWorkflow(seed.Roots, seed.CodeSha256, readOnly: true, stagedBin: staged ? Path.GetFullPath(arguments[3]) : null);
             var manifest = await workflow.DescribeAsync(seed, default);
             ChainStateStore.Create(output, manifest);
             Console.WriteLine(JsonSerializer.Serialize(new { outcome = "initialized", manifest = output, manifestSha256 = ChainJson.Hash(manifest) }, ChainJson.Options));

@@ -16,6 +16,16 @@ The operator database now holds the following October diagnostics. All three wer
 
 Each group starts with $10,000 and uses 1% account risk. The 1.2.0 profile file acquired a new hash when a comment changed and an unrelated retired default strategy was removed. Its resolved costs and execution settings matched plan 77. Both 2.x plans matched the original plan 105 profile hash. Saving these plans created zero ORB jobs. The running site retains its previously loaded catalog until its next restart.
 
+### Automatic handoff after the swing comparison
+
+On 27 November the operator approved first-run research diagnostics for these three exact plans. The swing sequence is 36306, 62391, 62383. Its existing launcher retains the original worker build and October 31 cutoff. A dependent local task waits for all 30 swing jobs and their registered publications. It then starts 63064, 63065 and 63066 in that order, waiting for all five published cohort results before admitting the next version. A failed predecessor stops the sequence.
+
+The intraday cutoff is November 1 at 04:00 UTC, exclusive. The exact reviews preserve retrospective wishlist membership and the unverified price basis at admission. Before simulation, the worker verifies the captured comparison request and the prepared market-data snapshot. Successful results record the wishlist snapshot, plan and prepared-data hashes. These diagnostic results carry no strategy promotion authority.
+
+The release transition requires an idle durable queue and a fresh check of the bound paper account showing zero positions and open orders. The launcher verifies the staged binaries, gracefully stops the original worker, preserves its binary directory and checks the new process and site health before admission. A rollback restores the original release and stops the intraday rollout. Both tasks use Windows Task Scheduler under the signed-in operator account.
+
+Independent review covered the original five cohorts in every plan, the calendar and market-data requests, the pinned worker builds, publication checks, crash recovery and rollback. The production query builder produced 49 requests per comparison for versions 1.2.0 and 2.0.0, and 73 for 2.1.0. Daily warm-up starts November 20, 2025. The five-minute window starts September 2, 2026. VIX is absent from all three. The 131 focused product tests and 24 launcher tests passed in Release, covering exact admission, rejected or corrupt data, result provenance, ordered dispatch and restart recovery. The PowerShell handoff checks passed against isolated directories and simulated workers.
+
 The user retired the opening-range breakout versions and the three ETF strategies on
 21 November 2026, confirming in the Claude Code session that day that the removal made in
 commit `b98c08e` ("UI-9 … disabled YAML cleanup") on branch `ui/redesign-v2` was requested.

@@ -15,6 +15,92 @@ public sealed class SavedPlanDiagnosticAdmissionTests
     private static readonly string Code = ResearchStartIdentity.HashText("diagnostic test binaries");
     private static readonly string Plan = ResearchStartIdentity.HashText("exact immutable synthetic saved plan");
 
+    /// <summary>A separate exact opt-in registers real trials but retains unfrozen facts, original refusal history and worker/result requirements.</summary>
+    [Fact]
+    public async Task RetrospectiveWishlist_RequiresExactOptInAndKeepsHonestWorkerAndOutcomeFacts()
+    {
+        using var owner = new TemporaryFolder();
+        var original = RetrospectiveRequest("retrospective-refusal");
+        var refused = await Registry(owner, Approval()).ReserveStartAsync(original, default);
+        Assert.Equal(ResearchStartState.Refused, refused.State);
+        var registry = Registry(owner, Approval() with { AllowRetrospectiveWishlist = true });
+        Assert.Equal(ResearchStartState.Refused, (await registry.ReserveStartAsync(original, default)).State);
+        var request = RetrospectiveRequest("retrospective-new-key");
+        var accepted = await registry.ReserveStartAsync(request, default);
+        Assert.True(accepted.Binding.RetrospectiveWishlist);
+        Assert.True(accepted.Binding.SavedPlanDiagnostic);
+        Assert.False(accepted.Binding.DiagnosticReplay);
+        Assert.All(accepted.Binding.Request.Variants, variant => Assert.False(variant.DatasetEvidenceFrozen));
+        var job = Assert.Single(await JobsAsync(owner, request));
+        await registry.FreezeQueueJobsAsync(request.StartId, [job], default);
+        var worker = await registry.RequireQueueAdmissionAsync(job, Code, default);
+        Assert.Equal(Cutoff, worker.ObservationCutoffUtc);
+        Assert.Equal(Plan, worker.RetrospectiveWishlist!.PlanSha256);
+        Assert.Equal(request.Executions.Keys, worker.RetrospectiveWishlist.ExecutionIds);
+        await registry.RecordExecutionResultAsync(request.StartId, new(job.Id.ToString("N"), "cancelled", Cutoff), default);
+        var ledger = await registry.ReadLedgerAsync(default);
+        Assert.Equal("false", Assert.Single(ledger.Trials).Trial.Formulas["dataset_evidence_frozen"]);
+        var recorded = Assert.Single(ledger.Starts.Single(entry => entry.Start.Binding.Request.StartId == request.StartId).Executions);
+        Assert.True(recorded.RetrospectiveWishlist);
+        var retry = await Registry(owner).ReserveStartAsync(request, default);
+        Assert.Equal(EvidenceCanonicalJson.ComputeSha256(accepted.Binding), EvidenceCanonicalJson.ComputeSha256(retry.Binding));
+        Assert.Single(ledger.Trials);
+    }
+
+    /// <summary>Explicit retrospective permission cannot be reused for another hash, cutoff, route or silently frozen input representation.</summary>
+    [Theory]
+    [InlineData("hash")]
+    [InlineData("cutoff")]
+    [InlineData("snapshot")]
+    [InlineData("frozen")]
+    [InlineData("route")]
+    public async Task RetrospectiveWishlist_RejectsChangedScope(string change)
+    {
+        using var owner = new TemporaryFolder();
+        var request = RetrospectiveRequest("retrospective-" + change);
+        var review = Approval() with { AllowRetrospectiveWishlist = true };
+        request = change switch
+        {
+            "hash" => request with { RequestSha256 = Code },
+            "route" => request with { StartId = ResearchStartIdentity.StartId("web-backtest", "direct") },
+            "snapshot" => request with { Variants = [request.Variants[0] with { DatasetIds = ["discovery-snapshot:not-an-id"] }] },
+            "frozen" => request with { Variants = [request.Variants[0] with { DatasetEvidenceFrozen = true }] },
+            _ => request
+        };
+        if (change == "cutoff") review = review with { ObservationCutoffUtc = Cutoff.AddTicks(1) };
+        var registry = Registry(owner, review);
+        Assert.Equal(ResearchStartState.Refused, (await registry.ReserveStartAsync(request, default)).State);
+        Assert.Empty((await registry.ReadLedgerAsync(default)).Trials);
+    }
+
+    /// <summary>Original review records keep their exact canonical bytes when the new opt-in is absent.</summary>
+    [Fact]
+    public void RetrospectiveOptIn_DefaultDoesNotChangeLegacyReviewHash()
+    {
+        var review = Approval();
+        Assert.Equal(EvidenceCanonicalJson.ComputeSha256(new { review.PlanSha256, review.ReviewReference, review.ObservationCutoffUtc }),
+            EvidenceCanonicalJson.ComputeSha256(review));
+    }
+
+    /// <summary>The registry does not accept a completed retrospective result that omits its source/membership proof.</summary>
+    [Fact]
+    public async Task RetrospectiveResult_RequiresBoundProvenanceBeforeCanonicalPublication()
+    {
+        using var owner = new TemporaryFolder();
+        var request = RetrospectiveRequest("result-proof");
+        var registry = Registry(owner, Approval() with { AllowRetrospectiveWishlist = true });
+        await registry.ReserveStartAsync(request, default);
+        var job = Assert.Single(await JobsAsync(owner, request));
+        await registry.FreezeQueueJobsAsync(request.StartId, [job], default);
+        job.Status = "completed";
+        job.ResultReference = Path.Combine(owner.Path, "unproved-result.json");
+        await File.WriteAllTextAsync(job.ResultReference, "{}");
+        await Assert.ThrowsAsync<InvalidDataException>(() => registry.RecordQueueResultAsync(job, null, default));
+        var ledger = await registry.ReadLedgerAsync(default);
+        Assert.Empty(Assert.Single(ledger.Starts).Executions);
+        Assert.Empty(Assert.Single(ledger.Trials).Results);
+    }
+
     /// <summary>The existing deployment file loader discovers the new grant without accepting a public request mode.</summary>
     [Fact]
     public async Task DeploymentReviewFile_LoadsExactSavedPlanApproval()
@@ -234,6 +320,15 @@ public sealed class SavedPlanDiagnosticAdmissionTests
 
     /// <summary>Authorizes the exact synthetic plan and exclusive historical cutoff without claiming earlier successful results.</summary>
     private static ReviewedSavedPlanDiagnostic Approval() => new(Plan, "synthetic exact-plan approval", Cutoff);
+
+    /// <summary>Declares the truthful discovery-only facts that the ordinary workflow produces for a saved wishlist.</summary>
+    private static FrozenResearchStart RetrospectiveRequest(string key)
+    {
+        var request = Request(key);
+        return request with { Variants = [request.Variants[0] with {
+            DatasetEvidenceFrozen = false, DatasetIds = ["discovery-snapshot:123456781234123412341234567890ab"],
+            Formulas = new Dictionary<string, string> { ["price_basis"] = "unverified" } }] };
+    }
 
     /// <summary>Uses the production saved-plan retry namespace and a deterministic one-job-per-variant execution matrix.</summary>
     private static FrozenResearchStart Request(string key, int variants = 1)

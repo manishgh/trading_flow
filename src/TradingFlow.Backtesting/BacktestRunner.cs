@@ -540,7 +540,7 @@ public sealed partial class BacktestRunner(
             cancellationToken, progress, universeMembership, universePromotionEvidence);
     }
 
-    /// <summary>Evaluates already prepared market state and publishes execution evidence with the original selected-data identity.</summary>
+    /// <summary>Requires retrospective preparation proof before any simulation, then publishes the original selected-data identity.</summary>
     private async Task<BacktestResult> RunPreparedCoreAsync(
         BacktestRunConfig run,
         StrategyDefinition[] strategies,
@@ -552,6 +552,7 @@ public sealed partial class BacktestRunner(
         UniverseMembership? universeMembership = null,
         UniversePromotionEvidence? universePromotionEvidence = null)
     {
+        _ = RetrospectiveWishlistExecution.Current?.RequireResult(preparedData?.Summary ?? preparedMarket.PreparedMarketData);
         RequireEventBinding(run);
         strategies = ApplyRunSessionPolicy(run, strategies);
         ValidateRun(run, strategies);
@@ -865,6 +866,7 @@ public sealed partial class BacktestRunner(
                 .Select(b => b.HistoryEligibility!).OrderBy(h => h.StrategyId).ThenBy(h => h.Ticker).ToArray()
         };
 
+        result = AttachRetrospectiveProvenance(result);
         var artifacts = await WriteResultAsync(
             resultPath,
             result,

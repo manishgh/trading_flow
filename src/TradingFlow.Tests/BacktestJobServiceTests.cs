@@ -11,6 +11,7 @@ using TradingFlow.Domain.Jobs;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Web.Services;
 using TradingFlow.Data.Evidence.Historical;
+using TradingFlow.Domain.Research;
 
 namespace TradingFlow.Tests;
 
@@ -68,6 +69,25 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
         Assert.Equal("queued", started.Status);
         Assert.Equal(0, executor.ExecutionCount);
         Assert.Equal("queued", (await repository.GetJobAsync(started.JobId, CancellationToken.None))!.Status);
+    }
+
+    /// <summary>The real durable worker refuses a retrospective execution lacking its captured membership/request before invoking even an injected executor.</summary>
+    [Fact]
+    public async Task RetrospectiveWorker_RefusesMissingPreparedRequestBeforeExecutor()
+    {
+        var executor = new ImmediateBacktestExecutor();
+        var queued = await CreateService(executor).StartAsync("retrospective-without-request", configPath);
+        var registry = new Mock<IResearchStartRegistry>();
+        registry.Setup(item => item.RequireQueueAdmissionAsync(It.IsAny<PersistedJob>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ResearchWorkerAdmission(DateTimeOffset.UtcNow, new(new string('c', 64), "synthetic review", DateTimeOffset.UtcNow,
+                Guid.NewGuid(), [queued.JobId.ToString("N")])));
+        var worker = new BacktestJobService(executor, repository, new SimpleYamlReader(), BacktestJobServiceOptions.Default,
+            RetiredStrategyFixtures.Catalog(), new ResearchQueue(registry.Object, repository, new string('a', 64)));
+        await ProcessOneAsync(worker);
+        Assert.Equal(0, executor.ExecutionCount);
+        var failed = (await repository.GetJobAsync(queued.JobId, default))!;
+        Assert.Equal("failed", failed.Status);
+        Assert.Contains("retrospective wishlist snapshot", failed.ErrorMessage!, StringComparison.OrdinalIgnoreCase);
     }
 
     // A fresh worker rereads availability before calling its executor, even for a job queued under the previous setting.

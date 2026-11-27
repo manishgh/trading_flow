@@ -105,6 +105,10 @@
                     {
                         <span> · Research-only saved-plan diagnostic</span>
                     }
+                    @if (binding.RetrospectiveWishlist)
+                    {
+                        <span> · Retrospective wishlist; market inputs unfrozen at admission</span>
+                    }
                     · @UiDisplayFormatter.FormatAuditInstant(entry.Start.RegisteredAtUtc)
                 </summary>
                 <p>@binding.Request.Kind · @binding.Request.Executions.Count intended executions</p>

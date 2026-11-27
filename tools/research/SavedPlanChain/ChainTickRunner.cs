@@ -12,6 +12,8 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
         try
         {
             ValidateManifest(manifest, state);
+            if (manifest.After?.ReadStatus() == "active")
+                return new(state with { Detail = "Waiting for every predecessor plan to publish." });
             await workflow.ValidateEnvironmentAsync(manifest, token);
             var bindings = state.Bindings?.ToDictionary() ?? new Dictionary<string, string>();
             var inspections = new List<ChainPlanInspection>();
@@ -31,7 +33,7 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
             var current = inspections[index];
             if (current.Jobs.Count != 0)
                 return new(state with { Detail = "Waiting for all exact jobs and published research outcomes of plan " + manifest.Plans[index].PlanId + "." });
-            if (index == 0) throw new InvalidDataException("The registered baseline has no durable jobs.");
+            if (index == 0 && manifest.After is null) throw new InvalidDataException("The registered baseline has no durable jobs.");
             if (!await workflow.HasCapacityAsync(manifest.Plans[index].Executions.Count, token))
                 return new(state with { Detail = "Waiting for backtest queue capacity." });
             try
@@ -55,15 +57,16 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
         }
     }
 
-    /// <summary>Rejects altered state, duplicate plans/keys and any chain other than one registered baseline plus two successors.</summary>
+    /// <summary>Rejects altered state or duplicate plans while retaining one registered baseline followed by a positive number of successors.</summary>
     public static void ValidateManifest(ChainManifest manifest, ChainState state)
     {
         ChainJson.RequireHash(manifest.CodeSha256);
         if (state.ManifestSha256 != ChainJson.Hash(manifest) || state.Status != "active" || state.CurrentPlanIndex < 0 || state.CurrentPlanIndex >= manifest.Plans.Count)
             throw new InvalidDataException("The chain state does not match this immutable manifest.");
-        if (manifest.Plans.Count != 3 || manifest.Plans.Select(plan => plan.PlanId).Distinct().Count() != 3 ||
-            manifest.Plans.Select(plan => plan.StartId).Distinct(StringComparer.Ordinal).Count() != 3 || manifest.Plans[0].BindingSha256 is null)
-            throw new InvalidDataException("A chain needs one exact registered baseline and two distinct successors.");
+        if (manifest.Plans.Count < 2 || manifest.Plans.Select(plan => plan.PlanId).Distinct().Count() != manifest.Plans.Count ||
+            manifest.Plans.Select(plan => plan.StartId).Distinct(StringComparer.Ordinal).Count() != manifest.Plans.Count ||
+            (manifest.After is null && manifest.Plans[0].BindingSha256 is null))
+            throw new InvalidDataException("A chain needs one exact registered baseline and at least one distinct successor.");
         foreach (var (plan, index) in manifest.Plans.Select((plan, index) => (plan, index)))
         {
             ChainJson.RequireHash(plan.PlanSha256);
@@ -73,7 +76,7 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
                 plan.ObservationCutoffUtc.Offset != TimeSpan.Zero || plan.ObservationCutoffUtc == default ||
                 plan.Executions.Count is < 1 or > 16 || plan.Executions.Select(item => item.JobId).Distinct().Count() != plan.Executions.Count ||
                 plan.Executions.Any(item => item.JobId == Guid.Empty || item.VariantKeys.Count == 0) ||
-                (index > 0 && (String.IsNullOrWhiteSpace(plan.StartKey) || plan.StartKey.Length > 100)))
+                ((index > 0 || manifest.After is not null) && (String.IsNullOrWhiteSpace(plan.StartKey) || plan.StartKey.Length > 100)))
                 throw new InvalidDataException("A plan lacks its exact saved-plan identity, bounded cutoff or complete execution matrix.");
         }
     }

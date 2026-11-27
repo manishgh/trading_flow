@@ -42,15 +42,24 @@ public sealed partial class PreparedMarketDataService
     public async Task<PreparedMarketDataHandle> PrepareAsync(PreparedMarketDataRequestReference reference,
         IProgress<BacktestProgress>? progress, CancellationToken cancellationToken)
     {
+        var request = await ReadVerifiedRequestAsync(reference, cancellationToken);
+        var root = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(reference.Path))!,
+            "_prepared-" + Hash(System.Text.Encoding.UTF8.GetBytes(request.ComparisonId)));
+        return await PrepareCoreAsync(request, reference.Sha256.ToLowerInvariant(), root, reference.Path, progress, cancellationToken);
+    }
+
+    /// <summary>Shares exact admitted request-byte verification between worker policy checks and the actual data preparation path.</summary>
+    public static async Task<PreparedMarketDataRequest> ReadVerifiedRequestAsync(PreparedMarketDataRequestReference reference, CancellationToken token)
+    {
         if (!Path.IsPathFullyQualified(reference.Path)) throw new InvalidDataException("Prepared request path must be absolute.");
-        var bytes = await File.ReadAllBytesAsync(reference.Path, cancellationToken);
+        var bytes = await File.ReadAllBytesAsync(reference.Path, token);
         if (!Hash(bytes).Equals(reference.Sha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Prepared comparison request changed after admission.");
         var request = JsonSerializer.Deserialize<PreparedMarketDataRequest>(bytes, Json)
             ?? throw new InvalidDataException("Prepared comparison request is empty.");
-        var root = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(reference.Path))!,
-            "_prepared-" + Hash(System.Text.Encoding.UTF8.GetBytes(request.ComparisonId)));
-        return await PrepareCoreAsync(request, reference.Sha256.ToLowerInvariant(), root, reference.Path, progress, cancellationToken);
+        if (request.SchemaVersion != 1 || request.Books.Count == 0)
+            throw new InvalidDataException("Prepared comparison request has no valid execution matrix.");
+        return request;
     }
 
     /// <summary>Standalone and optimizer callers publish the same immutable request beside their retained result artifacts.</summary>

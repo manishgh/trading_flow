@@ -36,12 +36,13 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
     private ResearchLedger? ledger;
 
     /// <summary>Requires existing operator stores and uses only exact installed service implementations.</summary>
-    public InstalledChainWorkflow(ChainRoots roots, string codeSha256, bool readOnly = false)
+    public InstalledChainWorkflow(ChainRoots roots, string codeSha256, bool readOnly = false, string? stagedBin = null)
     {
         this.roots = roots;
         this.codeSha256 = codeSha256;
         ValidateRoots(roots);
-        VerifyAssemblies(roots.InstalledBin, codeSha256);
+        if (stagedBin is not null && !readOnly) throw new InvalidOperationException("Staged release validation is read-only.");
+        VerifyAssemblies(stagedBin ?? roots.InstalledBin, codeSha256);
         var paths = new ProjectPaths(roots.RepositoryRoot, roots.DataRoot, roots.CacheRoot);
         foreach (var path in new[] { Path.Combine(roots.DataRoot, "tradingflow.db"), roots.RegistryPath, roots.ReviewsPath,
             paths.EvidenceCatalogPath, Path.Combine(paths.EvidenceRoot, "strategy-authorizations.db") })
@@ -83,34 +84,51 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
         plans = new(events, events, workflow, configuration, limits, TimeProvider.System);
     }
 
-    /// <summary>Builds a new manifest from verified saved plans and the existing baseline, without reserving or starting work.</summary>
+    /// <summary>Builds a manifest from an existing baseline and eligible saved successors, preserving each plan's cutoff and cohorts without reserving work.</summary>
     public async Task<ChainManifest> DescribeAsync(ChainSeed seed, CancellationToken token)
     {
-        if (seed.CodeSha256 != codeSha256 || seed.Roots != roots || seed.Successors.Count != 2 || String.IsNullOrWhiteSpace(seed.Baseline.StartId))
-            throw new InvalidDataException("The seed must identify the loaded deployment, a registered baseline and two successors.");
-        ledger = await registry.ReadLedgerAsync(token);
-        var baseline = ledger.Starts.SingleOrDefault(entry => entry.Start.Binding.Request.StartId == seed.Baseline.StartId)
-            ?? throw new InvalidDataException("The baseline research start is not registered.");
-        var binding = baseline.Start.Binding;
-        var bindingHash = EvidenceCanonicalJson.ComputeSha256(binding);
-        if (!binding.SavedPlanDiagnostic || binding.DiagnosticReplay || binding.ProtectedObservationStartUtc != seed.ObservationCutoffUtc ||
-            (seed.Baseline.BindingSha256 is { } expected && expected != bindingHash))
-            throw new InvalidDataException("The baseline is not the exact approved research-only diagnostic and cutoff.");
-        var selected = new List<ChainPlan> { new(seed.Baseline.PlanId, seed.Baseline.PlanSha256, binding.Request.StartId,
-            EvidenceCanonicalJson.ComputeSha256(binding.Request), seed.ObservationCutoffUtc, Executions(binding.Request), BindingSha256: bindingHash) };
-        foreach (var successor in seed.Successors)
+        if (seed.CodeSha256 != codeSha256 || seed.Roots != roots || seed.Successors.Count == 0)
+            throw new InvalidDataException("The seed must identify the loaded deployment, a registered baseline and at least one successor.");
+        var selected = new List<ChainPlan>();
+        IEnumerable<ChainSeedPlan> pending = seed.Successors;
+        if (seed.After is null)
+            selected.Add(await RegisteredBaselineAsync(seed, token));
+        else
+        {
+            _ = seed.After.ReadStatus();
+            if (seed.Baseline.BindingSha256 is not null || seed.Baseline.StartId is not null)
+                throw new InvalidDataException("A deferred chain starts with an ordinary saved plan and retry key.");
+            pending = pending.Prepend(seed.Baseline);
+        }
+        foreach (var successor in pending)
         {
             if (String.IsNullOrWhiteSpace(successor.StartKey) || successor.StartKey.Length > 100 || successor.StartKey != successor.StartKey.Trim())
                 throw new InvalidDataException("Every successor needs its predeclared stable retry key of at most 100 characters.");
             var plan = await RequirePlanAsync(successor.PlanId, successor.PlanSha256, token);
             var frozen = ExpectedStart(plan, successor.StartKey);
+            RequireDiagnosticReview(plan.PlanId, frozen, successor.ResolveObservationCutoff(seed.ObservationCutoffUtc));
             selected.Add(new(plan.PlanId, successor.PlanSha256, frozen.StartId, EvidenceCanonicalJson.ComputeSha256(frozen),
-                seed.ObservationCutoffUtc, Executions(frozen), successor.StartKey));
+                successor.ResolveObservationCutoff(seed.ObservationCutoffUtc), Executions(frozen), successor.StartKey));
         }
-        var manifest = new ChainManifest(codeSha256, roots, selected);
+        var manifest = new ChainManifest(codeSha256, roots, selected, seed.After);
         ChainTickRunner.ValidateManifest(manifest, new(ChainJson.Hash(manifest)));
         foreach (var plan in selected) _ = await InspectAsync(plan, token);
         return manifest;
+    }
+
+    private async Task<ChainPlan> RegisteredBaselineAsync(ChainSeed seed, CancellationToken token)
+    {
+        var cutoff = seed.Baseline.ResolveObservationCutoff(seed.ObservationCutoffUtc);
+        ledger = await registry.ReadLedgerAsync(token);
+        var baseline = ledger.Starts.SingleOrDefault(entry => entry.Start.Binding.Request.StartId == seed.Baseline.StartId)
+            ?? throw new InvalidDataException("The baseline research start is not registered.");
+        var binding = baseline.Start.Binding;
+        var hash = EvidenceCanonicalJson.ComputeSha256(binding);
+        if (!binding.SavedPlanDiagnostic || binding.DiagnosticReplay || binding.ProtectedObservationStartUtc != cutoff ||
+            (seed.Baseline.BindingSha256 is { } expected && expected != hash))
+            throw new InvalidDataException("The baseline is not the exact approved research-only diagnostic and cutoff.");
+        return new(seed.Baseline.PlanId, seed.Baseline.PlanSha256, binding.Request.StartId,
+            EvidenceCanonicalJson.ComputeSha256(binding.Request), cutoff, Executions(binding.Request), BindingSha256: hash);
     }
 
     /// <summary>Detects a changed live deployment before a tick or a new admission.</summary>
@@ -123,11 +141,10 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
         return Task.CompletedTask;
     }
 
-    /// <summary>Verifies exact plan/binding/matrix identities and projects operational status without loading job snapshots.</summary>
+    /// <summary>Inspects immutable screen or wishlist choices with their saved cohorts; unfreezable wishlist diagnostics fail before admission.</summary>
     public async Task<ChainPlanInspection> InspectAsync(ChainPlan specification, CancellationToken token)
     {
         var plan = await RequirePlanAsync(specification.PlanId, specification.PlanSha256, token);
-        if (plan.ResearchScreen is null) throw new InvalidDataException("The chain requires saved plans with frozen research-screen inputs.");
         ledger ??= await registry.ReadLedgerAsync(token);
         var entry = ledger.Starts.SingleOrDefault(item => item.Start.Binding.Request.StartId == specification.StartId);
         if (specification.StartKey is null && entry is null)
@@ -140,13 +157,16 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
             entry!.Start.Binding.Request.Executions);
         if (expected.StartId != specification.StartId || EvidenceCanonicalJson.ComputeSha256(expected) != specification.FrozenRequestSha256)
             throw new InvalidDataException("The full saved-plan execution identity differs from its manifest.");
+        if (expected.Variants.Any(variant => variant.Partitions.Any(partition => partition.EndUtc > specification.ObservationCutoffUtc)))
+            throw new InvalidDataException($"Saved plan {plan.PlanId} extends beyond its approved exclusive observation cutoff.");
         var review = ReadReviews().SavedPlanDiagnostics?.SingleOrDefault(item => item.PlanSha256 == specification.PlanSha256);
-        if (entry is null && (review is null || review.ObservationCutoffUtc != specification.ObservationCutoffUtc || String.IsNullOrWhiteSpace(review.ReviewReference)))
-            throw new InvalidDataException("The unstarted successor lacks its exact deployment-owned diagnostic review and cutoff.");
+        if (entry is null) RequireDiagnosticReview(plan.PlanId, expected, specification.ObservationCutoffUtc);
         var binding = entry?.Start.Binding;
         if (binding is not null && (!binding.SavedPlanDiagnostic || binding.DiagnosticReplay ||
             EvidenceCanonicalJson.ComputeSha256(binding.Request) != specification.FrozenRequestSha256))
             throw new InvalidDataException("The registered start is not this exact research-only diagnostic request.");
+        if (binding is { RetrospectiveWishlist: false })
+            ChainAdmissionPreflight.RequireFrozenInputs(plan.PlanId, expected.Variants.Select(variant => variant.DatasetEvidenceFrozen).ToArray());
         var ids = specification.Executions.Select(item => item.JobId).ToArray();
         await using var context = await contexts.CreateDbContextAsync(token);
         var jobs = await context.Jobs.AsNoTracking().Where(job => ids.Contains(job.Id)).Select(job => new {
@@ -166,6 +186,16 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
                 ?? throw new InvalidDataException("The diagnostic observation cutoff is missing."), Executions(expected),
             jobs.Select(job => new ChainJobStatus(job.Id, job.Status)).ToArray(), entry?.Start.State.ToString(),
             binding is null ? null : EvidenceCanonicalJson.ComputeSha256(binding), outcomes);
+    }
+
+    /// <summary>Uses the registry's exact shared policy, including explicit retrospective opt-in; inspection never creates review authority.</summary>
+    private void RequireDiagnosticReview(long planId, FrozenResearchStart request, DateTimeOffset cutoff)
+    {
+        var review = ReadReviews().SavedPlanDiagnostics?.SingleOrDefault(item => item.PlanSha256 == request.RequestSha256);
+        if (review is null || review.ObservationCutoffUtc != cutoff)
+            throw new InvalidDataException($"Saved plan {planId} lacks its exact deployment-owned diagnostic review and cutoff.");
+        if (SavedPlanDiagnosticPolicy.Refusal(request, review, DateTimeOffset.UtcNow) is { } refusal)
+            throw new InvalidDataException($"Saved plan {planId}: {refusal}");
     }
 
     /// <summary>Checks capacity with a count projection only; normal admission still performs the authoritative atomic check.</summary>

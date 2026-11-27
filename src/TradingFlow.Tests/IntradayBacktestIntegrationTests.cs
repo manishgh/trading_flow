@@ -11,6 +11,10 @@ using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Storage;
 using TradingFlow.Web.Services;
+using TradingFlow.Application.Jobs;
+using TradingFlow.Data.Evidence.Governance;
+using TradingFlow.Domain.Jobs;
+using TradingFlow.Domain.Research;
 
 namespace TradingFlow.Tests;
 
@@ -18,10 +22,11 @@ public sealed partial class IntradayBacktestIntegrationTests
 {
     /// <summary>The ordinary prepared runner retains all ORB versions, fractional source evidence, actual-fill 3R and monthly identity.</summary>
     [Theory]
-    [InlineData(false, false)]
-    [InlineData(true, false)]
-    [InlineData(true, true)]
-    public async Task PreparedRunner_PublishesVerifiedIntradayArtifactsAndMonthlyResults(bool outwardRounding, bool completedBreakout)
+    [InlineData(false, false, false)]
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    [InlineData(true, true, true)]
+    public async Task PreparedRunner_PublishesVerifiedIntradayArtifactsAndMonthlyResults(bool outwardRounding, bool completedBreakout, bool retrospective)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-intraday-integration-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -41,7 +46,7 @@ public sealed partial class IntradayBacktestIntegrationTests
             var end = DateTimeOffset.Parse("2026-10-01T20:00:00Z");
             var run = BacktestExecutionProfileResolver.Resolve(profile, [runtime.Definition]) with
             {
-                RunName = "synthetic-intraday-integration",
+                RunName = retrospective ? Guid.NewGuid().ToString("N") : "synthetic-intraday-integration",
                 Provider = "synthetic-intraday",
                 TimeWindow = new("fixed", 1, start, end, 1),
                 Tickers = ["ABC"],
@@ -60,11 +65,33 @@ public sealed partial class IntradayBacktestIntegrationTests
             var request = new PreparedMarketDataRequest(1, "synthetic-intraday-integration", end,
                 [new(run.RunName, run with { Strategies = [] }, [runtime.Definition])]);
             var reference = await PreparedMarketDataService.WriteRequestAsync(request, Path.Combine(root, "admission", "request.json"), default);
+            var admitted = retrospective ? await AdmitRetrospectiveFixtureAsync(root, run, runtime, reference) : null;
+            using var observationBoundary = ResearchObservationBoundary.Enter(admitted?.Admission.ObservationCutoffUtc);
+            using var retrospectiveScope = RetrospectiveWishlistExecution.Enter(admitted?.Admission.RetrospectiveWishlist);
+            if (admitted is not null)
+                await RetrospectiveWishlistPreparation.RequireRequestAsync(admitted.Admission.RetrospectiveWishlist!, run.RunName, reference, default);
             var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => provider);
             var result = await runner.RunAsync(run, [runtime.Definition], DateTimeOffset.UtcNow,
                 Path.Combine(run.ResultsRoot, "result.json"), default, preparedDataReference: reference);
             Assert.True(result.EconomicResultsComplete);
             Assert.NotNull(result.PreparedMarketData);
+            if (retrospective)
+            {
+                Assert.NotNull(result.RetrospectiveWishlist);
+                Assert.Equal(result.PreparedMarketData.SnapshotSha256, result.RetrospectiveWishlist.PreparedSnapshotSha256);
+                Assert.Equal(admitted!.Admission.RetrospectiveWishlist!.PlanSha256, result.RetrospectiveWishlist.PlanSha256);
+                Assert.Equal(retrospectiveScope!.RequireResult(result.PreparedMarketData), result.RetrospectiveWishlist);
+                admitted.Job.Status = "completed";
+                admitted.Job.ResultReference = result.ResultPath;
+                admitted.Job.FinishedAt = result.FinishedAt;
+                await admitted.Registry.RecordQueueResultAsync(admitted.Job, null, default);
+                var ledger = await admitted.Registry.ReadLedgerAsync(default);
+                Assert.True(Assert.Single(Assert.Single(ledger.Starts).Executions).RetrospectiveWishlist);
+                var trial = Assert.Single(ledger.Trials);
+                Assert.Equal("false", trial.Trial.Formulas["dataset_evidence_frozen"]);
+                Assert.Equal(1m, Assert.Single(trial.Results).Metrics["retrospective_wishlist"]);
+            }
+            else Assert.Null(result.RetrospectiveWishlist);
             Assert.Equal(new[] { "all" }, result.PreparedMarketData.PriceAdjustments);
             var trade = Assert.Single(result.CompletedTrades);
             Assert.Equal(start.AddMinutes(completedBreakout ? 20 : 15), trade.EntryTimestamp);
@@ -87,6 +114,7 @@ public sealed partial class IntradayBacktestIntegrationTests
             if (!completedBreakout) return;
             var saved = JsonSerializer.Deserialize<BacktestResult>(await File.ReadAllTextAsync(result.ResultPath),
                 new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+            Assert.Equal(result.RetrospectiveWishlist, saved.RetrospectiveWishlist);
             var identity = new StrategyReference(runtime.Identity.StrategyId, runtime.Identity.SemanticVersion, runtime.Identity.ContentSha256);
             var report = new MonthlyRunResultWriter(new StrategyRunArtifactValidator(reader, artifacts))
                 .Create(run, saved, end, "synthetic-cohort", [identity]);
@@ -105,6 +133,49 @@ public sealed partial class IntradayBacktestIntegrationTests
             Assert.Equal(Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar), Path.GetDirectoryName(root), ignoreCase: true);
             Directory.Delete(root, recursive: true);
         }
+    }
+
+    private sealed record RetrospectiveFixture(SqliteResearchTrialRegistry Registry, PersistedJob Job, ResearchWorkerAdmission Admission);
+
+    /// <summary>The two published ORB versions also traverse real prepared sources and persist retrospective provenance under the exact review path.</summary>
+    [Theory]
+    [InlineData("opening-range-breakout.bt-v4.yaml")]
+    [InlineData("opening-range-breakout.bt-v5.yaml")]
+    public async Task PublishedRetrospectiveRecipes_PersistVerifiedMembershipAndSnapshot(string strategyFile)
+    {
+        await WithRecipeRunAsync(null, (result, _) => {
+            Assert.NotNull(result.RetrospectiveWishlist);
+            Assert.Equal(result.PreparedMarketData!.SnapshotSha256, result.RetrospectiveWishlist.PreparedSnapshotSha256);
+            var saved = JsonSerializer.Deserialize<BacktestResult>(File.ReadAllText(result.ResultPath),
+                new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!;
+            Assert.Equal(result.RetrospectiveWishlist, saved.RetrospectiveWishlist);
+        }, strategyFile: strategyFile, retrospective: true);
+    }
+
+    /// <summary>Uses the real deployment review, trial reservation, durable matrix and worker-binding path with isolated synthetic source receipts.</summary>
+    private static async Task<RetrospectiveFixture> AdmitRetrospectiveFixtureAsync(string root, BacktestRunConfig run,
+        AuthorizedRuntimeStrategy runtime, PreparedMarketDataRequestReference reference)
+    {
+        var snapshot = Guid.NewGuid();
+        var identity = new StrategyReference(runtime.Identity.StrategyId, runtime.Identity.SemanticVersion, runtime.Identity.ContentSha256);
+        var command = new StartBacktestRequest("1.0", run.RunName, snapshot, [identity], run.TimeWindow.Start!.Value, run.TimeWindow.End!.Value,
+            10000, 1, 25, 5, "use_cache", "full", "stable-retrospective", "synthetic.yaml");
+        var variant = ResearchQueue.WorkflowVariant(identity, command, null, null);
+        Assert.False(variant.DatasetEvidenceFrozen);
+        var planHash = ResearchStartIdentity.HashText("synthetic saved wishlist plan");
+        var code = ResearchStartIdentity.HashText("synthetic worker build");
+        var start = new FrozenResearchStart(ResearchStartIdentity.StartId("saved-plan", "synthetic:stable-retrospective"), ResearchStartKind.Portfolio,
+            planHash, code, [variant], new Dictionary<string, string[]> { [run.RunName] = [variant.VariantKey] });
+        var registry = new SqliteResearchTrialRegistry(new(Path.Combine(root, "registry.db"), ResearchTrialRegistryOpenMode.OpenOrCreate),
+            new([], [], [new(planHash, "synthetic retrospective approval", run.TimeWindow.End.Value, AllowRetrospectiveWishlist: true)]));
+        var reserved = await registry.ReserveStartAsync(start, default);
+        Assert.True(reserved.Binding.RetrospectiveWishlist);
+        var request = DurableFileJobRequest.Capture(run.Strategies.Append(reference.Path)) with { PreparedMarketData = reference,
+            Workflow = new(new("backtest", snapshot, null, [identity]), planHash) };
+        var job = new PersistedJob { Id = Guid.ParseExact(run.RunName, "N"), JobType = "backtest", RunName = run.RunName,
+            ConfigPath = run.Strategies[0], RequestJson = request.Serialize() };
+        await registry.FreezeQueueJobsAsync(start.StartId, [job], default);
+        return new(registry, job, await registry.RequireQueueAdmissionAsync(job, code, default));
     }
 
     /// <summary>
@@ -213,7 +284,7 @@ public sealed partial class IntradayBacktestIntegrationTests
     // a plan's daily eligibility rules, one omitted candle and a trade-record source, then deletes the isolated folder.
     private static async Task WithRecipeRunAsync(DailyScreenRules? eligibility, Action<BacktestResult, string> verify,
         DateTimeOffset? omitBarAt = null, IIntervalTradePrintSource? trades = null,
-        string strategyFile = "opening-range-breakout.bt-v4.yaml", string profileFile = "swing-backtest-profile.yaml")
+        string strategyFile = "opening-range-breakout.bt-v4.yaml", string profileFile = "swing-backtest-profile.yaml", bool retrospective = false)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-orb-recipe-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -232,7 +303,7 @@ public sealed partial class IntradayBacktestIntegrationTests
             var end = DateTimeOffset.Parse("2026-10-01T20:00:00Z");
             var run = BacktestExecutionProfileResolver.Resolve(profile, [runtime.Definition]) with
             {
-                RunName = "synthetic-orb-recipe",
+                RunName = retrospective ? Guid.NewGuid().ToString("N") : "synthetic-orb-recipe",
                 Provider = "synthetic-intraday",
                 TimeWindow = new("fixed", 1, start, end, 1),
                 Tickers = ["ABC"],
@@ -252,6 +323,11 @@ public sealed partial class IntradayBacktestIntegrationTests
             var request = new PreparedMarketDataRequest(1, "synthetic-orb-recipe", end,
                 [new(run.RunName, run with { Strategies = [] }, [runtime.Definition])]);
             var reference = await PreparedMarketDataService.WriteRequestAsync(request, Path.Combine(root, "admission", "request.json"), default);
+            var admitted = retrospective ? await AdmitRetrospectiveFixtureAsync(root, run, runtime, reference) : null;
+            using var observationBoundary = ResearchObservationBoundary.Enter(admitted?.Admission.ObservationCutoffUtc);
+            using var retrospectiveScope = RetrospectiveWishlistExecution.Enter(admitted?.Admission.RetrospectiveWishlist);
+            if (admitted is not null)
+                await RetrospectiveWishlistPreparation.RequireRequestAsync(admitted.Admission.RetrospectiveWishlist!, run.RunName, reference, default);
             var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => provider,
                 intervalTradePrintSourceFactory: _ => trades);
 

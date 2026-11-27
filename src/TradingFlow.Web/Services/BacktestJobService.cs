@@ -280,15 +280,23 @@ public sealed class BacktestJobService : IDurableJobHandler
 
     public Task RecoverAsync(PersistedJob job, CancellationToken cancellationToken) => Task.CompletedTask;
 
-    /// <summary>Execute frozen inputs under this lease and publish monthly evidence before trimming the persisted UI snapshot.</summary>
+    /// <summary>Executes the exact worker admission, requires prepared evidence for retrospective diagnostics, and publishes monthly evidence.</summary>
     public async Task<DurableJobCompletion> ExecuteAsync(
         DurableJobExecutionContext context,
         CancellationToken cancellationToken)
     {
-        var cutoff = await research.VerifyWorkerAsync(context.Job, cancellationToken);
-        using var protectedObservations = ResearchObservationBoundary.Enter(cutoff);
+        var admission = await research.VerifyWorkerAdmissionAsync(context.Job, cancellationToken);
+        using var protectedObservations = ResearchObservationBoundary.Enter(admission.ObservationCutoffUtc);
+        using var retrospective = RetrospectiveWishlistExecution.Enter(admission.RetrospectiveWishlist);
         var request = DurableFileJobRequest.Deserialize(context.Job.RequestJson);
         using var inputLease = request.AcquireVerifiedReadLease();
+        if (admission.RetrospectiveWishlist is { } diagnostic)
+        {
+            if (request.Workflow?.Provenance.UniverseSnapshotId != diagnostic.UniverseSnapshotId)
+                throw new InvalidDataException("The retrospective wishlist snapshot differs from the exact admitted membership.");
+            if (request.PreparedMarketData is { } reference) request.EnsureContains([reference.Path]);
+            await RetrospectiveWishlistPreparation.RequireRequestAsync(diagnostic, context.Job.Id.ToString("N"), request.PreparedMarketData, cancellationToken);
+        }
         var capturedRun = yamlReader.ReadBacktestRun(context.Job.ConfigPath);
         RequireEnabledStrategies(capturedRun);
         using var evidenceScope = WorkflowEvidenceVerificationScope.Open(this, capturedRun.Engine);
@@ -331,6 +339,8 @@ public sealed class BacktestJobService : IDurableJobHandler
         await PersistWhileRunningAsync(runTask, job, context, cancellationToken);
         var result = await runTask;
         cancellationToken.ThrowIfCancellationRequested();
+        if (retrospective is not null && result.RetrospectiveWishlist != retrospective.RequireResult(result.PreparedMarketData))
+            throw new InvalidDataException("The retrospective result lost its exact membership, cutoff or verified source provenance.");
 
         var monthly = await monthlyResults.WriteAsync(runConfig, result, request.CapturedAtUtc,
             request.Workflow?.Cohort?.CohortName ?? job.RunName, request.Workflow?.Provenance.Strategies,

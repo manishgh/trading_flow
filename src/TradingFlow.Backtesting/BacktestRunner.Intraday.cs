@@ -93,6 +93,7 @@ public sealed partial class BacktestRunner
         { PortfolioState = outcome.State, AccountLossReplay = BacktestAccountLossReplayReport.From(run.Engine.AccountLossReplay) };
         var journals = batches.Where(batch => batch.CandidateAuditJournalPath is not null)
             .Select(batch => batch.CandidateAuditJournalPath!).ToArray();
+        result = AttachRetrospectiveProvenance(result);
         var artifacts = await WriteResultAsync(resultPath, result, run.Artifacts, hypotheses, execution,
             outcome.Trades, journals, run.Tickers.Count, batches, token);
         progress?.Report(BacktestProgress.StageOnly("completed", complete

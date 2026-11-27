@@ -1,5 +1,6 @@
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Strategies;
+using TradingFlow.Domain.Research;
 
 namespace TradingFlow.Backtesting;
 
@@ -11,21 +12,22 @@ public sealed partial class BacktestRunner
     {
         if (reference is null || !run.TimeWindow.Type.Equals("rolling", StringComparison.OrdinalIgnoreCase) || run.TimeWindow.End is not null)
             return run;
-        var bytes = await File.ReadAllBytesAsync(reference.Path, token);
-        var actual = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(bytes));
-        if (!actual.Equals(reference.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Prepared comparison request changed before resolving the execution clock.");
-        var request = System.Text.Json.JsonSerializer.Deserialize<PreparedMarketDataRequest>(bytes,
-            new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
-            ?? throw new InvalidDataException("Prepared comparison request is empty.");
+        var request = await PreparedMarketDataService.ReadVerifiedRequestAsync(reference, token);
         return run with { TimeWindow = run.TimeWindow with { End = request.EvaluationCutoffUtc } };
     }
 
-    /// <summary>Freezes provider-backed inputs before evaluation; explicitly injected frozen unit/replay sources retain their separate existing path.</summary>
+    /// <summary>Verifies and leases real source evidence before retrospective evaluation; ordinary frozen unit/replay sources retain their path.</summary>
     private async Task EnsurePreparedDataAsync(BacktestRunConfig run, IReadOnlyCollection<StrategyDefinition> strategies,
         CancellationToken token, IProgress<BacktestProgress>? progress)
     {
-        if (preparedData is not null) return;
+        var retrospective = RetrospectiveWishlistExecution.Current;
+        if (retrospective is not null && preparedDataReference is null)
+            throw new InvalidDataException("Retrospective wishlist simulation cannot use an injected provider or CSV fallback without its admitted prepared-data request.");
+        if (preparedData is not null)
+        {
+            retrospective?.RecordVerifiedPreparation(preparedData);
+            return;
+        }
         if (preparedDataReference is null && marketDataProviderFactory is not null) return;
         // Local CSVs retain their existing file-declared diagnostic path; they have no archived provider coverage claim.
         if (preparedDataReference is null && run.Provider.Equals("csv", StringComparison.OrdinalIgnoreCase)) return;
@@ -44,9 +46,14 @@ public sealed partial class BacktestRunner
             preparedData = await service.PrepareAsync(request, progress, token);
         }
         ownsPreparedData = true;
+        retrospective?.RecordVerifiedPreparation(preparedData);
         progress?.Report(new BacktestProgress("candles_ready", "The comparison's fixed candles and calendars are ready.",
             null, 0, 0, PreparedMarketData: preparedData.Summary));
     }
+
+    /// <summary>Stamps both returned and persisted results with the verified retrospective membership and source-snapshot facts.</summary>
+    private static BacktestResult AttachRetrospectiveProvenance(BacktestResult result) => RetrospectiveWishlistExecution.Current is { } retrospective
+        ? result with { RetrospectiveWishlist = retrospective.RequireResult(result.PreparedMarketData) } : result;
 
     /// <summary>Releases only leases created by this execution; nested workspaces share the parent's immutable selection.</summary>
     internal void ReleasePreparedData()

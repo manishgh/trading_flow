@@ -75,6 +75,11 @@ public sealed class ResearchQueue(IResearchStartRegistry registry, IDurableJobRe
     /// <summary>Fences worker execution before configuration, candles, or published results can be read.</summary>
     public Task<DateTimeOffset?> VerifyWorkerAsync(PersistedJob job, CancellationToken token) => registry.RequireQueueJobAsync(job, CodeSha256, token);
 
+    /// <summary>Obtains exact diagnostic requirements without allowing a queued payload to declare its own authority.</summary>
+    public async Task<ResearchWorkerAdmission> VerifyWorkerAdmissionAsync(PersistedJob job, CancellationToken token) =>
+        await registry.RequireQueueAdmissionAsync(job, CodeSha256, token)
+        ?? new(await registry.RequireQueueJobAsync(job, CodeSha256, token));
+
     /// <summary>Reconciles the queue's winning result after terminal publication.</summary>
     public Task RecordResultAsync(PersistedJob job, CancellationToken token,
         Func<CancellationToken, Task<ResearchPublicationEvidence?>>? verifyPublication = null) =>

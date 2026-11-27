@@ -40,7 +40,8 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
                 trials.Add(await RegisterVariantAsync(connection, transaction, request, variant, now, token, diagnostic));
         }
         var binding = new ResearchStartBinding(request, trials, review, replay, observationCutoff,
-            SavedPlanDiagnostic: diagnostic is not null && refusal is null);
+            SavedPlanDiagnostic: diagnostic is not null && refusal is null,
+            RetrospectiveWishlist: diagnostic?.AllowRetrospectiveWishlist == true && refusal is null);
         var state = refusal is null ? ResearchStartState.Pending : ResearchStartState.Refused;
         await ExecuteAsync(connection, transaction, """
             INSERT INTO research_starts(start_id, canonical_json, sha256, state, reason, registered_at_utc, updated_at_utc)
@@ -200,6 +201,12 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
             formulas.Add("research_only_diagnostic", "true");
             formulas.Add("diagnostic_review_reference", diagnostic.ReviewReference);
             formulas.Add("diagnostic_observation_cutoff_utc", Utc(diagnostic.ObservationCutoffUtc));
+            if (diagnostic.AllowRetrospectiveWishlist)
+            {
+                formulas.Add("retrospective_wishlist", "true");
+                formulas.Add("dataset_evidence_frozen", "false");
+                formulas.Add("verified_prepared_market_data_required", "true");
+            }
         }
         var definition = new ResearchTrialDefinition(experimentId, variant.FamilyId, null, checked((int)ordinal),
             variant.Hypothesis, variant.DatasetIds, variant.Clocks, formulas, variant.Thresholds, variant.Costs, variant.Partitions,
@@ -280,8 +287,12 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
                 AND (state <> 'Admitted' OR $state='Admitted' OR $direct=1);
             """, token, ("$id", startId), ("$state", state.ToString()), ("$reason", reason), ("$now", Utc(now)), ("$direct", direct));
 
-    /// <summary>Checks the worker's durable job against the registered bytes before opening any run inputs.</summary>
-    public async Task<DateTimeOffset?> RequireQueueJobAsync(PersistedJob job, string codeSha256, CancellationToken token)
+    /// <summary>Preserves the cutoff-only API for ordinary workers and existing callers.</summary>
+    public async Task<DateTimeOffset?> RequireQueueJobAsync(PersistedJob job, string codeSha256, CancellationToken token) =>
+        (await RequireQueueAdmissionAsync(job, codeSha256, token)).ObservationCutoffUtc;
+
+    /// <summary>Checks exact durable bytes/trials and derives retrospective requirements from the immutable accepted binding.</summary>
+    public async Task<ResearchWorkerAdmission> RequireQueueAdmissionAsync(PersistedJob job, string codeSha256, CancellationToken token)
     {
         await using var connection = await OpenAsync(token);
         await using var transaction = connection.BeginTransaction(deferred: false);
@@ -289,10 +300,12 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
             ?? throw new InvalidDataException("This queued research job has no durable trial binding. Submit a reviewed start.");
         if (start.Binding.Request.CodeSha256 != codeSha256)
             throw new InvalidDataException("The worker code build differs from the frozen research start. Use the original build.");
+        if (start.Binding.RetrospectiveWishlist && job.JobType != "backtest")
+            throw new InvalidDataException("Retrospective wishlist admission authorizes only its saved backtest jobs.");
         await RequireBoundTrialsAsync(connection, transaction, start.Binding, token);
         await SetStartStateAsync(connection, transaction, start.Binding.Request.StartId, ResearchStartState.Admitted, null, clock.GetUtcNow(), token);
         transaction.Commit();
-        return start.Binding.ProtectedObservationStartUtc;
+        return new(start.Binding.ProtectedObservationStartUtc, SavedPlanDiagnosticPolicy.WorkerAdmission(start.Binding));
     }
 
     /// <summary>Checks the invariant enqueue fields, ignoring queue-owned status, heartbeat and result fields.</summary>
@@ -345,7 +358,9 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
         if (prior is not null && prior.State == job.Status && prior.ArtifactReference == artifact && prior.AtUtc == at &&
             prior.Detail == job.ErrorMessage) return;
         // Never hold the registry writer lock while hashing finished output.
-        var artifactHash = artifact is null || job.Status != "completed" ? null : ResearchStartIdentity.HashFile(artifact);
+        var artifactHash = job.Status != "completed" ? null : owningStart.Binding.RetrospectiveWishlist
+            ? await VerifyRetrospectiveResultAsync(owningStart.Binding, artifact, token)
+            : artifact is null ? null : ResearchStartIdentity.HashFile(artifact);
         var publication = verifyPublication is not null && job.Status == "completed" ? await verifyPublication(token) : null;
         await using var transaction = connection.BeginTransaction(deferred: false);
         var start = await FindQueueStartAsync(connection, transaction, job, token);
@@ -384,6 +399,11 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
                 ["cancelled_executions"] = terminal.Count(outcome => outcome.State == "cancelled")
             };
             if (start.Binding.SavedPlanDiagnostic) metrics["research_only_diagnostic"] = 1m;
+            if (start.Binding.RetrospectiveWishlist)
+            {
+                metrics["retrospective_wishlist"] = 1m;
+                metrics["dataset_evidence_frozen"] = 0m;
+            }
             if (request.Kind == ResearchStartKind.Optimization)
             {
                 var exact = completed.Single().Publication?.VariantOutcomes?.SingleOrDefault(outcome => outcome.VariantKey == trial.VariantKey);
@@ -420,7 +440,7 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
     {
         var start = await ReadStartAsync(connection, transaction, startId, token)
             ?? throw new InvalidDataException("The research start was not registered.");
-        outcome = outcome with { SavedPlanDiagnostic = start.Binding.SavedPlanDiagnostic };
+        outcome = outcome with { SavedPlanDiagnostic = start.Binding.SavedPlanDiagnostic, RetrospectiveWishlist = start.Binding.RetrospectiveWishlist };
         var prior = await ReadOutcomeAsync(connection, transaction, startId, outcome.ExecutionId, token);
         if (prior?.State == "completed")
         {

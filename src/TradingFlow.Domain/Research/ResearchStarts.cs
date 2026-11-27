@@ -55,7 +55,8 @@ public sealed record ResearchStartBinding(
     string? ReviewEvidence,
     bool DiagnosticReplay,
     DateTimeOffset? ProtectedObservationStartUtc = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SavedPlanDiagnostic = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SavedPlanDiagnostic = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RetrospectiveWishlist = false);
 
 public sealed record ResearchStart(
     ResearchStartBinding Binding,
@@ -72,7 +73,8 @@ public sealed record ResearchExecutionResult(
     string? ArtifactSha256 = null,
     string? Detail = null,
     ResearchPublicationEvidence? Publication = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SavedPlanDiagnostic = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SavedPlanDiagnostic = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool RetrospectiveWishlist = false);
 
 public sealed record ResearchPublicationEvidence(string ManifestReference, string ManifestSha256,
     IReadOnlyList<ResearchVariantOutcome>? VariantOutcomes = null);
@@ -92,7 +94,12 @@ public sealed record ReviewedResearchReplay(
 
 /// <summary>Deployment-owned permission for one first diagnostic run of an exact saved plan, without a study-pass claim.</summary>
 public sealed record ReviewedSavedPlanDiagnostic(
-    string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc);
+    string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowRetrospectiveWishlist = false);
+
+public sealed record RetrospectiveWishlistAdmission(string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc,
+    Guid UniverseSnapshotId, IReadOnlyList<string> ExecutionIds);
+public sealed record ResearchWorkerAdmission(DateTimeOffset? ObservationCutoffUtc, RetrospectiveWishlistAdmission? RetrospectiveWishlist = null);
 
 public sealed record ResearchAdmissionReviews(
     IReadOnlyList<ReviewedSignalStudy> SignalStudies,
@@ -146,6 +153,9 @@ public interface IResearchStartRegistry
     Task<bool> OwnsQueueInputsAsync(PersistedJob job, CancellationToken cancellationToken);
     Task SetStartStateAsync(string startId, ResearchStartState state, string? reason, CancellationToken cancellationToken);
     Task<DateTimeOffset?> RequireQueueJobAsync(PersistedJob job, string codeSha256, CancellationToken cancellationToken);
+    /// <summary>Older synthetic registries retain the ordinary cutoff-only path; production additionally binds retrospective execution requirements.</summary>
+    async Task<ResearchWorkerAdmission> RequireQueueAdmissionAsync(PersistedJob job, string codeSha256, CancellationToken cancellationToken) =>
+        new(await RequireQueueJobAsync(job, codeSha256, cancellationToken));
     Task RecordQueueResultAsync(PersistedJob job, Func<CancellationToken, Task<ResearchPublicationEvidence?>>? verifyPublication,
         CancellationToken cancellationToken);
     Task RecordExecutionResultAsync(string startId, ResearchExecutionResult outcome, CancellationToken cancellationToken);
