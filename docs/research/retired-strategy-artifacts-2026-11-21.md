@@ -1,5 +1,11 @@
 # Retired strategy artifacts — 21 November 2026
 
+**27 November 2026 update.** The operator restored `technical.opening-range-breakout` versions 1.2.0, 2.0.0 and 2.1.0 for backtest research. Their source hashes and canonical identities are the ones in the table below. All three use their original intraday rules without VIX. The three ETF strategies remain retired.
+
+The operator chose the retrospective October 2026 diagnostic. Plan 77 supplies the original cohorts, costs and next-opening execution settings for 1.2.0. Plan 105 supplies the cohorts, published costs and stop-market execution settings for 2.0.0 and 2.1.0. Each version gets five independently funded portfolios. The volatile wishlist was observed after October; SIVE had no bars in the historical diagnostic, and FPS had a five-minute gap. The recorded source and groups retain those stocks.
+
+The independent engineering and research reviewers checked the restored bytes, live catalog identities, mode restrictions and plan settings. The focused Release suite passed 136 tests covering catalog selection, operational grants, opening-range rules, workflows, replay profiles and research screens.
+
 The user retired the opening-range breakout versions and the three ETF strategies on
 21 November 2026, confirming in the Claude Code session that day that the removal made in
 commit `b98c08e` ("UI-9 … disabled YAML cleanup") on branch `ui/redesign-v2` was requested.

@@ -70,10 +70,9 @@ public sealed class BollingerSqueezeRecipeTests
         finally { File.Delete(path); }
     }
 
-    // The catalog enables the squeeze for research backtests only (never paper/live without authorization), and keeps the
-    // three same-day opening-range versions switched off (set aside).
+    // The squeeze and the three restored opening-range versions are research choices without paper/live authorization.
     [Fact]
-    public void Catalog_EnablesTheSqueezeForResearchBacktestsAndSetsAsideSameDayOpeningRange()
+    public void Catalog_EnablesTheSqueezeAndRestoredOpeningRangeForResearchOnly()
     {
         var catalog = new StrategyArtifactCatalog(Root, Path.Combine(Root, "configs", "strategy-catalog.json"), new SimpleYamlReader());
         var artifacts = catalog.GetSnapshot().ExecutableArtifacts;
@@ -86,12 +85,14 @@ public sealed class BollingerSqueezeRecipeTests
         Assert.Empty(catalog.GetSelectable(TradingFlow.Domain.Strategies.StrategySelectionMode.RunPaperShadow));
         Assert.Empty(catalog.GetSelectable(TradingFlow.Domain.Strategies.StrategySelectionMode.RunLive));
 
-        Assert.DoesNotContain(artifacts, artifact => artifact.Identity.StrategyId == "technical.opening-range-breakout");
-        var retiredCatalog = RetiredStrategyFixtures.Catalog();
-        var openingRange = retiredCatalog.GetSnapshot().ExecutableArtifacts
+        var openingRange = artifacts
             .Where(artifact => artifact.Identity.StrategyId == "technical.opening-range-breakout").ToArray();
         Assert.Equal(3, openingRange.Length);
-        Assert.All(openingRange, artifact => Assert.Contains("Set aside 18 November 2026", retiredCatalog.GetDisabledReason(artifact)));
+        Assert.All(openingRange, artifact => {
+            Assert.Null(catalog.GetDisabledReason(artifact));
+            Assert.Contains(selectable, item => item.Identity == artifact.Identity);
+            Assert.False(artifact.ResolvedStrategy.Regime?.UsesVix ?? false);
+        });
     }
 
     // A completed daily snapshot whose Bollinger bands have the given width in percent of the middle band (middle 100).

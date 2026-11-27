@@ -2,6 +2,28 @@
   "schemaVersion": 1,
   "admissionProfiles": [
     {
+      "profileId": "opening-range-breakout-next-open-research-v1",
+      "profileVersion": "1.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.3.0",
+      "riskPolicy": "account-risk-budget-v1",
+      "executionTimingPolicy": "completed-bar-next-open-market-session-deadline-v1"
+    },
+    {
+      "profileId": "opening-range-breakout-recipe-research-v1",
+      "profileVersion": "1.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.3.0",
+      "riskPolicy": "account-risk-budget-v1",
+      "executionTimingPolicy": "completed-bar-pending-stop-market-session-deadline-v1"
+    },
+    {
       "profileId": "bollinger-squeeze-as-traded-research-v1",
       "profileVersion": "1.0.0",
       "parserProfile": "simple-yaml-strict-v2",
@@ -25,6 +47,43 @@
     }
   ],
   "strategies": [
+    {
+      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v3.yaml",
+      "strategyId": "technical.opening-range-breakout",
+      "semanticVersion": "1.2.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "opening-range-breakout-next-open-research-v1",
+      "reason": "Approved stage 2: fifteen-minute range, frozen body direction and twenty-session median opening RVOL > 1. Completed post-range five-minute close strictly beyond outward-valid trigger commits next-opening market entry (earliest 09:50 New York). Stop is completed breakout candle low/high rounded outward without added buffer. Known-close sizing, actual gap fills and 3R, lagged opening liquidity, existing protection/costs/caps/deadline and two filled parents with fresh post-resolution inside rearm. Diagnostic backtest research only."
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v4.yaml",
+      "strategyId": "technical.opening-range-breakout",
+      "semanticVersion": "2.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "opening-range-breakout-recipe-research-v1",
+      "reason": "Approved 8 November 2026: Zarattini, Barbon and Aziz (SSRN 4729284) trade rules as a rules check on the run's own stock list: 5-minute range and direction, opening volume at least its 14-session mean, stop order at the range, stop 10% of the 14-day ATR from the trigger, no target, one entry per stock per day. The paper's daily top-20 stock selection is not applied. Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.opening-range-breakout",
+        "semanticVersion": "1.2.0",
+        "contentSha256": "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4"
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v5.yaml",
+      "strategyId": "technical.opening-range-breakout",
+      "semanticVersion": "2.1.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "opening-range-breakout-recipe-research-v1",
+      "reason": "Approved 10 November 2026: 2.0.0 trade rules plus two published rules it lacked: stop measured from the actual entry fill (10% of the 14-day ATR) and exit at the session's official close with the order live until 16:00. Run with orb-published-recipe-profile.yaml for the paper's $0.0035/share commission and 4x gross exposure cap. The paper's daily top-20 stock selection is not applied. Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.opening-range-breakout",
+        "semanticVersion": "2.0.0",
+        "contentSha256": "83b58ddd3b6b2017c717066e98ce92b513537b9aa467283b32f72375ded14429"
+      }
+    },
     {
       "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml",
       "strategyId": "technical.bollinger-squeeze-breakout",

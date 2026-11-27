@@ -16,7 +16,7 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Active catalog contains only the 10 approved swing research artifacts (5 long + 5 short); retired/set-aside artifacts live under RetiredStrategyFixtures.
+                // Ten swing artifacts and the three exact opening-range versions restored for research on 27 November 2026.
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.ema21-rejection-short@1.0.0",
@@ -25,6 +25,9 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.ema21-trend-pullback@1.1.0",
                 "technical.news-orb-breakdown@1.0.0",
                 "technical.news-orb-swing@1.0.0",
+                "technical.opening-range-breakout@1.2.0",
+                "technical.opening-range-breakout@2.0.0",
+                "technical.opening-range-breakout@2.1.0",
                 "technical.parabolic-exhaustion-short@1.0.0",
                 "technical.rubber-band-reclaim@1.0.0"
             },
@@ -53,9 +56,8 @@ public sealed class StrategyArtifactCatalogTests
         Assert.DoesNotContain(artifacts, item =>
             item.Identity.StrategyId == "swing.minervini-vcp" &&
             item.Identity.SemanticVersion == "10.0.0");
-        // The same-day opening-range versions stay set aside; all ten approved swing research artifacts (5 long + 5 short)
-        // are enabled for research backtests (still research-only, never authorized for paper/live without explicit promotion).
-        Assert.DoesNotContain(artifacts, item => item.Identity.StrategyId == "technical.opening-range-breakout");
+        // The three restored same-day versions join the unchanged swing artifacts as research-only choices.
+        Assert.Equal(3, artifacts.Count(item => item.Identity.StrategyId == "technical.opening-range-breakout"));
         Assert.Equal(
             new[]
             {
@@ -67,6 +69,9 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.ema21-trend-pullback@1.1.0",
                 "technical.news-orb-breakdown@1.0.0",
                 "technical.news-orb-swing@1.0.0",
+                "technical.opening-range-breakout@1.2.0",
+                "technical.opening-range-breakout@2.0.0",
+                "technical.opening-range-breakout@2.1.0",
                 "technical.parabolic-exhaustion-short@1.0.0",
                 "technical.rubber-band-reclaim@1.0.0"
             },

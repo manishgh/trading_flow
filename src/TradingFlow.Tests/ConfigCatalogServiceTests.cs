@@ -22,10 +22,8 @@ public sealed class ConfigCatalogServiceTests
 
         var strategies = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest);
 
-        // 19 November 2026: all ten approved swing research artifacts (five long + five short mirrors, including
-        // Experiment V2-01 MTR-14 treatments for both 21-EMA strategies) are enabled for research backtests. The
-        // same-day opening-range versions stay set aside, the ETF trend core and its control stay blocked (index and
-        // sector funds only judge the trend), and ETF rotation stays parked.
+        // The three original opening-range versions were restored for research on 27 November 2026; the ten swing
+        // artifacts and their temporary gate comparisons remain unchanged. ETF strategies stay retired.
         Assert.Equal(
             new[]
             {
@@ -37,6 +35,9 @@ public sealed class ConfigCatalogServiceTests
                 "technical.ema21-trend-pullback@1.1.0",
                 "technical.news-orb-breakdown@1.0.0",
                 "technical.news-orb-swing@1.0.0",
+                "technical.opening-range-breakout@1.2.0",
+                "technical.opening-range-breakout@2.0.0",
+                "technical.opening-range-breakout@2.1.0",
                 "technical.parabolic-exhaustion-short@1.0.0",
                 "technical.rubber-band-reclaim@1.0.0"
             },

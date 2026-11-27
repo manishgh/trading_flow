@@ -1,4 +1,5 @@
 using System.Text;
+using System.Security.Cryptography;
 using TradingFlow.Domain.Research;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Configuration;
@@ -13,6 +14,36 @@ namespace TradingFlow.Tests;
 /// </summary>
 public sealed class KeptStrategyIdentityTests
 {
+    /// <summary>Pins each restored production source to its original Git bytes, including line endings and both dedicated run profiles.</summary>
+    [Theory]
+    [InlineData("strategies/opening-range-breakout.bt-v3.yaml", "dc5f730fadfdee72bbf845e47a9a85b4cf261493adc8025e29fffdb15c333797")]
+    [InlineData("strategies/opening-range-breakout.bt-v4.yaml", "5f6d15bbaef00f75a9a0af1543fc48765b3e08e42956f3661c7857ad18a82ad0")]
+    [InlineData("strategies/opening-range-breakout.bt-v5.yaml", "8ee0c89282806383569ebbdacf1926623743717fe442f9038fc188a8efa5626f")]
+    [InlineData("orb-published-recipe-profile.yaml", "1f986bbeed6d89d77bafe8ef5244d8db0d14cf90be46499f4020fd65bec4ff56")]
+    [InlineData("orb-published-recipe-whole-market-profile.yaml", "0803c1f6bf1d9fb28f1e3aa8595372873fe352132fc6b3589a1fe9fc8142d320")]
+    public void RestoredOpeningRangeSources_KeepOriginalBytes(string relativePath, string expectedHash)
+    {
+        var path = Path.Combine(TestRepository.FindRoot(), "configs", "backtest", relativePath);
+        Assert.Equal(expectedHash, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))));
+    }
+
+    /// <summary>Checks the restored production catalog itself against the recorded exact identities and its no-VIX research scope.</summary>
+    [Theory]
+    [InlineData("1.2.0", "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4")]
+    [InlineData("2.0.0", "83b58ddd3b6b2017c717066e98ce92b513537b9aa467283b32f72375ded14429")]
+    [InlineData("2.1.0", "b71cf7b8a017004937efb28d6d25c57d931061c522a7444067d2463e6ac33750")]
+    public void RestoredOpeningRangeCatalog_KeepsExactResearchIdentityWithoutVix(string version, string expectedHash)
+    {
+        var catalog = CreateCatalog();
+        var artifact = Assert.Single(catalog.GetSelectable(StrategySelectionMode.Backtest), item =>
+            item.Identity.StrategyId == "technical.opening-range-breakout" && item.Identity.SemanticVersion == version);
+        Assert.Equal(expectedHash, artifact.Identity.ContentSha256);
+        Assert.Equal(StrategyArtifactDisposition.Research, artifact.Disposition);
+        Assert.False(artifact.ResolvedStrategy.Regime?.UsesVix ?? false);
+        Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.RunPaperShadow), item => item.Identity == artifact.Identity);
+        Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.RunLive), item => item.Identity == artifact.Identity);
+    }
+
     // Content hashes recorded in the retirement ledger (7 Nov) and for the published versions (8 Nov); any change needs a new semantic version.
     [Theory]
     [InlineData("technical.opening-range-breakout", "1.2.0", "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4", null)]
@@ -135,7 +166,8 @@ public sealed class KeptStrategyIdentityTests
         return new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), new SimpleYamlReader());
     }
 
-    // The real catalog's artifacts followed by the retired test-owned copies.
+    // The production and retired fixture catalogs may share restored identities; test each exact artifact once.
     private static IReadOnlyList<StrategyArtifact> AllArtifacts() =>
-        [.. CreateCatalog().GetSnapshot().ExecutableArtifacts, .. RetiredStrategyFixtures.Catalog().GetSnapshot().ExecutableArtifacts];
+        CreateCatalog().GetSnapshot().ExecutableArtifacts.Concat(RetiredStrategyFixtures.Catalog().GetSnapshot().ExecutableArtifacts)
+            .DistinctBy(artifact => artifact.Identity).ToArray();
 }
