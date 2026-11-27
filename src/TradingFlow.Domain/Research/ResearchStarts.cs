@@ -2,6 +2,7 @@ using TradingFlow.Domain.Jobs;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json.Serialization;
 
 namespace TradingFlow.Domain.Research;
 
@@ -53,7 +54,8 @@ public sealed record ResearchStartBinding(
     IReadOnlyList<ResearchStartTrial> Trials,
     string? ReviewEvidence,
     bool DiagnosticReplay,
-    DateTimeOffset? ProtectedObservationStartUtc = null);
+    DateTimeOffset? ProtectedObservationStartUtc = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SavedPlanDiagnostic = false);
 
 public sealed record ResearchStart(
     ResearchStartBinding Binding,
@@ -69,7 +71,8 @@ public sealed record ResearchExecutionResult(
     string? ArtifactReference = null,
     string? ArtifactSha256 = null,
     string? Detail = null,
-    ResearchPublicationEvidence? Publication = null);
+    ResearchPublicationEvidence? Publication = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool SavedPlanDiagnostic = false);
 
 public sealed record ResearchPublicationEvidence(string ManifestReference, string ManifestSha256,
     IReadOnlyList<ResearchVariantOutcome>? VariantOutcomes = null);
@@ -87,9 +90,14 @@ public sealed record ReviewedResearchReplay(
     string RequestSha256, string OriginalArtifactSha256, string ReviewReference,
     string OriginalArtifactPath, DateTimeOffset ObservationCutoffUtc);
 
+/// <summary>Deployment-owned permission for one first diagnostic run of an exact saved plan, without a study-pass claim.</summary>
+public sealed record ReviewedSavedPlanDiagnostic(
+    string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc);
+
 public sealed record ResearchAdmissionReviews(
     IReadOnlyList<ReviewedSignalStudy> SignalStudies,
-    IReadOnlyList<ReviewedResearchReplay> DiagnosticReplays)
+    IReadOnlyList<ReviewedResearchReplay> DiagnosticReplays,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ReviewedSavedPlanDiagnostic>? SavedPlanDiagnostics = null)
 {
     public static ResearchAdmissionReviews Empty { get; } = new([], []);
 }

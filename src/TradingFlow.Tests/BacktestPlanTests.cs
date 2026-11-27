@@ -40,6 +40,46 @@ public sealed class BacktestPlanTests
         Assert.Empty(start.Binding.Trials);
     }
 
+    /// <summary>Exact deployment approval uses the normal saved-plan path, retains frozen-screen checks, and recovers only its original key.</summary>
+    [Fact]
+    public async Task SavedPlanDiagnostic_RetainsScreenChecksAndRetriesItsOriginalJobs()
+    {
+        using var owner = new TemporaryFolder();
+        var approvals = new List<ReviewedSavedPlanDiagnostic>();
+        var registry = new SqliteResearchTrialRegistry(new(Path.Combine(owner.Path, "research-trials.db"),
+            ResearchTrialRegistryOpenMode.OpenOrCreate), new([], [], approvals));
+        await using var fixture = await Fixture.CreateAsync(4, 1, sourceKind: DiscoverySourceKinds.ResearchScreen, registry: registry);
+        var pool = fixture.Source.Members.Select(member => member.Symbol).Order().ToArray();
+        fixture.ScreenPool = new(ScreenReference('a'), pool);
+        fixture.Settings = new("fixture.yaml", fixture.Hash, 0.5m, 0.6m, 0.00001m, 0.0001m, 5m, 5m, 2m,
+            null, null, [new(fixture.Request.Strategies[0], "Synthetic recipe", 10m, null, new("synthetic", "1.0.0", "synthetic", "synthetic"))]);
+        var saved = await fixture.Service.SaveAsync(new(fixture.Request, 4));
+        approvals.Add(new(EvidenceCanonicalJson.ComputeSha256(saved), "synthetic saved-plan diagnostic approval", saved.Run.TestWindowEndUtc));
+        fixture.ScreenPool = new(ScreenReference('b'), pool);
+        var command = new StartBacktestPlanRequest("1.0", "diagnostic-first-run");
+        var changed = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.StartAsync(saved.PlanId, command));
+        Assert.Contains("ranked list changed", changed.Message, StringComparison.Ordinal);
+        Assert.Empty(fixture.Written);
+        Assert.Empty(await fixture.Jobs.GetAllJobsAsync(default));
+
+        fixture.ScreenPool = new(ScreenReference('a'), pool);
+        var started = await fixture.Service.StartAsync(saved.PlanId, command);
+        var retried = await fixture.Service.StartAsync(saved.PlanId, command);
+        Assert.Equal(started.Jobs.Select(job => job.JobId), retried.Jobs.Select(job => job.JobId));
+        Assert.Single(fixture.Written);
+        Assert.Single(await fixture.Jobs.GetAllJobsAsync(default));
+        var ledger = await registry.ReadLedgerAsync(default);
+        var binding = Assert.Single(ledger.Starts).Start.Binding;
+        Assert.True(binding.SavedPlanDiagnostic);
+        Assert.Equal(EvidenceCanonicalJson.ComputeSha256(saved), binding.Request.RequestSha256);
+        Assert.Equal(saved.Run.TestWindowEndUtc, await registry.RequireQueueJobAsync(
+            Assert.Single(await fixture.Jobs.GetAllJobsAsync(default)), binding.Request.CodeSha256, default));
+        Assert.Single(ledger.Trials);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.StartAsync(saved.PlanId, new("1.0", "different-key")));
+        Assert.Single(fixture.Written);
+        Assert.Single(await fixture.Jobs.GetAllJobsAsync(default));
+    }
+
     /// <summary>The server-selected execution assumption survives save, reopen and every independently generated cohort command.</summary>
     [Fact]
     public async Task SavedPlan_RetainsResolvedExecutionChoiceAcrossReopenAndStart()

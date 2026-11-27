@@ -42,7 +42,13 @@
                     {
                         <tr>
                             <td>@row.Trial.FamilyTrialCount</td>
-                            <td>@row.Trial.Hypothesis</td>
+                            <td>
+                                @row.Trial.Hypothesis
+                                @if (row.Trial.Formulas.GetValueOrDefault("research_only_diagnostic") == "true")
+                                {
+                                    <p>Research-only saved-plan diagnostic · no study-pass or trading approval</p>
+                                }
+                            </td>
                             <td>
                                 <details>
                                     <summary>@(row.Results.Count == 0 ? "No canonical result published" : $"{row.Results.Count} canonical results")</summary>
@@ -56,6 +62,10 @@
                                     @foreach (var result in row.Results)
                                     {
                                         <p>@result.Partition result <code>@result.ResultId</code></p>
+                                        @if (result.Metrics.GetValueOrDefault("research_only_diagnostic") == 1m)
+                                        {
+                                            <p>Research-only diagnostic outcome</p>
+                                        }
                                         @if (result.Metrics.TryGetValue("passed", out var passed))
                                         {
                                             <p>@(passed == 1m ? "Passed frozen signal-study gates" : "Did not pass the frozen signal-study gates")</p>
@@ -91,9 +101,17 @@
                     {
                         <span> · Diagnostic replay</span>
                     }
+                    @if (binding.SavedPlanDiagnostic)
+                    {
+                        <span> · Research-only saved-plan diagnostic</span>
+                    }
                     · @UiDisplayFormatter.FormatAuditInstant(entry.Start.RegisteredAtUtc)
                 </summary>
                 <p>@binding.Request.Kind · @binding.Request.Executions.Count intended executions</p>
+                @if (binding.SavedPlanDiagnostic)
+                {
+                    <p>First-run diagnostic approval only. No signal-study pass, holdout access, paper or live trading approval.</p>
+                }
                 @if (entry.Start.Reason is { } reason)
                 {
                     <p>@reason</p>
@@ -128,6 +146,10 @@
                             <code>@item.ExecutionId</code>
                         }
                         · @item.State · @UiDisplayFormatter.FormatAuditInstant(item.AtUtc)
+                        @if (item.SavedPlanDiagnostic)
+                        {
+                            <span> · Research-only diagnostic outcome</span>
+                        }
                         @if (item.ArtifactSha256 is { } sha)
                         {
                             <span> · artifact SHA-256 <code>@sha</code></span>

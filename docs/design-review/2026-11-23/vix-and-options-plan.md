@@ -256,3 +256,21 @@ The focused `dotnet test` filter `BacktestPlan|RunWorkflow|BacktestJobService|Re
 passed all 59 tests. The new tests exercised preview, save, reopen and job creation for two versions in a synthetic plan,
 and checked that a direct start refused the same pair before preparing files or queuing work. Verification covered the
 affected workflows. The full suite and economic strategy replays were outside this component check.
+
+### Operator decision on 27 November 2026 — three first-run diagnostics
+
+The operator approved these three saved plans as research-only diagnostics for the already-used May–October 2026 window. The normal saved-plan workflow produced the following frozen request hashes before any jobs or portfolio results existed.
+
+| Plan | Selection | Frozen plan SHA-256 |
+| --- | --- | --- |
+| 36306 | Original strategy rules | `b2be219fd7a13461681d8a80cf1db616ec9aa455e28d20f4ee2a691010657576` |
+| 62391 | SPY/QQQ only | `7a8017f787c580d3885b28fd6160e76e56a141e62f366391e29717403088444f` |
+| 62383 | Market gate off | `5f2f3ab451e2aabe7f72a5f133b856d46cf32a297af365412a6b8fd888507d75` |
+
+Each plan contains ten exact versions and the same frozen screen of 874 stocks. The exclusive observation cutoff is 31 October 2026 at 04:00 UTC, midnight in New York following the final session. A deployment-owned review binds each approval to its full plan hash and cutoff. Each admitted variant receives a real trial and any published outcome is identified as diagnostic. The earlier refusals stay in the ledger.
+
+The approval covers one comparison under the decision rule recorded above. A first-run diagnostic can provide a research result only. Paper and live use require their own evidence and promotion decisions.
+
+The independent plan reviewer checked the operator's three stored plans, their common market datasets and the exclusive cutoff against the daily and five-minute partition metadata. News-dependent rules still use the existing catalyst provider. The saved market-data inputs establish the bar and screen identities only. The independent engineering reviewer checked the SQLite reservation transaction, retry behavior, worker cutoff, old record hashes and diagnostic labels. Both approved the implementation and the final tests.
+
+The Release verification filter `SavedPlanDiagnostic|ResearchStartBinding|ResearchTrialRegistry|BacktestPlan|BacktestJobService|RunWorkflow|ResearchPromotionGates|ResearchScreenWebWorkflow|ProtectedObservation` passed all 103 cases. It includes a saved-plan start with a changed screen, recovery of its original jobs, a competing start, deployment review-file loading and legacy ledger compatibility.

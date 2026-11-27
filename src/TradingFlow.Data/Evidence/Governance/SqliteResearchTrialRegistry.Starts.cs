@@ -13,7 +13,7 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
     private readonly TimeProvider clock;
     private readonly string databasePath;
 
-    /// <summary>Allocates all intended variant ordinals and freezes the binding in one registry transaction.</summary>
+    /// <summary>Reserves one exact start and its real trial ordinals atomically; same-key retries retain their original decision.</summary>
     public async Task<ResearchStart> ReserveStartAsync(FrozenResearchStart request, CancellationToken token)
     {
         RequireFrozenRequest(request);
@@ -28,15 +28,19 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
             return prior;
         }
 
-        var (review, replay, refusal, observationCutoff) = await ReviewStartAsync(connection, transaction, request, token);
+        var diagnostic = reviews.SavedPlanDiagnostics?.SingleOrDefault(entry => entry.PlanSha256 == request.RequestSha256);
+        var (review, replay, refusal, observationCutoff) = diagnostic is null
+            ? await ReviewStartAsync(connection, transaction, request, token)
+            : await ReviewSavedPlanDiagnosticAsync(connection, transaction, request, diagnostic, token);
         var now = clock.GetUtcNow();
         var trials = new List<ResearchStartTrial>();
         if (refusal is null && !replay)
         {
             foreach (var variant in request.Variants)
-                trials.Add(await RegisterVariantAsync(connection, transaction, request, variant, now, token));
+                trials.Add(await RegisterVariantAsync(connection, transaction, request, variant, now, token, diagnostic));
         }
-        var binding = new ResearchStartBinding(request, trials, review, replay, observationCutoff);
+        var binding = new ResearchStartBinding(request, trials, review, replay, observationCutoff,
+            SavedPlanDiagnostic: diagnostic is not null && refusal is null);
         var state = refusal is null ? ResearchStartState.Pending : ResearchStartState.Refused;
         await ExecuteAsync(connection, transaction, """
             INSERT INTO research_starts(start_id, canonical_json, sha256, state, reason, registered_at_utc, updated_at_utc)
@@ -178,9 +182,10 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
         }
     }
 
-    /// <summary>Stores the same canonical trial contract used by the independent trial and holdout APIs.</summary>
+    /// <summary>Allocates the next real family attempt and records any research-only diagnostic authority in its immutable formulas.</summary>
     private static async Task<ResearchStartTrial> RegisterVariantAsync(SqliteConnection connection, SqliteTransaction transaction,
-        FrozenResearchStart request, FrozenResearchVariant variant, DateTimeOffset now, CancellationToken token)
+        FrozenResearchStart request, FrozenResearchVariant variant, DateTimeOffset now, CancellationToken token,
+        ReviewedSavedPlanDiagnostic? diagnostic = null)
     {
         var ordinal = await ReadCountAsync(connection, transaction,
             "SELECT COUNT(*) FROM research_trials WHERE family_id=$family;", token, ("$family", variant.FamilyId)) + 1;
@@ -190,6 +195,12 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
         formulas.Add("rule_sha256", variant.RuleSha256);
         formulas.Add("request_sha256", request.RequestSha256);
         formulas.Add("code_sha256", request.CodeSha256);
+        if (diagnostic is not null)
+        {
+            formulas.Add("research_only_diagnostic", "true");
+            formulas.Add("diagnostic_review_reference", diagnostic.ReviewReference);
+            formulas.Add("diagnostic_observation_cutoff_utc", Utc(diagnostic.ObservationCutoffUtc));
+        }
         var definition = new ResearchTrialDefinition(experimentId, variant.FamilyId, null, checked((int)ordinal),
             variant.Hypothesis, variant.DatasetIds, variant.Clocks, formulas, variant.Thresholds, variant.Costs, variant.Partitions,
             variant.PrimaryMetric, variant.RejectionCriteria, ResearchHoldoutState.Unopened, now);
@@ -347,7 +358,7 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
         transaction.Commit();
     }
 
-    /// <summary>Publishes one canonical outcome per variant when its complete cohort matrix becomes terminal.</summary>
+    /// <summary>Publishes one canonical outcome per terminal variant matrix, retaining the diagnostic-only admission label.</summary>
     private static async Task PublishFinishedQueueTrialsAsync(SqliteConnection connection, SqliteTransaction transaction,
         ResearchStart start, CancellationToken token)
     {
@@ -372,6 +383,7 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
                 ["failed_executions"] = terminal.Count(outcome => outcome.State == "failed"),
                 ["cancelled_executions"] = terminal.Count(outcome => outcome.State == "cancelled")
             };
+            if (start.Binding.SavedPlanDiagnostic) metrics["research_only_diagnostic"] = 1m;
             if (request.Kind == ResearchStartKind.Optimization)
             {
                 var exact = completed.Single().Publication?.VariantOutcomes?.SingleOrDefault(outcome => outcome.VariantKey == trial.VariantKey);
@@ -402,10 +414,13 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
         transaction.Commit();
     }
 
-    /// <summary>Preserves unsuccessful attempts and retries without accepting replacement evidence for a completed execution.</summary>
+    /// <summary>Attaches the durable admission label and preserves attempts without replacing completed result evidence.</summary>
     private static async Task StoreOutcomeAsync(SqliteConnection connection, SqliteTransaction transaction,
         string startId, ResearchExecutionResult outcome, CancellationToken token)
     {
+        var start = await ReadStartAsync(connection, transaction, startId, token)
+            ?? throw new InvalidDataException("The research start was not registered.");
+        outcome = outcome with { SavedPlanDiagnostic = start.Binding.SavedPlanDiagnostic };
         var prior = await ReadOutcomeAsync(connection, transaction, startId, outcome.ExecutionId, token);
         if (prior?.State == "completed")
         {
