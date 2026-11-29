@@ -471,6 +471,7 @@ public sealed class CandlePipelineEngine
             _ => null
         } : null;
 
+    // Borrow already sorted provider series so persistence does not allocate a second whole-batch bar array.
     private async Task PersistCandlesAsync(
         CandlePipelineRequest request,
         IReadOnlyDictionary<string, Dictionary<string, IReadOnlyList<OhlcvBar>>> grouped,
@@ -482,11 +483,9 @@ public sealed class CandlePipelineEngine
             return;
         }
 
-        var bars = grouped.Values
-            .SelectMany(timeframes => timeframes.Values)
-            .SelectMany(x => x)
-            .ToArray();
-        if (bars.Length == 0)
+        var bars = new SortedCandleSeriesCollection(
+            grouped.Values.SelectMany(timeframes => timeframes.Values));
+        if (bars.Count == 0)
         {
             return;
         }

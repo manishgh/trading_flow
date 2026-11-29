@@ -10,15 +10,41 @@ namespace TradingFlow.Engine.Pipeline;
 /// </summary>
 public static class CanonicalMarketBarValidator
 {
+    // Reuse canonical records, including their provenance, while converting non-UTC offsets exactly as before.
     public static OhlcvBar Normalize(OhlcvBar bar)
     {
         ArgumentNullException.ThrowIfNull(bar);
+        var ticker = NormalizeMetadata(bar.Ticker, uppercase: true);
+        var timeframe = NormalizeMetadata(bar.Timeframe, uppercase: false);
+        if (String.Equals(bar.Ticker, ticker, StringComparison.Ordinal) &&
+            String.Equals(bar.Timeframe, timeframe, StringComparison.Ordinal) &&
+            bar.Timestamp.Offset == TimeSpan.Zero)
+        {
+            return bar;
+        }
+
         return bar with
         {
-            Ticker = (bar.Ticker ?? String.Empty).Trim().ToUpperInvariant(),
-            Timeframe = (bar.Timeframe ?? String.Empty).Trim().ToLowerInvariant(),
+            Ticker = ticker,
+            Timeframe = timeframe,
             Timestamp = bar.Timestamp.ToUniversalTime()
         };
+    }
+
+    // Skip case-conversion strings for canonical ASCII metadata; preserve full invariant casing for Unicode.
+    private static string NormalizeMetadata(string? value, bool uppercase)
+    {
+        var trimmed = (value ?? String.Empty).Trim();
+        foreach (var character in trimmed)
+        {
+            if (character > 127 ||
+                (uppercase ? character is >= 'a' and <= 'z' : character is >= 'A' and <= 'Z'))
+            {
+                return uppercase ? trimmed.ToUpperInvariant() : trimmed.ToLowerInvariant();
+            }
+        }
+
+        return trimmed;
     }
 
     public static bool IsValid(

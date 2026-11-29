@@ -23,6 +23,39 @@ public sealed record CandleStoreWriteRequest(
     IReadOnlyCollection<OhlcvBar> Bars,
     long? FencingToken = null);
 
+/// <summary>
+/// Borrows timestamp-sorted ticker/timeframe series without copying every bar into
+/// a flat batch. Callers must keep the series unchanged until persistence finishes;
+/// stores can enumerate all bars normally or use the series to avoid regrouping.
+/// </summary>
+public sealed class SortedCandleSeriesCollection : IReadOnlyCollection<OhlcvBar>
+{
+    public IReadOnlyList<IReadOnlyList<OhlcvBar>> Series { get; }
+    public int Count { get; }
+
+    // Snapshot only the series references, preserving the original batch enumeration order.
+    public SortedCandleSeriesCollection(IEnumerable<IReadOnlyList<OhlcvBar>> series)
+    {
+        Series = Array.AsReadOnly(series.ToArray());
+        Count = Series.Sum(bars => bars.Count);
+    }
+
+    // Keep ordinary candle stores compatible with the existing flat collection contract.
+    public IEnumerator<OhlcvBar> GetEnumerator()
+    {
+        foreach (var bars in Series)
+        {
+            foreach (var bar in bars)
+            {
+                yield return bar;
+            }
+        }
+    }
+
+    // Forward nongeneric consumers to the same deterministic series enumeration.
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+}
+
 public sealed class StaleCandleStoreWriteException(string message) : InvalidOperationException(message);
 
 /// <summary>

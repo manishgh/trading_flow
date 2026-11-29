@@ -72,21 +72,12 @@ public sealed class LocalFileCandleStore : IFencedCandleStore
         await UpsertCoreAsync(request, cancellationToken);
     }
 
+    // Prepare one batch before its archive intent; sorted provider series borrow day ranges instead of duplicating bars.
     private async Task UpsertCoreAsync(CandleStoreWriteRequest request, CancellationToken cancellationToken)
     {
-
-        var groups = request.Bars
-            .GroupBy(bar => new CandleFileKey(
-                NormalizeSegment(bar.Ticker),
-                NormalizeSegment(bar.Timeframe),
-                DateOnly.FromDateTime(bar.Timestamp.UtcDateTime.Date)))
-            .Select(group => new
-            {
-                group.Key,
-                Bars = group.OrderBy(bar => bar.Timestamp).ToArray(),
-                Path = ResolveCandlePath(request.Context, request.Source, group.Key)
-            })
-            .ToArray();
+        var groups = request.Bars is SortedCandleSeriesCollection sorted
+            ? TryPrepareSortedFileWrites(request, sorted) ?? PrepareGenericFileWrites(request)
+            : PrepareGenericFileWrites(request);
         var writtenFiles = groups.Select(group => group.Path).ToArray();
 
         // Persist a unique write intent before candle I/O. It is not visible to
@@ -116,6 +107,85 @@ public sealed class LocalFileCandleStore : IFencedCandleStore
             });
 
         await CommitArchiveIntentAsync(archiveIntent, cancellationToken);
+    }
+
+    // Retain stable timestamp ordering and last-row precedence for arbitrary or colliding input series.
+    private CandleFileWrite[] PrepareGenericFileWrites(CandleStoreWriteRequest request)
+    {
+        return request.Bars
+            .GroupBy(bar => new CandleFileKey(
+                NormalizeSegment(bar.Ticker),
+                NormalizeSegment(bar.Timeframe),
+                DateOnly.FromDateTime(bar.Timestamp.UtcDateTime.Date)))
+            .Select(group => new CandleFileWrite(
+                ResolveCandlePath(request.Context, request.Source, group.Key),
+                group.OrderBy(bar => bar.Timestamp).ToArray()))
+            .ToArray();
+    }
+
+    // Use slices only when each series is sorted and owns its physical files; aliases fall back before any I/O.
+    private CandleFileWrite[]? TryPrepareSortedFileWrites(
+        CandleStoreWriteRequest request,
+        SortedCandleSeriesCollection sorted)
+    {
+        var groups = new List<CandleFileWrite>();
+        var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var series in sorted.Series)
+        {
+            if (series.Count == 0)
+            {
+                continue;
+            }
+
+            if (!IsSortedHomogeneousSeries(series))
+            {
+                return null;
+            }
+
+            var ticker = NormalizeSegment(series[0].Ticker);
+            var timeframe = NormalizeSegment(series[0].Timeframe);
+            var start = 0;
+            while (start < series.Count)
+            {
+                var date = DateOnly.FromDateTime(series[start].Timestamp.UtcDateTime.Date);
+                var end = start + 1;
+                while (end < series.Count &&
+                       DateOnly.FromDateTime(series[end].Timestamp.UtcDateTime.Date) == date)
+                {
+                    end++;
+                }
+
+                var key = new CandleFileKey(ticker, timeframe, date);
+                var path = ResolveCandlePath(request.Context, request.Source, key);
+                if (!paths.Add(path))
+                {
+                    return null;
+                }
+
+                groups.Add(new CandleFileWrite(path, new CandleBarRange(series, start, end - start)));
+                start = end;
+            }
+        }
+
+        return groups.ToArray();
+    }
+
+    // Check public borrowed input before skipping generic grouping, including duplicate timestamps in their original order.
+    private static bool IsSortedHomogeneousSeries(IReadOnlyList<OhlcvBar> series)
+    {
+        var first = series[0];
+        for (var index = 1; index < series.Count; index++)
+        {
+            var bar = series[index];
+            if (!String.Equals(bar.Ticker, first.Ticker, StringComparison.Ordinal) ||
+                !String.Equals(bar.Timeframe, first.Timeframe, StringComparison.Ordinal) ||
+                bar.Timestamp < series[index - 1].Timestamp)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async Task<FileStream> AcquireFenceAsync(
@@ -761,6 +831,23 @@ public sealed class LocalFileCandleStore : IFencedCandleStore
     }
 
     private readonly record struct CandleFileKey(string Ticker, string Timeframe, DateOnly Date);
+
+    private sealed record CandleFileWrite(string Path, IEnumerable<OhlcvBar> Bars);
+
+    private sealed class CandleBarRange(IReadOnlyList<OhlcvBar> bars, int start, int count) : IEnumerable<OhlcvBar>
+    {
+        // Enumerate a UTC day's original rows without allocating another array or changing equal-timestamp order.
+        public IEnumerator<OhlcvBar> GetEnumerator()
+        {
+            for (var index = start; index < start + count; index++)
+            {
+                yield return bars[index];
+            }
+        }
+
+        // Keep both enumeration interfaces on the same borrowed day range.
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 
     private sealed record CandleLine(
         string Ticker,
