@@ -1116,7 +1116,7 @@ public sealed class WorkspacePagesTests
         Assert.Contains("cursor: help;", css);
     }
 
-    // Verifies the 10-strategy active catalog cleanup, G10-G13, D9, 3-file CSS consolidation,
+    // Verifies the active catalog cleanup, G10-G13, D9, 3-file CSS consolidation,
     // scoped button heights, repo-relative mockup links, toolbar widths, header Buy/Sell placement, no Next action column,
     // distinct study color swatches + click-to-highlight, and readable Options strip with instant [data-tooltip] hover tooltips.
     [Fact]
@@ -1124,9 +1124,9 @@ public sealed class WorkspacePagesTests
     {
         var root = TestRepository.FindRoot();
 
-        // 1. Active configs/strategy-catalog.json contains only the 10 active swing strategies (no disabled/retired YAMLs).
+        // 1. The retired ETFs stay out of the catalog. StrategyArtifactCatalogTests verifies the restored research-only ORB versions.
         var catalogJson = File.ReadAllText(Path.Combine(root, "configs", "strategy-catalog.json"));
-        foreach (var removed in new[] { "etf-trend-10m", "etf-buy-and-hold-control", "etf-rotation-12-1", "opening-range-breakout.bt-v3", "opening-range-breakout.bt-v4", "opening-range-breakout.bt-v5" })
+        foreach (var removed in new[] { "etf-trend-10m", "etf-buy-and-hold-control", "etf-rotation-12-1" })
         {
             Assert.DoesNotContain(removed, catalogJson);
             Assert.False(File.Exists(Path.Combine(root, "configs", "backtest", "strategies", removed + ".yaml")));
