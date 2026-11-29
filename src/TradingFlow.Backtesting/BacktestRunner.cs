@@ -48,7 +48,9 @@ public sealed partial class BacktestRunner(
     EventPortfolioReplayBinding? eventPortfolioReplay = null,
     ConfiguredDataProviders? dataProviders = null,
     IPreparedMarketDataBindingStore? preparedDataBindingStore = null,
-    Func<BacktestRunConfig, IIntervalTradePrintSource?>? intervalTradePrintSourceFactory = null)
+    Func<BacktestRunConfig, IIntervalTradePrintSource?>? intervalTradePrintSourceFactory = null,
+    PreparedMarketDataHandle? verifiedPreparedData = null,
+    BacktestRunConfig? logicalReplayConfiguration = null)
 {
     private readonly ConfiguredDataProviders _dataProviders = dataProviders ?? ConfiguredDataProviders.FromEnvironment();
     private readonly IStrategyDecisionContextProvider? _decisionContextProvider = decisionContextProvider;
@@ -56,6 +58,7 @@ public sealed partial class BacktestRunner(
     private FrozenBacktestEvidence? frozenEvidence;
     private Action<EngineConfig>? requireLiveEvidenceScope;
     private readonly IBacktestOpportunityObserver? _opportunityObserver = opportunityObserver;
+    private readonly BacktestRunConfig? _logicalReplayConfiguration = logicalReplayConfiguration;
     private bool eventBindingFromConfig;
     private string? reservedExecutionResultPath;
     private readonly IArtifactWriter _artifactWriter = artifactWriter ?? AtomicFileArtifactWriter.Instance;
@@ -65,7 +68,8 @@ public sealed partial class BacktestRunner(
     private string? _transientArtifactRoot;
     private (string RawRoot, string NormalizedRoot)? logicalInputRoots;
     private PreparedMarketDataRequestReference? preparedDataReference;
-    private PreparedMarketDataHandle? preparedData;
+    // Explicit replays borrow their already verified source leases; the CLI owner releases them after execution.
+    private PreparedMarketDataHandle? preparedData = verifiedPreparedData;
     private bool ownsPreparedData;
     private string? preparedComparisonId;
     private IReadOnlyDictionary<string, AuthorizedRuntimeStrategy> _validatedRuntimeStrategies =
@@ -243,7 +247,7 @@ public sealed partial class BacktestRunner(
         Directory.CreateDirectory(inputs);
         var scoped = new BacktestRunner(yamlReader, strategyArtifacts, _artifactWriter, _logger, marketDataProviderFactory,
             contextProvider, _opportunityObserver, executionBinding, _dataProviders, preparedDataBindingStore,
-            intervalTradePrintSourceFactory) {
+            intervalTradePrintSourceFactory, logicalReplayConfiguration: _logicalReplayConfiguration) {
             _csvSourceRoot = _csvSourceRoot ?? inputRoots.NormalizedRoot,
             _transientArtifactRoot = inputs,
             logicalInputRoots = inputRoots,
@@ -572,7 +576,7 @@ public sealed partial class BacktestRunner(
                 preparedMarket, cancellationToken, progress, universePromotionEvidence, universeMembership);
         }
         using var candidateHypothesisJournal = new ExecutionEventJournal(CreateExecutionJournalPath("candidate"));
-        using var portfolioExecutionJournal = new ExecutionEventJournal(CreateExecutionJournalPath("portfolio"));
+        using var portfolioExecutionJournal = new ExecutionEventJournal(CreateExecutionJournalPath("portfolio"), new FirstFillProgress(progress).Report);
         var executionAuditor = new ExecutionAuditor(
             capacity: 1,
             sink: candidateHypothesisJournal,
@@ -1786,9 +1790,16 @@ public sealed partial class BacktestRunner(
         return Path.Combine(run.ResultsRoot, safeOwner, "portfolio", $"{run.RunName}.json");
     }
 
-    /// <summary>Hashes the accepted logical inputs, including resolved membership, while excluding random per-attempt spool locations.</summary>
-    private BacktestRunConfig CandidateIdentityConfiguration(BacktestRunConfig run) => logicalInputRoots is { } roots
-        ? run with { RawRoot = roots.RawRoot, NormalizedRoot = roots.NormalizedRoot } : run;
+    /// <summary>Hashes accepted logical fields and actual resolved membership, excluding disposable spools and replacement output roots.</summary>
+    private BacktestRunConfig CandidateIdentityConfiguration(BacktestRunConfig run)
+    {
+        var logical = logicalInputRoots is { } roots
+            ? run with { RawRoot = roots.RawRoot, NormalizedRoot = roots.NormalizedRoot } : run;
+        return _logicalReplayConfiguration is { } original
+            ? logical with { RunName = original.RunName, RawRoot = original.RawRoot,
+                NormalizedRoot = original.NormalizedRoot, ResultsRoot = original.ResultsRoot }
+            : logical;
+    }
 
     private string TransientArtifactRoot => _transientArtifactRoot
         ?? throw new InvalidOperationException("Audit spools require an owned run workspace.");

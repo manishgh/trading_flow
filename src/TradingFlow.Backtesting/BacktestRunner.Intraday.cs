@@ -50,7 +50,7 @@ public sealed partial class BacktestRunner
             .Where(state => state.BarsByTimeframe.ContainsKey("5m"))
             .SelectMany(state => state.BarsByTimeframe["5m"]).ToArray();
         using var hypotheses = new ExecutionEventJournal(CreateExecutionJournalPath("candidate"));
-        using var execution = new ExecutionEventJournal(CreateExecutionJournalPath("portfolio"));
+        using var execution = new ExecutionEventJournal(CreateExecutionJournalPath("portfolio"), new FirstFillProgress(progress).Report);
         var (eligible, notEligible) = SplitByDailyEligibility(candidates, membership);
         var quiet = await PublishQuietIntervalsAsync(run, batches, token);
         var closes = strategy.EntryRules.OpeningRangeBreakout is { ExitAtSessionClose: true }

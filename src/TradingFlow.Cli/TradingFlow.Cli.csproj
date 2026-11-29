@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
+    <InternalsVisibleTo Include="TradingFlow.Tests" />
     <None Include="..\..\docs\research\catalyst-human-labeling-v1.md" Link="catalyst-human-labeling-v1.md" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <PropertyGroup>

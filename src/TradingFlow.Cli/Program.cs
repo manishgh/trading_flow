@@ -33,6 +33,36 @@ if (args.Length > 0 && args[0].Equals("evidence-package-historical-news", String
     return;
 }
 
+// Prepared replacements preview their exact source identity before an independently reviewed direct execution.
+if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.ResearchBacktestCommand.PreparedReplayName, StringComparison.Ordinal))
+{
+    var originalJob = Guid.Parse(ParseStringOption(args, "--original-job")
+        ?? throw new ArgumentException("Prepared replay requires --original-job <job-id>."));
+    var operatorDatabase = ParseStringOption(args, "--operator-db")
+        ?? throw new ArgumentException("Prepared replay requires --operator-db <existing-database>.");
+    var previewOnly = args.Contains("--preview", StringComparer.Ordinal);
+    var expectedHash = ParseStringOption(args, "--request-sha256");
+    if (!previewOnly && expectedHash is null)
+        throw new ArgumentException("Preview the exact replay first, then submit with --request-sha256 <reviewed-preview-hash>.");
+    using var replayCancellation = new CancellationTokenSource();
+    Console.CancelKeyPress += (_, eventArgs) => { eventArgs.Cancel = true; replayCancellation.Cancel(); };
+    var replayReader = new SimpleYamlReader();
+    var replayArtifacts = CreateStrategyArtifactCatalog(replayReader);
+    var replayRegistry = TradingFlow.Cli.ResearchCliRegistry.Open();
+    using var preview = await TradingFlow.Cli.ResearchBacktestCommand.PreviewPreparedReplayAsync(originalJob,
+        operatorDatabase, replayReader, replayArtifacts, replayRegistry, replayCancellation.Token);
+    if (previewOnly)
+        Console.WriteLine(JsonSerializer.Serialize(new { preview.Start, preview.Source }, serializerOptions));
+    else
+    {
+        var replay = await TradingFlow.Cli.ResearchBacktestCommand.RunPreparedReplayAsync(preview, expectedHash!,
+            operatorDatabase, replayReader, replayArtifacts, replayRegistry,
+            new TradingFlow.Cli.ReplayConsoleProgress(Console.Error), replayCancellation.Token);
+        Console.WriteLine(JsonSerializer.Serialize(new { replay.RunName, replay.ResultPath, replay.PreparedMarketData }, serializerOptions));
+    }
+    return;
+}
+
 // Cleanup is a saved quant-review operation, independent of strategy promotion or broker execution.
 if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.BacktestInputCleanupCommand.Name, StringComparison.Ordinal))
 {

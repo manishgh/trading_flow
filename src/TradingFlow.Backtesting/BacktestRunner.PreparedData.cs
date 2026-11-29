@@ -6,6 +6,18 @@ namespace TradingFlow.Backtesting;
 
 public sealed partial class BacktestRunner
 {
+    /// <summary>Preserves already authorized runtime identities while a replacement borrows its verified immutable market handle.</summary>
+    public Task<BacktestResult> RunVerifiedPreparedReplayAsync(BacktestRunConfig run, AuthorizedRuntimeStrategy[] strategies,
+        DateTimeOffset startedAt, string resultPath, PreparedMarketDataRequestReference reference,
+        CancellationToken token, IProgress<BacktestProgress>? progress = null)
+    {
+        if (preparedData is null || strategies.Length == 0 || strategies.Any(strategy => strategy.SelectionMode != StrategySelectionMode.Backtest))
+            throw new InvalidDataException("Prepared replay requires a verified market handle and authorized backtest strategies.");
+        foreach (var strategy in strategies)
+            strategyArtifacts.RequireEnabledIfKnown(strategy.Definition);
+        return RunValidatedAsync(run, strategies, startedAt, resultPath, token, progress, reference);
+    }
+
     /// <summary>Recovery uses its admitted cutoff before workspace creation; a changed request cannot supply a replacement clock.</summary>
     private static async Task<BacktestRunConfig> ResolveAdmittedRollingEndAsync(BacktestRunConfig run,
         PreparedMarketDataRequestReference? reference, CancellationToken token)

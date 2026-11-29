@@ -12,7 +12,7 @@ using TradingFlow.Engine.Configuration;
 
 namespace TradingFlow.Cli;
 
-internal static class ResearchBacktestCommand
+internal static partial class ResearchBacktestCommand
 {
     /// <summary>Uses the same immutable input graph and exact admission gate as the saved and file-based Web workflows.</summary>
     internal static async Task<BacktestResult> BacktestAsync(string configPath, string? retryKey, SimpleYamlReader reader,

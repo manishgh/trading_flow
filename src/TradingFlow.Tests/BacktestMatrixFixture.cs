@@ -39,6 +39,11 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
     public IReadOnlyDictionary<string, int> HistoricalBarCaptures => provider.BarCaptures;
     public int HistoricalBarsCaptureCount => provider.BarCaptures.Values.Sum();
     public int HistoricalCalendarCaptureCount => provider.CalendarCaptureCount;
+    internal StrategyArtifactCatalog Artifacts => artifacts;
+
+    // Reuse the archived synthetic market source and authoritative journal for direct prepared-replay integration tests.
+    internal PreparedMarketDataService CreateReplayPreparationService() => new(ConfiguredDataProviders.FromEnvironment(),
+        _ => provider, new PreparedMarketDataEventBindingStore(Database.Workflows));
     private SipPortfolioExecutionSourceTests.Sources? archives;
     public string? SipSourceSha256 { get; private set; }
 

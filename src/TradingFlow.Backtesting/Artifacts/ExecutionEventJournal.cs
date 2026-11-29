@@ -18,9 +18,12 @@ public sealed class ExecutionEventJournal : IExecutionEventSink, IDisposable
     private bool _sealed;
     private bool _disposed;
     private AuditPersistenceException? _failure;
+    private readonly Action<ExecutionEvent>? onPersisted;
 
-    public ExecutionEventJournal(string path)
+    // Keep optional progress observation after durable append, so a reported fill always has retained execution evidence.
+    public ExecutionEventJournal(string path, Action<ExecutionEvent>? onPersisted = null)
     {
+        this.onPersisted = onPersisted;
         Path = System.IO.Path.GetFullPath(path);
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(Path)!);
         _stream = new FileStream(Path, FileMode.CreateNew, FileAccess.Write,
@@ -30,6 +33,7 @@ public sealed class ExecutionEventJournal : IExecutionEventSink, IDisposable
     public string Path { get; }
     public long Count { get; private set; }
 
+    // Persist an event before optional progress observation; evidence failures continue to stop the simulation.
     public void Append(ExecutionEvent item)
     {
         lock (_sync)
@@ -54,6 +58,7 @@ public sealed class ExecutionEventJournal : IExecutionEventSink, IDisposable
                 _failure = new AuditPersistenceException("Execution audit append failed; the run cannot claim complete evidence.", exception);
                 throw _failure;
             }
+            onPersisted?.Invoke(item);
         }
     }
 

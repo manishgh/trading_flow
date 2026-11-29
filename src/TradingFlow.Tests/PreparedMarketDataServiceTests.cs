@@ -10,6 +10,7 @@ using TradingFlow.Engine.Storage;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Application.Jobs;
 using TradingFlow.Domain.Jobs;
+using TradingFlow.Domain.Research;
 using TradingFlow.Web.Services;
 using TradingFlow.Alpaca;
 using TradingFlow.Engine.Risk;
@@ -359,6 +360,82 @@ public sealed class PreparedMarketDataServiceTests
         await Assert.ThrowsAsync<InvalidDataException>(async () => {
             await foreach (var _ in provider.GetBarsAsync(["AAA"], ["1d"], Start.AddDays(-1), Start.AddDays(1), default)) { }
         });
+        Assert.Equal(1, fixture.Provider.Calls);
+    }
+
+    /// <summary>Verify-only replay reopens exactly the committed graph without collecting or changing any retained source bytes.</summary>
+    [Fact]
+    public async Task OpenCommittedReplay_LeasesExistingSelectionWithoutPublicationOrCollection()
+    {
+        using var fixture = new Fixture();
+        var run = fixture.Run("replay", ["AAA"]);
+        var reference = await PreparedMarketDataService.WriteRequestAsync(fixture.Request("verify-only", run),
+            Path.Combine(fixture.Root, "admission", "request.json"), default);
+        PreparedMarketDataBinding binding;
+        using (var prepared = await fixture.Service.PrepareAsync(reference, null, default))
+        {
+            var snapshot = Assert.Single(prepared.VerifiedFiles, path => Path.GetFileName(path) == "snapshot.json");
+            binding = await PreparedMarketDataService.ReadCommittedBindingAsync(reference, snapshot, prepared.Summary.SnapshotSha256, default);
+        }
+        var before = Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories)
+            .ToDictionary(path => path, ResearchStartIdentity.HashFile);
+
+        using var replay = await fixture.Service.OpenCommittedAsync(reference, binding, default);
+        var bars = await ReadAsync(replay.CreateProvider(run), "AAA");
+
+        Assert.Single(bars);
+        Assert.Equal(binding.SnapshotSha256, replay.Summary.SnapshotSha256);
+        Assert.Equal(1, fixture.Provider.Calls);
+        Assert.Equal(before.Keys.Order(), Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).Order());
+        Assert.All(before, pair => Assert.Equal(pair.Value, ResearchStartIdentity.HashFile(pair.Key)));
+    }
+
+    /// <summary>Replay metadata cannot create a first selection or select an alternate snapshot, even when its bytes are otherwise identical.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CommittedReplayMetadata_RejectsAbsentOrAlternateSnapshot(bool alternate)
+    {
+        using var fixture = new Fixture();
+        var reference = await PreparedMarketDataService.WriteRequestAsync(fixture.Request("original", fixture.Run("replay", ["AAA"])),
+            Path.Combine(fixture.Root, "admission", "request.json"), default);
+        var expectedPath = Path.Combine(Path.GetDirectoryName(reference.Path)!,
+            "_prepared-" + ResearchStartIdentity.HashText("original"), "snapshot.json");
+        var hash = new string('a', 64);
+        if (alternate)
+        {
+            using var prepared = await fixture.Service.PrepareAsync(reference, null, default);
+            hash = prepared.Summary.SnapshotSha256;
+            var differentPath = Path.Combine(fixture.Root, "alternate-snapshot.json");
+            File.Copy(expectedPath, differentPath);
+            await Assert.ThrowsAsync<InvalidDataException>(() => PreparedMarketDataService.ReadCommittedBindingAsync(reference, differentPath, hash, default));
+        }
+        else
+        {
+            await Assert.ThrowsAsync<DirectoryNotFoundException>(() => PreparedMarketDataService.ReadCommittedBindingAsync(reference, expectedPath, hash, default));
+            Assert.Equal(0, fixture.Provider.Calls);
+            Assert.False(Directory.Exists(Path.GetDirectoryName(expectedPath)));
+        }
+    }
+
+    /// <summary>A changed snapshot fails against its original reviewed hash rather than collecting replacement rows.</summary>
+    [Fact]
+    public async Task CommittedReplayMetadata_RejectsChangedSnapshotWithoutCollection()
+    {
+        using var fixture = new Fixture();
+        var reference = await PreparedMarketDataService.WriteRequestAsync(fixture.Request("changed", fixture.Run("replay", ["AAA"])),
+            Path.Combine(fixture.Root, "admission", "request.json"), default);
+        string snapshot;
+        string hash;
+        using (var prepared = await fixture.Service.PrepareAsync(reference, null, default))
+        {
+            snapshot = Assert.Single(prepared.VerifiedFiles, path => Path.GetFileName(path) == "snapshot.json");
+            hash = prepared.Summary.SnapshotSha256;
+        }
+        await File.AppendAllTextAsync(snapshot, " ");
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => PreparedMarketDataService.ReadCommittedBindingAsync(reference, snapshot, hash, default));
+
         Assert.Equal(1, fixture.Provider.Calls);
     }
 
