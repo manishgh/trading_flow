@@ -73,6 +73,8 @@ public sealed partial class IntradayBacktestIntegrationTests
             var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => provider);
             var result = await runner.RunAsync(run, [runtime.Definition], DateTimeOffset.UtcNow,
                 Path.Combine(run.ResultsRoot, "result.json"), default, preparedDataReference: reference);
+            await BacktestJobService.VerifyStagedBatchResultAsync(Guid.NewGuid(), run, result,
+                Path.Combine(run.ResultsRoot, "result.json"), default);
             Assert.True(result.EconomicResultsComplete);
             Assert.NotNull(result.PreparedMarketData);
             if (retrospective)
@@ -283,11 +285,9 @@ public sealed partial class IntradayBacktestIntegrationTests
     public async Task PublishedRecipe_ConfirmedQuietIntervalKeepsEconomics(string omitted, string code, bool quiet)
     {
         var gap = DateTimeOffset.Parse(omitted);
-        var trades = new FixedTradeSource(new SipTradePrint(gap.AddSeconds(20), "A", code.Length == 0 ? [" "] : [" ", code]));
         await WithRecipeRunAsync(null, (result, root) =>
         {
             Assert.Equal(quiet, result.EconomicResultsComplete);
-            Assert.Equal([(gap, gap.AddMinutes(5))], trades.Requests);
             var record = Assert.Single(Directory.EnumerateFiles(root, "synthetic-orb-recipe-quiet-intervals.json", SearchOption.AllDirectories));
             using var json = JsonDocument.Parse(File.ReadAllText(record));
             var stock = json.RootElement.GetProperty("stocks").GetProperty("ABC");
@@ -296,26 +296,13 @@ public sealed partial class IntradayBacktestIntegrationTests
             if (!quiet) return;
             var trade = Assert.Single(result.CompletedTrades);
             Assert.Equal(99.5m, trade.StopLossPrice);
-        }, omitBarAt: gap, trades: trades);
-    }
-
-    // Answers every request with the same prints and records the requested ranges.
-    private sealed class FixedTradeSource(params SipTradePrint[] prints) : IIntervalTradePrintSource
-    {
-        public List<(DateTimeOffset Start, DateTimeOffset End)> Requests { get; } = [];
-
-        public Task<IntervalTradePrints?> GetTradesAsync(string ticker, DateTimeOffset startUtc, DateTimeOffset endUtc,
-            DateOnly sessionDate, CancellationToken cancellationToken)
-        {
-            Requests.Add((startUtc, endUtc));
-            return Task.FromResult<IntervalTradePrints?>(new(prints, "synthetic-trades"));
-        }
+        }, omitBarAt: gap, archivedTradeConditions: code.Length == 0 ? [" "] : [" ", code]);
     }
 
     // Runs the published ORB recipe on one synthetic stock and session through the ordinary prepared runner, optionally with
-    // a plan's daily eligibility rules, one omitted candle and a trade-record source, then deletes the isolated folder.
+    // a plan's daily eligibility rules, one omitted candle and its sealed trade archive, then deletes the isolated folder.
     private static async Task WithRecipeRunAsync(DailyScreenRules? eligibility, Action<BacktestResult, string> verify,
-        DateTimeOffset? omitBarAt = null, IIntervalTradePrintSource? trades = null,
+        DateTimeOffset? omitBarAt = null, IReadOnlyList<string>? archivedTradeConditions = null,
         string strategyFile = "opening-range-breakout.bt-v4.yaml", string profileFile = "swing-backtest-profile.yaml", bool retrospective = false,
         Action<SyntheticIntradayProvider>? configureProvider = null)
     {
@@ -337,7 +324,7 @@ public sealed partial class IntradayBacktestIntegrationTests
             var run = BacktestExecutionProfileResolver.Resolve(profile, [runtime.Definition]) with
             {
                 RunName = retrospective ? Guid.NewGuid().ToString("N") : "synthetic-orb-recipe",
-                Provider = "synthetic-intraday",
+                Provider = archivedTradeConditions is null ? "synthetic-intraday" : "alpaca",
                 TimeWindow = new("fixed", 1, start, end, 1),
                 Tickers = ["ABC"],
                 Strategies = [strategyPath],
@@ -351,6 +338,8 @@ public sealed partial class IntradayBacktestIntegrationTests
             Assert.Equal(ExecutionReplayPolicy.IntradayRthFiveMinuteStopMarketV1, run.Engine.ExecutionReplayPolicyId);
             var provider = new SyntheticIntradayProvider(run.RawRoot, outwardRounding: false) { OmitBarAt = omitBarAt };
             configureProvider?.Invoke(provider);
+            if (archivedTradeConditions is not null && omitBarAt is { } gap)
+                await PreparedReplayOfflineInputsTests.SeedTradeArchiveAsync(run.RawRoot, "ABC", gap, archivedTradeConditions);
             var calendar = await provider.LoadMarketSessionSchedulesAsync(new(2026, 8, 1), new(2026, 10, 1), default);
             run = BacktestSessionContextResolver.IncludeCompletedSessions(run, start, calendar,
                 TimeZoneInfo.FindSystemTimeZoneById("America/New_York"), 20);
@@ -362,8 +351,7 @@ public sealed partial class IntradayBacktestIntegrationTests
             using var retrospectiveScope = RetrospectiveWishlistExecution.Enter(admitted?.Admission.RetrospectiveWishlist);
             if (admitted is not null)
                 await RetrospectiveWishlistPreparation.RequireRequestAsync(admitted.Admission.RetrospectiveWishlist!, run.RunName, reference, default);
-            var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => provider,
-                intervalTradePrintSourceFactory: _ => trades);
+            var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => provider);
 
             var result = await runner.RunAsync(run, [runtime.Definition], DateTimeOffset.UtcNow,
                 Path.Combine(run.ResultsRoot, "result.json"), default, preparedDataReference: reference);
@@ -419,7 +407,7 @@ public sealed partial class IntradayBacktestIntegrationTests
     }
 
     /// <summary>Archives complete synthetic sessions: twenty prior regular sessions plus the current opening-range session.</summary>
-    private sealed class SyntheticIntradayProvider(string rawRoot, bool outwardRounding, string adjustmentPolicy = "all", int sessionCount = 21) : IMarketDataProvider, IMarketSessionScheduleProvider,
+    internal sealed class SyntheticIntradayProvider(string rawRoot, bool outwardRounding, string adjustmentPolicy = "all", int sessionCount = 21) : IMarketDataProvider, IMarketSessionScheduleProvider,
         IMarketDataProvenanceProvider, IMarketDataCacheSourceDescriptorProvider, IHistoricalMarketDataEvidenceProvider
     {
         private readonly IRawArchiveWriter archive = new FileSystemRawArchiveWriter(new(rawRoot));

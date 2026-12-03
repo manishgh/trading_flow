@@ -10,13 +10,21 @@ using TradingFlow.ResearchWorkerGuard;
 
 namespace TradingFlow.Web.Services;
 
-internal static class GuardedBacktestJobCommand
+internal static partial class GuardedBacktestJobCommand
 {
-    internal sealed record Selection(Guid JobId, string? RetryIntentPath = null, string? RetryIntentSha256 = null);
+    internal sealed record Selection(Guid JobId, string? RetryIntentPath = null, string? RetryIntentSha256 = null,
+        string? BatchPath = null, string? BatchSha256 = null);
 
     // Reject malformed one-shot invocations instead of accidentally starting the full Web host.
     internal static Selection? SelectJob(string[] args)
     {
+        if (args.Contains("--run-backtest-batch", StringComparer.Ordinal))
+        {
+            if (args.Length != 4 || args[0] != "--run-backtest-batch" || !Path.IsPathFullyQualified(args[1]) ||
+                args[2] != "--manifest-sha256" || !GuardedBacktestBatchManifest.IsSha256(args[3]))
+                throw new ArgumentException("Usage: --run-backtest-batch <absolute manifest path> --manifest-sha256 <SHA-256>.");
+            return new(Guid.Empty, BatchPath: args[1], BatchSha256: args[3]);
+        }
         if (!args.Contains("--run-backtest-job", StringComparer.Ordinal)) return null;
         if (args.Length is not (2 or 6) || args[0] != "--run-backtest-job" || !Guid.TryParseExact(args[1], "D", out var id) || id == Guid.Empty)
             throw new ArgumentException("Usage: --run-backtest-job <job GUID> [--retry-intent <absolute path> --retry-intent-sha256 <SHA-256>].");
@@ -31,6 +39,8 @@ internal static class GuardedBacktestJobCommand
     internal static async Task<int> RunAsync(IServiceProvider services, Selection selection)
     {
         WindowsResearchJobLimits.RequireCurrentProcess();
+        if (selection.BatchPath is not null)
+            return await RunBatchAsync(services, selection, CancellationToken.None);
         var id = selection.JobId;
         var repository = services.GetRequiredService<IDurableJobRepository>();
         var job = await repository.GetJobAsync(id, CancellationToken.None);

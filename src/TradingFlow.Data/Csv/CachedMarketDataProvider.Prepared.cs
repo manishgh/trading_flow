@@ -14,12 +14,16 @@ public sealed partial class CachedMarketDataProvider
     private const int PreparedSchemaVersion = 1;
     private const string PreparedParserContract = "prepared_csv_v3";
 
-    private sealed record PreparedVersionManifest(int SchemaVersion, string RequestSha256,
+    internal sealed record PreparedVersionManifest(int SchemaVersion, string RequestSha256,
         string EndpointIdentity, string ParserVersion, string CalendarIdentity,
         MarketDataCacheSourceDescriptor Source, MarketDataCacheManifest? Bars,
         MarketSessionCalendarCacheManifest? Calendar, HistoricalQueryEvidence Evidence,
         bool OmittedSubDailyIntervalsMeanNoQualifyingTrades,
         IReadOnlyList<PreparedMarketDataEvidenceFile> Files);
+
+    /// <summary>Pairs the admitted version with its validated metadata and the leases that proved its bytes.</summary>
+    internal sealed record VerifiedPreparedVersion(PreparedMarketDataVersion Version, PreparedVersionManifest Manifest,
+        IReadOnlyList<PreparedMarketDataEvidenceFile> Evidence, PreparedMarketDataFileSet Leases);
 
     /// <summary>Computes the exact source contract expected by recovery without reading pointers or contacting the provider.</summary>
     public string GetPreparedBarsRequestSha256(string ticker, string timeframe, DateTimeOffset startUtc, DateTimeOffset endUtc)
@@ -135,10 +139,24 @@ public sealed partial class CachedMarketDataProvider
     public static async IAsyncEnumerable<OhlcvBar> StreamPreparedBarsAsync(PreparedMarketDataVersion version,
         long maximumBars, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var manifest = await VerifyPreparedVersionAsync(version, cancellationToken);
+        using var files = new PreparedMarketDataFileSet();
+        var verified = await VerifyPreparedVersionAsync(version, files, cancellationToken);
+        foreach (var bar in ReadVerifiedPreparedBars(verified, maximumBars, cancellationToken))
+            yield return bar;
+    }
+
+    /// <summary>Reads strictly checked rows from an existing verified lease, without repeating file hashes.</summary>
+    internal static IEnumerable<OhlcvBar> ReadVerifiedPreparedBars(VerifiedPreparedVersion verified,
+        long maximumBars, CancellationToken cancellationToken, Action<long>? countParsedRows = null)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var version = verified.Version;
+        RequirePreparedCutoff(verified.Manifest);
         EnforcePreparedBudget(version.RowCount, maximumBars);
+        using var stream = verified.Leases.OpenRead(version.DataPath);
         long count = 0;
-        foreach (var bar in EnumeratePreparedBarSlice(version, manifest, version.StartUtc, version.EndUtc, maximumBars, cancellationToken))
+        foreach (var bar in EnumeratePreparedBarSlice(stream, verified.Manifest, version.StartUtc, version.EndUtc,
+                     maximumBars, cancellationToken, countParsedRows))
         {
             count++;
             yield return bar;
@@ -151,9 +169,19 @@ public sealed partial class CachedMarketDataProvider
     public static async Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>> ReadPreparedCalendarAsync(
         PreparedMarketDataVersion version, CancellationToken cancellationToken)
     {
-        var manifest = await VerifyPreparedVersionAsync(version, cancellationToken);
-        var calendar = manifest.Calendar ?? throw new InvalidDataException("Selected version is not a calendar query.");
-        var document = await MarketSessionCalendarCacheStore.ReadAsync<MarketSessionCalendarCacheDocument>(version.DataPath, cancellationToken);
+        using var files = new PreparedMarketDataFileSet();
+        var verified = await VerifyPreparedVersionAsync(version, files, cancellationToken);
+        return await ReadVerifiedPreparedCalendarAsync(verified, cancellationToken);
+    }
+
+    /// <summary>Checks calendar structure and exact date coverage using the same bytes whose hash was verified.</summary>
+    internal static async Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>> ReadVerifiedPreparedCalendarAsync(
+        VerifiedPreparedVersion verified, CancellationToken cancellationToken)
+    {
+        var version = verified.Version;
+        var calendar = verified.Manifest.Calendar ?? throw new InvalidDataException("Selected version is not a calendar query.");
+        using var stream = verified.Leases.OpenRead(version.DataPath);
+        var document = await MarketSessionCalendarCacheStore.ReadAsync<MarketSessionCalendarCacheDocument>(stream, cancellationToken);
         if (document?.Sessions is null || document.SchemaVersion != MarketSessionCalendarCacheManifest.CurrentSchemaVersion ||
             document.CoverageStart != calendar.CoverageStart || document.CoverageEnd != calendar.CoverageEnd)
             throw new InvalidDataException("Pinned calendar document does not match its selected request.");
@@ -163,12 +191,12 @@ public sealed partial class CachedMarketDataProvider
         return ValidateCalendar(sessions.Where(pair => pair.Key >= start && pair.Key <= end).ToDictionary(), start, end);
     }
 
-    /// <summary>Returns the complete already verified file set so the runner can retain read leases through execution.</summary>
+    /// <summary>Returns the complete verified file set for callers that only need evidence metadata.</summary>
     public static async Task<IReadOnlyList<PreparedMarketDataEvidenceFile>> GetPreparedEvidenceAsync(
         PreparedMarketDataVersion version, CancellationToken cancellationToken)
     {
-        var manifest = await VerifyPreparedVersionAsync(version, cancellationToken);
-        return new[] { await DescribePreparedFileAsync(version.ManifestPath, cancellationToken) }.Concat(manifest.Files).ToArray();
+        using var files = new PreparedMarketDataFileSet();
+        return (await VerifyPreparedVersionAsync(version, files, cancellationToken)).Evidence;
     }
 
     /// <summary>Serializes selection only; immutable versions outlive selection pointers and never expire by deletion.</summary>
@@ -204,7 +232,8 @@ public sealed partial class CachedMarketDataProvider
             {
                 await MarketSessionCalendarCacheStore.WriteAsync(temporaryPath, manifest, cancellationToken);
                 var stagedVersion = await DescribePreparedVersionAsync(temporaryPath, manifest, reused: false, cancellationToken);
-                await VerifyPreparedVersionAsync(stagedVersion, cancellationToken);
+                using (var files = new PreparedMarketDataFileSet())
+                    await VerifyPreparedVersionAsync(stagedVersion, files, cancellationToken);
                 File.Move(temporaryPath, path);
                 var version = await DescribePreparedVersionAsync(path, manifest, reused: false, cancellationToken);
                 var pointerTemporaryPath = pointer + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -222,13 +251,13 @@ public sealed partial class CachedMarketDataProvider
     }
 
     /// <summary>Checks every original source hash and reconstructs admitted bounds against its immutable parent before any payload read.</summary>
-    private static async Task<PreparedVersionManifest> VerifyPreparedVersionAsync(PreparedMarketDataVersion version,
-        CancellationToken cancellationToken)
+    internal static async Task<VerifiedPreparedVersion> VerifyPreparedVersionAsync(PreparedMarketDataVersion version,
+        PreparedMarketDataFileSet files, CancellationToken cancellationToken)
     {
-        var described = await DescribePreparedFileAsync(version.ManifestPath, cancellationToken);
-        if (!String.Equals(described.Sha256, version.ManifestSha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Pinned prepared manifest changed; replacement collection is forbidden.");
-        var manifest = await MarketSessionCalendarCacheStore.ReadAsync<PreparedVersionManifest>(version.ManifestPath, cancellationToken)
+        var described = await files.AcquireAsync(version.ManifestPath, version.ManifestSha256 ?? String.Empty, null,
+            "Pinned prepared manifest changed; replacement collection is forbidden.", cancellationToken);
+        using var stream = files.OpenRead(version.ManifestPath);
+        var manifest = await MarketSessionCalendarCacheStore.ReadAsync<PreparedVersionManifest>(stream, cancellationToken)
             ?? throw new InvalidDataException("Pinned prepared manifest is empty.");
         if (!HasPreparedCandidateStructure(manifest))
             throw new InvalidDataException("Pinned prepared manifest has an incomplete source or evidence structure.");
@@ -247,8 +276,7 @@ public sealed partial class CachedMarketDataProvider
              bars.AdjustmentPolicy != manifest.Source.AdjustmentPolicy || bars.RestatementRevision != manifest.Source.RestatementRevision ||
              !MarketDataCacheManifest.IsSafeDataFileName(bars.DataFileName, bars.Timeframe)))
             throw new InvalidDataException("Pinned candle manifest has an inconsistent source, schema or row count.");
-        if (manifest.Bars is { } pinnedBars && !IsWithinResearchCutoff(pinnedBars))
-            throw new InvalidDataException("Pinned prepared history contains or requests protected observations. Reuse a version bounded to development.");
+        RequirePreparedCutoff(manifest);
         if (manifest.Calendar is { } calendar &&
             (calendar.SchemaVersion != MarketSessionCalendarCacheManifest.CurrentSchemaVersion ||
              calendar.ProviderIdentity != manifest.Source.ProviderIdentity || calendar.CoverageEnd < calendar.CoverageStart ||
@@ -271,16 +299,20 @@ public sealed partial class CachedMarketDataProvider
                 throw new InvalidDataException("Pinned prepared version omits an original source payload or receipt.");
         }
         foreach (var expected in manifest.Files)
-        {
-            var actual = await DescribePreparedFileAsync(expected.Path, cancellationToken);
-            if (actual.Length != expected.Length || !String.Equals(actual.Sha256, expected.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException($"Pinned source evidence changed: {expected.Path}");
-        }
-        var expectedVersion = await DescribePreparedVersionAsync(version.ManifestPath, manifest, version.Reused, cancellationToken);
+            await files.AcquireAsync(expected.Path, expected.Sha256 ?? String.Empty, expected.Length,
+                $"Pinned source evidence changed: {expected.Path}", cancellationToken);
+        var expectedVersion = DescribePreparedVersion(version.ManifestPath, manifest, version.Reused, described.Sha256);
         if (version.SourceRequestSha256 is not null)
             expectedVersion = AdmitPreparedSlice(expectedVersion, version.RequestSha256, version.StartUtc, version.EndUtc, version.RowCount);
         if (expectedVersion != version) throw new InvalidDataException("Pinned prepared reference does not match its immutable manifest.");
-        return manifest;
+        return new(version, manifest, new[] { described }.Concat(manifest.Files).ToArray(), files);
+    }
+
+    /// <summary>Honors the active research boundary both at lease creation and when a child consumes the source.</summary>
+    private static void RequirePreparedCutoff(PreparedVersionManifest manifest)
+    {
+        if (manifest.Bars is { } bars && !IsWithinResearchCutoff(bars))
+            throw new InvalidDataException("Pinned prepared history contains or requests protected observations. Reuse a version bounded to development.");
     }
 
     /// <summary>Checks physical parent coverage from metadata before opening either normalized or raw observation files.</summary>
@@ -293,10 +325,17 @@ public sealed partial class CachedMarketDataProvider
         PreparedVersionManifest manifest, bool reused, CancellationToken cancellationToken)
     {
         var file = await DescribePreparedFileAsync(path, cancellationToken);
+        return DescribePreparedVersion(path, manifest, reused, file.Sha256);
+    }
+
+    /// <summary>Builds a version from metadata and the actual hash of its already leased manifest.</summary>
+    private static PreparedMarketDataVersion DescribePreparedVersion(string path,
+        PreparedVersionManifest manifest, bool reused, string manifestSha256)
+    {
         var data = manifest.Files[0];
         var bars = manifest.Bars;
         var calendar = manifest.Calendar;
-        return new(manifest.RequestSha256, path, file.Sha256, data.Path, data.Sha256,
+        return new(manifest.RequestSha256, path, manifestSha256, data.Path, data.Sha256,
             bars?.BarCoverage.BarCount ?? calendar!.DateCount, manifest.Source.ProviderIdentity,
             manifest.Source.DataFeed, manifest.Source.AdjustmentPolicy, bars?.Ticker ?? String.Empty,
             bars?.Timeframe ?? String.Empty, bars?.RequestedStartUtc ?? CalendarUtc(calendar!.CoverageStart),

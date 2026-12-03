@@ -195,7 +195,7 @@ public sealed class StrategyResearchWarmupTests
         };
         var source = new CalendarOnlyProvider(new DateOnly(2026, 11, 9));
 
-        var error = await Assert.ThrowsAsync<FileNotFoundException>(() => BacktestWarmupResolver.ResolveAsync(
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => BacktestWarmupResolver.ResolveAsync(
             profile, [NewSimpleStrategy()], start, start.AddDays(8), ConfiguredDataProviders.FromEnvironment(), default, _ => source));
 
         Assert.Contains("No complete authoritative exchange calendar is cached", error.Message);

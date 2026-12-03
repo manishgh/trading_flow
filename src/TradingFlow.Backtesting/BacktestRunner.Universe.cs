@@ -11,10 +11,10 @@ namespace TradingFlow.Backtesting;
 public sealed partial class BacktestRunner
 {
     // Reject a live membership request before resolving warmup or reading a provider in a local-only run.
-    private void RequireLocalUniverseResolved(BacktestRunConfig run)
+    private void RequireLocalUniverseResolved(BacktestRunConfig run, PreparedMarketDataRequestReference? reference = null)
     {
         if (run.Universe is { IsHistoricalScreener: true, UsesFinvizScreen: true } &&
-            (UseLocalReplayInputs(run) || run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase)))
+            UseLocalReplayInputs(run, reference))
             throw new InvalidDataException("A local-only backtest requires a captured universe; it cannot fetch Finviz membership.");
     }
 

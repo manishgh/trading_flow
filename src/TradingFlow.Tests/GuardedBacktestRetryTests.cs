@@ -41,6 +41,39 @@ public sealed class GuardedBacktestRetryTests
         finally { fixture.Delete(recursive: true); }
     }
 
+    /// <summary>Batch retry proof must bind the native batch argv and cannot be consumed as a single-job authorization.</summary>
+    [Fact]
+    public async Task GuardedBatchRetry_RequiresExactSavedApprovalAndNativeBatchCommand()
+    {
+        await using var database = new CandidateWorkflowTestDatabase();
+        await database.InitializeAsync();
+        var fixture = Directory.CreateTempSubdirectory("tf-batch-retry-launch-");
+        try
+        {
+            var authorization = Authorization(fixture.FullName);
+            var journal = new GuardedBacktestRetryLaunchJournal(database.Workflows);
+            var launch = new GuardedBacktestBatchRetryLaunch(authorization.AuthorizationId, authorization.JobId,
+                Path.Combine(fixture.FullName, "batch.intent.json"), new string('b', 64),
+                Path.Combine(fixture.FullName, "TradingFlow.Web.exe"), Path.Combine(fixture.FullName, "status.jsonl"));
+            const int pid = 123;
+            await Assert.ThrowsAsync<InvalidDataException>(() => journal.RequireAuthorizedBatchWorkerAsync(authorization,
+                launch.ManifestPath, launch.ManifestSha256, pid, default));
+            await journal.ApproveBatchAsync(launch, default);
+            var single = new GuardedBacktestRetryLaunch(authorization.AuthorizationId, authorization.JobId, launch.ManifestPath,
+                launch.ManifestSha256, launch.WorkerPath, launch.StatusPath);
+            await Assert.ThrowsAsync<InvalidDataException>(() => journal.ApproveAsync(single, default));
+            WriteNativeStartup(single, pid, 11);
+            await Assert.ThrowsAsync<InvalidDataException>(() => journal.RequireAuthorizedBatchWorkerAsync(authorization,
+                launch.ManifestPath, launch.ManifestSha256, pid, default));
+            var hash = GuardedBacktestBatchManifest.WorkerArgumentsSha256(launch.WorkerPath, launch.ManifestPath, launch.ManifestSha256);
+            WriteNativeStartup(launch.StatusPath, hash, pid, 11);
+            await journal.RequireAuthorizedBatchWorkerAsync(authorization, launch.ManifestPath, launch.ManifestSha256, pid, default);
+            await Assert.ThrowsAsync<InvalidDataException>(() => journal.RequireAuthorizedBatchWorkerAsync(authorization, launch.ManifestPath,
+                launch.ManifestSha256, pid + 1, default));
+        }
+        finally { fixture.Delete(recursive: true); }
+    }
+
     /// <summary>Rejects configured ancillary observations whose historical selections the candle receipt cannot prove.</summary>
     [Fact]
     public void GuardedRetry_RefusesUnfrozenSupplementaryInputs()
@@ -76,7 +109,13 @@ public sealed class GuardedBacktestRetryTests
     private static void WriteNativeStartup(GuardedBacktestRetryLaunch launch, int pid, ulong available)
     {
         var hash = GuardedBacktestRetryLaunch.WorkerArgumentsSha256(launch.WorkerPath, launch.JobId, launch.IntentPath, launch.IntentSha256);
-        File.WriteAllLines(launch.StatusPath,
+        WriteNativeStartup(launch.StatusPath, hash, pid, available);
+    }
+
+    /// <summary>Retains the exact command digest, process and preflight memory inputs in the native receipt format.</summary>
+    private static void WriteNativeStartup(string path, string hash, int pid, ulong available)
+    {
+        File.WriteAllLines(path,
         [
             JsonSerializer.Serialize(new { atUtc = DateTimeOffset.UtcNow, argumentsSha256 = hash, state = "preflight",
                 sample = new { TotalPhysicalBytes = 100UL, AvailablePhysicalBytes = available } }),

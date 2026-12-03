@@ -199,6 +199,60 @@ public sealed partial class ChainTickTests
         finally { root.Delete(recursive: true); }
     }
 
+    /// <summary>A single retained native batch stop can support separate exact expired-owner decisions for its books.</summary>
+    [Fact]
+    public void GuardedBatchRetryMatchesTheRetainedNativeBatchStop()
+    {
+        var root = Directory.CreateTempSubdirectory("tf-retained-batch-retry-");
+        try
+        {
+            var chain = GuardedManifest();
+            var plan = chain.Plans[0];
+            var worker = chain.Worker! with { AttemptsRoot = root.FullName, WorkerPath = Path.Combine(root.FullName, "TradingFlow.Web.exe") };
+            var roots = chain.Roots with { DataRoot = root.FullName };
+            var books = plan.Executions.Take(2).Select(book => new GuardedBacktestBatchBook(book.JobId, plan.StartId, plan.FrozenRequestSha256)).ToArray();
+            var batch = new GuardedBacktestBatchManifest(1, chain.CodeSha256, Binding, books);
+            var attempts = books.ToDictionary(book => book.JobId, _ => 1);
+            var id = GuardedChainWorker.BatchAttemptIdentity(batch, attempts);
+            var outputDirectory = root.CreateSubdirectory(id).FullName;
+            var intent = outputDirectory + ".intent.json";
+            var startedAt = DateTimeOffset.UtcNow.AddMinutes(-4);
+            var stoppedAtUtc = startedAt.AddMinutes(2);
+            File.WriteAllBytes(intent, JsonSerializer.SerializeToUtf8Bytes(
+                new { batch, worker, outputDirectory, intendedAtUtc = startedAt, attempts }, ChainJson.Options));
+            File.WriteAllBytes(outputDirectory + ".exit.json", JsonSerializer.SerializeToUtf8Bytes(
+                new { jobs = books.Select(book => book.JobId), guardExitCode = 137, finishedAtUtc = stoppedAtUtc.AddSeconds(2), outputDirectory },
+                ChainJson.Options));
+            var argumentsSha256 = GuardedBacktestBatchManifest.WorkerArgumentsSha256(worker.WorkerPath, intent, ResearchStartIdentity.HashFile(intent));
+            const int oldPid = 456;
+            var outcome = new { Reason = "process_commit_limit", SupervisorExitCode = 137, WorkerProcessId = oldPid };
+            var status = Path.Combine(outputDirectory, "status.jsonl");
+            File.WriteAllLines(status,
+            [
+                JsonSerializer.Serialize(new { atUtc = startedAt.AddSeconds(1), state = "running", workerProcessId = oldPid, argumentsSha256 }),
+                JsonSerializer.Serialize(new { atUtc = stoppedAtUtc.AddSeconds(1), state = "terminal", workerProcessId = oldPid,
+                    argumentsSha256, reason = outcome.Reason, detail = new { outcome } })
+            ]);
+            var archive = Path.Combine(root.FullName, "reviewed-stop.json");
+            File.WriteAllBytes(archive, JsonSerializer.SerializeToUtf8Bytes(new { schemaVersion = 1, stoppedAtUtc, outcome }));
+            foreach (var book in books)
+            {
+                var approval = TestRetryAuthorization(chain, book.JobId) with
+                {
+                    PriorAttemptId = id,
+                    PriorStatusSha256 = ResearchStartIdentity.HashFile(status),
+                    ArchivedStopRecordPath = archive,
+                    ArchivedStopRecordSha256 = ResearchStartIdentity.HashFile(archive),
+                    CandleSnapshotSha256 = batch.SnapshotSha256
+                };
+                GuardedChainWorker.RequirePriorEvidence(worker, roots, plan, approval, oldPid);
+                Assert.Throws<InvalidDataException>(() => GuardedChainWorker.RequirePriorEvidence(worker, roots, plan,
+                    approval with { CandleSnapshotSha256 = new string('f', 64) }, oldPid));
+            }
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
     /// <summary>A completely fresh baseline uses ordinary saved-plan admission with its explicit stable key.</summary>
     [Fact]
     public async Task FreshBaselineAdmitsNormallyBeforeAnyExecution()
@@ -250,6 +304,133 @@ public sealed partial class ChainTickTests
             Assert.Empty(root.GetFiles("*.intent.json"));
         }
         finally { root.Delete(recursive: true); }
+    }
+
+    /// <summary>A stopped chain admits only a matching expired-lease authorization and advances after verified publication.</summary>
+    [Fact]
+    public async Task GuardedBatchRetryResumesStoppedChainAfterBothBooksPublish()
+    {
+        var manifest = GuardedManifest();
+        var flow = QueuedBaseline(manifest);
+        var plan = manifest.Plans[0];
+        var first = plan.Executions[0].JobId;
+        var second = plan.Executions[1].JobId;
+        flow.Observed[plan.PlanId] = flow.Observed[plan.PlanId] with
+        {
+            Jobs = [new(first, "running", DateTimeOffset.UnixEpoch), .. flow.Observed[plan.PlanId].Jobs.Skip(1)]
+        };
+        var state = new ChainState(ChainJson.Hash(manifest), Status: "stopped");
+        var authorization = TestRetryAuthorization(manifest, first);
+        var runner = new ChainTickRunner(flow);
+        await Assert.ThrowsAsync<InvalidDataException>(() => runner.BatchAsync(manifest, state,
+            new(state.ManifestSha256, authorization.CandleSnapshotSha256, [new(second)])));
+        await Assert.ThrowsAsync<InvalidDataException>(() => runner.BatchAsync(manifest, state,
+            new(state.ManifestSha256, authorization.CandleSnapshotSha256, [new(second), new(first, authorization)])));
+        Assert.Empty(flow.Executed);
+        var result = await runner.BatchAsync(manifest, state,
+            new(state.ManifestSha256, authorization.CandleSnapshotSha256, [new(first, authorization), new(second)]));
+        Assert.Equal("active", result.State.Status);
+        Assert.Equal("executed", result.Outcome);
+        Assert.Equal(new[] { first, second }, flow.Executed);
+        Assert.Equal(authorization, Assert.Single(flow.RetryAuthorizations));
+    }
+
+    /// <summary>Reconciling an already completed book cannot resume a stopped scheduler or start a fresh sibling.</summary>
+    [Fact]
+    public async Task GuardedBatchReconciliationKeepsStoppedChainStopped()
+    {
+        var manifest = GuardedManifest();
+        var flow = QueuedBaseline(manifest);
+        var plan = manifest.Plans[0];
+        var first = plan.Executions[0].JobId;
+        flow.Observed[plan.PlanId] = flow.Observed[plan.PlanId] with
+        {
+            Jobs = [new(first, "completed"), .. flow.Observed[plan.PlanId].Jobs.Skip(1)],
+            Outcomes = [new(first, "completed")]
+        };
+        var state = new ChainState(ChainJson.Hash(manifest), Status: "stopped");
+        var result = await new ChainTickRunner(flow).BatchAsync(manifest, state, new(state.ManifestSha256, Binding, [new(first)]));
+        Assert.Equal("stopped", result.State.Status);
+        Assert.Equal("stopped", (await Tick(manifest, flow, result.State)).Outcome);
+        Assert.Empty(flow.Executed);
+    }
+
+    /// <summary>Checks persisted plan bindings and refuses a native success that does not reach research publication.</summary>
+    [Fact]
+    public async Task GuardedBatchRequiresTheBoundPlanAndEveryOutcome()
+    {
+        var manifest = GuardedManifest();
+        var state = new ChainState(ChainJson.Hash(manifest));
+        var plan = manifest.Plans[0];
+        var selection = new ChainBatchSelection(state.ManifestSha256, Binding,
+            plan.Executions.Take(2).Select(book => new ChainBatchBook(book.JobId)).ToArray());
+        var flow = QueuedBaseline(manifest);
+        var runner = new ChainTickRunner(flow);
+        var inspection = flow.Observed[plan.PlanId];
+        flow.Observed[plan.PlanId] = inspection with { BindingSha256 = new string('f', 64) };
+        await Assert.ThrowsAsync<InvalidDataException>(() => runner.BatchAsync(manifest, state, selection));
+        Assert.Empty(flow.Executed);
+
+        flow.Observed[plan.PlanId] = inspection;
+        flow.PublishWorkerResult = false;
+        await Assert.ThrowsAsync<InvalidDataException>(() => runner.BatchAsync(manifest, state, selection));
+        Assert.Equal(2, flow.Executed.Count);
+    }
+
+    /// <summary>Blocks the next observation window until the predecessor has published every book and retained its binding.</summary>
+    [Fact]
+    public async Task GuardedBatchRequiresThePinnedPredecessorWindowToComplete()
+    {
+        var root = Directory.CreateTempSubdirectory("tf-batch-predecessor-");
+        try
+        {
+            var previous = GuardedManifest();
+            var previousPath = Path.Combine(root.FullName, "previous-window.json");
+            var previousHash = ChainJson.Hash(previous);
+            ChainStateStore.Create(previousPath, previous);
+            ChainStateStore.Save(previousPath, new(previousHash));
+            var current = GuardedManifest();
+            current = current with
+            {
+                After = new(previousPath, previousHash),
+                Plans = current.Plans.Select(plan => plan with
+                {
+                    StartKey = plan.StartKey ?? "next reviewed boundary",
+                    ObservationCutoffUtc = plan.ObservationCutoffUtc.AddDays(1)
+                }).ToArray()
+            };
+            var flow = QueuedBaseline(current);
+            var first = current.Plans[0].Executions[0].JobId;
+            var state = new ChainState(ChainJson.Hash(current));
+            var selection = new ChainBatchSelection(state.ManifestSha256, Binding, [new(first)]);
+            var runner = new ChainTickRunner(flow);
+            await Assert.ThrowsAsync<InvalidDataException>(() => runner.BatchAsync(current, state, selection));
+            Assert.Empty(flow.Executed);
+
+            ChainStateStore.Save(previousPath, new(previousHash, previous.Plans.Count, "complete",
+                Bindings: previous.Plans.ToDictionary(plan => plan.StartId, _ => Binding)));
+            Assert.Equal("executed", (await runner.BatchAsync(current, state, selection)).Outcome);
+            Assert.Equal(first, Assert.Single(flow.Executed));
+        }
+        finally { root.Delete(recursive: true); }
+    }
+
+    /// <summary>The native batch command receives one pinned manifest, keeps the sticky latch, and preserves spaces in paths.</summary>
+    [Fact]
+    public void GuardBatchArgumentsPinManifestWithoutShellExpansion()
+    {
+        var worker = new ChainWorker(@"C:\guard path\guard.exe", Code, @"C:\site path\TradingFlow.Web.exe", @"C:\site path", @"C:\attempt path");
+        var roots = new ChainRoots(@"C:\site path", "repo", @"V:\operator data", "cache", "registry", "reviews");
+        var manifest = @"C:\attempt path\group.intent.json";
+        var output = @"C:\attempt path\group";
+        var sha = new string('b', 64);
+        var info = GuardedChainWorker.BatchStartInfo(worker, roots, output, manifest, sha);
+        Assert.False(info.UseShellExecute);
+        Assert.True(info.CreateNoWindow);
+        Assert.Equal(roots.DataRoot, info.Environment["TRADINGFLOW_DATA_ROOT"]);
+        Assert.Equal(new[] { "run", "--output-directory", output, "--stop-latch",
+            Path.Combine(roots.DataRoot, "research", "worker-memory.stop.json"), "--working-directory", worker.WorkingDirectory,
+            "--", worker.WorkerPath, "--run-backtest-batch", manifest, "--manifest-sha256", sha }, info.ArgumentList);
     }
 
     /// <summary>Paths containing spaces stay individual argv entries and the worker receives only one exact job ID.</summary>

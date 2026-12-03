@@ -11,7 +11,7 @@ public sealed partial class BacktestRunner
     private bool intervalTradePrintSourceResolved;
 
     /// <summary>
-    /// Resolves SIP gap evidence using sealed local archives for verified research and cache-only Alpaca runs.
+    /// Resolves SIP gap evidence using sealed local archives for prepared and cache-only runs.
     /// Online collection remains available for ordinary SIP runs.
     /// </summary>
     internal IIntervalTradePrintSource? CreateIntervalTradePrintSource(BacktestRunConfig run)
@@ -19,9 +19,7 @@ public sealed partial class BacktestRunner
         if (intervalTradePrintSourceResolved) return intervalTradePrintSource;
         intervalTradePrintSourceResolved = true;
         var sipCandles = MarketDataSupportsSipGapEvidence(run);
-        if (UseLocalReplayInputs(run) ||
-            run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase) &&
-            run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase))
+        if (UseLocalReplayInputs(run))
             return intervalTradePrintSource = sipCandles
                 ? AlpacaSipIntervalTradePrintSource.OpenReadOnly(Path.Combine(CandidateIdentityConfiguration(run).RawRoot, "sip-interval-trades"))
                 : null;

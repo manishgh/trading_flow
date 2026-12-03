@@ -33,34 +33,37 @@ public sealed partial class CachedMarketDataProvider
     }
 
     /// <summary>Checks the entire parent, yielding only rows in the admitted bounds. Consumers validating coverage must exhaust the stream.</summary>
-    private static IEnumerable<OhlcvBar> EnumeratePreparedBarSlice(PreparedMarketDataVersion version,
+    private static IEnumerable<OhlcvBar> EnumeratePreparedBarSlice(Stream stream,
         PreparedVersionManifest manifest, DateTimeOffset start, DateTimeOffset end, long maximumBars,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, Action<long>? countParsedRows = null)
     {
         var source = manifest.Bars ?? throw new InvalidDataException("Selected version is not a candle query.");
-        using var stream = new FileStream(version.DataPath, FileMode.Open, FileAccess.Read, FileShare.Read);
-        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+        using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true, bufferSize: 4096);
         long sourceRows = 0, admittedRows = 0;
         DateTimeOffset? first = null, last = null;
-        foreach (var bar in ParseCsvRows(reader, source.Timeframe))
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            var timestamp = bar.Timestamp.ToUniversalTime();
-            if (!bar.Ticker.Equals(source.Ticker, StringComparison.OrdinalIgnoreCase) ||
-                timestamp < source.RequestedStartUtc || timestamp > source.RequestedEndUtc ||
-                last.HasValue && timestamp <= last.Value || !manifest.Source.MatchesBar(bar))
-                throw new InvalidDataException("Pinned candle rows do not match their immutable source request.");
-            if (!CanonicalMarketBarValidator.IsValid(CanonicalMarketBarValidator.Normalize(bar), requireOneMinuteSource: false, out var failure))
-                throw new InvalidDataException($"Prepared candle {bar.Ticker}/{bar.Timeframe} at {bar.Timestamp:O} failed shared ingestion checks: {failure}");
-            first ??= timestamp;
-            last = timestamp;
-            sourceRows = checked(sourceRows + 1);
-            if (timestamp < start || timestamp > end) continue;
-            admittedRows = checked(admittedRows + 1);
-            EnforcePreparedBudget(admittedRows, maximumBars);
-            yield return bar;
+            foreach (var bar in ParseCsvRows(reader, source.Timeframe))
+            {
+                sourceRows = checked(sourceRows + 1);
+                cancellationToken.ThrowIfCancellationRequested();
+                var timestamp = bar.Timestamp.ToUniversalTime();
+                if (!bar.Ticker.Equals(source.Ticker, StringComparison.OrdinalIgnoreCase) ||
+                    timestamp < source.RequestedStartUtc || timestamp > source.RequestedEndUtc ||
+                    last.HasValue && timestamp <= last.Value || !manifest.Source.MatchesBar(bar))
+                    throw new InvalidDataException("Pinned candle rows do not match their immutable source request.");
+                if (!CanonicalMarketBarValidator.IsValid(CanonicalMarketBarValidator.Normalize(bar), requireOneMinuteSource: false, out var failure))
+                    throw new InvalidDataException($"Prepared candle {bar.Ticker}/{bar.Timeframe} at {bar.Timestamp:O} failed shared ingestion checks: {failure}");
+                first ??= timestamp;
+                last = timestamp;
+                if (timestamp < start || timestamp > end) continue;
+                admittedRows = checked(admittedRows + 1);
+                EnforcePreparedBudget(admittedRows, maximumBars);
+                yield return bar;
+            }
+            if (sourceRows != source.BarCoverage.BarCount || first != source.BarCoverage.FirstBarUtc || last != source.BarCoverage.LastBarUtc)
+                throw new InvalidDataException("Pinned candle coverage does not match its immutable source manifest.");
         }
-        if (sourceRows != source.BarCoverage.BarCount || first != source.BarCoverage.FirstBarUtc || last != source.BarCoverage.LastBarUtc)
-            throw new InvalidDataException("Pinned candle coverage does not match its immutable source manifest.");
+        finally { countParsedRows?.Invoke(sourceRows); }
     }
 }

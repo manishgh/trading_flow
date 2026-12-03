@@ -331,6 +331,65 @@ public sealed partial class SqliteJobRepository : IDurableJobRepository, IPaperR
         return new DurableJobLease(job, token, expiresAt);
     }
 
+    /// <summary>Grants the complete guarded set under one SQLite writer transaction, or rolls back every claim.</summary>
+    public async Task<IReadOnlyList<DurableJobLease>?> TryAcquireGuardedBacktestBatchAsync(
+        IReadOnlyList<GuardedBacktestClaim> claims, string ownerId, TimeSpan leaseDuration, CancellationToken cancellationToken)
+    {
+        ValidateLease(ownerId, leaseDuration);
+        var ids = claims.Select(claim => claim.JobId).ToArray();
+        if (ids.Length == 0 || ids.Contains(Guid.Empty) || ids.Distinct().Count() != ids.Length ||
+            claims.Any(claim => claim.PreviousLease is { } prior &&
+                (prior.Token == Guid.Empty || prior.AttemptCount is <= 0 or int.MaxValue ||
+                 String.IsNullOrWhiteSpace(prior.Owner) || prior.ExpiresAtUtcTicks <= 0)))
+            throw new ArgumentException("Claims must name unique backtests and contain exact prior lease details when retrying.", nameof(claims));
+
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        if (await context.Jobs.AnyAsync(job => job.JobType == "backtest" &&
+                (job.Status == "running" || job.Status == "cancelling") && !ids.Contains(job.Id), cancellationToken))
+            return null;
+
+        var now = await ProductionRunPersistence.ReadDatabaseTimeAsync(context, cancellationToken);
+        var expiresAt = now.Add(leaseDuration);
+        var leases = new List<DurableJobLease>(claims.Count);
+        foreach (var claim in claims)
+        {
+            var token = Guid.NewGuid();
+            if (!await ClaimGuardedBatchBookAsync(context, claim, ownerId.Trim(), token, now, expiresAt, cancellationToken))
+                return null;
+            var job = await context.Jobs.AsNoTracking().SingleAsync(candidate => candidate.Id == claim.JobId, cancellationToken);
+            leases.Add(new(job, token, expiresAt));
+        }
+        await transaction.CommitAsync(cancellationToken);
+        return leases;
+    }
+
+    /// <summary>Claims a fresh guarded row or swaps its exact expired token under the caller's batch transaction.</summary>
+    private static async Task<bool> ClaimGuardedBatchBookAsync(TradingFlowDbContext context, GuardedBacktestClaim claim,
+        string ownerId, Guid token, DateTimeOffset now, DateTimeOffset expiresAt, CancellationToken cancellationToken)
+    {
+        var prior = claim.PreviousLease;
+        var fresh = prior is null ? 1 : 0;
+        var updated = await context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "Jobs"
+            SET "Status" = 'running', "LeaseOwner" = {ownerId}, "LeaseToken" = {token},
+                "LeaseExpiresAtUtc" = {expiresAt}, "LeaseExpiresAtUtcTicks" = {expiresAt.UtcTicks},
+                "HeartbeatAtUtc" = {now}, "StartedAt" = COALESCE("StartedAt", {now}), "AttemptCount" = "AttemptCount" + 1
+            WHERE "Id" = {claim.JobId} AND "JobType" = 'backtest' AND "RequestJson" = {claim.RequestJson}
+              AND "CancellationRequestedAtUtc" IS NULL AND "ResultReference" IS NULL AND "FinishedAt" IS NULL
+              AND CASE WHEN json_valid("RequestJson") THEN json_extract("RequestJson", '$.guardedWorkerRequired') ELSE 0 END = 1
+              AND (
+                ({fresh} = 1 AND "Status" = 'queued' AND "AttemptCount" = 0 AND
+                 "LeaseToken" IS NULL AND "StartedAt" IS NULL)
+                OR
+                ({fresh} = 0 AND "Status" = 'running' AND "LeaseToken" = {prior?.Token} AND
+                 "AttemptCount" = {prior?.AttemptCount} AND "LeaseOwner" = {prior?.Owner} AND
+                 "LeaseExpiresAtUtcTicks" = {prior?.ExpiresAtUtcTicks} AND "LeaseExpiresAtUtcTicks" <= {now.UtcTicks})
+              );
+            """, cancellationToken);
+        return updated == 1;
+    }
+
     public async Task<bool> RenewLeaseAsync(
         Guid id,
         Guid leaseToken,

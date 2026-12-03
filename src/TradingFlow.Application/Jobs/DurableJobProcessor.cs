@@ -140,7 +140,7 @@ public sealed class DurableJobLeaseLostException(Guid jobId)
 /// repository lease token is the publication fence, and cancellation becomes terminal
 /// only after the handler has observed cancellation and returned.
 /// </summary>
-public sealed class DurableJobProcessor
+public sealed partial class DurableJobProcessor
 {
     private readonly IDurableJobRepository repository;
     private readonly TimeProvider timeProvider;

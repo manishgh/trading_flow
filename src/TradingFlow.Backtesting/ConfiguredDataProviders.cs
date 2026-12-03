@@ -32,7 +32,8 @@ public sealed class ConfiguredDataProviders
     }
 
     /// <summary>Standalone tools use their own environment; absent or explicitly blank credentials stay absent.</summary>
-    public static ConfiguredDataProviders FromEnvironment(Func<string, string?>? readVariable = null)
+    public static ConfiguredDataProviders FromEnvironment(Func<string, string?>? readVariable = null,
+        Func<HttpClient>? createHttpClient = null)
     {
         var read = readVariable ?? Environment.GetEnvironmentVariable;
         return new(
@@ -41,7 +42,7 @@ public sealed class ConfiguredDataProviders
                 SecretKey = read("ALPACA_SECRET_KEY") ?? String.Empty
             },
             () => FinvizOptions.CreateDefault() with { AuthToken = read("FINVIZ_API_KEY") ?? String.Empty },
-            () => read("FINBERT_SENTIMENT_URL"))
+            () => read("FINBERT_SENTIMENT_URL"), createHttpClient)
         {
             alpacaSourceOptions = () => AlpacaOptions.Create(ProductionProfile.Paper)
         };

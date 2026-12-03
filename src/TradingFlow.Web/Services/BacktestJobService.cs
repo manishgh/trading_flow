@@ -78,7 +78,7 @@ public sealed record BacktestJobServiceOptions(
 /// Application-facing backtest façade and durable execution handler. Requests are
 /// admitted by the database queue and executed only by the hosted durable worker.
 /// </summary>
-public sealed class BacktestJobService : IDurableJobHandler
+public sealed partial class BacktestJobService : IDurableJobHandler
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly ConcurrentDictionary<Guid, MutableBacktestJob> jobs = new();
@@ -320,13 +320,7 @@ public sealed class BacktestJobService : IDurableJobHandler
         });
         var runConfig = yamlReader.ReadBacktestRun(job.ConfigPath);
         request.EnsureContains(ResolveInputs(job.ConfigPath, runConfig, evidenceScope));
-        var attemptResultPath = Path.Combine(
-            runConfig.ResultsRoot,
-            ".durable-attempts",
-            JobType,
-            job.JobId.ToString("N"),
-            context.LeaseToken.ToString("N"),
-            "result.json");
+        var attemptResultPath = AttemptResultPath(runConfig, context);
         var runTask = evidenceScope is not null ? runner.RunAsync(job.ConfigPath, attemptResultPath, request.CapturedAtUtc,
             cancellationToken, evidenceScope.Resolve(runConfig.Engine), evidenceScope.Guard, progress, request.PreparedMarketData)
             : runner.RunAsync(
@@ -342,15 +336,7 @@ public sealed class BacktestJobService : IDurableJobHandler
         if (retrospective is not null && result.RetrospectiveWishlist != retrospective.RequireResult(result.PreparedMarketData))
             throw new InvalidDataException("The retrospective result lost its exact membership, cutoff or verified source provenance.");
 
-        var monthly = await monthlyResults.WriteAsync(runConfig, result, request.CapturedAtUtc,
-            request.Workflow?.Cohort?.CohortName ?? job.RunName, request.Workflow?.Provenance.Strategies,
-            cancellationToken, request.Workflow?.Cohort);
-        var projected = ProjectResultForUi(result);
-        var completedAt = DateTimeOffset.UtcNow;
-        var completedSnapshot = job.ToTerminalSnapshot("completed", completedAt, null, projected, monthly);
-        return DurableJobCompletion.Completed(
-            JsonSerializer.Serialize(completedSnapshot, JsonOptions),
-            result.ResultPath);
+        return await CompleteAttemptAsync(job, runConfig, request, result, cancellationToken);
     }
 
     // Applies current catalog availability to submissions and worker starts before market-data preparation.

@@ -63,6 +63,10 @@ public sealed record ChainSeed(string CodeSha256, ChainRoots Roots, DateTimeOffs
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainPredecessor? After = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainWorker? Worker = null);
 
+/// <summary>Operator selection of already admitted jobs, including each explicit expired-owner decision.</summary>
+public sealed record ChainBatchSelection(string ManifestSha256, string SnapshotSha256, IReadOnlyList<ChainBatchBook> Books);
+public sealed record ChainBatchBook(Guid JobId, GuardedBacktestRetryAuthorization? Retry = null);
+
 public interface IChainWorkflow
 {
     Task ValidateEnvironmentAsync(ChainManifest manifest, CancellationToken token);
@@ -72,6 +76,9 @@ public interface IChainWorkflow
     /// <summary>Old chains remain admission-only; worker-enabled manifests require an explicit guarded implementation.</summary>
     Task<int> ExecuteAsync(ChainPlan plan, Guid jobId, CancellationToken token) =>
         throw new InvalidOperationException("This workflow does not support guarded explicit-job execution.");
+    /// <summary>Launches an explicitly selected batch of already admitted books under one native worker.</summary>
+    Task<int> ExecuteBatchAsync(ChainManifest chain, ChainBatchSelection selection, CancellationToken token) =>
+        throw new InvalidOperationException("This workflow does not support guarded batch execution.");
     /// <summary>Manual retry has its own authorization and never uses fresh admission or scheduler ticks.</summary>
     Task<int> ExecuteRetryAsync(ChainPlan plan, GuardedBacktestRetryAuthorization authorization, CancellationToken token) =>
         throw new InvalidOperationException("This workflow does not support explicit guarded backtest retry.");

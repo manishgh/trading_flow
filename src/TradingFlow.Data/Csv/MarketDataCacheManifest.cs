@@ -262,8 +262,12 @@ internal static class MarketSessionCalendarCacheStore
     internal static async Task<T?> ReadAsync<T>(string path, CancellationToken cancellationToken)
     {
         await using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        return await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, cancellationToken);
+        return await ReadAsync<T>(stream, cancellationToken);
     }
+
+    /// <summary>Parses calendar cache documents and prepared manifests from the caller's own read lease.</summary>
+    internal static ValueTask<T?> ReadAsync<T>(Stream stream, CancellationToken cancellationToken) =>
+        JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, cancellationToken);
 
     internal static async Task WriteAsync<T>(
         string path,
