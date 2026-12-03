@@ -1,3 +1,5 @@
+using TradingFlow.Domain.Jobs;
+
 namespace TradingFlow.SavedPlanChain;
 
 /// <summary>Performs one bounded reconciliation; only ordinary admission can create work and infrastructure errors remain retryable.</summary>
@@ -32,8 +34,13 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
             state = state with { CurrentPlanIndex = index };
             var current = inspections[index];
             if (current.Jobs.Count != 0)
+            {
+                if (manifest.Worker is not null)
+                    return await ExecuteNextAsync(manifest, state, manifest.Plans[index], current, bindings, token);
                 return new(state with { Detail = "Waiting for all exact jobs and published research outcomes of plan " + manifest.Plans[index].PlanId + "." });
-            if (index == 0 && manifest.After is null) throw new InvalidDataException("The registered baseline has no durable jobs.");
+            }
+            if (index == 0 && manifest.After is null && manifest.Plans[index].StartKey is null)
+                throw new InvalidDataException("The registered baseline has no durable jobs.");
             if (!await workflow.HasCapacityAsync(manifest.Plans[index].Executions.Count, token))
                 return new(state with { Detail = "Waiting for backtest queue capacity." });
             try
@@ -57,6 +64,107 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
         }
     }
 
+    /// <summary>Retries only the first unpublished exact book, reactivating the chain only after verified publication.</summary>
+    public async Task<ChainTickResult> RetryAsync(ChainManifest manifest, ChainState state,
+        GuardedBacktestRetryAuthorization authorization, CancellationToken token = default)
+    {
+        if (manifest.Worker is null || state.Status is not ("active" or "stopped") ||
+            authorization.ManifestSha256 != state.ManifestSha256)
+            throw new InvalidDataException("Retry requires the exact active or stopped guarded chain named by the operator.");
+        ValidateManifest(manifest, state with { Status = "active" });
+        authorization.RequireIdentity(authorization.JobId, manifest.CodeSha256);
+        if (manifest.After is { } predecessor && predecessor.ReadStatus() != "complete")
+            throw new InvalidDataException("The predecessor chain still has unpublished work.");
+        await workflow.ValidateEnvironmentAsync(manifest, token);
+        var bindings = state.Bindings?.ToDictionary() ?? new Dictionary<string, string>();
+        var inspections = new List<ChainPlanInspection>();
+        foreach (var plan in manifest.Plans)
+        {
+            var inspection = await workflow.InspectAsync(plan, token);
+            VerifyInspection(manifest, plan, inspection, bindings);
+            inspections.Add(inspection);
+        }
+        var index = inspections.FindIndex(inspection => !Completed(inspection));
+        if (index < 0 || state.CurrentPlanIndex > index ||
+            inspections.Skip(index + 1).Any(inspection => inspection.StartState is not null || inspection.Jobs.Count != 0))
+            throw new InvalidDataException("The retry would violate the chain's frozen publication order.");
+        var current = inspections[index];
+        var currentPlan = manifest.Plans[index];
+        RequireRetryOrder(currentPlan, current, authorization.JobId);
+        var exit = await workflow.ExecuteRetryAsync(currentPlan, authorization, token);
+        if (exit != 0)
+            return new(state with { Status = "stopped", CurrentPlanIndex = index, Bindings = bindings,
+                Detail = $"Guarded retry for {authorization.JobId} exited {exit}. The reviewed authorization and attempt evidence were retained." },
+                Outcome: "stopped");
+        var published = await workflow.InspectAsync(currentPlan, token);
+        VerifyInspection(manifest, currentPlan, published, bindings);
+        if (published.Jobs.Single(job => job.JobId == authorization.JobId).Status != "completed" ||
+            !(published.Outcomes ?? []).Any(outcome => outcome.JobId == authorization.JobId && outcome.Status == "completed"))
+            throw new InvalidDataException("The guarded retry exited successfully without both durable completion and research publication.");
+        return new(state with { Status = "active", CurrentPlanIndex = index, Bindings = bindings,
+            Detail = $"Completed and published the manually retried book {authorization.JobId}." }, Outcome: "executed");
+    }
+
+    /// <summary>Requires completed earlier books, the exact lost job, and unstarted later books in the current plan.</summary>
+    private static void RequireRetryOrder(ChainPlan plan, ChainPlanInspection inspection, Guid jobId)
+    {
+        if (inspection.StartState != "Admitted" || inspection.BindingSha256 is null ||
+            plan.Executions.All(execution => execution.JobId != jobId))
+            throw new InvalidDataException("The requested retry is outside the current admitted plan.");
+        var jobs = inspection.Jobs.ToDictionary(job => job.JobId);
+        var outcomes = (inspection.Outcomes ?? []).ToDictionary(outcome => outcome.JobId);
+        var remaining = plan.Executions.SkipWhile(execution => execution.JobId != jobId).ToArray();
+        if (jobs[jobId].Status != "running" || outcomes.ContainsKey(jobId) ||
+            plan.Executions.Take(plan.Executions.Count - remaining.Length).Any(execution =>
+                jobs[execution.JobId].Status != "completed" || outcomes.GetValueOrDefault(execution.JobId)?.Status != "completed") ||
+            remaining.Skip(1).Any(execution => jobs[execution.JobId].Status != "queued" || outcomes.ContainsKey(execution.JobId)))
+            throw new InvalidDataException("Only the lost first unpublished book in the frozen execution order can be retried.");
+    }
+
+    /// <summary>Runs at most one queued book and waits for both its durable completion and canonical publication before advancing.</summary>
+    private async Task<ChainTickResult> ExecuteNextAsync(ChainManifest manifest, ChainState state, ChainPlan plan,
+        ChainPlanInspection inspection, Dictionary<string, string> bindings, CancellationToken token)
+    {
+        if (inspection.StartState != "Admitted" || inspection.BindingSha256 is null)
+            throw new InvalidDataException("A guarded worker requires the complete ordinary admitted binding.");
+        var running = inspection.Jobs.Where(job => job.Status == "running").ToArray();
+        if (running.Length > 1)
+            throw new InvalidDataException("Multiple guarded books report running in the same plan.");
+        if (running.Length == 1)
+        {
+            if (running[0].LeaseExpiresAtUtc is not { } lease || lease <= DateTimeOffset.UtcNow)
+                throw new InvalidDataException($"Guarded book {running[0].JobId} lost its lease. Inspect its attempt and supervisor stop record before taking further action.");
+            return new(state with { Detail = "Waiting for the exact running book; no second worker will start." });
+        }
+        var jobs = inspection.Jobs.ToDictionary(job => job.JobId);
+        var outcomes = (inspection.Outcomes ?? []).ToDictionary(outcome => outcome.JobId);
+        foreach (var execution in plan.Executions)
+        {
+            var job = jobs[execution.JobId];
+            if (job.Status == "completed")
+            {
+                if (!outcomes.TryGetValue(job.JobId, out var published) || published.Status != "completed")
+                    return new(state with { Detail = "Waiting for canonical publication of completed book " + job.JobId + "." });
+                continue;
+            }
+            if (job.Status != "queued" || outcomes.ContainsKey(job.JobId))
+                throw new InvalidDataException("A guarded book is not a fresh queued execution.");
+            if (plan.Executions.SkipWhile(item => item.JobId != job.JobId).Skip(1)
+                .Any(item => jobs[item.JobId].Status != "queued" || outcomes.ContainsKey(item.JobId)))
+                throw new InvalidDataException("A later book already ran outside the frozen sequential execution order.");
+            var exit = await workflow.ExecuteAsync(plan, job.JobId, token);
+            if (exit != 0)
+                return new(state with { Status = "stopped", Detail = $"Guarded book {job.JobId} exited {exit}; no automatic retry or successor is permitted." }, Outcome: "stopped");
+            var completed = await workflow.InspectAsync(plan, token);
+            VerifyInspection(manifest, plan, completed, bindings);
+            if (completed.Jobs.Single(item => item.JobId == job.JobId).Status != "completed" ||
+                !(completed.Outcomes ?? []).Any(item => item.JobId == job.JobId && item.Status == "completed"))
+                throw new InvalidDataException("The guard exited successfully without both durable completion and canonical research publication.");
+            return new(state with { Bindings = bindings, Detail = "Completed and published guarded book " + job.JobId + "." }, Outcome: "executed");
+        }
+        return new(state with { Detail = "Waiting for the plan completion receipt." });
+    }
+
     /// <summary>Rejects altered state or duplicate plans while retaining one registered baseline followed by a positive number of successors.</summary>
     public static void ValidateManifest(ChainManifest manifest, ChainState state)
     {
@@ -65,8 +173,8 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
             throw new InvalidDataException("The chain state does not match this immutable manifest.");
         if (manifest.Plans.Count < 2 || manifest.Plans.Select(plan => plan.PlanId).Distinct().Count() != manifest.Plans.Count ||
             manifest.Plans.Select(plan => plan.StartId).Distinct(StringComparer.Ordinal).Count() != manifest.Plans.Count ||
-            (manifest.After is null && manifest.Plans[0].BindingSha256 is null))
-            throw new InvalidDataException("A chain needs one exact registered baseline and at least one distinct successor.");
+            (manifest.After is null && manifest.Plans[0].BindingSha256 is null && String.IsNullOrWhiteSpace(manifest.Plans[0].StartKey)))
+            throw new InvalidDataException("A chain needs an exact registered baseline or an explicit ordinary admission retry key and at least one distinct successor.");
         foreach (var (plan, index) in manifest.Plans.Select((plan, index) => (plan, index)))
         {
             ChainJson.RequireHash(plan.PlanSha256);
@@ -76,7 +184,7 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
                 plan.ObservationCutoffUtc.Offset != TimeSpan.Zero || plan.ObservationCutoffUtc == default ||
                 plan.Executions.Count is < 1 or > 16 || plan.Executions.Select(item => item.JobId).Distinct().Count() != plan.Executions.Count ||
                 plan.Executions.Any(item => item.JobId == Guid.Empty || item.VariantKeys.Count == 0) ||
-                ((index > 0 || manifest.After is not null) && (String.IsNullOrWhiteSpace(plan.StartKey) || plan.StartKey.Length > 100)))
+                ((index > 0 || manifest.After is not null || plan.BindingSha256 is null) && (String.IsNullOrWhiteSpace(plan.StartKey) || plan.StartKey.Length > 100)))
                 throw new InvalidDataException("A plan lacks its exact saved-plan identity, bounded cutoff or complete execution matrix.");
         }
     }

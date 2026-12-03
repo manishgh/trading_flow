@@ -74,7 +74,7 @@ public static class NativeDailySessionLedger
     public static BacktestPortfolioState Analyze(decimal startingCapital, BacktestPortfolioState state,
         IReadOnlyCollection<OhlcvBar> bars, NativeDailyAccountingContext context)
     {
-        var daily = bars.Where(b => b.Timeframe == "1d" && b.Timestamp.AddDays(1) <= context.CutoffUtc &&
+        var daily = ExecutionCandleSpool.SelectFrames(bars, ["1d"]).Where(b => b.Timeframe == "1d" && b.Timestamp.AddDays(1) <= context.CutoffUtc &&
                 (b.KnownAtUtc is null || b.KnownAtUtc <= b.Timestamp.AddDays(1)))
             .GroupBy(b => (b.Ticker, Date: DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(b.Timestamp, NewYork).DateTime)))
             .ToDictionary(g => g.Key, g => new DailyClose(g.Select(b => b.Close).Distinct().Single(), g.First().Timestamp));

@@ -87,6 +87,22 @@ public sealed class Checkpoint10SafeguardsTests
         Assert.False(selectiveState.SnapshotsByTimeframe.ContainsKey("5m"));
         Assert.True(selectiveState.SnapshotsByTimeframe.ContainsKey("1d"));
 
+        // The normal runner's subscription path must also keep the candles without spooling a five-minute indicator series.
+        var profile = reader.ReadBacktestRun(Path.Combine(root, "configs", "backtest", "swing-backtest-profile.yaml"));
+        var run = BacktestExecutionProfileResolver.Resolve(profile, [newsOrbArtifact.ResolvedStrategy]) with
+        {
+            Tickers = ["ORBX"], Intervals = ["5m", "1d"], DerivedTimeframes = new("5m"),
+            TimeWindow = new("fixed", 35, SessionMidnightUtc(tradingDays[0]), asOfUtc, 0),
+            Validation = profile.Validation with { Benchmark = new(false, "SPY") }
+        };
+        var subscribed = await new BacktestRunner(reader, catalog, marketDataProviderFactory: _ => provider)
+            .PrepareMarketAsync(run, [newsOrbArtifact.ResolvedStrategy], default);
+        var subscribedState = subscribed.MarketState.TickerStates["ORBX"];
+        Assert.Equal(selectiveState.BarsByTimeframe["5m"], subscribedState.BarsByTimeframe["5m"]);
+        Assert.Equal(selectiveState.SnapshotsByTimeframe["1d"], subscribedState.SnapshotsByTimeframe["1d"]);
+        Assert.False(subscribedState.SnapshotsByTimeframe.ContainsKey("5m"));
+        Assert.Equal(1, subscribed.MarketState.Metrics.IndicatorWorkItemCount);
+
         // 3. Evaluate News ORB Swing through StrategyDecisionRequestAssembler + StrategyDecisionKernel on BOTH states.
         var catalystTime = SessionLocalUtc(signalDay, new TimeOnly(8, 30));
         var catalyst = new CatalystEvent(
@@ -136,6 +152,13 @@ public sealed class Checkpoint10SafeguardsTests
         Assert.Equal(fullDecision.Signal.OpeningRangeLow, selectiveDecision.Signal.OpeningRangeLow);
         Assert.Equal(fullDecision.Signal.OpeningRelativeVolume, selectiveDecision.Signal.OpeningRelativeVolume);
         Assert.Equal(fullDecision.Signal.SessionVwap, selectiveDecision.Signal.SessionVwap);
+        var subscribedRequest = StrategyDecisionRequestAssembler.Create(
+            runtime, "ORBX", subscribedState.BarsByTimeframe, subscribedState.SnapshotsByTimeframe, [catalyst], asOfUtc,
+            discovery, eligible, eligible, StrategyCandidateState.DataWarming, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
+            requiredWarmupBars: 21, runId, sessionSchedules: schedules);
+        var subscribedDecision = kernel.Evaluate(subscribedRequest);
+        Assert.Equal(selectiveDecision.SemanticDecisionSha256, subscribedDecision.SemanticDecisionSha256);
+        Assert.Equal(selectiveDecision.CanonicalDecisionJson, subscribedDecision.CanonicalDecisionJson);
     }
 
     [Fact]

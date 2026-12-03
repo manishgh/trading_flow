@@ -546,7 +546,9 @@ public sealed class SwingLongArchetypesTests
             {
                 File.WriteAllText(path, RunConfigWriter.SerializeStrategyYaml(artifact.ResolvedStrategy));
                 var reloaded = reader.ReadStrategy(path);
-                Assert.Equivalent(artifact.ResolvedStrategy, reloaded, strict: true);
+                // Only the exact catalog identity supplies CatalogResearch. The canonical YAML still round-trips every rule.
+                Assert.Equal(artifact.Identity.ContentSha256, artifact.ResolvedStrategy.CatalogResearch?.LegacyContentSha256);
+                Assert.Equivalent(artifact.ResolvedStrategy with { CatalogResearch = null }, reloaded, strict: true);
             }
             finally
             {

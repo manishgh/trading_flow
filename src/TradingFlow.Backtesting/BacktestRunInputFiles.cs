@@ -21,6 +21,11 @@ public static class BacktestRunInputFiles
     private static IReadOnlyList<string> ResolveCore(string configPath, BacktestRunConfig run, FrozenBacktestEvidence? verified, bool includeObservations)
     {
         var files = new List<string> { configPath };
+        if (run.Universe?.RetrospectiveSubset is { } subset)
+        {
+            _ = subset.ReadSymbols();
+            files.AddRange([subset.SymbolsPath, subset.SourcePath]);
+        }
         files.AddRange(run.Strategies);
         files.AddRange(run.Strategies.Select(path => path + ".artifact.json").Where(File.Exists));
         if (includeObservations && (verified ?? FrozenBacktestEvidence.FromConfig(run.Engine)) is { } evidence)

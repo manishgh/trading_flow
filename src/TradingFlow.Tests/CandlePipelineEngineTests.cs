@@ -336,6 +336,41 @@ public class CandlePipelineEngineTests
             });
     }
 
+    // Verified preparation still derives the same bars and indicators without invoking either candle archive write.
+    [Fact]
+    public async Task RunAsync_ArchiveBypassKeepsCandleStateAndOrderedProgress()
+    {
+        var store = new RecordingCandleStore();
+        var engine = new CandlePipelineEngine(store);
+        var end = new DateTimeOffset(2026, 6, 8, 22, 0, 0, TimeSpan.Zero);
+        var request = new CandlePipelineRequest(
+            ["AAPL"], ["5m"], ["5m", "15m"], "5m", end.AddDays(-1), end,
+            BoundedCapacity: 10, WorkerCount: 2, StoreContext: new("backtest", "verified", "alpaca"),
+            PersistCandleArchive: false, UseDeterministicProgress: true);
+        var progress = new List<string>();
+        var first = await engine.RunAsync(request, new CapturingMarketDataProvider(), default, new RecordingProgress(progress));
+        var repeatProgress = new List<string>();
+        var repeat = await engine.RunAsync(request with { WorkerCount = 1 }, new CapturingMarketDataProvider(), default,
+            new RecordingProgress(repeatProgress));
+        var ordinary = await engine.RunAsync(request with { PersistCandleArchive = true }, new CapturingMarketDataProvider(), default);
+
+        Assert.Equal(2, store.Requests.Count);
+        Assert.Equal(ordinary.AllBars, first.AllBars);
+        Assert.Equal(first.AllBars, repeat.AllBars);
+        Assert.Equal(ordinary.TickerStates["AAPL"].SnapshotsByTimeframe["15m"], first.TickerStates["AAPL"].SnapshotsByTimeframe["15m"]);
+        Assert.Equal(progress, repeatProgress);
+        Assert.Collection(progress, item => Assert.StartsWith("Reading market data", item),
+            item => Assert.Equal("Normalized 90 candle event(s).", item),
+            item => Assert.StartsWith("Preparing required timeframes", item),
+            item => Assert.StartsWith("Built candle pipeline state", item));
+    }
+
+    // Capture progress as delivered by the pipeline without a synchronization-context backlog.
+    private sealed class RecordingProgress(List<string> messages) : IProgress<string>
+    {
+        public void Report(string value) => messages.Add(value);
+    }
+
     [Fact]
     public async Task RunAsync_ReplayContractDeduplicatesIdenticalCompletedBars()
     {

@@ -15,6 +15,7 @@ using TradingFlow.Data.Evidence.Governance;
 using TradingFlow.Data.Jobs;
 using TradingFlow.Data.Orders;
 using TradingFlow.Domain.Research;
+using TradingFlow.Domain.Jobs;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Storage;
 using TradingFlow.Finviz;
@@ -29,11 +30,13 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
     private readonly string codeSha256;
     private readonly IDbContextFactory<TradingFlowDbContext> contexts;
     private readonly SqliteResearchTrialRegistry registry;
+    private readonly SqliteApplicationWorkflowRepository events;
     private readonly BacktestPlanService plans;
     private readonly WorkflowRunConfiguration configuration;
     private readonly StrategyIdentityResolver identities;
     private readonly int maximumPendingJobs;
     private ResearchLedger? ledger;
+    private ChainWorker? worker;
 
     /// <summary>Requires existing operator stores and uses only exact installed service implementations.</summary>
     public InstalledChainWorkflow(ChainRoots roots, string codeSha256, bool readOnly = false, string? stagedBin = null)
@@ -53,7 +56,7 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
                 Mode = readOnly ? Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly : Microsoft.Data.Sqlite.SqliteOpenMode.ReadWrite }.ToString())
             .AddInterceptors(new SqliteConnectionDurabilityInterceptor()).Options;
         contexts = new PooledDbContextFactory<TradingFlowDbContext>(options);
-        var events = new SqliteApplicationWorkflowRepository(contexts);
+        events = new SqliteApplicationWorkflowRepository(contexts);
         var jobs = new SqliteJobRepository(contexts);
         var reader = new SimpleYamlReader();
         var artifacts = new StrategyArtifactCatalog(roots.RepositoryRoot, Path.Combine(paths.ConfigsRoot, "strategy-catalog.json"), reader);
@@ -84,6 +87,33 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
         plans = new(events, events, workflow, configuration, limits, TimeProvider.System);
     }
 
+    /// <summary>Saves a diagnostic subset through the ordinary plan service. Retries recover its immutable event even after a lost response.</summary>
+    public async Task<BacktestPlanResponse> SaveSubsetAsync(long sourceId, SaveRetrospectiveSubsetPlanRequest request, CancellationToken token)
+    {
+        if (String.IsNullOrWhiteSpace(request.RunName) || request.Subset is null)
+            throw new InvalidDataException("A subset save requires its run name and retained roster evidence.");
+        _ = await RequirePlanAsync(sourceId, request.SourcePlanSha256, token);
+        var name = request.RunName.Trim();
+        var subset = request.Subset with { OriginalPlanSha256 = request.SourcePlanSha256 };
+        var key = EvidenceCanonicalJson.ComputeSha256(new { sourceId, Name = name, subset });
+        using var owner = ChainStateStore.Lock(Path.Combine(roots.DataRoot, "research", "saved-subset-" + key));
+        var after = sourceId;
+        while (true)
+        {
+            var records = await events.ListAsync("backtest-plans", after, 4, token);
+            if (records.Count == 0) break;
+            foreach (var record in records)
+            {
+                var saved = JsonSerializer.Deserialize<BacktestPlanResponse>(record.PayloadJson, ChainJson.Options)
+                    ?? throw new InvalidDataException("A stored plan payload is empty.");
+                if (saved.Run.RetrospectiveSubset == subset && saved.Run.RunName == name)
+                    return saved with { PlanId = record.EventSequence };
+                after = record.EventSequence;
+            }
+        }
+        return await plans.SaveRetrospectiveSubsetAsync(sourceId, request, token);
+    }
+
     /// <summary>Builds a manifest from an existing baseline and eligible saved successors, preserving each plan's cutoff and cohorts without reserving work.</summary>
     public async Task<ChainManifest> DescribeAsync(ChainSeed seed, CancellationToken token)
     {
@@ -91,13 +121,13 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
             throw new InvalidDataException("The seed must identify the loaded deployment, a registered baseline and at least one successor.");
         var selected = new List<ChainPlan>();
         IEnumerable<ChainSeedPlan> pending = seed.Successors;
-        if (seed.After is null)
+        if (seed.After is null && seed.Baseline.StartKey is null)
             selected.Add(await RegisteredBaselineAsync(seed, token));
         else
         {
-            _ = seed.After.ReadStatus();
+            if (seed.After is not null) _ = seed.After.ReadStatus();
             if (seed.Baseline.BindingSha256 is not null || seed.Baseline.StartId is not null)
-                throw new InvalidDataException("A deferred chain starts with an ordinary saved plan and retry key.");
+                throw new InvalidDataException("An unregistered baseline starts with an ordinary saved plan and retry key.");
             pending = pending.Prepend(seed.Baseline);
         }
         foreach (var successor in pending)
@@ -110,7 +140,7 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
             selected.Add(new(plan.PlanId, successor.PlanSha256, frozen.StartId, EvidenceCanonicalJson.ComputeSha256(frozen),
                 successor.ResolveObservationCutoff(seed.ObservationCutoffUtc), Executions(frozen), successor.StartKey));
         }
-        var manifest = new ChainManifest(codeSha256, roots, selected, seed.After);
+        var manifest = new ChainManifest(codeSha256, roots, selected, seed.After, seed.Worker);
         ChainTickRunner.ValidateManifest(manifest, new(ChainJson.Hash(manifest)));
         foreach (var plan in selected) _ = await InspectAsync(plan, token);
         return manifest;
@@ -138,6 +168,12 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
         if (manifest.Roots != roots || manifest.CodeSha256 != codeSha256) throw new InvalidDataException("The deployment roots or code hash changed.");
         ValidateRoots(roots);
         VerifyAssemblies(roots.InstalledBin, codeSha256);
+        worker = manifest.Worker;
+        if (worker is not null)
+        {
+            GuardedChainWorker.Validate(worker, roots);
+            GuardedChainWorker.RequireNoAbandonedStop(roots);
+        }
         return Task.CompletedTask;
     }
 
@@ -170,8 +206,10 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
         var ids = specification.Executions.Select(item => item.JobId).ToArray();
         await using var context = await contexts.CreateDbContextAsync(token);
         var jobs = await context.Jobs.AsNoTracking().Where(job => ids.Contains(job.Id)).Select(job => new {
-            job.Id, job.Status, job.JobType, job.RunName, job.ConfigPath, job.RequestJson, job.CreatedAt }).ToArrayAsync(token);
+            job.Id, job.Status, job.JobType, job.RunName, job.ConfigPath, job.RequestJson, job.CreatedAt, job.LeaseExpiresAtUtc }).ToArrayAsync(token);
         var frozenJobs = await ReadFrozenJobsAsync(specification.StartId, token);
+        if (worker is not null && frozenJobs.Any(job => !DurableFileJobRequest.Deserialize(job.RequestJson).GuardedWorkerRequired))
+            throw new InvalidDataException("An existing frozen job is not restricted to the guarded explicit-ID worker.");
         foreach (var job in jobs)
         {
             var frozen = frozenJobs.SingleOrDefault(item => item.Id == job.Id);
@@ -184,7 +222,7 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
         return new(EvidenceCanonicalJson.ComputeSha256(plan), specification.StartId, EvidenceCanonicalJson.ComputeSha256(expected), codeSha256,
             binding?.ProtectedObservationStartUtc ?? review?.ObservationCutoffUtc
                 ?? throw new InvalidDataException("The diagnostic observation cutoff is missing."), Executions(expected),
-            jobs.Select(job => new ChainJobStatus(job.Id, job.Status)).ToArray(), entry?.Start.State.ToString(),
+            jobs.Select(job => new ChainJobStatus(job.Id, job.Status, job.LeaseExpiresAtUtc)).ToArray(), entry?.Start.State.ToString(),
             binding is null ? null : EvidenceCanonicalJson.ComputeSha256(binding), outcomes);
     }
 
@@ -210,9 +248,55 @@ public sealed class InstalledChainWorkflow : IChainWorkflow
     /// <summary>Invokes only ordinary saved-plan admission with the manifest's existing retry key and installed build hash.</summary>
     public async Task StartAsync(ChainPlan plan, CancellationToken token)
     {
-        await ValidateEnvironmentAsync(new(codeSha256, roots, []), token);
+        await ValidateEnvironmentAsync(new(codeSha256, roots, [], Worker: worker), token);
         if (plan.StartKey is null) throw new InvalidDataException("A baseline cannot be submitted by the chain.");
-        try { _ = await plans.StartAsync(plan.PlanId, new("1.0", plan.StartKey), token); }
+        try { _ = await plans.StartAsync(plan.PlanId, new("1.0", plan.StartKey, GuardedWorkerRequired: worker is not null), token); }
+        finally { ledger = null; }
+    }
+
+    /// <summary>Launches only an exact freshly queued registry-owned job under the fixed native memory supervisor.</summary>
+    public async Task<int> ExecuteAsync(ChainPlan plan, Guid jobId, CancellationToken token)
+    {
+        var selectedWorker = worker ?? throw new InvalidDataException("No guarded worker is configured for this manifest.");
+        VerifyAssemblies(roots.InstalledBin, codeSha256);
+        GuardedChainWorker.Validate(selectedWorker, roots);
+        if (!plan.Executions.Any(execution => execution.JobId == jobId))
+            throw new InvalidDataException("The worker job is outside this frozen plan.");
+        // This stable lock covers every chain sharing an operator data root, including the child lifetime.
+        using var exclusive = ChainStateStore.Lock(Path.Combine(roots.DataRoot, "research", "saved-plan-worker"));
+        await using var context = await contexts.CreateDbContextAsync(token);
+        if (await context.Jobs.AsNoTracking().AnyAsync(job => job.JobType == "backtest" && job.Status == "running", token))
+            throw new InvalidDataException("Another backtest is running; the guarded chain will not launch a second worker.");
+        var selected = await context.Jobs.AsNoTracking().SingleOrDefaultAsync(job => job.Id == jobId, token);
+        if (selected is null || selected.JobType != "backtest" || selected.Status != "queued" || selected.StartedAt is not null || selected.AttemptCount != 0 ||
+            !DurableFileJobRequest.Deserialize(selected.RequestJson).GuardedWorkerRequired)
+            throw new InvalidDataException("The exact worker job is not freshly queued.");
+        _ = await InspectAsync(plan, token);
+        try { return await GuardedChainWorker.RunAsync(selectedWorker, roots, codeSha256, plan, jobId, token); }
+        finally { ledger = null; }
+    }
+
+    /// <summary>Uses the shared worker lock and starts a distinct guarded attempt only for the exact lost queue ownership.</summary>
+    public async Task<int> ExecuteRetryAsync(ChainPlan plan, GuardedBacktestRetryAuthorization authorization, CancellationToken token)
+    {
+        var selectedWorker = worker ?? throw new InvalidDataException("This manifest does not authorize guarded workers.");
+        VerifyAssemblies(roots.InstalledBin, codeSha256);
+        authorization.RequireIdentity(authorization.JobId, codeSha256);
+        if (plan.Executions.All(execution => execution.JobId != authorization.JobId))
+            throw new InvalidDataException("The selected retry job is outside this frozen plan.");
+        using var exclusive = ChainStateStore.Lock(Path.Combine(roots.DataRoot, "research", "saved-plan-worker"));
+        await using var context = await contexts.CreateDbContextAsync(token);
+        var selected = await context.Jobs.AsNoTracking().SingleOrDefaultAsync(job => job.Id == authorization.JobId, token);
+        var priorPid = GuardedBacktestRetryChecks.RequireExpiredJob(authorization, selected, DateTimeOffset.UtcNow);
+        if (await context.Jobs.AsNoTracking().AnyAsync(job => job.Id != authorization.JobId &&
+            job.JobType == "backtest" && (job.Status == "running" || job.Status == "cancelling"), token))
+            throw new InvalidDataException("Another backtest is running or cancelling. The guard cannot start a second worker.");
+        GuardedChainWorker.RequirePriorEvidence(selectedWorker, roots, plan, authorization, priorPid);
+        try
+        {
+            return await GuardedChainWorker.RunAsync(selectedWorker, roots, codeSha256, plan, authorization.JobId, token,
+                new GuardedBacktestRetryIntent(authorization, selected!), new GuardedBacktestRetryLaunchJournal(events).ApproveAsync);
+        }
         finally { ledger = null; }
     }
 

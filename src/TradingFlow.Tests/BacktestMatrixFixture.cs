@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Moq;
+using Microsoft.Extensions.Logging;
 using TradingFlow.Alpaca;
 using TradingFlow.Application.Candidates;
 using TradingFlow.Application.Jobs;
@@ -40,10 +41,68 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
     public int HistoricalBarsCaptureCount => provider.BarCaptures.Values.Sum();
     public int HistoricalCalendarCaptureCount => provider.CalendarCaptureCount;
     internal StrategyArtifactCatalog Artifacts => artifacts;
+    private readonly ConcurrentQueue<(string Event, string Ticker, string Timeframe)> projectionEvents = new();
+    internal IReadOnlyList<(string Event, string Ticker, string Timeframe)> ProjectionEvents => projectionEvents.ToArray();
 
     // Reuse the archived synthetic market source and authoritative journal for direct prepared-replay integration tests.
     internal PreparedMarketDataService CreateReplayPreparationService() => new(ConfiguredDataProviders.FromEnvironment(),
         _ => provider, new PreparedMarketDataEventBindingStore(Database.Workflows));
+
+    // Exercise normal daily/five-minute candidate generation and one chronological portfolio over a lazy multi-session synthetic source.
+    internal async Task<(BacktestResult Result, long FineRows, bool UsedRolling, long ScratchBytes)> RunRollingMemoryCaseAsync(
+        int symbols, bool referenceInputs, string logicalRoot, int sessions = 300, bool newsAndDependencies = false, bool capacityStage = false)
+    {
+        var source = new SyntheticDailyProvider(false, Root, fullFineHistory: true, sessionCount: sessions,
+            firstFineSession: capacityStage ? 250 : 0);
+        var sourceSessions = source.SourceSessions;
+        var run = reader.ReadBacktestRun(Path.Combine(Root, "configs", "backtest", "matrix.yaml"));
+        var validator = new StrategyRunArtifactValidator(reader, artifacts);
+        var selected = run.Strategies.Select(path => validator.ReadAndAuthorizeRuntimeArtifact(path, StrategySelectionMode.Backtest)).ToArray();
+        var tickers = Enumerable.Range(0, symbols).Select(index => "S" + index.ToString("D3")).ToArray();
+        run = run with { RunName = "rolling-memory-swing-" + symbols + "-" + sessions, Strategies = [],
+            Universe = UniverseConfig.StaticUniverse with { Mode = UniverseConfig.ResolvedSnapshotMode,
+                ResolvedSource = "synthetic_memory_fixture", SelectedSourceTickers = tickers, ResolvedAtUtc = sourceSessions[0] },
+            Tickers = tickers, Intervals = ["1d", "5m"],
+            News = run.News with { Enabled = newsAndDependencies, ProviderName = "alpaca" },
+            Validation = run.Validation with { Benchmark = new(newsAndDependencies, "SPY") },
+            TimeWindow = new("fixed", 0, sourceSessions[270], sourceSessions[^1].AddDays(1), 400),
+            Engine = run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthFiveMinuteV1,
+                PrecommittedLiquidationSourceUtc = null, MaxRetainedReplayBars = capacityStage ? 3_000_000 : 2_000_000,
+                MaxRetainedCandidates = capacityStage ? 25_000 : run.Engine.MaxRetainedCandidates,
+                MaxStrategyWorkItems = 1000, TickerTimeoutSeconds = 120 } };
+        var logical = run with { RawRoot = Path.Combine(logicalRoot, "raw"), NormalizedRoot = Path.Combine(logicalRoot, "normalized"),
+            ResultsRoot = Path.Combine(logicalRoot, "results") };
+        // Seed only the newly created synthetic workspace. A real provider or operator news cache is never opened.
+        var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: effective => {
+            if (newsAndDependencies) SeedSyntheticNews(effective, sourceSessions, tickers);
+            return source;
+        }, dataProviders: SyntheticOnlyProviders(),
+            logicalReplayConfiguration: logical) { UseReferenceExecutionInputs = referenceInputs };
+        BacktestResult result;
+        var resultPath = Path.Combine(Root, "memory-case", "result.json");
+        try { result = await runner.RunResolvedAsync(run, selected, DateTimeOffset.UtcNow, resultPath, default); }
+        catch (InvalidDataException failure) when (failure.Message.Contains("unowned path", StringComparison.Ordinal))
+        {
+            throw new InvalidDataException("Synthetic memory fixture workspace paths: " + JsonSerializer.Serialize(new {
+                Root, run.RawRoot, run.NormalizedRoot, resultPath,
+                Inputs = Directory.GetDirectories(Root, ".run-inputs-*", SearchOption.AllDirectories)
+            }), failure);
+        }
+        var usedRolling = Directory.GetFiles(Root, "rolling-input-*.sqlite", SearchOption.AllDirectories).Length > 0;
+        return (result, source.FineRowsRead, usedRolling,
+            Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length));
+    }
+
+    internal static ConfiguredDataProviders SyntheticOnlyProviders() => new(
+        () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "synthetic", SecretKey = "synthetic" },
+        TradingFlow.Finviz.FinvizOptions.CreateDefault, () => null,
+        () => new HttpClient(new RejectExternalRequestHandler()));
+
+    private sealed class RejectExternalRequestHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) =>
+            throw new InvalidOperationException("Sealed synthetic memory fixture cannot issue HTTP requests; its local source coverage is incomplete.");
+    }
     private SipPortfolioExecutionSourceTests.Sources? archives;
     public string? SipSourceSha256 { get; private set; }
 
@@ -56,14 +115,14 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
 
     /// <summary>Builds an isolated catalog and captured source while preserving the application's actual admission, configuration and execution paths.</summary>
     public static async Task<BacktestMatrixFixture> CreateAsync(int stockCount, int strategyCount, bool sip = false,
-        EngineConfig? evidence = null)
+        EngineConfig? evidence = null, bool rollingMemory = false, bool newsMemory = false, bool overlappingProjections = false)
     {
         var fixture = new BacktestMatrixFixture();
         try
         {
             Directory.CreateDirectory(fixture.Root);
             await fixture.Database.InitializeAsync();
-            await fixture.WriteCatalogAsync(strategyCount, sip);
+            await fixture.WriteCatalogAsync(strategyCount, sip, rollingMemory, newsMemory, overlappingProjections);
             fixture.provider = new(sip, fixture.Root);
             var profilePath = Path.Combine(fixture.Root, "configs", "backtest", "matrix.yaml");
             Directory.CreateDirectory(Path.GetDirectoryName(profilePath)!);
@@ -166,7 +225,7 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
     {
         if (marketProvider is BlockingProvider blocking)
             blocking.UseArchiveWriter(new FileSystemRawArchiveWriter(new RawArchiveOptions(Path.Combine(Root, "raw"))));
-        var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => marketProvider ?? provider,
+        var runner = new BacktestRunner(reader, artifacts, logger: new ProjectionLogger(projectionEvents), marketDataProviderFactory: _ => marketProvider ?? provider,
             preparedDataBindingStore: new PreparedMarketDataEventBindingStore(Database.Workflows));
         IBacktestRunExecutor executor = observe is null ? new BacktestRunExecutor(runner) : new ObservedExecutor(runner, observe);
         return new(executor, Jobs, reader,
@@ -219,21 +278,38 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
     }
 
     /// <summary>Creates distinct immutable research configurations using the existing shared momentum evaluator.</summary>
-    private async Task WriteCatalogAsync(int strategyCount, bool sip)
+    private sealed class ProjectionLogger(ConcurrentQueue<(string Event, string Ticker, string Timeframe)> events) : ILogger<BacktestRunner>
+    {
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel level) => true;
+        public void Log<TState>(LogLevel level, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            if (eventId.Name is not ("IndicatorProjectionCacheHit" or "IndicatorProjectionCalculated") ||
+                state is not IEnumerable<KeyValuePair<string, object?>> values) return;
+            var fields = values.ToDictionary(item => item.Key, item => item.Value, StringComparer.Ordinal);
+            events.Enqueue((eventId.Name, (string)fields["Ticker"]!, (string)fields["Timeframe"]!));
+        }
+    }
+
+    private async Task WriteCatalogAsync(int strategyCount, bool sip, bool rollingMemory, bool newsMemory, bool overlappingProjections)
     {
         var strategiesRoot = Path.Combine(Root, "configs", "strategies");
         Directory.CreateDirectory(strategiesRoot);
         var template = StrategyDecisionKernelTests.CreateRequest().Strategy;
-        var profileId = sip ? "fixture-terminal-open-v4" : "causal-market-exits-v3";
+        var profileId = rollingMemory ? "fixture-raw-kept-gap-v1" : sip ? "fixture-terminal-open-v4" : "causal-market-exits-v3";
         for (var index = 0; index < strategyCount; index++)
         {
             var strategy = template with
             {
                 StrategyId = "fixture.matrix." + index,
                 StrategyName = "Matrix fixture " + index,
-                EntryRules = template.EntryRules with { MinVolumeSpike = 0, MinEntryRsi = 55, VolumeConfirmationMode = "none" },
+                EntryRules = template.EntryRules with { MinVolumeSpike = 0, MinEntryRsi = 55, VolumeConfirmationMode = "none",
+                    RequirePositiveNews = newsMemory, MinNewsSentiment = newsMemory ? .1m : null },
+                Confluence = overlappingProjections && index > 0 ? new(true, "1h", 20, "none") : template.Confluence,
                 ExitRules = template.ExitRules with { MaxHoldHours = 10000, MaxHoldBars = 1, TargetRMultiple = 1m + index / 2m, AllowSameBarStopTarget = false },
-                Execution = template.Execution with { SlippageBps = 0 }
+                Execution = template.Execution with { SlippageBps = 0,
+                    OpeningGapPolicy = rollingMemory ? ExecutionRules.KeepAndExitNextOpen : template.Execution.OpeningGapPolicy }
             };
             await File.WriteAllTextAsync(Path.Combine(strategiesRoot, "matrix-" + index + ".yaml"), RunConfigWriter.SerializeStrategyYaml(strategy));
         }
@@ -243,8 +319,8 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
             admissionProfiles = new[] { new {
                 profileId, profileVersion = sip ? "4.0.0" : "3.0.0", parserProfile = "simple-yaml-strict-v2",
                 standardIndicatorLibrary = "Skender.Stock.Indicators", standardIndicatorLibraryVersion = "2.7.1",
-                derivedIndicatorProfile = "TradingFlow.DerivedIndicators", derivedIndicatorProfileVersion = "2.1.0",
-                riskPolicy = "account-risk-budget-v1", executionTimingPolicy = sip
+                derivedIndicatorProfile = "TradingFlow.DerivedIndicators", derivedIndicatorProfileVersion = rollingMemory ? "2.5.0" : "2.1.0",
+                riskPolicy = "account-risk-budget-v1", executionTimingPolicy = rollingMemory ? ExecutionRules.KeptGapAsTradedTimingPolicy : sip
                     ? "completed-bar-precommitted-terminal-open-v4" : "completed-bar-next-slice-market-exits-v3"
             } },
             strategies = Enumerable.Range(0, strategyCount).Select(index => new {
@@ -254,6 +330,26 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
             }).ToArray()
         };
         await File.WriteAllTextAsync(Path.Combine(Root, "configs", "strategy-catalog.json"), JsonSerializer.Serialize(manifest));
+    }
+
+    // Frozen synthetic assessment clocks describe fixture events only; they are never historical provider-receipt claims.
+    private static void SeedSyntheticNews(BacktestRunConfig run, IReadOnlyList<DateTimeOffset> sessions, IReadOnlyList<string> tickers)
+    {
+        var segment = $"{run.TimeWindow.Start:yyyyMMdd}-{run.TimeWindow.End:yyyyMMdd}";
+        foreach (var ticker in tickers)
+        {
+            var directory = Path.Combine(run.NormalizedRoot, segment, ticker);
+            Directory.CreateDirectory(directory);
+            var coveringStart = run.TimeWindow.Start!.Value.AddDays(-Math.Max(run.TimeWindow.WarmupLookbackDays, 400) - 30);
+            var path = Path.Combine(directory, $"catalysts_alpaca_{coveringStart:yyyyMMddHHmm}_{sessions[^1].AddDays(7):yyyyMMddHHmm}.json");
+            if (File.Exists(path)) continue;
+            using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read);
+            JsonSerializer.Serialize(output, sessions.Select((at, index) => new CatalystEvent(ticker, at.AddHours(9),
+                CatalystType.NewsReport, "Synthetic fixture positive catalyst", .8m, "synthetic_fixture", ticker + "-" + index,
+                ReceivedAt: at.AddHours(9.25), DecisionAvailableAt: at.AddHours(9.5), AvailabilityEvidence: "synthetic_fixture_clock",
+                DecisionAvailabilityEvidence: "synthetic_fixture_clock", ClassificationVersion: "synthetic-fixture-v1")),
+                new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        }
     }
 
     /// <summary>Declares deterministic zero-fee daily execution with optional research checks disabled explicitly.</summary>
@@ -357,20 +453,23 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
     }
 
     /// <summary>Provides synthetic daily bars and a complete synthetic weekday calendar without external requests.</summary>
-    private sealed class SyntheticDailyProvider(bool sip, string root) : IMarketDataProvider, IMarketSessionScheduleProvider,
+    private sealed class SyntheticDailyProvider(bool sip, string root, bool fullFineHistory = false, int sessionCount = 300, int firstFineSession = 0) : IMarketDataProvider, IMarketSessionScheduleProvider,
         IMarketDataProvenanceProvider, IMarketDataCacheSourceDescriptorProvider, IHistoricalMarketDataEvidenceProvider
     {
         private readonly IRawArchiveWriter archive = new FileSystemRawArchiveWriter(new RawArchiveOptions(Path.Combine(root, "raw")));
         private readonly ConcurrentDictionary<string, int> barCaptures = new(StringComparer.Ordinal);
         private int calendarCaptureCount;
+        private long fineRowsRead;
+        public long FineRowsRead => Interlocked.Read(ref fineRowsRead);
         public IReadOnlyDictionary<string, int> BarCaptures => new Dictionary<string, int>(barCaptures, StringComparer.Ordinal);
         public int CalendarCaptureCount => Volatile.Read(ref calendarCaptureCount);
-        public MarketDataProvenance MarketDataProvenance => new("synthetic-matrix-v1", "sip", sip ? "raw" : "all");
-        public MarketDataCacheSourceDescriptor CacheSourceDescriptor => new("synthetic-matrix-v1", "sip", sip ? "raw" : "all", "synthetic-fixed-v1");
+        public MarketDataProvenance MarketDataProvenance => new("synthetic-matrix-v1", "sip", sip || fullFineHistory ? "raw" : "all");
+        public MarketDataCacheSourceDescriptor CacheSourceDescriptor => new("synthetic-matrix-v1", "sip", sip || fullFineHistory ? "raw" : "all", "synthetic-fixed-v1");
         public string HistoricalEndpointIdentity => "synthetic://matrix-bars-v1";
         public string HistoricalParserVersion => "synthetic-matrix-json-v1";
         public string HistoricalCalendarIdentity => "synthetic://matrix-weekday-new-york-v1";
         public static DateTimeOffset[] Sessions { get; } = CreateSessions();
+        public DateTimeOffset[] SourceSessions { get; } = sessionCount == 300 ? Sessions : CreateSessions(sessionCount);
 
         /// <summary>Archives one explicit synthetic source payload and refuses a row that exceeds the caller's collection allowance.</summary>
         public async Task<HistoricalBarsCapture> CaptureHistoricalBarsAsync(string ticker, string timeframe,
@@ -406,19 +505,24 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
         {
             await Task.CompletedTask;
             foreach (var ticker in tickers)
-            for (var index = 0; index < Sessions.Length; index++)
+            for (var index = 0; index < SourceSessions.Length; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (Sessions[index] < start || Sessions[index] >= end) continue;
+                if (SourceSessions[index] < start || SourceSessions[index] >= end) continue;
                 var close = sip && index >= 271 ? 124m - (index - 271) / 10m
-                    : index < 290 ? 100m + index / 10m : 100m - (index - 290);
+                    : index < 290 ? 100m + index / 10m : 100m - Math.Min(index - 290, 20);
                 if (timeframes.Contains("1d"))
-                    yield return new(ticker, Sessions[index], "1d", close - .05m,
-                        sip && index >= 271 ? 128m : close + 1m, close - 1m, close, 1000000m, "sip", sip ? "raw" : "all");
-                if (sip && index >= 270 && timeframes.Contains("5m"))
+                    yield return new(ticker, SourceSessions[index], "1d", close - .05m,
+                        sip && index >= 271 ? 128m : close + 1m, close - 1m, close, 1000000m, "sip", sip || fullFineHistory ? "raw" : "all");
+                if (timeframes.Contains("1h"))
+                    for (var slot = 0; slot < 6; slot++)
+                        yield return new(ticker, SourceSessions[index].AddHours(9.5 + slot), "1h", close - .05m,
+                            close + 1m, close - 1m, close, 1000000m, "sip", sip || fullFineHistory ? "raw" : "all");
+                if ((fullFineHistory && index >= firstFineSession || sip && index >= 270) && timeframes.Contains("5m"))
                     for (var slot = 0; slot < 78; slot++)
                     {
-                        var timestamp = Sessions[index].AddHours(9.5).AddMinutes(slot * 5);
+                        var timestamp = SourceSessions[index].AddHours(9.5).AddMinutes(slot * 5);
+                        Interlocked.Increment(ref fineRowsRead);
                         yield return new(ticker, timestamp, "5m", close, close + 1m, close - 1m, close, 1000000m, "sip", "raw");
                     }
             }
@@ -429,11 +533,11 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
             DateOnly endDateInclusive, CancellationToken cancellationToken) => Task.FromResult(Calendar(startDateInclusive, endDateInclusive, cancellationToken));
 
         /// <summary>Builds New York midnight bars across DST using the fixture's deterministic weekday schedule.</summary>
-        private static DateTimeOffset[] CreateSessions()
+        private static DateTimeOffset[] CreateSessions(int count = 300)
         {
             var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
             var dates = new List<DateTimeOffset>();
-            for (var date = new DateOnly(2025, 1, 2); dates.Count < 300; date = date.AddDays(1))
+            for (var date = new DateOnly(2025, 1, 2); dates.Count < count; date = date.AddDays(1))
                 if (date.DayOfWeek is not DayOfWeek.Saturday and not DayOfWeek.Sunday)
                     dates.Add(new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(TimeOnly.MinValue), zone)));
             return dates.ToArray();

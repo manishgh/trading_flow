@@ -842,9 +842,17 @@ builder.Services.AddSingleton(new DurableJobHostOptions(TimeSpan.FromSeconds(Par
         ?? Environment.GetEnvironmentVariable("TRADINGFLOW_DURABLE_JOB_SHUTDOWN_DRAIN_S"),
     (int)DurableJobHostOptions.Default.ShutdownDrainTimeout.TotalSeconds)),
     AllowedJobTypes: runtimeEnabled ? null : new HashSet<string>(uiTestMode ? [] :
-        [TradingFlow.Web.Services.Desk.CurrentStockStrategyAssessmentService.Type, "backtest", ResearchEvidenceJobService.Type], StringComparer.Ordinal)));
+        [TradingFlow.Web.Services.Desk.CurrentStockStrategyAssessmentService.Type, "backtest", ResearchEvidenceJobService.Type], StringComparer.Ordinal),
+    ExternalBacktestWorker: builder.Configuration.GetValue<bool>("DurableJobs:ExternalBacktestWorker")));
 
 var app = builder.Build();
+// A supervised one-shot worker uses ordinary research admission and never starts HTTP, migrations or broker services.
+if (GuardedBacktestJobCommand.SelectJob(args) is { } selectedBacktest)
+{
+    await using (app)
+        Environment.ExitCode = await GuardedBacktestJobCommand.RunAsync(app.Services, selectedBacktest);
+    return;
+}
 // Reject an incomplete production host before starting workers; report missing names without exposing secrets.
 if (app.Environment.IsProduction() && !uiTestMode)
     app.Services.GetRequiredService<AlpacaCredentialProvider>().RequireProductionConfiguration();

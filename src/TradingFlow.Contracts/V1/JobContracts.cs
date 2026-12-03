@@ -19,7 +19,11 @@ public sealed record StartBacktestRequest(
     DecisionContextEvidenceReference? DecisionContextEvidence = null,
     string? ExecutionReplayPolicyId = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    BacktestEligibilityRules? Eligibility = null);
+    BacktestEligibilityRules? Eligibility = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? WarmupSessions = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    RetrospectiveSubsetReference? RetrospectiveSubset = null);
 
 public sealed record StartPaperRunRequest(
     string ContractVersion,

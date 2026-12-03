@@ -19,7 +19,7 @@ using TradingFlow.Web;
 
 namespace TradingFlow.Tests;
 
-public sealed class BacktestPlanTests
+public sealed partial class BacktestPlanTests
 {
     /// <summary>Uses the production SQLite gate on the saved-plan command before generated execution files or jobs can exist.</summary>
     [Fact]

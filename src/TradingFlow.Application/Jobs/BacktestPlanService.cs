@@ -20,6 +20,8 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
     /// <summary>Validates a preview without writing files, jobs or source lists.</summary>
     public async Task<BacktestPlanResponse> PreviewAsync(SaveBacktestPlanRequest request, CancellationToken token = default)
     {
+        if (request.Run.RetrospectiveSubset is not null)
+            throw new InvalidOperationException("Save a retrospective restriction through the exact original saved-plan subset route.");
         RunWorkflowService.ValidateBacktest(request.Run, clock.GetUtcNow());
         request = request with { Run = await configuration.NormalizeBacktestRequestAsync(request.Run, token) };
         _ = BacktestEligibility.ToRules(request.Run.Eligibility, request.Run.ExecutionReplayPolicyId);
@@ -90,6 +92,35 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
         return plan with { PlanId = sequence };
     }
 
+    /// <summary>Preserves the original saved screen, costs, dates and strategies while saving a separately identified diagnostic restriction.</summary>
+    public async Task<BacktestPlanResponse> SaveRetrospectiveSubsetAsync(long sourcePlanId,
+        SaveRetrospectiveSubsetPlanRequest request, CancellationToken token = default)
+    {
+        var source = await GetAsync(sourcePlanId, token) ?? throw new InvalidOperationException("Original saved plan not found.");
+        if (EvidenceCanonicalJson.ComputeSha256(source) != request.SourcePlanSha256 || source.ResearchScreen is null ||
+            source.Run.RetrospectiveSubset is not null || String.IsNullOrWhiteSpace(request.RunName) || request.RunName.Length > 100)
+            throw new InvalidDataException("A diagnostic subset requires the exact original screen plan and a new bounded run name.");
+        var subset = request.Subset with { OriginalPlanSha256 = request.SourcePlanSha256 };
+        var symbols = new TradingFlow.Domain.Backtesting.RetrospectiveSubsetReference(subset.SymbolsPath, subset.SymbolsSha256,
+            subset.SourcePath, subset.SourceSha256, subset.ObservedAtUtc, subset.SelectionRule, subset.OriginalPlanSha256).ReadSymbols();
+        if (subset.ObservedAtUtc > clock.GetUtcNow() || subset.ObservedAtUtc < source.Run.TestWindowEndUtc)
+            throw new InvalidDataException("The diagnostic must retain the actual later observation time, at or after the original economic window.");
+        var original = source.Cohorts.SelectMany(cohort => cohort.Symbols).ToHashSet(StringComparer.Ordinal);
+        if (symbols.Any(symbol => !original.Contains(symbol)))
+            throw new InvalidDataException("The retrospective subset names stocks outside the original saved screen pool.");
+        var selected = symbols.ToHashSet(StringComparer.Ordinal);
+        var cohorts = source.Cohorts.Select(cohort => cohort with
+            { Symbols = cohort.Symbols.Where(selected.Contains).ToArray() }).ToArray();
+        if (cohorts.Any(cohort => cohort.Symbols.Count == 0))
+            throw new InvalidDataException("A retrospective restriction cannot silently remove an original capital book.");
+        var plan = source with { PlanId = 0, SavedAtUtc = clock.GetUtcNow(), Cohorts = cohorts,
+            Run = source.Run with { RunName = request.RunName.Trim(), RetrospectiveSubset = subset },
+            MembershipDescription = source.MembershipDescription +
+                " Diagnostic only: original dated-screen membership intersected with a later-observed cohort; historical market-cap membership is unproved." };
+        var sequence = await events.AppendAsync(Stream, "backtest.plan.saved", plan.SavedAtUtc, JsonSerializer.Serialize(plan, Json), token);
+        return plan with { PlanId = sequence };
+    }
+
     /// <summary>Reads one exact saved plan rather than substituting a newer stock list.</summary>
     public async Task<BacktestPlanResponse?> GetAsync(long id, CancellationToken token = default)
     {
@@ -141,8 +172,11 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
                 await PrepareExecutionsAsync(plan, request.IdempotencyKey, attempts, ct, scope);
                 var comparisonId = "comparison-" + ResearchStartIdentity.HashText($"{plan.PlanId}:{request.IdempotencyKey}");
                 await workflow.AttachPreparedComparisonAsync(comparisonId, attempts, plan.Run.TestWindowEndUtc, ct);
+                if (request.GuardedWorkerRequired)
+                    foreach (var attempt in attempts)
+                        attempt.RequestJson = (DurableFileJobRequest.Deserialize(attempt.RequestJson) with { GuardedWorkerRequired = true }).Serialize();
                 return attempts;
-            }, token);
+            }, token, requireGuardedWorker: request.GuardedWorkerRequired);
             return new(id, request.IdempotencyKey, accepted.Select(RunWorkflowService.Project).ToArray());
         }
         finally

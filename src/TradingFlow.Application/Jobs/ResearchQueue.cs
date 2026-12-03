@@ -19,7 +19,8 @@ public sealed class ResearchQueue(IResearchStartRegistry registry, IDurableJobRe
 
     /// <summary>Registers the intent before preparation and enqueues only the first durably captured payloads.</summary>
     public async Task<IReadOnlyList<PersistedJob>> AdmitAsync(FrozenResearchStart request, int limit,
-        Func<ResearchStart, CancellationToken, Task<IReadOnlyList<PersistedJob>>> prepare, CancellationToken token)
+        Func<ResearchStart, CancellationToken, Task<IReadOnlyList<PersistedJob>>> prepare, CancellationToken token,
+        bool requireGuardedWorker = false)
     {
         var start = await registry.ReserveStartAsync(request, token);
         if (start.State == ResearchStartState.Refused) throw new InvalidOperationException(start.Reason);
@@ -33,6 +34,8 @@ public sealed class ResearchQueue(IResearchStartRegistry registry, IDurableJobRe
             }
             var byId = frozen.ToDictionary(job => job.Id.ToString("N"), StringComparer.Ordinal);
             var ordered = request.Executions.Keys.Select(id => byId[id]).ToArray();
+            if (requireGuardedWorker && ordered.Any(job => !DurableFileJobRequest.Deserialize(job.RequestJson).GuardedWorkerRequired))
+                throw new InvalidDataException("The frozen jobs were admitted without guarded-worker ownership; they cannot be relabelled or queued by a guarded chain.");
             var queued = await AdmitFrozenJobsAsync(ordered, limit, token);
             await registry.SetStartStateAsync(request.StartId, ResearchStartState.Admitted, null, token);
             return queued;
@@ -99,7 +102,7 @@ public sealed class ResearchQueue(IResearchStartRegistry registry, IDurableJobRe
                 .Concat(screen.FiveMinuteDatasetIds).Concat(screen.OneMinuteDatasetIds).Concat(screen.HourlyDatasetIds ?? [])
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         var strategySettings = settings?.Strategies.FirstOrDefault(value => value.Identity == strategy);
-        return new(variantKey, strategy.StrategyId,
+        var variant = new FrozenResearchVariant(variantKey, strategy.StrategyId,
             $"Evaluate the exact {strategy.StrategyId}@{strategy.SemanticVersion} rules across the frozen portfolio inputs.",
             strategy.ContentSha256, datasets,
             new Dictionary<string, string> { ["market_clock"] = "America/New_York", ["stored_clock"] = "UTC" },
@@ -129,5 +132,18 @@ public sealed class ResearchQueue(IResearchStartRegistry registry, IDurableJobRe
             [new("development", run.TestWindowStartUtc.ToUniversalTime(), run.TestWindowEndUtc.ToUniversalTime(), TimeSpan.Zero)],
             "completed_executions", ["Any missing required evidence or incomplete execution", "Investment success policy awaits explicit approval."],
             screen is not null && settings is not null && run.DecisionContextEvidence is null);
+        if (run.RetrospectiveSubset is not { } subset) return variant;
+        if (screen is null) throw new InvalidDataException("A retrospective subset must retain the original frozen screen.");
+        var formulas = variant.Formulas.ToDictionary();
+        formulas.Add("retrospective_subset", "true");
+        formulas.Add("retrospective_subset_sha256", subset.SymbolsSha256);
+        formulas.Add("retrospective_subset_original_plan_sha256", subset.OriginalPlanSha256 ?? throw new InvalidDataException("The original saved plan hash is required."));
+        formulas.Add("retrospective_subset_source_sha256", subset.SourceSha256);
+        formulas.Add("retrospective_subset_observed_at_utc", subset.ObservedAtUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        formulas.Add("retrospective_subset_selection_rule", subset.SelectionRule);
+        formulas.Add("universe_selection", "original dated screen intersect later-observed cohort; diagnostic only; historical capitalization unproved");
+        return variant with { Formulas = formulas, DatasetIds = variant.DatasetIds.Concat(new[]
+            { "retrospective-subset:" + subset.SymbolsSha256, "retrospective-subset-source:" + subset.SourceSha256 }).ToArray() };
+
     }
 }

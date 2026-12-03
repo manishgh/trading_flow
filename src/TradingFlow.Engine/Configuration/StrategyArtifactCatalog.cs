@@ -233,7 +233,7 @@ public sealed class StrategyArtifactCatalog
 
         var manifest = JsonSerializer.Deserialize<Manifest>(File.ReadAllBytes(manifestPath), JsonOptions)
             ?? throw new InvalidDataException("The strategy catalog manifest is empty.");
-        if (manifest.SchemaVersion != 1)
+        if (manifest.SchemaVersion is not (1 or 2))
         {
             throw new InvalidDataException(
                 $"Strategy catalog schema '{manifest.SchemaVersion}' is unsupported.");
@@ -307,6 +307,18 @@ public sealed class StrategyArtifactCatalog
             var contentHash = EvidenceCanonicalJson.ComputeSha256(canonical);
             EnsureUniqueFamilyVersion(identityHashes, stableId, semanticVersion, contentHash);
             var identity = new StrategyArtifactIdentity(stableId, semanticVersion, contentHash);
+            var research = definition.Research ?? item.Research;
+            if (manifest.SchemaVersion == 2 && research is null)
+                throw new InvalidDataException($"Strategy '{stableId}@{semanticVersion}' requires explicit research horizon and warmup sessions.");
+            if (research is not null)
+            {
+                research.Validate(definition);
+                if (definition.Research is null && research.LegacyContentSha256 != contentHash)
+                    throw new InvalidDataException($"Legacy research metadata for '{stableId}@{semanticVersion}' does not match its exact canonical content hash.");
+                if (research.WarmupSessions < StrategyWarmupRequirements.MinimumSessions(definition))
+                    throw new InvalidDataException($"Strategy '{stableId}@{semanticVersion}' requires at least {StrategyWarmupRequirements.MinimumSessions(definition)} completed warmup sessions.");
+                definition = definition with { CatalogResearch = research };
+            }
             if (lifecycle != StrategyLifecycleState.Research)
             {
                 throw new InvalidDataException(
@@ -508,5 +520,6 @@ public sealed class StrategyArtifactCatalog
         public StrategyArtifactIdentity? DerivedFromIdentity { get; init; }
         public bool Enabled { get; init; } = true;
         public string? DisabledReason { get; init; }
+        public StrategyResearchSettings? Research { get; init; }
     }
 }

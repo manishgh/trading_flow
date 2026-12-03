@@ -35,7 +35,7 @@ public sealed partial class PreparedMarketDataService
         if (JsonSerializer.Serialize(actual, Json) != JsonSerializer.Serialize(binding, Json))
             throw new InvalidDataException("Prepared replay binding changed after its preview.");
         var request = await ReadVerifiedRequestAsync(reference, token);
-        var queries = BuildQueries(request);
+        var queries = BuildQueries(request, committed: true);
         return await OpenHandleAsync(request, queries, binding, reference.Path, token);
     }
 }

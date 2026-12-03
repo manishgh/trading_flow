@@ -289,6 +289,12 @@
         ];
         if (settings.requiredMarketDataContext) lines.push(`Required market data: ${settings.requiredMarketDataContext}`);
         if (settings.accountLossReplay) lines.push(`Account-loss limits: ${settings.accountLossReplay}`);
+        if (settings.warmup) {
+            const warmup = settings.warmup;
+            lines.push(`Warmup sessions: requested ${warmup.requestedSessions ?? 'strategy default'} · strategy ${warmup.strategySessions} · minimum ${warmup.minimumSessions} · effective ${warmup.effectiveSessions}`,
+                warmup.firstEligibleSessionUtc ? `First evaluation session UTC: ${new Date(warmup.firstEligibleSessionUtc).toISOString()} (calendar only; source bars must still qualify)`
+                    : 'First evaluation session: legacy history retained; no new calendar selection.');
+        }
         for (const strategy of settings.strategies) {
             lines.push(`Recipe: ${strategy.name} · ${strategyIdentity(strategy.identity)}`, `Adverse slippage bps: ${strategy.slippageBps}`);
             if (strategy.derivedFromIdentity) lines.push(`Parent: ${strategyIdentity(strategy.derivedFromIdentity)}`);
@@ -501,6 +507,7 @@
                         maxPositionNotionalPct: Number(get("MaxPositionNotionalPct")), maxConcurrentPositions: Number(get("MaxConcurrentPositions")),
                         cachePolicy: get("CachePolicy") || "use_cache", retentionPolicy: "full",
                         executionReplayPolicyId: get("ExecutionReplayPolicyId") || null,
+                        ...(get("WarmupSessions") ? { warmupSessions: Number(get("WarmupSessions")) } : {}),
                         ...(dailyEligibility() ? { eligibility: dailyEligibility() } : {}),
                         ...(decisionContextEvidence ? { decisionContextEvidence } : {}) };
                 } else {

@@ -26,8 +26,8 @@ public sealed partial class PreparedMarketDataService
         return run with { TimeWindow = run.TimeWindow with { Type = "fixed", Start = start, End = end } };
     }
 
-    /// <summary>Enumerates and validates every exact source query before allowing the first collection.</summary>
-    private IReadOnlyList<Query> BuildQueries(PreparedMarketDataRequest request)
+    /// <summary>Enumerates the full exact source graph; reopening a committed selection requires identity only.</summary>
+    private IReadOnlyList<Query> BuildQueries(PreparedMarketDataRequest request, bool committed = false)
     {
         if (request.SchemaVersion != 1 || String.IsNullOrWhiteSpace(request.ComparisonId) ||
             request.Books is not { Count: > 0 } || request.Books.Select(book => book.BookId).Distinct(StringComparer.Ordinal).Count() != request.Books.Count)
@@ -37,6 +37,8 @@ public sealed partial class PreparedMarketDataService
         {
             if (String.IsNullOrWhiteSpace(book.BookId)) throw new InvalidDataException("Prepared book identity is empty.");
             var run = ResolveRun(book.Run, request.EvaluationCutoffUtc);
+            if (run.TimeWindow.WarmupSessions is not null && run.Engine.Warmup is null)
+                throw new InvalidDataException("Resolve session warmup against the authoritative exchange calendar before freezing a prepared comparison request.");
             run.Engine.AccountLossReplay?.Validate(run.Mode, run.Engine.ExecutionReplayPolicyId);
             if (run.Engine.MaxRetainedReplayBars <= 0 || run.TimeWindow.Start is null || run.TimeWindow.End is null ||
                 !run.TimeWindow.Type.Equals("fixed", StringComparison.OrdinalIgnoreCase) || run.TimeWindow.End < run.TimeWindow.Start)
@@ -47,8 +49,14 @@ public sealed partial class PreparedMarketDataService
                 throw new NotSupportedException("Finviz does not provide a raw API for Historical OHLCV Bars. Please use Alpaca instead.");
             var start = run.TimeWindow.Start.Value.AddDays(-Math.Max(0, run.TimeWindow.WarmupLookbackDays));
             var end = run.TimeWindow.End.Value;
-            var provider = providerFactory?.Invoke(run) ?? dataProviders.CreateMarket(run,
-                new FileSystemRawArchiveWriter(new RawArchiveOptions(run.RawRoot)), run.NormalizedRoot);
+            var provider = providerFactory?.Invoke(run);
+            if (provider is null)
+            {
+                var archive = new FileSystemRawArchiveWriter(new RawArchiveOptions(run.RawRoot));
+                provider = committed || run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase)
+                    ? dataProviders.DescribePreparedMarket(run, archive)
+                    : dataProviders.CreateMarket(run, archive, run.NormalizedRoot);
+            }
             var descriptor = (provider as IMarketDataCacheSourceDescriptorProvider)?.CacheSourceDescriptor;
             if (descriptor is null && provider is IMarketDataProvenanceProvider provenance)
                 descriptor = new(provenance.MarketDataProvenance.ProviderIdentity,
@@ -73,6 +81,7 @@ public sealed partial class PreparedMarketDataService
                 foreach (var interval in intervals) Add(run.Validation.Benchmark.Ticker, interval, start, end);
             var reader = new SimpleYamlReader();
             var strategies = book.Strategies?.ToArray() ?? run.Strategies.Select(reader.ReadStrategy).ToArray();
+            BacktestWarmupResolver.ValidateFrozen(run, strategies);
             if (run.Provider.Equals("evidence_catalog", StringComparison.OrdinalIgnoreCase) &&
                 (strategies.Any(strategy => strategy.EntryRules.OpeningRangeMinutes > 0) ||
                  string.Equals(run.Engine.ExecutionReplayPolicyId, ExecutionReplayPolicy.DailyRthFiveMinuteV1, StringComparison.Ordinal)) &&
@@ -165,10 +174,21 @@ public sealed partial class PreparedMarketDataService
             // A shared query consumes source rows from every book that references it.
             void AddQuery(Query query)
             {
-                queries[query.Id] = queries.TryGetValue(query.Id, out var previous)
-                    ? previous with { Books = previous.Books.Append(book.BookId).Distinct(StringComparer.Ordinal).ToArray(),
-                        Run = query.Run.CachePolicy.Equals("refresh", StringComparison.OrdinalIgnoreCase) ? previous.Run with { CachePolicy = "refresh" } : previous.Run }
-                    : query;
+                if (!queries.TryGetValue(query.Id, out var previous))
+                {
+                    queries.Add(query.Id, query);
+                    return;
+                }
+                if (previous.Run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase) !=
+                    query.Run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("A shared source request cannot combine cache-only and collection-enabled backtest books.");
+
+                queries[query.Id] = previous with
+                {
+                    Books = previous.Books.Append(book.BookId).Distinct(StringComparer.Ordinal).ToArray(),
+                    Run = query.Run.CachePolicy.Equals("refresh", StringComparison.OrdinalIgnoreCase)
+                        ? previous.Run with { CachePolicy = "refresh" } : previous.Run
+                };
             }
         }
         return queries.Values.OrderBy(query => query.Id, StringComparer.Ordinal).ToArray();

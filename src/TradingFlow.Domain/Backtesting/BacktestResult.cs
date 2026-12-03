@@ -53,7 +53,14 @@ public sealed record BacktestResult(
     public DecisionContextEvidenceProvenance? DecisionContextEvidence { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RetrospectiveWishlistProvenance? RetrospectiveWishlist { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RetrospectiveSubsetProvenance? RetrospectiveSubset { get; init; }
 }
+
+/// <summary>Explicitly identifies hindsight selection separately from the original screen, VIX and prepared market evidence.</summary>
+public sealed record RetrospectiveSubsetProvenance(string OriginalPlanSha256, string SymbolsSha256, string SourceSha256,
+    DateTimeOffset ObservedAtUtc, string SelectionRule, string OriginalScreenManifestSha256, string PreparedSnapshotSha256,
+    string EvidenceNote);
 
 public sealed record RetrospectiveWishlistProvenance(string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc,
     Guid UniverseSnapshotId, string PreparedSnapshotSha256, string EvidenceNote);

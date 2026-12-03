@@ -113,22 +113,15 @@ public sealed class BacktestValidator
             return new DataQualityValidation(allBars.Count, 0, 0, 0, 0, Array.Empty<string>());
         }
 
-        var duplicateBars = allBars
+        // The spool enforces a unique source identity at insertion, so validating it needs no history-sized hash table.
+        var duplicateBars = allBars is ExecutionCandleSpool ? 0 : allBars
             .GroupBy(x => (x.Ticker, x.Timeframe, x.Timestamp))
             .Where(x => x.Count() > 1)
             .Sum(x => x.Count() - 1);
-        var invalidOhlc = allBars.Count(x =>
-            x.Open <= 0 ||
-            x.High <= 0 ||
-            x.Low <= 0 ||
-            x.Close <= 0 ||
-            x.High < x.Low ||
-            x.Open > x.High ||
-            x.Open < x.Low ||
-            x.Close > x.High ||
-            x.Close < x.Low);
-        var negativeVolume = allBars.Count(x => x.Volume < 0);
-        var zeroVolume = allBars.Count(x => x.Volume == 0);
+        var spool = allBars as ExecutionCandleSpool;
+        var invalidOhlc = spool?.InvalidOhlc ?? allBars.Count(IsInvalidOhlc);
+        var negativeVolume = spool?.NegativeVolume ?? allBars.Count(x => x.Volume < 0);
+        var zeroVolume = spool?.ZeroVolume ?? allBars.Count(x => x.Volume == 0);
         var zeroVolumePct = allBars.Count == 0 ? 0 : (zeroVolume / (decimal)allBars.Count) * 100m;
         var warnings = new List<string>();
 
@@ -155,6 +148,11 @@ public sealed class BacktestValidator
             zeroVolume,
             warnings);
     }
+
+    // Use the same price-quality predicate when ingesting a spool and when validating a materialized market.
+    internal static bool IsInvalidOhlc(OhlcvBar bar) =>
+        bar.Open <= 0 || bar.High <= 0 || bar.Low <= 0 || bar.Close <= 0 || bar.High < bar.Low ||
+        bar.Open > bar.High || bar.Open < bar.Low || bar.Close > bar.High || bar.Close < bar.Low;
 
     // Report the symbols' resolved source and the actual price labels on the prepared observations.
     internal static BiasRiskValidation BuildBiasRisk(BacktestRunConfig config, MarketPriceBasis prices)

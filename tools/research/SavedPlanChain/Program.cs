@@ -1,8 +1,10 @@
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using TradingFlow.Contracts.V1;
 using TradingFlow.SavedPlanChain;
 using TradingFlow.Data.Evidence.Governance;
 using TradingFlow.Domain.Research;
+using TradingFlow.Domain.Jobs;
 
 return await RunAsync(args);
 
@@ -11,13 +13,24 @@ static async Task<int> RunAsync(string[] arguments)
 {
     var staged = arguments.Length == 4 && arguments[0] == "init-staged";
     var guard = arguments.Length == 2 && arguments[0] == "switch-check";
-    if (!staged && !guard && (arguments.Length != 3 || arguments[0] != "init") && (arguments.Length != 2 || arguments[0] != "tick"))
+    var subset = arguments.Length == 2 && arguments[0] == "save-subset";
+    var retry = arguments.Length == 3 && arguments[0] == "retry";
+    if (!staged && !guard && !subset && !retry && (arguments.Length != 3 || arguments[0] != "init") && (arguments.Length != 2 || arguments[0] != "tick"))
     {
-        Console.Error.WriteLine("Usage: TradingFlow.SavedPlanChain init <seed.json> <chain.json> | init-staged <seed.json> <chain.json> <release-bin> | tick <chain.json>");
+        Console.Error.WriteLine("Usage: TradingFlow.SavedPlanChain save-subset <request.json> | init <seed.json> <chain.json> | init-staged <seed.json> <chain.json> <release-bin> | tick <chain.json> | retry <chain.json> <authorization.json>");
         return 64;
     }
     try
     {
+        if (subset)
+        {
+            var input = ChainStateStore.Read<SubsetSaveInput>(Path.GetFullPath(arguments[1]));
+            var workflow = new InstalledChainWorkflow(input.Roots, input.CodeSha256);
+            var saved = await workflow.SaveSubsetAsync(input.SourcePlanId, input.Request, default);
+            Console.WriteLine(JsonSerializer.Serialize(new { saved.PlanId, planSha256 = EvidenceCanonicalJson.ComputeSha256(saved),
+                saved.ExecutionCount, cohortSizes = saved.Cohorts.Select(item => item.Symbols.Count) }, ChainJson.Options));
+            return 0;
+        }
         if (guard)
         {
             var manifest = ChainStateStore.Read<ChainManifest>(Path.GetFullPath(arguments[1]));
@@ -77,6 +90,16 @@ static async Task<int> RunAsync(string[] arguments)
         var statePath = path + ".state.json";
         var state = File.Exists(statePath) ? ChainStateStore.Read<ChainState>(statePath) : new(ChainJson.Hash(specification));
         if (state.ManifestSha256 != ChainJson.Hash(specification)) throw new InvalidDataException("The persisted state belongs to another manifest.");
+        if (retry)
+        {
+            if (!File.Exists(statePath)) throw new InvalidDataException("An exact existing chain state is required for manual retry.");
+            var authorization = ChainStateStore.Read<GuardedBacktestRetryAuthorization>(Path.GetFullPath(arguments[2]));
+            var workflow = new InstalledChainWorkflow(specification.Roots, specification.CodeSha256);
+            var retried = await new ChainTickRunner(workflow).RetryAsync(specification, state, authorization);
+            ChainStateStore.Save(path, retried.State);
+            Console.WriteLine(JsonSerializer.Serialize(retried, ChainJson.Options));
+            return retried.Outcome == "stopped" ? 20 : 0;
+        }
         if (state.Status is "complete" or "stopped")
         {
             Console.WriteLine(JsonSerializer.Serialize(state, ChainJson.Options));
@@ -109,3 +132,5 @@ static async Task<int> RunAsync(string[] arguments)
         return 20;
     }
 }
+
+internal sealed record SubsetSaveInput(string CodeSha256, ChainRoots Roots, long SourcePlanId, SaveRetrospectiveSubsetPlanRequest Request);

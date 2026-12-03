@@ -94,6 +94,37 @@ public sealed class PreparedMarketDataServiceTests
         Assert.Equal(0, fixture.Provider.Calls);
     }
 
+    /// <summary>A guarded retry opens only its original journal selection and fails before a missing binding can collect data.</summary>
+    [Fact]
+    public async Task GuardedRetry_PreparedCandlesRequireTheOriginalCommittedSelection()
+    {
+        using var fixture = new Fixture();
+        await using var database = new CandidateWorkflowTestDatabase();
+        await database.InitializeAsync();
+        var request = fixture.Request("guarded-retry", fixture.Run("first", ["AAA"]));
+        var reference = await PreparedMarketDataService.WriteRequestAsync(request, Path.Combine(fixture.Root, "request.json"), default);
+        var files = DurableFileJobRequest.Capture([reference.Path]) with { PreparedMarketData = reference, GuardedWorkerRequired = true };
+        var missing = new PreparedMarketDataEventBindingStore(database.Workflows);
+        await Assert.ThrowsAsync<InvalidDataException>(() => missing.PinSelectionForRetryAsync(files, new string('a', 64), default));
+        var refused = new PreparedMarketDataService(ConfiguredDataProviders.FromEnvironment(), _ => fixture.Provider, missing);
+        await Assert.ThrowsAsync<InvalidDataException>(() => refused.PrepareAsync(reference, null, default));
+        Assert.Equal(0, fixture.Provider.Calls);
+
+        var originalStore = new PreparedMarketDataEventBindingStore(database.Workflows);
+        var original = new PreparedMarketDataService(ConfiguredDataProviders.FromEnvironment(), _ => fixture.Provider, originalStore);
+        using var first = await original.PrepareAsync(reference, null, default);
+        var originalProviderCalls = fixture.Provider.Calls;
+        var wrong = new PreparedMarketDataEventBindingStore(database.Workflows);
+        await Assert.ThrowsAsync<InvalidDataException>(() => wrong.PinSelectionForRetryAsync(files, new string('b', 64), default));
+        var retryStore = new PreparedMarketDataEventBindingStore(database.Workflows);
+        await retryStore.PinSelectionForRetryAsync(files, first.Summary.SnapshotSha256, default);
+        var retry = new PreparedMarketDataService(ConfiguredDataProviders.FromEnvironment(), _ => fixture.Provider, retryStore);
+        using var reopened = await retry.PrepareAsync(reference, null, default);
+        Assert.Equal(first.Summary.SnapshotSha256, reopened.Summary.SnapshotSha256);
+        Assert.Equal(originalProviderCalls, fixture.Provider.Calls);
+        Assert.Single(await database.Workflows.ListAsync("backtest-candles:guarded-retry", 0, 10, default));
+    }
+
     /// <summary>Admission validates every query and each configured allowance before it can publish an accepted comparison request.</summary>
     [Theory]
     [InlineData(false)]
@@ -390,6 +421,75 @@ public sealed class PreparedMarketDataServiceTests
         Assert.All(before, pair => Assert.Equal(pair.Value, ResearchStartIdentity.HashFile(pair.Key)));
     }
 
+    // The tightest verified calendar can still be too short for warmup, so a cold reader must consider a wider parent.
+    [Fact]
+    public async Task CacheOnlyWarmup_SkipsShorterCalendarAndReusesSufficientParent()
+    {
+        using var fixture = new Fixture();
+        var run = fixture.Run("cache-only-warmup", ["AAA"]);
+        var provider = new CalendarSyntheticProvider(run.RawRoot);
+        var capture = new CachedMarketDataProvider(provider, run.NormalizedRoot, "refresh");
+        var firstDate = new DateOnly(2026, 8, 6);
+        await capture.SelectPreparedCalendarAsync(firstDate.AddDays(-1), firstDate, default);
+        await capture.SelectPreparedCalendarAsync(firstDate.AddDays(-3), firstDate, default);
+
+        var narrow = await new CachedMarketDataProvider(provider, run.NormalizedRoot, "cache_only")
+            .LoadSessionContextCalendarAsync(firstDate, default);
+        var sufficient = await new CachedMarketDataProvider(provider, run.NormalizedRoot, "cache_only")
+            .LoadSessionContextCalendarAsync(firstDate, default, requiredCompletedSessions: 2);
+
+        Assert.Equal(2, narrow.Count);
+        Assert.Equal(4, sufficient.Count);
+        Assert.Contains(firstDate.AddDays(-3), sufficient.Keys);
+        Assert.Equal(2, provider.CalendarCaptures.Count);
+        Assert.Equal(2, provider.CalendarReads);
+    }
+
+    // Prepared selection on a cold cache-only path cannot collect either candles or an exchange calendar.
+    [Fact]
+    public async Task CacheOnlyPreparedMissDoesNotCollectBarsOrCalendar()
+    {
+        using var fixture = new Fixture();
+        var run = fixture.Run("cache-only", ["AAA"]);
+        var provider = new CalendarSyntheticProvider(run.RawRoot);
+        var cache = new CachedMarketDataProvider(provider, run.NormalizedRoot, "cache_only");
+
+        await Assert.ThrowsAsync<FileNotFoundException>(() => cache.SelectPreparedBarsAsync("AAA", "1d", Start, Start.AddDays(1), 100, default));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => cache.SelectPreparedCalendarAsync(new(2026, 8, 3), new(2026, 8, 4), default));
+
+        Assert.Equal(0, provider.Calls);
+        Assert.Empty(provider.CalendarCaptures);
+        Assert.False(Directory.Exists(run.NormalizedRoot));
+        await Assert.ThrowsAsync<FileNotFoundException>(() => ReadAsync(cache, "AAA"));
+        Assert.Equal(0, provider.Calls);
+    }
+
+    // The committed Alpaca composition builds identical query hashes from public config and cannot fetch or archive observations.
+    [Fact]
+    public async Task CommittedAlpacaIdentity_MatchesLiveRequestHashesWithoutAccessingEnvironment()
+    {
+        using var fixture = new Fixture();
+        var run = fixture.Run("metadata", ["AAA"]) with { Provider = "alpaca" };
+        run = run with { Engine = run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthFiveMinuteV1 } };
+        var archive = new FileSystemRawArchiveWriter(new RawArchiveOptions(run.RawRoot));
+        var replayProviders = ConfiguredDataProviders.FromEnvironment(_ => throw new InvalidOperationException("Environment access is unavailable."));
+        var replay = replayProviders.DescribePreparedMarket(run, archive);
+        using var client = new HttpClient();
+        var live = new AlpacaMarketDataProvider(client, AlpacaOptions.Create(ProductionProfile.Paper), archive, adjustmentPolicy: "raw");
+        var expected = new CachedMarketDataProvider(live, run.NormalizedRoot, "cache_only");
+        var offline = new CachedMarketDataProvider(replay, run.NormalizedRoot, "cache_only");
+        var date = DateOnly.FromDateTime(Start.UtcDateTime);
+
+        Assert.Equal(expected.GetPreparedBarsRequestSha256("AAA", "5m", Start, Start.AddMinutes(5)),
+            offline.GetPreparedBarsRequestSha256("AAA", "5m", Start, Start.AddMinutes(5)));
+        Assert.Equal(expected.GetPreparedCalendarRequestSha256(date, date),
+            offline.GetPreparedCalendarRequestSha256(date, date));
+        var source = Assert.IsAssignableFrom<IMarketSessionScheduleProvider>(replay);
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => source.LoadMarketSessionSchedulesAsync(date, date, default));
+        Assert.Contains("cannot request provider data", refused.Message);
+        Assert.Empty(Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories));
+    }
+
     /// <summary>Replay metadata cannot create a first selection or select an alternate snapshot, even when its bytes are otherwise identical.</summary>
     [Theory]
     [InlineData(false)]
@@ -537,11 +637,16 @@ public sealed class PreparedMarketDataServiceTests
     private sealed class CalendarSyntheticProvider(string rawRoot) : SyntheticProvider(rawRoot), IMarketSessionScheduleProvider
     {
         public List<(DateOnly Start, DateOnly End)> CalendarCaptures { get; } = [];
+        public int CalendarReads { get; private set; }
         /// <summary>Explicit fixture sessions intentionally disagree by one minute with the frozen execution calendar.</summary>
         public Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>> LoadMarketSessionSchedulesAsync(DateOnly startDateInclusive,
-            DateOnly endDateInclusive, CancellationToken cancellationToken) => Task.FromResult<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>>(
+            DateOnly endDateInclusive, CancellationToken cancellationToken)
+        {
+            CalendarReads++;
+            return Task.FromResult<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>>(
                 Enumerable.Range(startDateInclusive.DayNumber, endDateInclusive.DayNumber - startDateInclusive.DayNumber + 1)
                     .Select(DateOnly.FromDayNumber).ToDictionary(date => date, date => new MarketSessionSchedule(date, true, new(9, 30), new(15, 59))));
+        }
 
         /// <summary>Archives every explicit synthetic calendar date before declaring the fixture response complete.</summary>
         public override async Task<HistoricalCalendarCapture> CaptureHistoricalCalendarAsync(DateOnly startDate, DateOnly endDate, CancellationToken cancellationToken)

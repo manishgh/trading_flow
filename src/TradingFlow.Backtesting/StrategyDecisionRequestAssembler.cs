@@ -6,6 +6,7 @@ using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Research;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Configuration;
+using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Strategies;
@@ -260,7 +261,8 @@ public static class StrategyDecisionRequestAssembler
         }
 
         var suffixPrev = prefixLength > 0 ? sourceBars[prefixLength - 1].Timestamp : DateTimeOffset.MinValue;
-        for (var i = prefixLength; i < count; i++)
+        // Canonical disk series already guarantee strict source ordering; do not reread their future suffix per decision.
+        for (var i = prefixLength; sourceBars is not IWindowedCandleSeries && i < count; i++)
         {
             var barTs = sourceBars[i].Timestamp;
             if (barTs <= suffixPrev || barTs.Add(duration) <= asOfUtc)
@@ -319,7 +321,8 @@ public static class StrategyDecisionRequestAssembler
             .OrderBy(bar => bar.Timestamp)
             .ToImmutableArray();
         var completedSnapshots = sourceSnapshots
-            .Where(snapshot => snapshot.Timestamp.Add(duration) <= asOfUtc)
+            .Where(snapshot => snapshot.Timestamp.Add(duration) <= asOfUtc &&
+                (snapshot.AvailableAtUtc is null || snapshot.AvailableAtUtc <= asOfUtc))
             .OrderBy(snapshot => snapshot.Timestamp)
             .ToImmutableArray();
         RequireCausalSnapshotAlignment(symbol, timeframe, sourceBars, completedBars, completedSnapshots, duration, asOfUtc);
@@ -372,7 +375,8 @@ public static class StrategyDecisionRequestAssembler
         // Confirm the suffix is also strictly ascending and never completes at or before asOfUtc so an out-of-order
         // bar in the tail always falls back to the full sort + alignment check.
         var suffixPrev = prefixLength > 0 ? sourceBars[prefixLength - 1].Timestamp : DateTimeOffset.MinValue;
-        for (var i = prefixLength; i < count; i++)
+        // Validate only consumed aligned observations for an immutable canonical source; arbitrary callers retain full checks.
+        for (var i = prefixLength; sourceBars is not IWindowedCandleSeries && i < count; i++)
         {
             var barTs = sourceBars[i].Timestamp;
             if (barTs <= suffixPrev ||
@@ -394,6 +398,7 @@ public static class StrategyDecisionRequestAssembler
             var snap = sourceSnapshots[i];
             if (bar.Timestamp <= previousTimestamp ||
                 snap.Timestamp != bar.Timestamp ||
+                snap.AvailableAtUtc > asOfUtc ||
                 bar.Timestamp.Add(duration) > asOfUtc ||
                 (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
             {
@@ -596,6 +601,7 @@ public static class StrategyDecisionRequestAssembler
         if (executionSnapshot.Timestamp != orderPlan.StopContextTimestampUtc ||
             !executionSnapshot.Timeframe.Equals(orderPlan.ExecutionTimeframe, StringComparison.OrdinalIgnoreCase) ||
             executionSnapshot.Timestamp.Add(duration) > orderPlan.TriggeredAtUtc ||
+            executionSnapshot.AvailableAtUtc > orderPlan.TriggeredAtUtc ||
             executionSnapshot.CurrentPrice != orderPlan.TriggerReferencePrice)
             throw new InvalidOperationException("Triggered execution context is mismatched or not completed before the decision.");
         return signal with

@@ -179,7 +179,16 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
             string.Join(Environment.NewLine, selected.Select(item =>
                 $"{item.Definition.StrategyName}: {ExecutionAssumptionNote(run, item.Definition)}")),
             StrategyHorizonResolver.Resolve(selected[0].Definition),
-            SourceHistoryNote(run, selected[0].Definition), AccountLossAssumption(run.Engine.AccountLossReplay));
+            SourceHistoryNote(run, selected[0].Definition), AccountLossAssumption(run.Engine.AccountLossReplay),
+            run.Engine.Warmup is { } warmup ? new(warmup.MinimumSessions, warmup.StrategySessions,
+                warmup.RequestedSessions, warmup.EffectiveSessions, warmup.FirstEligibleSessionUtc) : DefaultWarmup(run, selected));
+    }
+
+    // Legacy previews disclose configured history without starting a new calendar read or changing their frozen source windows.
+    private static BacktestWarmupSettingsResponse DefaultWarmup(BacktestRunConfig run, IReadOnlyList<StrategyOption> selected)
+    {
+        var requirements = TradingFlow.Backtesting.BacktestWarmupResolver.Requirements(run, selected.Select(value => value.Definition).ToArray());
+        return new(requirements.Minimum, requirements.Strategy, null, requirements.Effective, null);
     }
 
     /// <summary>Show the exact configured limits before the immutable profile is accepted.</summary>
@@ -310,7 +319,9 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
             request.CachePolicy, [], request.TestWindowStartUtc, request.TestWindowEndUtc, universe.UniverseSnapshotId, universe.ResolvedAtUtc,
             String.Join("+", universe.Members.SelectMany(item => item.Sources).Select(item => item.SourceKind).Distinct().Order()),
             evidence.Engine, run.Engine.ExecutionReplayPolicyId, run, TradingFlow.Application.Jobs.BacktestEligibility.ToRules(request.Eligibility, run.Engine.ExecutionReplayPolicyId),
-            TradingFlow.Application.Jobs.BacktestEligibility.ToRanking(request.Eligibility, run.Engine.ExecutionReplayPolicyId), ranked));
+            TradingFlow.Application.Jobs.BacktestEligibility.ToRanking(request.Eligibility, run.Engine.ExecutionReplayPolicyId), ranked,
+            request.RetrospectiveSubset is { } subset ? new TradingFlow.Domain.Backtesting.RetrospectiveSubsetReference(
+                subset.SymbolsPath, subset.SymbolsSha256, subset.SourcePath, subset.SourceSha256, subset.ObservedAtUtc, subset.SelectionRule, subset.OriginalPlanSha256) : null));
         try
         {
             var generated = reader.ReadBacktestRun(path);
@@ -328,16 +339,29 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         IReadOnlyList<StrategyOption> selected, StartBacktestRequest request, CancellationToken token)
     {
         var run = BacktestExecutionProfileResolver.Resolve(profile, selected.Select(item => item.Definition).ToArray(), request.ExecutionReplayPolicyId);
+        run = run with
+        {
+            CachePolicy = request.CachePolicy,
+            TimeWindow = run.TimeWindow with { WarmupSessions = request.WarmupSessions ?? run.TimeWindow.WarmupSessions }
+        };
+        if (TradingFlow.Backtesting.BacktestWarmupResolver.NeedsResolution(run, selected.Select(item => item.Definition).ToArray()))
+        {
+            run = writer.ResolveBacktestDataRoots(run);
+            return await TradingFlow.Backtesting.BacktestWarmupResolver.ResolveAsync(run, selected.Select(item => item.Definition).ToArray(),
+                request.TestWindowStartUtc, request.TestWindowEndUtc,
+                dataProviders ?? TradingFlow.Backtesting.ConfiguredDataProviders.FromEnvironment(), token);
+        }
         if (StrategyHorizonResolver.Resolve(selected[0].Definition) != "day") return run;
         run = writer.ResolveBacktestDataRoots(run);
         var zone = TimeZoneInfo.FindSystemTimeZoneById(selected[0].Definition.Session.ExchangeTimezone);
         var firstDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(request.TestWindowStartUtc, zone).DateTime);
-        var provider = (dataProviders ?? TradingFlow.Backtesting.ConfiguredDataProviders.FromEnvironment()).CreateMarket(run,
-            new FileSystemRawArchiveWriter(new RawArchiveOptions(run.RawRoot)), run.NormalizedRoot);
+        var provider = (dataProviders ?? TradingFlow.Backtesting.ConfiguredDataProviders.FromEnvironment()).CreateCalendarSource(run,
+            new FileSystemRawArchiveWriter(new RawArchiveOptions(run.RawRoot)));
         try
         {
             // This is a bounded session-calendar read; no candles or news are requested during plan review.
-            var calendar = new CachedMarketDataProvider(provider, run.NormalizedRoot, "use_cache");
+            var calendar = new CachedMarketDataProvider(provider, run.NormalizedRoot,
+                TradingFlow.Backtesting.BacktestWarmupResolver.CalendarCachePolicy(run));
             var requiredSessions = selected.Any(item => item.Definition.EntryRules.OpeningRangeBreakout is not null) ? 20 : 1;
             var schedules = await calendar.LoadSessionContextCalendarAsync(firstDate, token, requiredSessions);
             return BacktestSessionContextResolver.IncludeCompletedSessions(run, request.TestWindowStartUtc, schedules, zone, requiredSessions);

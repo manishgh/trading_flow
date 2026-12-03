@@ -43,6 +43,7 @@ internal sealed class BacktestRunWorkspace
             Runner.ReleasePreparedData();
             try
             {
+                Runner.ReleaseRollingExecutionInputs();
                 var resultSha256 = File.Exists(ResultPath) ? BacktestRunInputCleanup.FileSha256(ResultPath) : null;
                 BacktestRunInputCleanup.WriteManifest(ownership with
                 {

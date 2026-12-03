@@ -36,8 +36,7 @@ public sealed partial class BacktestRunner
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var audits = new List<MissedMoveAudit>();
 
-        foreach (var group in allBars
-            .Where(bar => executionTimeframes.Contains(bar.Timeframe))
+        foreach (var group in ExecutionCandleSpool.SelectFrames(allBars, executionTimeframes)
             .GroupBy(bar => $"{bar.Ticker.ToUpperInvariant()}|{bar.Timeframe}", StringComparer.OrdinalIgnoreCase))
         {
             var keyParts = group.Key.Split('|', 2);
@@ -610,9 +609,10 @@ public sealed partial class BacktestRunner
         var holdingRules = accounting is { ResearchScreenHoldingRules: true }
             ? new HoldingDataRules(NativeDailySessionLedger.ResolveSessions(accounting), accounting.SplitExDates) { Schedules = accounting.Sessions }
             : null;
-        var execution = new ChronologicalBacktestExecutionCoordinator(
+        using var execution = new ChronologicalBacktestExecutionCoordinator(
             portfolio, marketBars, executionEvidence: executionEvidence, holdingRules: holdingRules,
-            decisionHour: DecisionHourInputs(candidates, accounting), fillSchedules: accounting?.Sessions, accountLoss: accountLoss);
+            decisionHour: DecisionHourInputs(candidates, accounting), fillSchedules: accounting?.Sessions, accountLoss: accountLoss,
+            marketTimeIndex: marketBars as IExecutionMarketTimeIndex);
 
         foreach (var entryGroup in candidates
                      .OrderBy(candidate => candidate.EntryTimestamp.ToUniversalTime())
@@ -900,8 +900,7 @@ public sealed partial class BacktestRunner
         IReadOnlyList<BacktestTrade> completedTrades,
         IReadOnlyCollection<OhlcvBar> allBars)
     {
-        var tradingDays = allBars
-            .Where(bar => bar.Timeframe.Equals(strategy.Execution.Timeframe, StringComparison.OrdinalIgnoreCase))
+        var tradingDays = ExecutionCandleSpool.SelectFrames(allBars, [strategy.Execution.Timeframe])
             .Select(bar => ToExchangeDate(bar.Timestamp, strategy.Session.ExchangeTimezone))
             .Distinct()
             .OrderBy(day => day)

@@ -239,12 +239,11 @@ public static partial class IntradayPortfolioExecution
             NoStopAfterEntry
         }
 
-        private Dictionary<(string Symbol, DateTimeOffset Time), OhlcvBar>? minuteBarIndex;
+        private IIntradayMarketBarLookup? minuteBarIndex;
 
-        // One-minute bars by stock and minute start, built once on first use; duplicates are refused like duplicate five-minute bars.
-        private Dictionary<(string Symbol, DateTimeOffset Time), OhlcvBar>? MinuteBarIndex => request.MinuteBars is null ? null
-            : minuteBarIndex ??= request.MinuteBars.Where(bar => bar.Timeframe == "1m")
-                .ToDictionary(bar => (bar.Ticker.ToUpperInvariant(), bar.Timestamp));
+        // Native minute evidence borrows the bounded disk index; reference callers preserve their exact duplicate rejection.
+        private IIntradayMarketBarLookup? MinuteBarIndex => request.MinuteBars is null ? null
+            : minuteBarIndex ??= request.MinuteBars as IIntradayMarketBarLookup ?? new ReferenceIntradayBars(request.MinuteBars, "1m");
 
         /// <summary>The stock's upper-case symbol, the key of every bar index.</summary>
         private static string Symbol(Intent intent) => intent.Candidate.Ticker.ToUpperInvariant();
@@ -260,14 +259,16 @@ public static partial class IntradayPortfolioExecution
                 ? null : minutes;
         }
 
-        /// <summary>The valid one-minute bars of the stock inside <paramref name="bar"/>, in time order; empty when there are none.</summary>
+        /// <summary>The valid one-minute bars known by the surrounding five-minute completion; any delayed minute leaves their order unknown.</summary>
         private OhlcvBar[] MinutesInside(Intent intent, OhlcvBar bar)
         {
             if (MinuteBarIndex is not { } index) return [];
             var symbol = Symbol(intent);
-            return Enumerable.Range(0, 5)
+            var minutes = Enumerable.Range(0, 5)
                 .Select(minute => index.GetValueOrDefault((symbol, bar.Timestamp.AddMinutes(minute))))
                 .OfType<OhlcvBar>().Where(ValidBar).ToArray();
+            // A partial on-time subset can change trigger/stop ordering even when its extrema still match; delayed evidence makes the set unknown.
+            return minutes.Any(minute => minute.KnownAtUtc > bar.Timestamp.AddMinutes(5)) ? [] : minutes;
         }
 
         /// <summary>
@@ -302,7 +303,7 @@ public static partial class IntradayPortfolioExecution
         /// <summary>
         /// At 16:00, after the last five-minute bar has completed, cancels unfilled entry shares of orders that run until the
         /// close and exits open shares at the session's official closing price. Liquidity, when limited, uses the just-completed
-        /// last bar's volume less the shares this order already filled against that bar. A missing closing price leaves the
+        /// last bar's volume, received by that close, less the shares this order already filled against that bar. A missing closing price leaves the
         /// exposure unknown instead of inventing an exit.
         /// </summary>
         private void LiquidateAtSessionClose(DateTimeOffset close)
@@ -317,7 +318,7 @@ public static partial class IntradayPortfolioExecution
                 var lastStart = close.AddMinutes(-5);
                 OhlcvBar? last = null;
                 if (request.Portfolio.MaxBarParticipationPct > 0 &&
-                    (!bars.TryGetValue((symbol, lastStart), out last) || !ValidBar(last)))
+                    (!bars.TryGetValue((symbol, lastStart), out last) || !ValidBar(last) || last.KnownAtUtc > close))
                 { Fail(intent, close, "session_close_lagged_liquidity_evidence_missing"); continue; }
                 var auction = new OhlcvBar(symbol, close, "5m", price, price, price, price, last?.Volume ?? 0m);
                 var fill = Simulate(intent, auction, intent.Open, !intent.Long, SimulatedOrderType.Market, intent.FilledIn(lastStart),

@@ -39,6 +39,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TradingFlow.Contracts", "sr
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TradingFlow.Application", "src\TradingFlow.Application\TradingFlow.Application.csproj", "{872C385A-10E1-4246-8776-4F3C6A40F37B}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "TradingFlow.PaperExperiment", "src\TradingFlow.PaperExperiment\TradingFlow.PaperExperiment.csproj", "{40652A2F-C813-4651-8758-6A2DCB37FC6A}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -253,6 +255,18 @@ Global
 		{872C385A-10E1-4246-8776-4F3C6A40F37B}.Release|x64.Build.0 = Release|Any CPU
 		{872C385A-10E1-4246-8776-4F3C6A40F37B}.Release|x86.ActiveCfg = Release|Any CPU
 		{872C385A-10E1-4246-8776-4F3C6A40F37B}.Release|x86.Build.0 = Release|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Debug|x64.Build.0 = Debug|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Debug|x86.Build.0 = Debug|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Release|x64.ActiveCfg = Release|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Release|x64.Build.0 = Release|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Release|x86.ActiveCfg = Release|Any CPU
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -275,5 +289,6 @@ Global
 		{D0C14736-3955-4573-BFDC-F070202728F7} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{44BE67D7-65E4-4B22-96C3-37B0317CE8FF} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{872C385A-10E1-4246-8776-4F3C6A40F37B} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{40652A2F-C813-4651-8758-6A2DCB37FC6A} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

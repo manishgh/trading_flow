@@ -1,0 +1,135 @@
+{
+  "previousAggregate": "9318402443573442acc0313c9dd663c7bff9797479f84e1e361f366330977c6e",
+  "correctedAggregate": "d88767b4c5ec5800c0e4b12ec633328a6eb6925367ef15471dc1d35b4967221c",
+  "assemblies": {
+    "TradingFlow.Alpaca.dll": {
+      "previous": "75f58c127a1476dfd02051fe5dd2954ad0c348fcb260b8d9cdb25d68f93668b7",
+      "corrected": "75f58c127a1476dfd02051fe5dd2954ad0c348fcb260b8d9cdb25d68f93668b7"
+    },
+    "TradingFlow.Application.dll": {
+      "previous": "02bd448dccd463abf78ccd6e326e7cb257ac7b655549d7ee21cb6ca5dad91030",
+      "corrected": "02bd448dccd463abf78ccd6e326e7cb257ac7b655549d7ee21cb6ca5dad91030"
+    },
+    "TradingFlow.Backtesting.dll": {
+      "previous": "67eec2e3a0d027f5157ed4a4caf256d4ab6bf6f3b837541b72d9b65820899c52",
+      "corrected": "67eec2e3a0d027f5157ed4a4caf256d4ab6bf6f3b837541b72d9b65820899c52"
+    },
+    "TradingFlow.Data.dll": {
+      "previous": "32649805f57250911c719427d9f854d673112ed8eb2f3b82743f798e30fcd8ac",
+      "corrected": "32649805f57250911c719427d9f854d673112ed8eb2f3b82743f798e30fcd8ac"
+    },
+    "TradingFlow.Domain.dll": {
+      "previous": "dda6db389d24b0519097f6de2f79912df70773e00719e9514685b4c5bb46e5de",
+      "corrected": "dda6db389d24b0519097f6de2f79912df70773e00719e9514685b4c5bb46e5de"
+    },
+    "TradingFlow.Engine.dll": {
+      "previous": "2f367a3303c95ac1b5cfa1807523c0479a3dda0b9afbe1bfcfcb7e40c383b34d",
+      "corrected": "2f367a3303c95ac1b5cfa1807523c0479a3dda0b9afbe1bfcfcb7e40c383b34d"
+    },
+    "TradingFlow.Web.dll": {
+      "previous": "4bb909e3a6056da86196bd37f1d725f8d2efb0bcfa8f47cb4cc235d29234bcb2",
+      "corrected": "40a55453f774981180d8d9377a40cb308550eef630783efd6ae99e2b429a7304"
+    }
+  },
+  "limits": {
+    "privateBytes": 3000000000,
+    "residentBytes": 3000000000,
+    "systemUsedPct": 90,
+    "kernelReported": {
+      "flags": "0x2108",
+      "active": 1,
+      "process": 2999996416,
+      "job": 0,
+      "structure": 144
+    }
+  },
+  "fullReleaseSuite": {
+    "passed": 4577,
+    "failed": 0,
+    "optInSkipped": 5,
+    "trxSha256": "843b6fdf416f6f298011c844e3cd8616167f2e4617af895b392c7f31e21ced2a",
+    "terminal": {
+      "Reason": "completed",
+      "SupervisorExitCode": 0,
+      "WorkerExitCode": 0,
+      "WorkerProcessId": 3404,
+      "PeakPrivateBytes": 1510883328,
+      "PeakWorkingSetBytes": 2013290496
+    },
+    "peakSystemUsedPct": 84.895,
+    "statusSha256": "894a963b075ee90f90364b6836bceea8465215e20e5bc35794585592c8751b92"
+  },
+  "nativeChecks": {
+    "passed": 40,
+    "failed": 0,
+    "checks": [
+      "fixed_decimal_3GB_limits",
+      "exact_physical_90_percent_boundary",
+      "exact_private_boundary",
+      "exact_working_set_boundary",
+      "production_threshold_override_rejected",
+      "dedicated_replay_uses_stable_shared_latch",
+      "dedicated_replay_pins_only_local_backtest_entry",
+      "dedicated_replay_worker_digest_verified",
+      "retired_874_stock_original_job_refused",
+      "retired_874_stock_request_hash_refused",
+      "dedicated_replay_changed_worker_refused",
+      "replay_preflight_tests_make_no_admission_or_worker_output",
+      "worker_accepts_actual_kernel_production_limits",
+      "worker_rejects_different_kernel_commit_limit",
+      "native_normal_completion",
+      "worker_enters_job_before_user_code",
+      "exact_windows_argv_roundtrip",
+      "authenticated_environment_preserved",
+      "stderr_preserved",
+      "normal_completion_releases_owned_pending_latch",
+      "native_kernel_commit_limit_notification",
+      "kernel_notification_receipt_recorded",
+      "commit_worker_terminated",
+      "guaranteed_committed_memory_notification_verified",
+      "guaranteed_notification_worker_terminated",
+      "memory_stop_latch_persisted",
+      "memory_stop_refuses_restart_before_creation",
+      "native_working_set_watchdog",
+      "resident_worker_terminated",
+      "physical_ram_preflight_refuses_creation",
+      "physical_ram_runtime_watchdog",
+      "host_pressure_worker_terminated",
+      "monitor_error_fails_closed_and_latches",
+      "monitor_failure_worker_terminated",
+      "kernel_refuses_second_worker_or_descendant",
+      "native_launch_failure_has_no_running_child",
+      "supervisor_death_probe_started_owned_worker",
+      "owned_synthetic_supervisor_terminated",
+      "kernel_kill_on_supervisor_death",
+      "supervisor_death_leaves_durable_stop_latch"
+    ],
+    "productionCommitBytes": 3000000000,
+    "productionResidentBytes": 3000000000,
+    "guaranteedCommitNotificationBytes": 2999995904,
+    "productionPhysicalPercent": 90,
+    "actualResearchWorkersStarted": 0,
+    "completedAtUtc": "2026-11-30T03:27:33.9081046+00:00"
+  },
+  "scheduledEmptyQueue": {
+    "expected": "unknown job rejected after kernel containment verified",
+    "terminal": {
+      "Reason": "worker_failed",
+      "SupervisorExitCode": 1,
+      "WorkerExitCode": 3762504530,
+      "WorkerProcessId": 22580,
+      "PeakPrivateBytes": 42766336,
+      "PeakWorkingSetBytes": 131338240
+    },
+    "peakSystemUsedPct": 83.38,
+    "statusSha256": "2599a9c8a876f76055e2127fb08ab02e83ccaf642372afcb6bd364eb72661bf9"
+  },
+  "economicParityReceipt": {
+    "file": "rolling-replay-trade-parity-2026-11-30.json",
+    "sha256": "9c40db8efe4e7530bb506d5de1550e3c763e8d5e5b183f09a159208cec63b31f"
+  },
+  "capacityReceipt": {
+    "file": "guarded-synthetic-memory-capacity-release27-2026-11-30.json",
+    "sha256": "6e82e837260c90e4c11e96b970f0d00ab4f471c09b69a67d909525fcf29a3c37"
+  }
+}

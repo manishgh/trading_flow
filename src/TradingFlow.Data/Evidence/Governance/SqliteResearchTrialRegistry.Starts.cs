@@ -76,6 +76,8 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
     private async Task<(string? Review, bool Replay, string? Refusal, DateTimeOffset? ObservationCutoff)> ReviewStartAsync(SqliteConnection connection,
         SqliteTransaction transaction, FrozenResearchStart request, CancellationToken token)
     {
+        if (request.Variants.Any(variant => variant.Formulas.GetValueOrDefault("retrospective_subset") == "true"))
+            return (null, false, "A retrospective subset requires an exact saved-plan diagnostic review; ordinary study or replay admission cannot authorize it.", null);
         if (request.Kind is ResearchStartKind.SignalStudy or ResearchStartKind.CatalogStudy)
             return (null, false, null, null);
         var replay = reviews.DiagnosticReplays.SingleOrDefault(entry => entry.RequestSha256 == request.RequestSha256);
@@ -360,7 +362,9 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
         // Never hold the registry writer lock while hashing finished output.
         var artifactHash = job.Status != "completed" ? null : owningStart.Binding.RetrospectiveWishlist
             ? await VerifyRetrospectiveResultAsync(owningStart.Binding, artifact, token)
-            : artifact is null ? null : ResearchStartIdentity.HashFile(artifact);
+            : owningStart.Binding.Request.Variants.Any(variant => variant.Formulas.GetValueOrDefault("retrospective_subset") == "true")
+                ? await VerifyRetrospectiveSubsetResultAsync(owningStart.Binding, artifact, token)
+                : artifact is null ? null : ResearchStartIdentity.HashFile(artifact);
         var publication = verifyPublication is not null && job.Status == "completed" ? await verifyPublication(token) : null;
         await using var transaction = connection.BeginTransaction(deferred: false);
         var start = await FindQueueStartAsync(connection, transaction, job, token);

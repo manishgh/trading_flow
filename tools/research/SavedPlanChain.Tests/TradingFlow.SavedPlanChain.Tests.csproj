@@ -12,5 +12,7 @@
     <Compile Include="../SavedPlanChain/ChainModels.cs" Link="ChainModels.cs" />
     <Compile Include="../SavedPlanChain/ChainTickRunner.cs" Link="ChainTickRunner.cs" />
     <Compile Include="../SavedPlanChain/ChainStateStore.cs" Link="ChainStateStore.cs" />
+    <Compile Include="../SavedPlanChain/GuardedChainWorker.cs" Link="GuardedChainWorker.cs" />
+    <ProjectReference Include="../../../src/TradingFlow.Domain/TradingFlow.Domain.csproj" />
   </ItemGroup>
 </Project>

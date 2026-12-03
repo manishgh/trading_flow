@@ -94,7 +94,9 @@ public sealed record BacktestPlanResponse(long PlanId, DateTimeOffset SavedAtUtc
     public override string ToString() => $"{Run.RunName} · {Cohorts.Count} groups · {SavedAtUtc:u}";
 }
 
-public sealed record StartBacktestPlanRequest(string ContractVersion, string IdempotencyKey);
+public sealed record StartBacktestPlanRequest(string ContractVersion, string IdempotencyKey,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool GuardedWorkerRequired = false);
 
 /// <summary>Exact server-resolved costs and policy displayed before saving and retained when a saved plan is reopened.</summary>
 public sealed record BacktestResolvedSettingsResponse(string ConfigurationKey, string ConfigurationSha256,
@@ -103,7 +105,13 @@ public sealed record BacktestResolvedSettingsResponse(string ConfigurationKey, s
     DateTimeOffset? PrecommittedLiquidationSourceUtc, IReadOnlyList<BacktestStrategySettingsResponse> Strategies,
     string? CutoffPolicy = null, string Horizon = "swing", string? RequiredMarketDataContext = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    string? AccountLossReplay = null);
+    string? AccountLossReplay = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    BacktestWarmupSettingsResponse? Warmup = null);
+
+/// <summary>The requested and effective completed-session history and first scheduled evaluation open, not a promise of valid source bars.</summary>
+public sealed record BacktestWarmupSettingsResponse(int MinimumSessions, int StrategySessions, int? RequestedSessions,
+    int EffectiveSessions, DateTimeOffset? FirstEligibleSessionUtc);
 
 public sealed record BacktestStrategySettingsResponse(StrategyReference Identity, string Name, decimal SlippageBps,
     StrategyReference? DerivedFromIdentity, TradingFlow.Contracts.Operator.StrategyAdmissionProfileResponse? AdmissionProfile,
@@ -198,3 +206,12 @@ public sealed record SavedPlanMonthlyTradeSample(
     string ExitReason,
     decimal NetProfit,
     decimal? RMultiple);
+
+/// <summary>Hash-bound later-observed roster used only to restrict an original frozen screen in diagnostic research.</summary>
+public sealed record RetrospectiveSubsetReference(string SymbolsPath, string SymbolsSha256,
+    string SourcePath, string SourceSha256, DateTimeOffset ObservedAtUtc, string SelectionRule,
+    string? OriginalPlanSha256 = null);
+
+/// <summary>Creates a new saved diagnostic plan from exact original choices; it does not admit or execute jobs.</summary>
+public sealed record SaveRetrospectiveSubsetPlanRequest(string SourcePlanSha256, string RunName,
+    RetrospectiveSubsetReference Subset);

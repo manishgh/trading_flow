@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "admissionProfiles": [
     {
       "profileId": "opening-range-breakout-next-open-research-v1",
@@ -54,7 +54,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "opening-range-breakout-next-open-research-v1",
-      "reason": "Approved stage 2: fifteen-minute range, frozen body direction and twenty-session median opening RVOL > 1. Completed post-range five-minute close strictly beyond outward-valid trigger commits next-opening market entry (earliest 09:50 New York). Stop is completed breakout candle low/high rounded outward without added buffer. Known-close sizing, actual gap fills and 3R, lagged opening liquidity, existing protection/costs/caps/deadline and two filled parents with fresh post-resolution inside rearm. Diagnostic backtest research only."
+      "reason": "Approved stage 2: fifteen-minute range, frozen body direction and twenty-session median opening RVOL > 1. Completed post-range five-minute close strictly beyond outward-valid trigger commits next-opening market entry (earliest 09:50 New York). Stop is completed breakout candle low/high rounded outward without added buffer. Known-close sizing, actual gap fills and 3R, lagged opening liquidity, existing protection/costs/caps/deadline and two filled parents with fresh post-resolution inside rearm. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "intraday",
+        "warmupSessions": 20,
+        "legacyContentSha256": "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v4.yaml",
@@ -68,6 +73,11 @@
         "strategyId": "technical.opening-range-breakout",
         "semanticVersion": "1.2.0",
         "contentSha256": "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4"
+      },
+      "research": {
+        "horizon": "intraday",
+        "warmupSessions": 20,
+        "legacyContentSha256": "83b58ddd3b6b2017c717066e98ce92b513537b9aa467283b32f72375ded14429"
       }
     },
     {
@@ -82,6 +92,11 @@
         "strategyId": "technical.opening-range-breakout",
         "semanticVersion": "2.0.0",
         "contentSha256": "83b58ddd3b6b2017c717066e98ce92b513537b9aa467283b32f72375ded14429"
+      },
+      "research": {
+        "horizon": "intraday",
+        "warmupSessions": 20,
+        "legacyContentSha256": "b71cf7b8a017004937efb28d6d25c57d931061c522a7444067d2463e6ac33750"
       }
     },
     {
@@ -91,7 +106,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "bollinger-squeeze-as-traded-research-v1",
-      "reason": "Approved 18 November 2026 (docs/design-review/2026-11-18/regime-gate-and-bollinger-squeeze.md, option A): Bollinger (2001) squeeze. Previous session band width in the lowest 15% of its 60 widths, close above the 10-session high, volume at least 1.5x the 20-session median, close in the top quarter of the range, SPY above its rising 50-day average (higher than 20 sessions earlier), for Nasdaq-listed stocks QQQ under the same rule, and FRED VIXCLS previous-session sizing (full 0.5% risk below 18, half risk 18-22, no new longs above 22). Next-open entry, 1 ATR stop, 2.5R target, 10-session time exit, as-traded bars on a whole-market ADR% >= 2.5 screen. Diagnostic backtest research only."
+      "reason": "Approved 18 November 2026 (docs/design-review/2026-11-18/regime-gate-and-bollinger-squeeze.md, option A): Bollinger (2001) squeeze. Previous session band width in the lowest 15% of its 60 widths, close above the 10-session high, volume at least 1.5x the 20-session median, close in the top quarter of the range, SPY above its rising 50-day average (higher than 20 sessions earlier), for Nasdaq-listed stocks QQQ under the same rule, and FRED VIXCLS previous-session sizing (full 0.5% risk below 18, half risk 18-22, no new longs above 22). Next-open entry, 1 ATR stop, 2.5R target, 10-session time exit, as-traded bars on a whole-market ADR% >= 2.5 screen. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v1.yaml",
@@ -100,7 +120,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 5): 21-EMA trend pullback (ATR-14 control). Stock above rising 50-day SMA (higher than 20 sessions earlier), strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, 1-5 bar low-volume pullback (RVOL < 0.85) into within 0.5 * ATR(14) of the 21-day EMA while pullback and trigger lows stay at or above the 50-day SMA, trigger bar closes above EMA(21) and prior session high, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only."
+      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 5): 21-EMA trend pullback (ATR-14 control). Stock above rising 50-day SMA (higher than 20 sessions earlier), strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, 1-5 bar low-volume pullback (RVOL < 0.85) into within 0.5 * ATR(14) of the 21-day EMA while pullback and trigger lows stay at or above the 50-day SMA, trigger bar closes above EMA(21) and prior session high, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "0a2cac80c7a629eae0a9c1def135ae757a806210545e4d4ca9e5b9884452e72c"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/ema21-trend-pullback-mtr14.bt-v1.yaml",
@@ -114,6 +139,11 @@
         "strategyId": "technical.ema21-trend-pullback",
         "semanticVersion": "1.0.0",
         "contentSha256": "0a2cac80c7a629eae0a9c1def135ae757a806210545e4d4ca9e5b9884452e72c"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
       }
     },
     {
@@ -123,7 +153,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 6): Rubber-band reclaim. Stock above rising 50-day SMA (higher than 20 sessions earlier), strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, prior stretch bar within 3 sessions closing both below the lower Bollinger Band and with RSI(2) < 10 with a 48-hour fresh-news veto, trigger bar closing above the prior session high, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only."
+      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 6): Rubber-band reclaim. Stock above rising 50-day SMA (higher than 20 sessions earlier), strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, prior stretch bar within 3 sessions closing both below the lower Bollinger Band and with RSI(2) < 10 with a 48-hour fresh-news veto, trigger bar closing above the prior session high, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "d556e04c828b9c2096be3c2e88ac3da937d076d47dac659f75c4a95e33b953c2"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/news-orb-swing.bt-v1.yaml",
@@ -132,7 +167,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-18/swing-orb-and-vix-gate-proposal.md Option B and docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 4): Swing ORB on Tier-1 news. Requires a Tier-1 catalyst (earnings, guidance, fda, contract, upgrade) within 18 hours under a +5-minute conservative receipt delay with FinBERT negative veto (<= -0.15 across the window), opening gap up >= 0.75 * ATR(14)_{D-1}, first-30m (09:30-10:00 NY) RVOL >= 2.0 vs prior 20-session median opening volume, daily close above both 09:30-10:00 NY high and session VWAP, strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only."
+      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-18/swing-orb-and-vix-gate-proposal.md Option B and docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 4): Swing ORB on Tier-1 news. Requires a Tier-1 catalyst (earnings, guidance, fda, contract, upgrade) within 18 hours under a +5-minute conservative receipt delay with FinBERT negative veto (<= -0.15 across the window), opening gap up >= 0.75 * ATR(14)_{D-1}, first-30m (09:30-10:00 NY) RVOL >= 2.0 vs prior 20-session median opening volume, daily close above both 09:30-10:00 NY high and session VWAP, strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakdown.bt-v1.yaml",
@@ -141,7 +181,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Short mirror of Bollinger squeeze breakout. Prior session Bollinger band width in lowest 15% of 60 widths, close below 10-session low, RVOL >= 1.5, close in bottom quarter (CLV <= 0.25), strategy-owned ADR% >= 2.5% and dollar volume >= $20M, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing (< 18 refused, 18-22 half risk, > 22 full risk). Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only."
+      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Short mirror of Bollinger squeeze breakout. Prior session Bollinger band width in lowest 15% of 60 widths, close below 10-session low, RVOL >= 1.5, close in bottom quarter (CLV <= 0.25), strategy-owned ADR% >= 2.5% and dollar volume >= $20M, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing (< 18 refused, 18-22 half risk, > 22 full risk). Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "2f72d5dff08f71c823c887999cb763f70dfee95eddde13885ca59c8977a205e5"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/news-orb-breakdown.bt-v1.yaml",
@@ -150,7 +195,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Short Swing ORB on negative Tier-1 news (Option B). Requires negative Tier-1 catalyst (earnings, guidance, fda, downgrade) within 18 hours with +5-minute conservative receipt delay, negative cue or FinBERT < 0, and positive FinBERT veto (>= +0.15 across the window), gap down >= 0.75 * ATR(14)_{D-1}, first-30m RVOL >= 2.0, opening range stays <= session VWAP, daily close below both 09:30-10:00 NY low and session VWAP, strategy-owned ADR% >= 2.5% and dollar volume >= $20M, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing. Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only."
+      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Short Swing ORB on negative Tier-1 news (Option B). Requires negative Tier-1 catalyst (earnings, guidance, fda, downgrade) within 18 hours with +5-minute conservative receipt delay, negative cue or FinBERT < 0, and positive FinBERT veto (>= +0.15 across the window), gap down >= 0.75 * ATR(14)_{D-1}, first-30m RVOL >= 2.0, opening range stays <= session VWAP, daily close below both 09:30-10:00 NY low and session VWAP, strategy-owned ADR% >= 2.5% and dollar volume >= $20M, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing. Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "140f1027c608f3c3509cd98491a498910bb63ea31da378525d3fc638632ad1a0"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/ema21-rejection-short.bt-v1.yaml",
@@ -159,7 +209,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Short 21-EMA trend rejection breakdown (ATR-14 control). Stock below falling 50-day SMA (lower than 20 sessions earlier), strategy-owned ADR% >= 2.5% and dollar volume >= $20M, 1-5 bar weak bounce (RVOL < 0.85) into within 0.5 * ATR(14) of EMA(21) while all highs stay <= SMA(50), trigger closes below EMA(21) and prior session low, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing. Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only."
+      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Short 21-EMA trend rejection breakdown (ATR-14 control). Stock below falling 50-day SMA (lower than 20 sessions earlier), strategy-owned ADR% >= 2.5% and dollar volume >= $20M, 1-5 bar weak bounce (RVOL < 0.85) into within 0.5 * ATR(14) of EMA(21) while all highs stay <= SMA(50), trigger closes below EMA(21) and prior session low, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing. Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "068587fa5c09f965bf991433f106832f7f7f64b5bb0731ecdebbf2dee7913994"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/ema21-rejection-short-mtr14.bt-v1.yaml",
@@ -173,6 +228,11 @@
         "strategyId": "technical.ema21-rejection-short",
         "semanticVersion": "1.0.0",
         "contentSha256": "068587fa5c09f965bf991433f106832f7f7f64b5bb0731ecdebbf2dee7913994"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "f174c30aa46c88ef1985770a91295443e778ab968d3d8c517d55dcfaa2dc3a21"
       }
     },
     {
@@ -182,7 +242,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Parabolic exhaustion shooting-star breakdown. Prior bar spikes >= 2.5 * ATR(14)_{D-1} above EMA(21)_{D-1} on a shooting star (upper wick >= 2.0 * max(|Close - Open|, 0.01), CLV <= 0.35), trigger closes below prior bar low, strategy-owned ADR% >= 2.5% and dollar volume >= $20M, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing. Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only."
+      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Parabolic exhaustion shooting-star breakdown. Prior bar spikes >= 2.5 * ATR(14)_{D-1} above EMA(21)_{D-1} on a shooting star (upper wick >= 2.0 * max(|Close - Open|, 0.01), CLV <= 0.35), trigger closes below prior bar low, strategy-owned ADR% >= 2.5% and dollar volume >= $20M, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing. Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "aa65f8ee25f2878de87bae6c739aa36165d7b45c42c01e611c93550e8c801ac7"
+      }
     },
     {
       "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.gate-spy-qqq.yaml",
@@ -196,6 +261,11 @@
         "strategyId": "technical.bollinger-squeeze-breakout",
         "semanticVersion": "1.0.0",
         "contentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "87a4539436fb853df6f2cfd5e4cb17e0b2c329d2daf203701c71467e3803c0e1"
       }
     },
     {
@@ -210,6 +280,11 @@
         "strategyId": "technical.bollinger-squeeze-breakout",
         "semanticVersion": "1.0.0",
         "contentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "bcf952a990d174e5d7c63939bee1aba76b47b096c5cdb04c3e67cead1590f40f"
       }
     },
     {
@@ -224,6 +299,11 @@
         "strategyId": "technical.ema21-trend-pullback",
         "semanticVersion": "1.0.0",
         "contentSha256": "0a2cac80c7a629eae0a9c1def135ae757a806210545e4d4ca9e5b9884452e72c"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "ea68ab3cd64829513b15d5f6f212b7008d14f6ca172a794c137605bc5352ccc2"
       }
     },
     {
@@ -238,6 +318,11 @@
         "strategyId": "technical.ema21-trend-pullback",
         "semanticVersion": "1.0.0",
         "contentSha256": "0a2cac80c7a629eae0a9c1def135ae757a806210545e4d4ca9e5b9884452e72c"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "c7b36ecde5d821a0219fedf8ce001c4ff581bc513cf71969a8a7c527507c5dcb"
       }
     },
     {
@@ -252,6 +337,11 @@
         "strategyId": "technical.ema21-trend-pullback",
         "semanticVersion": "1.1.0",
         "contentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "9f92a7d3b491af17969aadb21d3953c72fe89f4e225d00479f3e4e29db89ccee"
       }
     },
     {
@@ -266,6 +356,11 @@
         "strategyId": "technical.ema21-trend-pullback",
         "semanticVersion": "1.1.0",
         "contentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "c9476bfd975741112d614265bb3202cf94d93c622bfd80111facdb8ba2d587a4"
       }
     },
     {
@@ -280,6 +375,11 @@
         "strategyId": "technical.rubber-band-reclaim",
         "semanticVersion": "1.0.0",
         "contentSha256": "d556e04c828b9c2096be3c2e88ac3da937d076d47dac659f75c4a95e33b953c2"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "eafb552dce9f49c554ca482c0ced80b4e6f4e58a3a5fd6b675fe66e29f5ca521"
       }
     },
     {
@@ -294,6 +394,11 @@
         "strategyId": "technical.rubber-band-reclaim",
         "semanticVersion": "1.0.0",
         "contentSha256": "d556e04c828b9c2096be3c2e88ac3da937d076d47dac659f75c4a95e33b953c2"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "4407df98d787fa5b1754048c914cf0d839afae9e7011610d8cfe2f50006b3b66"
       }
     },
     {
@@ -308,6 +413,11 @@
         "strategyId": "technical.news-orb-swing",
         "semanticVersion": "1.0.0",
         "contentSha256": "15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "41b83e7afbbf48044abf9798485a63cc39dee54af0bf43d132bf9e8fd1371a06"
       }
     },
     {
@@ -322,6 +432,11 @@
         "strategyId": "technical.news-orb-swing",
         "semanticVersion": "1.0.0",
         "contentSha256": "15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "fbf36a9ea42bbb352819f73107552aca291dc8aca756a21900a690c00e311cad"
       }
     },
     {
@@ -336,6 +451,11 @@
         "strategyId": "technical.bollinger-squeeze-breakdown",
         "semanticVersion": "1.0.0",
         "contentSha256": "2f72d5dff08f71c823c887999cb763f70dfee95eddde13885ca59c8977a205e5"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "b416a18c7cd9ef45828bf484b99cac19f415d2eac9a419a4666b8db839ad1517"
       }
     },
     {
@@ -350,6 +470,11 @@
         "strategyId": "technical.bollinger-squeeze-breakdown",
         "semanticVersion": "1.0.0",
         "contentSha256": "2f72d5dff08f71c823c887999cb763f70dfee95eddde13885ca59c8977a205e5"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "44cf1399089b57f1a5f856ec33624fb67e97f10cea67e7dd77ba3740a1de08cf"
       }
     },
     {
@@ -364,6 +489,11 @@
         "strategyId": "technical.news-orb-breakdown",
         "semanticVersion": "1.0.0",
         "contentSha256": "140f1027c608f3c3509cd98491a498910bb63ea31da378525d3fc638632ad1a0"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "e792e86cbade144b9f37f0c4535d62b63128aa908935b4008ecb01efb1d83510"
       }
     },
     {
@@ -378,6 +508,11 @@
         "strategyId": "technical.news-orb-breakdown",
         "semanticVersion": "1.0.0",
         "contentSha256": "140f1027c608f3c3509cd98491a498910bb63ea31da378525d3fc638632ad1a0"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "34a16a45f0bb5e8e07d409f355a2447ffe8b270d5a0d11741c81ce2453aa6569"
       }
     },
     {
@@ -392,6 +527,11 @@
         "strategyId": "technical.ema21-rejection-short",
         "semanticVersion": "1.0.0",
         "contentSha256": "068587fa5c09f965bf991433f106832f7f7f64b5bb0731ecdebbf2dee7913994"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "e2f4b4a9344b0bc604552cb106af34606b12468bfe27801b4e43e02a9212afd4"
       }
     },
     {
@@ -406,6 +546,11 @@
         "strategyId": "technical.ema21-rejection-short",
         "semanticVersion": "1.0.0",
         "contentSha256": "068587fa5c09f965bf991433f106832f7f7f64b5bb0731ecdebbf2dee7913994"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "a596afba3d4728aef4caabecb378c8f02b314cd560dda51e0460eccb98784058"
       }
     },
     {
@@ -420,6 +565,11 @@
         "strategyId": "technical.ema21-rejection-short",
         "semanticVersion": "1.1.0",
         "contentSha256": "f174c30aa46c88ef1985770a91295443e778ab968d3d8c517d55dcfaa2dc3a21"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "f55a991f641038ae2ebcc3e11ba36e67e02991653a0acd9a0581fb3358eb4444"
       }
     },
     {
@@ -434,6 +584,11 @@
         "strategyId": "technical.ema21-rejection-short",
         "semanticVersion": "1.1.0",
         "contentSha256": "f174c30aa46c88ef1985770a91295443e778ab968d3d8c517d55dcfaa2dc3a21"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "7c67a569cb3647b91f256776246a0e24417c63bc04d4fcba5bb5b7347cca2b6e"
       }
     },
     {
@@ -448,6 +603,11 @@
         "strategyId": "technical.parabolic-exhaustion-short",
         "semanticVersion": "1.0.0",
         "contentSha256": "aa65f8ee25f2878de87bae6c739aa36165d7b45c42c01e611c93550e8c801ac7"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "6c7f0bba66385abfe133b2cbab855dcef4595619e85b808efc6ff98b9e95412b"
       }
     },
     {
@@ -462,6 +622,11 @@
         "strategyId": "technical.parabolic-exhaustion-short",
         "semanticVersion": "1.0.0",
         "contentSha256": "aa65f8ee25f2878de87bae6c739aa36165d7b45c42c01e611c93550e8c801ac7"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "070927ae46980f506a1acd1d5a8dff3542e3af29ec23cf6b8830a0599fd2fbb9"
       }
     }
   ]

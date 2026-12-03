@@ -21,3 +21,9 @@ public interface IMarketDataCompletenessProvider
 {
     bool OmittedSubDailyIntervalsMeanNoQualifyingTrades { get; }
 }
+
+/// <summary>Reports the actual native request start when an adapter shortens a symbol's source prefix.</summary>
+public interface IMarketDataRequestBoundsProvider
+{
+    DateTimeOffset ResolveRequestStart(string ticker, DateTimeOffset requestedStart);
+}

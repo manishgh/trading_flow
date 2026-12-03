@@ -14,21 +14,19 @@ namespace TradingFlow.Backtesting;
 /// decisions are submitted at their point-in-time entry timestamps; fills then
 /// consume the real volume of each chronological market bar exactly once.
 /// </summary>
-internal sealed class ChronologicalBacktestExecutionCoordinator
+internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
 {
     private readonly PortfolioConfig _portfolio;
     private readonly IDeterministicExecutionSimulator _simulator;
-    private readonly TimelineBar[] _timeline;
-    private readonly HashSet<MarketBarIdentity> _marketBarIdentities;
-    private readonly HashSet<MarketBarIdentity> _duplicateBarIdentities;
+    private readonly IExecutionMarketTimeIndex _marketIndex;
+    private readonly IExecutionTimelineCursor _timelineCursor;
     private readonly List<ExecutionTracker> _active = [];
     private readonly List<BacktestTrade> _completed = [];
     private readonly List<BacktestExecutionFailure> _failures = [];
     private readonly List<ExecutionTracker> _scheduled = [];
     private readonly List<BacktestPortfolioFill> _fills = [];
-    private readonly Dictionary<string, TimelineBar> _lastBarsBySymbol = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, ExecutionTimelineBar> _lastBarsBySymbol = new(StringComparer.OrdinalIgnoreCase);
     private ExecutionBookState _state = ExecutionBookState.Empty;
-    private int _nextTimelineIndex;
     private long _nextCommandSequence;
     private readonly Dictionary<string, long> _sourceSequences = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _knownIdentities = new(StringComparer.Ordinal);
@@ -57,6 +55,21 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
     private readonly Dictionary<(string Symbol, DateTimeOffset Start), string> _windowKinds = [];
     private readonly SortedDictionary<string, int> _decisionHourCounts = new(StringComparer.Ordinal);
 
+    // A verified disk index supplies bounded timeline pages while this one book retains account and order state.
+    public ChronologicalBacktestExecutionCoordinator(
+        PortfolioConfig portfolio,
+        IExecutionMarketTimeIndex marketTimeIndex,
+        IDeterministicExecutionSimulator? simulator = null,
+        IExecutionEventSink? executionEvidence = null,
+        HoldingDataRules? holdingRules = null,
+        DecisionHourExecution? decisionHour = null,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? fillSchedules = null,
+        BacktestAccountLossInputs? accountLoss = null)
+        : this(portfolio, Array.Empty<OhlcvBar>(), simulator, executionEvidence, holdingRules,
+            decisionHour, fillSchedules, accountLoss, marketTimeIndex)
+    {
+    }
+
     /// <summary>Published decision-hour execution counts (gap and first-half-hour touches, fill-bar exits, cancelled remainders).</summary>
     public IReadOnlyDictionary<string, int> DecisionHourCounts => _decisionHourCounts;
 
@@ -73,7 +86,8 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
         HoldingDataRules? holdingRules = null,
         DecisionHourExecution? decisionHour = null,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? fillSchedules = null,
-        BacktestAccountLossInputs? accountLoss = null)
+        BacktestAccountLossInputs? accountLoss = null,
+        IExecutionMarketTimeIndex? marketTimeIndex = null)
     {
         _portfolio = portfolio;
         _simulator = simulator ?? new DeterministicExecutionSimulator();
@@ -91,23 +105,13 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
             MoveLossClock();
         }
         for (var index = 0; index < (holdingRules?.Sessions.Count ?? 0); index++) _holdingSessionIndex[holdingRules!.Sessions[index]] = index;
+        _marketIndex = marketTimeIndex ?? new MaterializedMarketTimeIndex(
+            marketBars, BuildTimeline(marketBars, UnresolvedWindows(marketBars)), _windowKinds);
         if (holdingRules is { Sessions.Count: > 0 })
-            foreach (var bar in marketBars.Where(bar => bar.Timeframe.Trim().Equals("1d", StringComparison.OrdinalIgnoreCase)))
-            {
-                var (symbol, session) = (NormalizeSymbol(bar.Ticker), SessionOf(bar.Timestamp));
-                if (session <= holdingRules.Sessions[^1] && (!_lastDailySessionBySymbol.TryGetValue(symbol, out var known) || known < session))
-                    _lastDailySessionBySymbol[symbol] = session;
-            }
-        _duplicateBarIdentities = marketBars.GroupBy(bar => new MarketBarIdentity(
-            NormalizeSymbol(bar.Ticker), bar.Timeframe.Trim().ToLowerInvariant(), bar.Timestamp.ToUniversalTime()))
-            .Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
-        _timeline = BuildTimeline(marketBars, UnresolvedWindows(marketBars));
-        _marketBarIdentities = marketBars
-            .Select(bar => new MarketBarIdentity(
-                NormalizeSymbol(bar.Ticker),
-                bar.Timeframe.Trim().ToLowerInvariant(),
-                bar.Timestamp.ToUniversalTime()))
-            .ToHashSet();
+            foreach (var pair in _marketIndex.LastDailySessionsThrough(holdingRules.Sessions[^1]))
+                _lastDailySessionBySymbol[pair.Key] = pair.Value;
+        foreach (var pair in _marketIndex.WindowKinds) _windowKinds[pair.Key] = pair.Value;
+        _timelineCursor = _marketIndex.OpenTimeline();
     }
 
     public IReadOnlyList<BacktestTrade> CompletedTrades => _completed;
@@ -158,15 +162,16 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
         }
         if (_active.Count == 0)
         {
-            _nextTimelineIndex = FindFirstTimelineBarAfter(cutoff, _nextTimelineIndex);
+            _timelineCursor.SkipThrough(cutoff);
             return;
         }
 
-        while (_nextTimelineIndex < _timeline.Length && _timeline[_nextTimelineIndex].AvailableAtUtc <= cutoff)
+        while (_timelineCursor.TryPeek(out var next) && next.AvailableAtUtc <= cutoff)
         {
             if (_failures.Count > 0) return;
-            ForceExitsThrough(_timeline[_nextTimelineIndex].AvailableAtUtc, inclusive: false);
-            AdvanceBar(_timeline[_nextTimelineIndex++]);
+            ForceExitsThrough(next.AvailableAtUtc, inclusive: false);
+            _timelineCursor.MoveNext();
+            AdvanceBar(next);
         }
         ForceExitsThrough(cutoff, inclusive: true);
     }
@@ -276,12 +281,13 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
             return;
         }
 
-        while (_nextTimelineIndex < _timeline.Length)
+        while (_timelineCursor.TryPeek(out var next))
         {
-            if (cutoffUtc is { } cutoff && _timeline[_nextTimelineIndex].AvailableAtUtc > cutoff) break;
+            if (cutoffUtc is { } cutoff && next.AvailableAtUtc > cutoff) break;
             if (_failures.Count > 0) return;
-            ForceExitsThrough(_timeline[_nextTimelineIndex].AvailableAtUtc, inclusive: false);
-            AdvanceBar(_timeline[_nextTimelineIndex++]);
+            ForceExitsThrough(next.AvailableAtUtc, inclusive: false);
+            _timelineCursor.MoveNext();
+            AdvanceBar(next);
         }
         ForceExitsThrough(DateTimeOffset.MaxValue, inclusive: true);
 
@@ -398,12 +404,12 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
     {
         var timestamp = boundary.TimestampUtc;
         if (boundary.IsOpen || _active.Count == 0)
-            _nextTimelineIndex = FindFirstTimelineBarAfter(timestamp, _nextTimelineIndex);
+            _timelineCursor.SkipThrough(timestamp);
         else
         {
-            while (_nextTimelineIndex < _timeline.Length && _timeline[_nextTimelineIndex].AvailableAtUtc <= timestamp)
+            while (_timelineCursor.TryPeek(out var bar) && bar.AvailableAtUtc <= timestamp)
             {
-                var bar = _timeline[_nextTimelineIndex++];
+                _timelineCursor.MoveNext();
                 if (bar.AvailableAtUtc == timestamp && bar.EndUtc == timestamp &&
                     bar.StartUtc == timestamp - BacktestAccountLossReplayConfig.MaximumSnapshotAge &&
                     bar.Bar.Timeframe.Equals(ExecutionReplayPolicy.Timeframe, StringComparison.OrdinalIgnoreCase))
@@ -455,7 +461,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
     private void MoveLossClock() => _nextLossBoundary = _lossBoundaries!.MoveNext() ? _lossBoundaries.Current : null;
 
     // Process one symbol's market slice and report only actual fills to the book. Enabled replay validates missing slices after the batch.
-    private void AdvanceBar(TimelineBar timelineBar)
+    private void AdvanceBar(ExecutionTimelineBar timelineBar)
     {
         if (_accountLoss is null)
         foreach (var active in _active.Where(t => !t.IsTerminal && t.Plan.Candidate.ExecutionReplay is not null).ToArray())
@@ -498,7 +504,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
             if (observed.Volume <= 0 || observed.Low <= 0 || observed.Low > observed.High ||
                 observed.Open < observed.Low || observed.Open > observed.High ||
                 observed.Close < observed.Low || observed.Close > observed.High ||
-                _duplicateBarIdentities.Contains(new MarketBarIdentity(symbol, ExecutionReplayPolicy.Timeframe, expected)))
+                _marketIndex.HasDuplicateBar(symbol, ExecutionReplayPolicy.Timeframe, expected))
             { Fail(tracker, $"required_execution_slice_invalid:{expected:O}"); return; }
             if (timelineBar.AvailableAtUtc != timelineBar.EndUtc)
             { Fail(tracker, "delayed_execution_evidence_unsupported"); return; }
@@ -571,7 +577,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
     // Decision-hour holdings whose entry first filled on this bar: their stop and target are placed just after the fill and
     // checked against the rest of the same bar (the simulator's worst case: stop first when both are touched), as the bar's
     // range after the fill is real. Skipped while another market order of the symbol still works, so no liquidity is reused.
-    private void CheckFillBarProtection(string symbol, IReadOnlyCollection<ExecutionTracker> trackers, TimelineBar bar)
+    private void CheckFillBarProtection(string symbol, IReadOnlyCollection<ExecutionTracker> trackers, ExecutionTimelineBar bar)
     {
         var filled = trackers.Where(t => !t.IsTerminal && t.Plan.Candidate.FillTimeframe is not null &&
             t.FirstEntryFillUtc == bar.EndUtc && t.EntryFilledQuantity > t.ExitFilledQuantity).ToArray();
@@ -683,7 +689,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
     // Sub-daily holdings (decision-hour timing) whose next session is a split's ex-date are sold (or covered) at the open of
     // this session's last-hour bar, the timing's exit point, before the bar's own orders run; the one-tick slice at the open
     // ends inside this session. Daily holdings keep the last-close rule above.
-    private void SellBeforeSplitAtLastHour(string symbol, IReadOnlyCollection<ExecutionTracker> trackers, TimelineBar bar)
+    private void SellBeforeSplitAtLastHour(string symbol, IReadOnlyCollection<ExecutionTracker> trackers, ExecutionTimelineBar bar)
     {
         if (!IsLastHourBeforeExDate(symbol, bar.StartUtc)) return;
         var holdings = trackers
@@ -1313,34 +1319,15 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
             JsonSerializer.Serialize(failure)));
     }
 
+    // Coverage is a source-identity lookup; it exposes no future price to admission.
     private bool HasExecutionBar(string ticker, string timeframe, DateTimeOffset timestamp) =>
-        _marketBarIdentities.Contains(new MarketBarIdentity(
-            NormalizeSymbol(ticker),
-            timeframe.Trim().ToLowerInvariant(),
-            timestamp));
+        _marketIndex.ContainsBar(NormalizeSymbol(ticker), timeframe.Trim().ToLowerInvariant(), timestamp);
 
-    private int FindFirstTimelineBarAfter(DateTimeOffset cutoff, int minimumIndex)
-    {
-        var low = minimumIndex;
-        var high = _timeline.Length;
-        while (low < high)
-        {
-            var middle = low + ((high - low) / 2);
-            if (_timeline[middle].AvailableAtUtc <= cutoff)
-            {
-                low = middle + 1;
-            }
-            else
-            {
-                high = middle;
-            }
-        }
-
-        return low;
-    }
+    // Release only the cursor owned by this book; the caller retains the verified shared market index.
+    public void Dispose() => _timelineCursor.Dispose();
 
     private static bool IsExecutionTimeframe(
-        TimelineBar bar,
+        ExecutionTimelineBar bar,
         IReadOnlyCollection<ExecutionTracker> trackers)
     {
         var executionTimeframes = trackers
@@ -1360,9 +1347,9 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
     // The unresolved window of every session of each decision-hour symbol (DecisionHourDailyBars.OpeningWindow over its daily
     // bar and regular-session hourly bars), as timeline slices from the regular open to the first hourly bar or the close; each
     // window's kind is kept to classify the resting-order fills on it. Empty without decision-hour candidates.
-    private List<TimelineBar> UnresolvedWindows(IReadOnlyCollection<OhlcvBar> marketBars)
+    private List<ExecutionTimelineBar> UnresolvedWindows(IReadOnlyCollection<OhlcvBar> marketBars)
     {
-        var windows = new List<TimelineBar>();
+        var windows = new List<ExecutionTimelineBar>();
         if (_decisionHour is not { } decisionHour) return windows;
         var bySymbol = marketBars.Where(bar => decisionHour.Symbols.Contains(NormalizeSymbol(bar.Ticker)))
             .GroupBy(bar => NormalizeSymbol(bar.Ticker));
@@ -1376,15 +1363,15 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
                 if (!decisionHour.Schedules.TryGetValue(session, out var schedule) || !schedule.IsTradingDay) continue;
                 var regular = hourly[session].Where(bar => TradingFlow.Engine.Indicators.DecisionHourDailyBars.IsRegularSessionHour(bar, schedule, NewYork)).ToArray();
                 if (TradingFlow.Engine.Indicators.DecisionHourDailyBars.OpeningWindow(daily, regular, schedule, NewYork) is not { } window) continue;
-                windows.Add(new TimelineBar(window.Bar, window.Bar.Timestamp, window.EndUtc, window.EndUtc));
+                windows.Add(new ExecutionTimelineBar(window.Bar, window.Bar.Timestamp, window.EndUtc, window.EndUtc));
                 _windowKinds[(symbol.Key, window.Bar.Timestamp)] = window.Kind;
             }
         }
         return windows;
     }
 
-    private static TimelineBar[] BuildTimeline(
-        IReadOnlyCollection<OhlcvBar> marketBars, IReadOnlyCollection<TimelineBar> windows)
+    private static ExecutionTimelineBar[] BuildTimeline(
+        IReadOnlyCollection<OhlcvBar> marketBars, IReadOnlyCollection<ExecutionTimelineBar> windows)
     {
         var timeline = marketBars
             .Where(bar => !String.IsNullOrWhiteSpace(bar.Ticker) && !String.IsNullOrWhiteSpace(bar.Timeframe))
@@ -1403,7 +1390,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
                 var startUtc = bar.Timestamp.ToUniversalTime();
                 var endUtc = startUtc.Add(TimeframeParser.Parse(bar.Timeframe));
                 var knownAtUtc = bar.KnownAtUtc?.ToUniversalTime() ?? endUtc;
-                return new TimelineBar(bar, startUtc, endUtc, knownAtUtc > endUtc ? knownAtUtc : endUtc);
+                return new ExecutionTimelineBar(bar, startUtc, endUtc, knownAtUtc > endUtc ? knownAtUtc : endUtc);
             })
             .Concat(windows)
             .OrderBy(item => item.AvailableAtUtc)
@@ -1436,11 +1423,81 @@ internal sealed class ChronologicalBacktestExecutionCoordinator
 
     private static string NormalizeSymbol(string value) => value.Trim().ToUpperInvariant();
 
-    private sealed record TimelineBar(
-        OhlcvBar Bar,
-        DateTimeOffset StartUtc,
-        DateTimeOffset EndUtc,
-        DateTimeOffset AvailableAtUtc);
+    // Keep the existing collection API as a deterministic reference; normal bounded runs supply their disk index instead.
+    private sealed class MaterializedMarketTimeIndex : IExecutionMarketTimeIndex
+    {
+        private readonly IReadOnlyCollection<OhlcvBar> bars;
+        private readonly ExecutionTimelineBar[] timeline;
+        private readonly HashSet<MarketBarIdentity> identities;
+        private readonly HashSet<MarketBarIdentity> duplicates;
+
+        // Materialize only the legacy input contract; no such arrays are constructed for an externally supplied index.
+        public MaterializedMarketTimeIndex(IReadOnlyCollection<OhlcvBar> bars, ExecutionTimelineBar[] timeline,
+            IReadOnlyDictionary<(string Symbol, DateTimeOffset Start), string> windowKinds)
+        {
+            this.bars = bars;
+            this.timeline = timeline;
+            WindowKinds = new Dictionary<(string Symbol, DateTimeOffset Start), string>(windowKinds);
+            var grouped = bars.GroupBy(bar => Identity(bar.Ticker, bar.Timeframe, bar.Timestamp));
+            identities = grouped.Select(group => group.Key).ToHashSet();
+            duplicates = grouped.Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
+        }
+
+        public IReadOnlyDictionary<(string Symbol, DateTimeOffset Start), string> WindowKinds { get; }
+
+        // Match source identities using the same normalized symbol, timeframe and instant as the legacy hash sets.
+        private static MarketBarIdentity Identity(string symbol, string timeframe, DateTimeOffset start) =>
+            new(NormalizeSymbol(symbol), timeframe.Trim().ToLowerInvariant(), start.ToUniversalTime());
+
+        // Test admissible source coverage without reading its price fields.
+        public bool ContainsBar(string symbol, string timeframe, DateTimeOffset startUtc) =>
+            identities.Contains(Identity(symbol, timeframe, startUtc));
+
+        // Preserve invalid-duplicate failure timing at the consumed execution slice.
+        public bool HasDuplicateBar(string symbol, string timeframe, DateTimeOffset startUtc) =>
+            duplicates.Contains(Identity(symbol, timeframe, startUtc));
+
+        // Only dates are retained for data-ended exits, never future prices.
+        public IReadOnlyDictionary<string, DateOnly> LastDailySessionsThrough(DateOnly finalSession) => bars
+            .Where(bar => bar.Timeframe.Trim().Equals("1d", StringComparison.OrdinalIgnoreCase) && SessionOf(bar.Timestamp) <= finalSession)
+            .GroupBy(bar => NormalizeSymbol(bar.Ticker), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.Max(bar => SessionOf(bar.Timestamp)), StringComparer.OrdinalIgnoreCase);
+
+        // Give each independent portfolio its own forward cursor over the shared immutable timeline.
+        public IExecutionTimelineCursor OpenTimeline() => new MaterializedTimelineCursor(timeline);
+    }
+
+    private sealed class MaterializedTimelineCursor(ExecutionTimelineBar[] timeline) : IExecutionTimelineCursor
+    {
+        private int position;
+
+        // Peek without consuming so all candidates at one clock observe the same completed prefix.
+        public bool TryPeek(out ExecutionTimelineBar bar)
+        {
+            bar = position < timeline.Length ? timeline[position] : null!;
+            return position < timeline.Length;
+        }
+
+        // The book advances exactly once per observed source slice.
+        public void MoveNext() { if (position < timeline.Length) position++; }
+
+        // Preserve the original binary-search skip when the account has no active exposure.
+        public void SkipThrough(DateTimeOffset availableAtUtc)
+        {
+            var low = position;
+            var high = timeline.Length;
+            while (low < high)
+            {
+                var middle = low + ((high - low) / 2);
+                if (timeline[middle].AvailableAtUtc <= availableAtUtc) low = middle + 1;
+                else high = middle;
+            }
+            position = low;
+        }
+
+        // The materialized reference cursor owns no file or database handle.
+        public void Dispose() { }
+    }
 
     private sealed record MarketBarIdentity(
         string Symbol,

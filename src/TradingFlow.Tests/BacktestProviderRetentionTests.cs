@@ -13,6 +13,40 @@ namespace TradingFlow.Tests;
 
 public sealed class BacktestProviderRetentionTests
 {
+    // CSV execution has no prepared provider handle. The explicit local policy still refuses unresolved Finviz membership.
+    [Theory]
+    [InlineData(UniverseConfig.FinvizCandidateSource)]
+    [InlineData(UniverseConfig.BothCandidateSource)]
+    public async Task CacheOnlyCsvRefusesUnresolvedFinvizBeforeWarmup(string candidateSource)
+    {
+        await using var fixture = await BacktestMatrixFixture.CreateAsync(1, 1);
+        var reader = new SimpleYamlReader();
+        var profile = reader.ReadBacktestRun(Path.Combine(fixture.Root, "configs", "backtest", "matrix.yaml"));
+        var run = profile with
+        {
+            Provider = "csv",
+            CachePolicy = "cache_only",
+            Engine = profile.Engine with { Warmup = null },
+            TimeWindow = profile.TimeWindow with { WarmupSessions = 1 },
+            Universe = UniverseConfig.StaticUniverse with
+            {
+                Mode = UniverseConfig.HistoricalScreenerMode,
+                CandidateSource = candidateSource,
+                CandidateScreenerQuery = "v=111"
+            }
+        };
+        var strategy = reader.ReadStrategy(profile.Strategies.Single());
+        var runner = new BacktestRunner(reader, fixture.Artifacts, marketDataProviderFactory: _ =>
+            throw new InvalidOperationException("The refused run must not create a market provider."));
+        var output = Path.Combine(fixture.Root, "refused-local-run");
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() => runner.RunAsync(run, [strategy],
+            DateTimeOffset.UtcNow, Path.Combine(output, "result.json"), default));
+
+        Assert.Contains("cannot fetch Finviz membership", error.Message);
+        Assert.False(Directory.Exists(output));
+    }
+
     /// <summary>Exercises real provider preparation: terminal spools await quant review while first downloads remain byte-exact.</summary>
     [Theory]
     [InlineData("success")]

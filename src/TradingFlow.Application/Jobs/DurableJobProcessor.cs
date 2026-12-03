@@ -193,6 +193,36 @@ public sealed class DurableJobProcessor
             return false;
         }
 
+        return await ProcessClaimedAsync(lease, handler, options, stoppingToken);
+    }
+
+    /// <summary>Claims only the selected fresh job and uses the same heartbeat, execution and publication path as a queue worker.</summary>
+    public async Task<bool> ProcessSelectedAsync(Guid id, string ownerId, IDurableJobHandler handler,
+        DurableJobWorkerOptions options, CancellationToken stoppingToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(ownerId);
+        options = options.Validate();
+        var lease = await repository.TryAcquireFreshAsync(id, handler.JobType, ownerId, timeProvider.GetUtcNow(),
+            options.LeaseDuration, stoppingToken);
+        if (lease is null) return false;
+        return await ProcessClaimedAsync(lease, handler, options, stoppingToken);
+    }
+
+    /// <summary>Runs a supervised retry through the normal progress, heartbeat and terminal publication fences.</summary>
+    public async Task<bool> ProcessSelectedBacktestRetryAsync(Guid id, ExpiredBacktestLease previous, string ownerId,
+        IDurableJobHandler handler, DurableJobWorkerOptions options, CancellationToken stoppingToken)
+    {
+        if (handler.JobType != "backtest" || handler.RecoveryMode != DurableJobRecoveryMode.ReplayFromStart)
+            throw new InvalidOperationException("The selected handler cannot retry a guarded backtest.");
+        options = options.Validate();
+        var lease = await repository.TryAcquireGuardedBacktestRetryAsync(id, previous, ownerId, options.LeaseDuration, stoppingToken);
+        return lease is not null && await ProcessClaimedAsync(lease, handler, options, stoppingToken);
+    }
+
+    // Execute an acquired durable lease, sharing the complete publication fence between pooled and dedicated workers.
+    private async Task<bool> ProcessClaimedAsync(DurableJobLease lease, IDurableJobHandler handler,
+        DurableJobWorkerOptions options, CancellationToken stoppingToken)
+    {
         var context = new DurableJobExecutionContext(
             lease.Job,
             lease.LeaseToken,

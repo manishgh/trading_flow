@@ -219,6 +219,38 @@ public sealed partial class IntradayBacktestIntegrationTests
         }, strategyFile: "opening-range-breakout.bt-v5.yaml", profileFile: "orb-published-recipe-profile.yaml");
     }
 
+    // The saved plan's final daily candle is allowed at the official close, while a receipt one tick later cannot supply that auction price.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PublishedRecipeFinalSessionClose_RequiresDailyPriceKnownByAuctionClock(bool delayed)
+    {
+        var close = DateTimeOffset.Parse("2026-10-01T20:00:00Z");
+        await WithRecipeRunAsync(null, (result, _) =>
+        {
+            Assert.Contains(result.PortfolioState!.Fills, fill => fill.IsEntry && fill.TimestampUtc == close.AddHours(-6).AddMinutes(-25));
+            if (delayed)
+            {
+                Assert.False(result.EconomicResultsComplete);
+                Assert.Empty(result.CompletedTrades);
+                Assert.Contains(result.UnifiedPortfolio!.ExecutionFailures!, failure => failure.Reason == "session_close_price_missing");
+                Assert.DoesNotContain(result.PortfolioState!.Fills, fill => !fill.IsEntry && fill.TimestampUtc == close);
+            }
+            else
+            {
+                Assert.True(result.EconomicResultsComplete);
+                var trade = Assert.Single(result.CompletedTrades);
+                Assert.Equal(close, trade.ExitTimestamp);
+                Assert.Equal("session_close", trade.ExitReason.Split(';')[0]);
+            }
+        }, strategyFile: "opening-range-breakout.bt-v5.yaml", profileFile: "orb-published-recipe-profile.yaml",
+            configureProvider: provider =>
+            {
+                provider.CurrentDailyCloseKnownAtUtc = delayed ? close.AddTicks(1) : close;
+                provider.KeepEntryBarAboveStop = true;
+            });
+    }
+
     // A saved plan's daily eligibility reaches the five-minute ORB replay: the stock (prior close $99, 7.8M shares a day)
     // trades when it passes, and its candidate is refused as universe_membership_missing when the minimum price is $200.
     [Theory]
@@ -284,7 +316,8 @@ public sealed partial class IntradayBacktestIntegrationTests
     // a plan's daily eligibility rules, one omitted candle and a trade-record source, then deletes the isolated folder.
     private static async Task WithRecipeRunAsync(DailyScreenRules? eligibility, Action<BacktestResult, string> verify,
         DateTimeOffset? omitBarAt = null, IIntervalTradePrintSource? trades = null,
-        string strategyFile = "opening-range-breakout.bt-v4.yaml", string profileFile = "swing-backtest-profile.yaml", bool retrospective = false)
+        string strategyFile = "opening-range-breakout.bt-v4.yaml", string profileFile = "swing-backtest-profile.yaml", bool retrospective = false,
+        Action<SyntheticIntradayProvider>? configureProvider = null)
     {
         var root = Path.Combine(Path.GetTempPath(), "tf-orb-recipe-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(root);
@@ -317,6 +350,7 @@ public sealed partial class IntradayBacktestIntegrationTests
             };
             Assert.Equal(ExecutionReplayPolicy.IntradayRthFiveMinuteStopMarketV1, run.Engine.ExecutionReplayPolicyId);
             var provider = new SyntheticIntradayProvider(run.RawRoot, outwardRounding: false) { OmitBarAt = omitBarAt };
+            configureProvider?.Invoke(provider);
             var calendar = await provider.LoadMarketSessionSchedulesAsync(new(2026, 8, 1), new(2026, 10, 1), default);
             run = BacktestSessionContextResolver.IncludeCompletedSessions(run, start, calendar,
                 TimeZoneInfo.FindSystemTimeZoneById("America/New_York"), 20);
@@ -385,16 +419,21 @@ public sealed partial class IntradayBacktestIntegrationTests
     }
 
     /// <summary>Archives complete synthetic sessions: twenty prior regular sessions plus the current opening-range session.</summary>
-    private sealed class SyntheticIntradayProvider(string rawRoot, bool outwardRounding, string adjustmentPolicy = "all") : IMarketDataProvider, IMarketSessionScheduleProvider,
+    private sealed class SyntheticIntradayProvider(string rawRoot, bool outwardRounding, string adjustmentPolicy = "all", int sessionCount = 21) : IMarketDataProvider, IMarketSessionScheduleProvider,
         IMarketDataProvenanceProvider, IMarketDataCacheSourceDescriptorProvider, IHistoricalMarketDataEvidenceProvider
     {
         private readonly IRawArchiveWriter archive = new FileSystemRawArchiveWriter(new(rawRoot));
-        private readonly IReadOnlyList<DateOnly> sessionDates = SessionDates();
+        private readonly IReadOnlyList<DateOnly> sessionDates = SessionDates(sessionCount);
+        private static readonly TimeZoneInfo ExchangeZone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
         public int BarCaptures { get; private set; }
         // One five-minute interval to leave out, as a provider does when no trade in it sets a price.
         public DateTimeOffset? OmitBarAt { get; init; }
+        public DateTimeOffset? CurrentDailyCloseKnownAtUtc { get; set; }
+        public bool KeepEntryBarAboveStop { get; set; }
         public int CapturedBars { get; private set; }
+        public long FineRowsRead { get; private set; }
         public List<string> RequestedTimeframes { get; } = [];
+        public List<(string Ticker, string Timeframe)> RequestedSources { get; } = [];
         public MarketDataProvenance MarketDataProvenance => new("synthetic-intraday-v1", "sip", adjustmentPolicy);
         public MarketDataCacheSourceDescriptor CacheSourceDescriptor => new("synthetic-intraday-v1", "sip", adjustmentPolicy, "synthetic-v1");
         public string HistoricalEndpointIdentity => "synthetic://intraday-bars-v1";
@@ -434,6 +473,7 @@ public sealed partial class IntradayBacktestIntegrationTests
             foreach (var timeframe in timeframes)
             {
                 RequestedTimeframes.Add(timeframe);
+                foreach (var ticker in tickers) RequestedSources.Add((ticker, timeframe));
                 if (timeframe == "1d")
                 {
                     // Daily candles for the daily eligibility check: one per session dated midnight New York, matching the
@@ -441,9 +481,14 @@ public sealed partial class IntradayBacktestIntegrationTests
                     foreach (var ticker in tickers)
                     foreach (var date in sessionDates)
                     {
-                        var at = new DateTimeOffset(date.ToDateTime(new TimeOnly(4, 0), DateTimeKind.Utc));
+                        var at = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(TimeOnly.MinValue), ExchangeZone));
                         if (at < start || at >= end) continue;
-                        yield return new(ticker, at, timeframe, 99m, 100.2m, 95m, 99m, 7_800_000m, "sip", adjustmentPolicy, at.AddHours(16), end);
+                        var known = date == new DateOnly(2026, 10, 1) && CurrentDailyCloseKnownAtUtc is { } selected
+                            ? selected : at.AddHours(16);
+                        var closeFixture = date == new DateOnly(2026, 10, 1) && KeepEntryBarAboveStop;
+                        yield return new(ticker, at, timeframe, 99m, 100.2m, closeFixture ? 98m : 95m,
+                            closeFixture ? 100.1m : 99m, closeFixture ? 8_100_000m : 7_800_000m,
+                            "sip", adjustmentPolicy, known, end);
                     }
                     continue;
                 }
@@ -453,15 +498,18 @@ public sealed partial class IntradayBacktestIntegrationTests
                 for (var slot = 0; slot < 78; slot++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var at = new DateTimeOffset(date.ToDateTime(new TimeOnly(13, 30), DateTimeKind.Utc)).AddMinutes(slot * 5);
+                    var at = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(date.ToDateTime(new TimeOnly(9, 30)), ExchangeZone)).AddMinutes(slot * 5);
                     if (at < start || at >= end || at == OmitBarAt) continue;
                     var current = date == new DateOnly(2026, 10, 1);
                     var (open, high, low, close) = !current ? (99m, 100m, 95m, 99m) : slot switch {
+                        // The published v5 range is slot0; its next-bar entry is slot1, so every later bar must preserve the position for the close test.
+                        > 0 when KeepEntryBarAboveStop => (100.05m, 100.2m, 99.9m, 100.1m),
                         < 3 => (99m, outwardRounding ? 100.0051m : 100m, outwardRounding ? 97.9976m : 98m, 99.5m),
                         3 => (100.05m, 100.2m, 99.5m, 100.1m),
                         _ => (100.1m, 100.2m, 99.8m, 100.1m)
                     };
                     var volume = current && slot < 3 ? 200000m : 100000m;
+                    FineRowsRead++;
                     yield return new(ticker, at, timeframe, open, high, low, close, volume, "sip", adjustmentPolicy, at.AddMinutes(5), end);
                 }
             }
@@ -476,11 +524,11 @@ public sealed partial class IntradayBacktestIntegrationTests
                             ? MarketSessionSchedule.RegularDay(date) : MarketSessionSchedule.Closed(date)));
 
         /// <summary>Declares exactly twenty completed prior sessions for the ORB volume baseline.</summary>
-        private static IReadOnlyList<DateOnly> SessionDates()
+        internal static IReadOnlyList<DateOnly> SessionDates(int count = 21)
         {
             var current = new DateOnly(2026, 10, 1);
             var dates = new List<DateOnly> { current };
-            for (var date = current.AddDays(-1); dates.Count < 21; date = date.AddDays(-1))
+            for (var date = current.AddDays(-1); dates.Count < count; date = date.AddDays(-1))
                 if (date.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)) dates.Add(date);
             return dates.Order().ToArray();
         }

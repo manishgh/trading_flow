@@ -56,6 +56,43 @@ public sealed class DurableJobProcessorTests : IAsyncLifetime
         Assert.Equal(1, handler.TerminalPublicationCount);
     }
 
+    // A dedicated worker never consumes the next unrelated row or replays its own completed ID.
+    [Fact]
+    public async Task SelectedJob_OnlyClaimsExactFreshBacktestOnce()
+    {
+        var other = CreateJob();
+        var selected = CreateJob();
+        await repository.TryEnqueueAsync(other, 4, CancellationToken.None);
+        await repository.TryEnqueueAsync(selected, 4, CancellationToken.None);
+        var handler = new ImmediateHandler(DurableJobRecoveryMode.ReplayFromStart);
+        var processor = new DurableJobProcessor(repository);
+        Assert.Null(await repository.TryAcquireFreshAsync(selected.Id, "paper", "wrong-kind", DateTimeOffset.UtcNow,
+            TimeSpan.FromMinutes(1), CancellationToken.None));
+        var claims = await Task.WhenAll(
+            processor.ProcessSelectedAsync(selected.Id, "selected-a", handler, FastOptions(), CancellationToken.None),
+            processor.ProcessSelectedAsync(selected.Id, "selected-b", handler, FastOptions(), CancellationToken.None));
+        Assert.Single(claims, claimed => claimed);
+        Assert.Equal(1, handler.ExecutionCount);
+        Assert.Equal(1, handler.TerminalPublicationCount);
+        Assert.Equal("queued", (await repository.GetJobAsync(other.Id, CancellationToken.None))!.Status);
+        Assert.False(await processor.ProcessSelectedAsync(selected.Id, "retry", handler, FastOptions(), CancellationToken.None));
+    }
+
+    // An ordinary host, including an explicit non-supervised claim, cannot acquire jobs reserved for the RAM-limited worker.
+    [Fact]
+    public async Task GuardedBacktest_RequiresFreshSelectedClaim()
+    {
+        var guarded = CreateJob();
+        guarded.RequestJson = new DurableFileJobRequest(1, DateTimeOffset.UtcNow, [], GuardedWorkerRequired: true).Serialize();
+        await repository.TryEnqueueAsync(guarded, 4, default);
+        var now = DateTimeOffset.UtcNow;
+        var lease = TimeSpan.FromMinutes(1);
+        Assert.Null(await repository.TryAcquireNextAsync("backtest", "web", now, lease, default));
+        Assert.Null(await repository.TryAcquireAsync(guarded.Id, "legacy", now, lease, default));
+        Assert.NotNull(await repository.TryAcquireFreshAsync(guarded.Id, "backtest", "guarded", now, lease, default));
+        Assert.Equal(1, (await repository.GetJobAsync(guarded.Id, default))!.AttemptCount);
+    }
+
     [Fact]
     public async Task RunningCancellation_BecomesTerminalOnlyAfterHandlerDrains()
     {

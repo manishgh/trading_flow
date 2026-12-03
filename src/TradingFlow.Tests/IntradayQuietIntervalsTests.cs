@@ -1,5 +1,6 @@
 using TradingFlow.Backtesting;
 using TradingFlow.Domain.Market;
+using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Strategies;
 
@@ -135,6 +136,11 @@ public sealed class IntradayQuietIntervalsTests
 
             var prints = await source.GetTradesAsync("BKSY", start, start.AddMinutes(5), Day, default);
             var again = await source.GetTradesAsync("BKSY", start, start.AddMinutes(5), Day, default);
+            var offline = AlpacaSipIntervalTradePrintSource.OpenReadOnly(root);
+            var archived = await offline.GetTradesAsync("BKSY", start, start.AddMinutes(5), Day, default);
+            var confirmed = await IntradayQuietIntervals.ResolveAsync("BKSY", [start], NewYork, offline, 100, default);
+            await File.AppendAllTextAsync(Assert.Single(Directory.GetFiles(root, "*.json.gz", SearchOption.AllDirectories)), "changed");
+            var corrupt = await offline.GetTradesAsync("BKSY", start, start.AddMinutes(5), Day, default);
             var refused = await new AlpacaSipIntervalTradePrintSource(new HttpClient(new FixedHandler(System.Net.HttpStatusCode.Unauthorized, "")),
                 Path.Combine(root, "other")).GetTradesAsync("BKSY", start, start.AddMinutes(5), Day, default);
 
@@ -144,6 +150,9 @@ public sealed class IntradayQuietIntervalsTests
             Assert.Equal(new DateTimeOffset(2026, 10, 19, 15, 10, 3, TimeSpan.Zero).AddTicks(1_234_567), prints.Trades[0].TimestampUtc);
             Assert.Equal(1, handler.Calls);
             Assert.Equal(prints.EvidenceId, again!.EvidenceId);
+            Assert.Equal(prints.EvidenceId, archived!.EvidenceId);
+            Assert.Contains(start, confirmed.QuietIntervals);
+            Assert.StartsWith("trade_records_failed:InvalidDataException", corrupt!.UnavailableReason);
             Assert.StartsWith("trade_records_failed:HttpRequestException", refused!.UnavailableReason);
         }
         finally
@@ -151,6 +160,71 @@ public sealed class IntradayQuietIntervalsTests
             Assert.Equal(Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar), Path.GetDirectoryName(root), ignoreCase: true);
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    // A zero-row response and an absent archive both leave the interval unresolved, with distinct audit reasons.
+    [Fact]
+    public async Task AlpacaReadOnlySource_DistinguishesEmptyAndMissingArchivesWithoutWriting()
+    {
+        using var fixture = new OwnedAlpacaTestArchive();
+        var offline = AlpacaSipIntervalTradePrintSource.OpenReadOnly(fixture.Root);
+        var missing = await IntradayQuietIntervals.ResolveAsync("BKSY", [Open], NewYork, offline, 1, default);
+        Assert.Equal("local_trade_archive_missing", missing.UnresolvedReasons[Open]);
+        Assert.Empty(missing.EvidenceIds);
+        Assert.False(Directory.Exists(fixture.Root));
+
+        using var client = new HttpClient(new FixedHandler(System.Net.HttpStatusCode.OK, """{"trades":{},"next_page_token":null}"""));
+        var collector = new TradingFlow.Alpaca.SipExecutionArchiveCollector(client);
+        await collector.CollectAsync(new("BKSY", "trades", "2026-10-19T13:30:00Z", "2026-10-19T13:35:00Z", "2026-10-19"),
+            Path.Combine(fixture.Root, "BKSY", "20261019T1330-20261019T1335"), minimumFreeBytes: 0);
+        var originalFiles = Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).Order().ToArray();
+
+        var empty = await IntradayQuietIntervals.ResolveAsync("BKSY", [Open], NewYork, offline, 1, default);
+
+        Assert.Empty(empty.QuietIntervals);
+        Assert.Equal("no_trade_records_in_interval", empty.UnresolvedReasons[Open]);
+        Assert.Single(empty.EvidenceIds);
+        Assert.Equal(originalFiles, Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).Order());
+    }
+
+    // Normal cache-only runs use sealed local evidence for SIP and decline gap discovery for IEX without creating a client.
+    [Theory]
+    [InlineData("sip")]
+    [InlineData("iex")]
+    public async Task CacheOnlyAlpacaGapRouteCannotConstructHttpOrRunACollectionFactory(string feed)
+    {
+        using var fixture = new OwnedAlpacaTestArchive();
+        var root = TestRepository.FindRoot();
+        var config = Path.Combine(root, "configs", "backtest", "swing-backtest-profile.yaml");
+        var reader = new SimpleYamlReader();
+        var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
+        var run = reader.ReadBacktestRun(config);
+        run = run with
+        {
+            Provider = "alpaca",
+            CachePolicy = "cache_only",
+            RawRoot = fixture.Root,
+            Providers = run.Providers with { Alpaca = run.Providers.Alpaca with { DataFeed = feed } }
+        };
+        var online = new ConfiguredDataProviders(
+            () => throw new InvalidOperationException("Alpaca options were accessed."),
+            () => throw new InvalidOperationException("Finviz options were accessed."),
+            () => throw new InvalidOperationException("Sentiment options were accessed."),
+            () => throw new InvalidOperationException("HTTP client was created."));
+        var runner = new BacktestRunner(reader, catalog, dataProviders: online,
+            intervalTradePrintSourceFactory: _ => throw new InvalidOperationException("Collection source was created."));
+
+        var source = runner.CreateIntervalTradePrintSource(run);
+
+        if (feed == "iex")
+            Assert.Null(source);
+        else
+        {
+            var local = Assert.IsType<AlpacaSipIntervalTradePrintSource>(source);
+            var result = await local.GetTradesAsync("BKSY", Open, Open.AddMinutes(5), Day, default);
+            Assert.Equal("local_trade_archive_missing", result!.UnavailableReason);
+        }
+        Assert.False(Directory.Exists(fixture.Root));
     }
 
     // Answers every HTTP request with one fixed status and body, counting the calls.

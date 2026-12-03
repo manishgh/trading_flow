@@ -31,8 +31,43 @@ public sealed partial class SqliteResearchTrialRegistry
             return (null, false, $"This exact saved plan already reserved its research run as '{priorId}'. Retry that start's original key; a different key cannot create another diagnostic run.", null);
         }
         return ($"Research-only first-run diagnostic · {diagnostic.ReviewReference}" +
+            (diagnostic.AllowRetrospectiveSubset ? " · later-observed cohort intersected with original dated screen; retrospective diagnostic only" : "") +
             (diagnostic.AllowRetrospectiveWishlist ? " · retrospective wishlist; verified prepared market data required before simulation" : ""),
             false, null, diagnostic.ObservationCutoffUtc);
+    }
+
+    /// <summary>Reads only small provenance fields; result trade and audit arrays are skipped by the streaming JSON reader.</summary>
+    private sealed record RetrospectiveSubsetResultEnvelope(RetrospectiveSubsetProvenance? RetrospectiveSubset,
+        PreparedMarketDataSummary? PreparedMarketData, UniversePromotionEligibility? UniversePromotion);
+
+    /// <summary>Accepts retrospective subset output only when its cohort and original evidence match the admitted scientific facts.</summary>
+    private static async Task<string> VerifyRetrospectiveSubsetResultAsync(ResearchStartBinding binding, string? path, CancellationToken token)
+    {
+        if (!binding.SavedPlanDiagnostic || path is null)
+            throw new InvalidDataException("Retrospective subset output requires its exact saved-plan diagnostic admission.");
+        await using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var hash = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, token));
+        file.Position = 0;
+        var result = await JsonSerializer.DeserializeAsync<RetrospectiveSubsetResultEnvelope>(file, new JsonSerializerOptions(JsonSerializerDefaults.Web), token)
+            ?? throw new InvalidDataException("Retrospective subset result is empty.");
+        var provenance = result.RetrospectiveSubset ?? throw new InvalidDataException("The completed result lost its retrospective cohort annotation.");
+        if (result.PreparedMarketData is not { } prepared || prepared.SnapshotSha256 != provenance.PreparedSnapshotSha256 ||
+            binding.ProtectedObservationStartUtc is not { } cutoff || prepared.EndUtc > cutoff || result.UniversePromotion is not { IsEligible: false } ||
+            !result.UniversePromotion.Failures.Contains("retrospective_subset_not_promotion_eligible", StringComparer.Ordinal))
+            throw new InvalidDataException("The retrospective subset result lost its prepared cutoff or mandatory promotion refusal.");
+        foreach (var variant in binding.Request.Variants)
+        {
+            var facts = variant.Formulas;
+            if (facts.GetValueOrDefault("retrospective_subset") != "true" ||
+                facts.GetValueOrDefault("retrospective_subset_original_plan_sha256") != provenance.OriginalPlanSha256 ||
+                facts.GetValueOrDefault("retrospective_subset_sha256") != provenance.SymbolsSha256 ||
+                facts.GetValueOrDefault("retrospective_subset_source_sha256") != provenance.SourceSha256 ||
+                facts.GetValueOrDefault("retrospective_subset_selection_rule") != provenance.SelectionRule ||
+                DateTimeOffset.Parse(facts["retrospective_subset_observed_at_utc"], System.Globalization.CultureInfo.InvariantCulture) != provenance.ObservedAtUtc ||
+                !variant.DatasetIds.Contains("screen-manifest:" + provenance.OriginalScreenManifestSha256, StringComparer.Ordinal))
+                throw new InvalidDataException("The retrospective subset result differs from the exact original screen, cohort or observation evidence.");
+        }
+        return hash;
     }
 
     /// <summary>Hashes and checks the same read-leased completed bytes before accepting a retrospective result into the canonical ledger.</summary>

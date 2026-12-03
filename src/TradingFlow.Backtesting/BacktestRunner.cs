@@ -35,6 +35,7 @@ public sealed record PreparedBacktestMarket(
 {
     internal MarketDataProvenance? SourceProvenance { get; init; }
     internal MarketPriceBasis? PriceBasis { get; init; }
+    internal IReadOnlyList<PreparedStrategySnapshots>? StrategySnapshots { get; init; }
 }
 
 public sealed partial class BacktestRunner(
@@ -71,6 +72,7 @@ public sealed partial class BacktestRunner(
     // Explicit replays borrow their already verified source leases; the CLI owner releases them after execution.
     private PreparedMarketDataHandle? preparedData = verifiedPreparedData;
     private bool ownsPreparedData;
+    private bool verifiedPreparedReplay = verifiedPreparedData is not null;
     private string? preparedComparisonId;
     private IReadOnlyDictionary<string, AuthorizedRuntimeStrategy> _validatedRuntimeStrategies =
         new Dictionary<string, AuthorizedRuntimeStrategy>(StringComparer.Ordinal);
@@ -154,6 +156,7 @@ public sealed partial class BacktestRunner(
         foreach (var strategy in strategies)
             strategyArtifacts.RequireEnabledIfKnown(strategy);
         run = await ResolveAdmittedRollingEndAsync(run, preparedDataReference, cancellationToken);
+        run = await ResolveNewWarmupAsync(run, strategies, preparedDataReference, cancellationToken);
         var workspace = CreateWorkspace(run, resultPath);
         workspace.Runner.preparedDataReference = preparedDataReference;
         return await workspace.ExecuteAsync(() => workspace.Runner.RunCoreAsync(workspace.Run, strategies, startedAt,
@@ -169,6 +172,7 @@ public sealed partial class BacktestRunner(
         Action<EngineConfig>? requireLiveScope = null)
     {
         run = await ResolveAdmittedRollingEndAsync(run, preparedDataReference, cancellationToken);
+        run = await ResolveNewWarmupAsync(run, runtimeStrategies.Select(value => value.Definition).ToArray(), preparedDataReference, cancellationToken);
         var validated = runtimeStrategies.ToDictionary(
             artifact => artifact.Definition.StrategyId, StringComparer.Ordinal);
         var workspace = CreateWorkspace(run, resultPath, verified, requireLiveScope);
@@ -177,6 +181,33 @@ public sealed partial class BacktestRunner(
         var definitions = runtimeStrategies.Select(artifact => artifact.Definition).ToArray();
         return await workspace.ExecuteAsync(() => workspace.Runner.RunCoreAsync(
             workspace.Run, definitions, startedAt, workspace.ResultPath, cancellationToken, progress));
+    }
+
+    // Direct callers retain authorized strategy identities after resolving and freezing session history before registration.
+    public Task<BacktestResult> RunResolvedAsync(BacktestRunConfig run, AuthorizedRuntimeStrategy[] strategies,
+        DateTimeOffset startedAt, string resultPath, CancellationToken token)
+    {
+        foreach (var strategy in strategies)
+        {
+            if (strategy.SelectionMode != StrategySelectionMode.Backtest)
+                throw new InvalidDataException("Direct historical execution requires authorized backtest strategies.");
+            strategyArtifacts.RequireEnabledIfKnown(strategy.Identity);
+        }
+        return RunValidatedAsync(run, strategies, startedAt, resultPath, token);
+    }
+
+    // New session declarations use the same authoritative calendar as plan review; an existing prepared request is never re-resolved.
+    private async Task<BacktestRunConfig> ResolveNewWarmupAsync(BacktestRunConfig run, IReadOnlyCollection<StrategyDefinition> strategies,
+        PreparedMarketDataRequestReference? reference, CancellationToken token)
+    {
+        RequireLocalUniverseResolved(run);
+        BacktestWarmupResolver.ValidateFrozen(run, strategies);
+        if (reference is not null || !BacktestWarmupResolver.NeedsResolution(run, strategies)) return run;
+        if (verifiedPreparedReplay)
+            throw new InvalidDataException("Verified replay requires its captured warmup window and cannot resolve a new one.");
+        run = PreparedMarketDataService.ResolveRun(run, run.TimeWindow.End ?? DateTimeOffset.UtcNow);
+        return await BacktestWarmupResolver.ResolveAsync(run, strategies, run.TimeWindow.Start!.Value,
+            run.TimeWindow.End!.Value, _dataProviders, token, marketDataProviderFactory);
     }
 
     internal AuthorizedRuntimeStrategy ResolveRuntimeStrategy(StrategyDefinition strategy)
@@ -250,6 +281,7 @@ public sealed partial class BacktestRunner(
             intervalTradePrintSourceFactory, logicalReplayConfiguration: _logicalReplayConfiguration) {
             _csvSourceRoot = _csvSourceRoot ?? inputRoots.NormalizedRoot,
             _transientArtifactRoot = inputs,
+            UseReferenceExecutionInputs = UseReferenceExecutionInputs,
             logicalInputRoots = inputRoots,
             _rawArchiveWriter = archiveWriter,
             _historicalNewsProvider = evidence?.HistoricalNewsProvider,
@@ -257,6 +289,7 @@ public sealed partial class BacktestRunner(
             requireLiveEvidenceScope = guard,
             preparedDataReference = preparedDataReference,
             preparedData = preparedData,
+            verifiedPreparedReplay = verifiedPreparedReplay,
             preparedComparisonId = preparedComparisonId ?? "run-" + Guid.NewGuid().ToString("N"),
             _candlePipeline = new CandlePipelineEngine(new LocalFileCandleStore(Path.Combine(inputs, "candles"))),
             eventBindingFromConfig = executionBinding is not null && (eventPortfolioReplay is null || eventBindingFromConfig),
@@ -305,6 +338,7 @@ public sealed partial class BacktestRunner(
         CancellationToken cancellationToken,
         IProgress<BacktestProgress>? progress)
     {
+        RequireLocalUniverseResolved(run);
         RunUniverseValidator.RequireResolved(run);
         if (run.Universe is { IsHistoricalScreener: false, RankedMembership: { } ranked })
         {
@@ -430,10 +464,11 @@ public sealed partial class BacktestRunner(
         var (dataStart, evaluationStart, windowEnd) = ResolveWindow(run.TimeWindow);
         // A daily eligible-list research screen reads each stock only from its first eligible day minus the warm-up.
         var source = CreateProvider(run);
+        if (UseLocalReplayInputs(run) && source is not IMarketSessionScheduleProvider)
+            throw new InvalidDataException("Local replay requires exchange sessions from its verified market selection.");
         var provider = CompletedBacktestDataProvider.Wrap(ResearchScreenDataWindows.Apply(source,
             ResearchScreenDataWindows.Starts(run, dataStart, evaluationStart, windowEnd)));
 
-        var completedTickerCount = 0;
         var totalTickerCount = run.Tickers.Count;
         var requiredTimeframes = ResolveRequiredTimeframes(strategies);
         var indicatorTimeframes = strategies
@@ -450,11 +485,14 @@ public sealed partial class BacktestRunner(
         // SIP fills use physical events; observed five-minute bars are also needed for separately verified close valuation.
         if (run.Engine.ExecutionReplayPolicyId is ExecutionReplayPolicy.DailyRthFiveMinuteV1 or ExecutionReplayPolicy.DailyRthSipPortfolioV1)
             requiredTimeframes = requiredTimeframes.Append(ExecutionReplayPolicy.Timeframe).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var rollingExecutionStore = CreateRollingExecutionInputs();
+        var verifiedCandles = preparedData is not null;
+        var pipelineProgress = progress is null ? null : new MarketPipelineProgress(progress, totalTickerCount);
         progress?.Report(new BacktestProgress(
             "market_pipeline",
             $"Preparing reusable market state for {totalTickerCount} ticker(s), {requiredTimeframes.Length} required timeframe(s).",
             null,
-            completedTickerCount,
+            0,
             totalTickerCount));
 
         var marketState = await _candlePipeline.RunAsync(
@@ -472,15 +510,19 @@ public sealed partial class BacktestRunner(
                 CreateCandleStoreContext(run),
                 run.Engine.MaxRetainedReplayBars, evidenceRules[0],
                 BacktestCalendarBounds.IntradayLastRequiredDate(run, windowEnd, ResolveExchangeTimezone(strategies)),
-                IndicatorTimeframes: indicatorTimeframes),
+                IndicatorTimeframes: UseReferenceExecutionInputs ? indicatorTimeframes : [],
+                RollingSourceStore: rollingExecutionStore,
+                PersistCandleArchive: !verifiedCandles,
+                UseDeterministicProgress: verifiedCandles),
             provider,
             cancellationToken,
-            new Progress<string>(message => progress?.Report(new BacktestProgress(
-                "market_pipeline",
-                message,
-                null,
-                Volatile.Read(ref completedTickerCount),
-                totalTickerCount))));
+            pipelineProgress);
+
+        // The provider and normalizer run once; consumers share each exact calculation on the completed-candle clock.
+        IReadOnlyList<PreparedStrategySnapshots>? strategySnapshots = null;
+        if (!UseReferenceExecutionInputs)
+            (marketState, strategySnapshots) = await PrepareSubscribedIndicatorsAsync(
+                run, strategies, marketState, cancellationToken);
 
         var retainedMarketBarCount = marketState.TickerStates.Values.Sum(state =>
             state.BarsByTimeframe.Values.Sum(bars => bars.Count));
@@ -516,6 +558,7 @@ public sealed partial class BacktestRunner(
             preparedData?.Summary)
         {
             SourceProvenance = provenance,
+            StrategySnapshots = strategySnapshots,
             PriceBasis = MarketPriceBasis.FromBars(marketState.TickerStates.Values.SelectMany(state =>
                 state.BarsByTimeframe.Values.SelectMany(bars => bars)), provenance)
         };
@@ -560,6 +603,9 @@ public sealed partial class BacktestRunner(
         RequireEventBinding(run);
         strategies = ApplyRunSessionPolicy(run, strategies);
         ValidateRun(run, strategies);
+        preparedStrategySnapshots = preparedMarket.StrategySnapshots?.ToDictionary(
+            item => (item.StrategyId, item.Ticker), item => item.Snapshots)
+            ?? new();
         var preparedMarketBarCount = preparedMarket.MarketState.TickerStates.Values.Sum(state =>
             state.BarsByTimeframe.Values.Sum(bars => bars.Count));
         var benchmarkAliasesPreparedMarket = preparedMarket.MarketState.TickerStates.Values
@@ -586,6 +632,8 @@ public sealed partial class BacktestRunner(
             ? CreateNewsProvider(run)
             : null;
         var catalystStreamer = new CatalystStreamer(catalystProvider);
+        using var newsHistory = catalystProvider is null ? null : new BacktestCatalystHistory(
+            Path.Combine(TransientArtifactRoot, "candles", "news-projection-" + Guid.NewGuid().ToString("N") + ".sqlite"));
         decisionHourIndicators = preparedMarket.MarketState.Indicators;
         decisionHourEvidence = new DecisionHourEvidenceCache();
         decisionHourDroppedHourlyBars = 0;
@@ -603,6 +651,7 @@ public sealed partial class BacktestRunner(
             run,
             preparedMarket.MarketState,
             catalystStreamer,
+            newsHistory,
             preparedMarket.DataStart,
             preparedMarket.WindowStart,
             preparedMarket.WindowEnd,
@@ -641,15 +690,29 @@ public sealed partial class BacktestRunner(
             totalWorkItemCount));
 
         var strategyTickerBatches = new System.Collections.Concurrent.ConcurrentBag<StrategyTickerBacktestBatch>();
+        using var decisionClock = UseReferenceExecutionInputs ? null : new BacktestDecisionClock();
         var strategyWorkItemTimeout = ResolveStrategyWorkItemTimeout(run.Engine.TickerTimeoutSeconds);
-        await Parallel.ForEachAsync(
-            workItems,
-            new ParallelOptions
-            {
-                MaxDegreeOfParallelism = ResolveEvaluationWorkerCount(run.Engine.WorkerCount, totalWorkItemCount),
-                CancellationToken = cancellationToken
-            },
-            async (workItem, token) =>
+        // Books suspend at their next decision without occupying a worker thread or hiding later books behind a worker limit.
+        var evaluationTasks = workItems.Select((item, rank) => EvaluateWorkItemAsync(item, rank)).ToArray();
+        try
+        {
+            if (decisionClock is not null)
+                await DispatchPreparedDecisionClocksAsync(tickerContexts, decisionClock, preparedMarket.WindowEnd, cancellationToken);
+            await Task.WhenAll(evaluationTasks);
+        }
+        catch
+        {
+            decisionClock?.Cancel();
+            try { await Task.WhenAll(evaluationTasks); } catch { /* Preserve the first failure after releasing suspended books. */ }
+            throw;
+        }
+
+        // Run the existing request, journal and fill adapters once, resuming only after the completed-clock barrier.
+        async Task EvaluateWorkItemAsync(StrategyTickerWorkItem workItem, int rank)
+        {
+            var token = cancellationToken;
+            var participant = decisionClock?.CreateParticipant(rank);
+            try
             {
                 progress?.Report(new BacktestProgress(
                     "running_strategy_ticker",
@@ -660,8 +723,9 @@ public sealed partial class BacktestRunner(
                     workItem.Strategy.StrategyName));
 
                 using var workItemCancellation = CancellationTokenSource.CreateLinkedTokenSource(token);
-                workItemCancellation.CancelAfter(strategyWorkItemTimeout);
-                var candidateJournalPath = CreateCandidateAuditJournalPath(workItem.Strategy, workItem.Ticker);
+                if (participant is null) workItemCancellation.CancelAfter(strategyWorkItemTimeout);
+                else participant.TrackActiveTimeout(workItemCancellation, strategyWorkItemTimeout);
+                var candidateJournalPath = CreateCandidateAuditJournalPath();
                 try
                 {
                     strategyTickerBatches.Add(await ProcessPreparedStrategyTickerAsync(
@@ -678,7 +742,7 @@ public sealed partial class BacktestRunner(
                         executionAuditor,
                         candidateJournalPath,
                         retainedCandidateBudget,
-                        workItemCancellation.Token));
+                        workItemCancellation.Token, participant));
                 }
                 catch (OperationCanceledException) when (!token.IsCancellationRequested)
                 {
@@ -698,8 +762,12 @@ public sealed partial class BacktestRunner(
                     totalWorkItemCount,
                     workItem.Strategy.StrategyName));
 
-                await Task.CompletedTask;
-            });
+            }
+            finally
+            {
+                participant?.Complete();
+            }
+        }
 
         progress?.Report(BacktestProgress.StageOnly("building_results", "Building portfolio, strategy, and analyzer results."));
         var batches = strategyTickerBatches.ToArray();
@@ -719,10 +787,15 @@ public sealed partial class BacktestRunner(
                 return TickerBacktestResult.Completed(ticker, context.TotalPreparedBarCount, candidateCount);
             })
             .ToArray();
-        var allBars = tickerContexts.Values
+        var executionBars = tickerContexts.Values
             .Where(context => context.ErrorMessage is null)
-            .SelectMany(context => context.ProcessedBars)
-            .ToArray();
+            .SelectMany(context => context.ProcessedBars);
+        using var executionSpool = ownedRollingInputs.Count > 0 &&
+            run.Engine.ExecutionReplayPolicyId == ExecutionReplayPolicy.DailyRthFiveMinuteV1 &&
+            !strategies.Any(IsDecisionHour)
+            ? ExecutionCandleSpool.Write(Path.Combine(TransientArtifactRoot, "candles", $"execution-{Guid.NewGuid():N}.db"),
+                executionBars, cancellationToken) : null;
+        IReadOnlyCollection<OhlcvBar> allBars = (IReadOnlyCollection<OhlcvBar>?)executionSpool ?? executionBars.ToArray();
         var candidates = batches
             .SelectMany(x => x.CandidateTrades)
             .OrderBy(x => x.EntryTimestamp)
@@ -870,7 +943,7 @@ public sealed partial class BacktestRunner(
                 .Select(b => b.HistoryEligibility!).OrderBy(h => h.StrategyId).ThenBy(h => h.Ticker).ToArray()
         };
 
-        result = AttachRetrospectiveProvenance(result);
+        result = AttachRetrospectiveProvenance(result, run);
         var artifacts = await WriteResultAsync(
             resultPath,
             result,
@@ -1143,6 +1216,7 @@ public sealed partial class BacktestRunner(
         BacktestRunConfig run,
         CandlePipelineResult marketState,
         CatalystStreamer catalystStreamer,
+        BacktestCatalystHistory? newsHistory,
         DateTimeOffset dataStart,
         DateTimeOffset windowStart,
         DateTimeOffset windowEnd,
@@ -1155,7 +1229,7 @@ public sealed partial class BacktestRunner(
             run.Tickers,
             new ParallelOptions
             {
-                MaxDegreeOfParallelism = ResolveEvaluationWorkerCount(run.Engine.WorkerCount, run.Tickers.Count),
+                MaxDegreeOfParallelism = newsHistory is null ? ResolveEvaluationWorkerCount(run.Engine.WorkerCount, run.Tickers.Count) : 1,
                 CancellationToken = cancellationToken
             },
             async (ticker, token) =>
@@ -1171,6 +1245,7 @@ public sealed partial class BacktestRunner(
                     run,
                     marketState,
                     catalystStreamer,
+                    newsHistory,
                     ticker,
                     dataStart,
                     windowStart,
@@ -1193,6 +1268,7 @@ public sealed partial class BacktestRunner(
         BacktestRunConfig run,
         CandlePipelineResult marketState,
         CatalystStreamer catalystStreamer,
+        BacktestCatalystHistory? newsHistory,
         string ticker,
         DateTimeOffset dataStart,
         DateTimeOffset windowStart,
@@ -1209,30 +1285,10 @@ public sealed partial class BacktestRunner(
                 return PreparedTickerEvaluationContext.Failed(ticker, failure);
             }
 
-            var catalysts = (await catalystStreamer.LoadTickerCatalystsAsync(ticker, dataStart, windowEnd, cancellationToken))
-                .OrderBy(catalyst => catalyst.Timestamp)
-                .ToArray();
-
-            IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> snapshotsByTimeframe;
-            if (catalysts.Length == 0)
-            {
-                // Avoid cloning every IndicatorSnapshot list when no catalysts need attachment.
-                snapshotsByTimeframe = tickerState.SnapshotsByTimeframe;
-            }
-            else
-            {
-                var mutableSnapshots = tickerState.SnapshotsByTimeframe
-                    .ToDictionary(x => x.Key, x => x.Value.ToList(), StringComparer.OrdinalIgnoreCase);
-                foreach (var timeframe in mutableSnapshots.Keys)
-                {
-                    CatalystSnapshotAttacher.AttachToSnapshots(mutableSnapshots[timeframe], catalysts, cancellationToken);
-                }
-
-                snapshotsByTimeframe = mutableSnapshots.ToDictionary(
-                    x => x.Key,
-                    x => (IReadOnlyList<IndicatorSnapshot>)x.Value,
-                    StringComparer.OrdinalIgnoreCase);
-            }
+            var history = newsHistory is null ? null : await newsHistory.AddAsync(ticker,
+                catalystStreamer.StreamTickerAsync(ticker, dataStart, windowEnd, cancellationToken), cancellationToken);
+            var overlay = history is { Count: > 0 } ? new HistoricalCatalystView(history.LatestAt) : null;
+            var snapshotsByTimeframe = overlay?.Attach(tickerState.SnapshotsByTimeframe, cancellationToken) ?? tickerState.SnapshotsByTimeframe;
 
             return new PreparedTickerEvaluationContext(
                 ticker,
@@ -1240,11 +1296,10 @@ public sealed partial class BacktestRunner(
                 snapshotsByTimeframe,
                 tickerState.BarsByTimeframe.Values
                     .SelectMany(bars => bars)
-                    .Where(bar => bar.Timestamp >= windowStart && bar.Timestamp <= windowEnd)
-                    .ToArray(),
+                    .Where(bar => bar.Timestamp >= windowStart && bar.Timestamp <= windowEnd),
                 tickerState.BarsByTimeframe.Values.Sum(x => x.Count),
-                catalysts,
-                null);
+                (IReadOnlyList<CatalystEvent>?)history ?? Array.Empty<CatalystEvent>(),
+                null) { CatalystView = overlay };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -1256,7 +1311,7 @@ public sealed partial class BacktestRunner(
         }
     }
 
-    private async Task<StrategyTickerBacktestBatch> ProcessPreparedStrategyTickerAsync(
+    internal async Task<StrategyTickerBacktestBatch> ProcessPreparedStrategyTickerAsync(
         BacktestRunConfig run,
         IReadOnlyDictionary<string, PreparedTickerEvaluationContext> tickerContexts,
         StrategyDefinition strategy,
@@ -1268,7 +1323,8 @@ public sealed partial class BacktestRunner(
         ExecutionAuditor executionAuditor,
         string candidateJournalPath,
         RetainedCandidateBudget retainedCandidateBudget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        BacktestDecisionClock.Participant? decisionClock = null)
     {
         BacktestCandidateJournal? candidateJournal = null;
         try
@@ -1279,6 +1335,10 @@ public sealed partial class BacktestRunner(
                 var reason = context?.ErrorMessage ?? $"No prepared market state was produced for ticker {ticker}.";
                 return StrategyTickerBacktestBatch.Failed(ticker, strategy, reason);
             }
+
+            // A different declared RVOL profile must never consume another strategy's snapshot set.
+            context = context with { SnapshotsByTimeframe = SelectStrategySnapshots(strategy, ticker,
+                context.SnapshotsByTimeframe, context.CatalystView, cancellationToken) };
 
             if (!context.BarsByTimeframe.TryGetValue(strategy.Timeframe, out var strategyBars) ||
                 !context.SnapshotsByTimeframe.TryGetValue(strategy.Timeframe, out var strategySnapshots))
@@ -1294,7 +1354,7 @@ public sealed partial class BacktestRunner(
                     $"missing_execution_timeframe: required {strategy.Execution.Timeframe} bars or indicator snapshots are absent.");
             }
 
-            var requiredWarmupBars = Math.Max(run.Engine.IndicatorWarmupBars, strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0);
+            var requiredWarmupBars = DecisionWarmupBars(run, strategy);
             if (requiredWarmupBars < 2)
                 throw new InvalidOperationException("Strategy decision warm-up must require at least two completed observations.");
             var historyEligibility = DescribeObservedHistoryEligibility(ticker, strategy.StrategyId, strategy.Timeframe,
@@ -1330,7 +1390,7 @@ public sealed partial class BacktestRunner(
                 candidateJournal,
                 executionAuditor,
                 retainedCandidateBudget,
-                cancellationToken);
+                cancellationToken, decisionClock);
 
             return new StrategyTickerBacktestBatch(
                 ticker,
@@ -1471,6 +1531,10 @@ public sealed partial class BacktestRunner(
         return true;
     }
 
+    // Resolve the same completed-bar count for preview, per-symbol admission and the decision kernel.
+    private static int DecisionWarmupBars(BacktestRunConfig run, StrategyDefinition strategy) =>
+        StrategySubscriptionPlan.DecisionWarmupBars(strategy, run.Engine.IndicatorWarmupBars);
+
     /// <summary>Evaluates completed evidence through the shared kernel and retains stable candidate identities for the chosen execution policy.</summary>
     private async Task<StrategyCandidateEvaluation> CreateStrategyCandidatesAsync(
         BacktestRunConfig run,
@@ -1489,23 +1553,22 @@ public sealed partial class BacktestRunner(
         BacktestCandidateJournal candidateJournal,
         ExecutionAuditor executionAuditor,
         RetainedCandidateBudget retainedCandidateBudget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        BacktestDecisionClock.Participant? decisionClock = null)
     {
         RequireScheduledRulesSupported(run, strategy, IsDecisionHour(strategy));
         if (IsDecisionHour(strategy))
             return await CreateDecisionHourCandidatesAsync(run, ResolveRuntimeStrategy(strategy), bars, snapshots, barsByTimeframe,
                 snapshotsByTimeframe, catalysts, evaluationStart, evaluationEnd, universeMembership, regimeCalendar, candidateJournal,
-                executionAuditor, retainedCandidateBudget, cancellationToken);
+                executionAuditor, retainedCandidateBudget, cancellationToken, decisionClock);
         var candidates = new List<BacktestCandidateTrade>();
         var diagnostics = new StrategyCandidateDiagnostics(strategy.StrategyId, strategy.StrategyName);
+        var indexedExecutionClocks = (executionBars as ICandleAvailabilitySeries)?.AvailabilityClocks;
         // Prepared inputs can cover a larger comparison window; never inspect its later execution suffix.
-        var executablePrefix = executionBars.Select((bar, index) => (bar, index))
-            .Where(item => item.bar.Timestamp.Add(ParseTimeframe(strategy.Execution.Timeframe)) <= evaluationEnd &&
-                (item.bar.KnownAtUtc is null || item.bar.KnownAtUtc <= evaluationEnd)).ToArray();
-        executionSnapshots = executablePrefix.Select(item => executionSnapshots[item.index]).ToArray();
-        executionBars = executablePrefix.Select(item => item.bar).ToArray();
+        (executionBars, executionSnapshots) = CompletedExecutionEvidence(executionBars, executionSnapshots,
+            ParseTimeframe(strategy.Execution.Timeframe), evaluationEnd);
         // The snapshot at index n-1 already contains n completed bars when its availability time arrives.
-        var startIndex = Math.Max(Math.Max(run.Engine.IndicatorWarmupBars, strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0) - 1, 1);
+        var startIndex = Math.Max(DecisionWarmupBars(run, strategy) - 1, 1);
         var runtimeStrategy = ResolveRuntimeStrategy(strategy);
         var terminal = run.Engine.PrecommittedLiquidationSourceUtc;
         var terminalProfile = runtimeStrategy.AdmissionProfile.ExecutionTimingPolicy is "completed-bar-precommitted-terminal-open-v4" or "completed-bar-precommitted-terminal-owned-v5";
@@ -1534,6 +1597,13 @@ public sealed partial class BacktestRunner(
             ? BacktestDecisionTiming.IndexEconomicOpens(executionBars, strategy.Session.ExchangeTimezone,
                 candidateSessionSchedules ?? throw new InvalidDataException("Entry window calendar is unavailable."))
             : null;
+        // Index the actual availability once, including propagated indicator dependencies from delayed source receipts.
+        IReadOnlyList<DateTimeOffset> executionDecisionTimes = indexedExecutionClocks ?? executionBars.Select((bar, index) =>
+        {
+            var completed = bar.Timestamp.Add(ParseTimeframe(strategy.Execution.Timeframe));
+            var receipt = bar.KnownAtUtc is { } known && known > completed ? known : completed;
+            return executionSnapshots[index].AvailableAtUtc is { } available && available > receipt ? available : receipt;
+        }).Distinct().Order().ToArray();
 
         for (var i = startIndex; i < snapshots.Count; i++)
         {
@@ -1542,6 +1612,8 @@ public sealed partial class BacktestRunner(
             var signalAvailableTimestamp = snapshot.Timestamp.Add(ParseTimeframe(strategy.Timeframe));
             // Source order is monotonic; provider receipt times are not.
             if (signalAvailableTimestamp > evaluationEnd) break;
+            if (snapshot.AvailableAtUtc is { } available && available > signalAvailableTimestamp)
+                signalAvailableTimestamp = available;
             if (signalAvailableTimestamp == evaluationEnd ||
                 HasNoRemainingTradingSessionInCappedCalendar(strategy, signalAvailableTimestamp, evaluationEnd))
             {
@@ -1624,11 +1696,9 @@ public sealed partial class BacktestRunner(
                 setupKey,
                 signalAvailableTimestamp,
                 discoveryExpiry);
-            var decisionTimes = executionBars
-                .Select(bar => bar.Timestamp.Add(ParseTimeframe(strategy.Execution.Timeframe)))
-                .Where(timestamp => timestamp >= signalAvailableTimestamp &&
-                    timestamp < discoveryExpiry &&
-                    timestamp <= evaluationEnd)
+            var decisionTimes = EnumerateDecisionClocks(executionDecisionTimes,
+                    FirstDecisionClockAtOrAfter(executionDecisionTimes, signalAvailableTimestamp))
+                .TakeWhile(timestamp => timestamp < discoveryExpiry && timestamp <= evaluationEnd)
                 .Prepend(signalAvailableTimestamp)
                 .Distinct()
                 .OrderBy(timestamp => timestamp)
@@ -1640,6 +1710,7 @@ public sealed partial class BacktestRunner(
             foreach (var decisionTime in decisionTimes)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (decisionClock is not null) await decisionClock.WaitAsync(decisionTime, cancellationToken);
                 var (universeEvidence, regimeEvidence) = EligibilityEvidence(snapshot.Ticker, strategy, decisionTime,
                     universeMembership, regimeCalendar);
                 var request = StrategyDecisionRequestAssembler.Create(
@@ -1657,7 +1728,7 @@ public sealed partial class BacktestRunner(
                     setupKey,
                     signalAvailableTimestamp,
                     discoveryExpiry,
-                    run.Engine.IndicatorWarmupBars,
+                    DecisionWarmupBars(run, strategy),
                     simulationRun.RunId,
                     strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } factor &&
                         factorReferenceBars.TryGetValue(factor.BenchmarkSymbol, out var reference) ? reference : null,
@@ -1675,6 +1746,8 @@ public sealed partial class BacktestRunner(
                     simulationRun,
                     request,
                     cancellationToken);
+                // No suspended book retains an immutable history prefix while another book owns the next clock action.
+                request = null!;
                 var decision = persistedDecision.Decision
                     ?? throw new InvalidOperationException(
                         "Backtest candidate became terminal before its current decision was evaluated.");
@@ -1808,15 +1881,11 @@ public sealed partial class BacktestRunner(
         Path.Combine(TransientArtifactRoot,
             ".execution-journal", $"{kind}-{Guid.NewGuid():N}.ndjson");
 
-    internal string CreateCandidateAuditJournalPath(
-        StrategyDefinition strategy,
-        string ticker)
+    internal string CreateCandidateAuditJournalPath()
     {
-        // The workspace GUID already isolates owners/runs. Extra hierarchy risks Windows SQLite path limits.
+        // The records contain the strategy and ticker. Keep the private SQLite filename short for nested Windows attempts.
         var directory = Path.Combine(TransientArtifactRoot, ".candidate-journal");
-        var strategyKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes(strategy.StrategyId)))[..12].ToLowerInvariant();
-        return Path.Combine(directory, $"s-{strategyKey}-{SanitizePathSegment(ticker)}-{Guid.NewGuid():N}.ndjson");
+        return Path.Combine(directory, $"s-{Guid.NewGuid():N}.ndjson");
     }
 
     /// <summary>Publishes immutable results and journals, including SIP source evidence, into one hashed artifact set.</summary>
@@ -2076,7 +2145,8 @@ public sealed partial class BacktestRunner(
         return String.IsNullOrWhiteSpace(cleaned) ? "shared" : cleaned;
     }
 
-    private static async Task<IReadOnlyList<OhlcvBar>> LoadTickerBarsAsync(
+    // Keep supplementary benchmark/valuation candles on the same bounded canonical storage as native preparation.
+    private async Task<IReadOnlyList<OhlcvBar>> LoadTickerBarsAsync(
         IMarketDataProvider provider,
         string ticker,
         IReadOnlyCollection<string> intervals,
@@ -2086,16 +2156,25 @@ public sealed partial class BacktestRunner(
         int configuredReplayBarLimit,
         CancellationToken cancellationToken)
     {
-        var bars = new List<OhlcvBar>();
+        var store = CreateRollingExecutionInputs();
+        var bars = store is null ? new List<OhlcvBar>() : null;
+        var count = 0;
         try
         {
             await foreach (var bar in provider.GetBarsAsync([ticker], intervals, start, end, cancellationToken))
             {
                 EnsureReplayRetentionLimit(
                     retainedBars,
-                    bars.Count + 1,
+                    count + 1,
                     configuredReplayBarLimit);
-                bars.Add(bar);
+                if (store is null) { bars!.Add(bar); count++; }
+                else
+                {
+                    var admitted = store.Add(bar, cancellationToken);
+                    if (admitted == RollingCandleAddResult.Added) count++;
+                    else if (admitted == RollingCandleAddResult.Conflict)
+                        throw new InvalidDataException($"Conflicting supplementary candle for {ticker} at {bar.Timestamp:O}.");
+                }
             }
         }
         catch (BacktestReplayRetentionLimitExceededException)
@@ -2112,16 +2191,16 @@ public sealed partial class BacktestRunner(
                 exception);
         }
 
-        if (bars.Count == 0)
+        if (count == 0)
         {
             throw new InvalidOperationException(
                 $"No market data bars were returned for ticker {ticker} with intervals [{String.Join(", ", intervals)}] between {start:O} and {end:O}.");
         }
 
-        return bars;
+        return store is null ? bars! : store.OpenSeries(ticker, intervals.Single(), cancellationToken);
     }
 
-    private static async Task<IReadOnlyList<OhlcvBar>> LoadBenchmarkBarsAsync(
+    private async Task<IReadOnlyList<OhlcvBar>> LoadBenchmarkBarsAsync(
         BacktestRunConfig run,
         IMarketDataProvider provider,
         DateTimeOffset start,
@@ -2261,11 +2340,13 @@ internal sealed record PreparedTickerEvaluationContext(
     string Ticker,
     IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> BarsByTimeframe,
     IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> SnapshotsByTimeframe,
-    IReadOnlyList<OhlcvBar> ProcessedBars,
+    IEnumerable<OhlcvBar> ProcessedBars,
     int TotalPreparedBarCount,
     IReadOnlyList<CatalystEvent> Catalysts,
     string? ErrorMessage)
 {
+    internal HistoricalCatalystView? CatalystView { get; init; }
+
     public static PreparedTickerEvaluationContext Failed(string ticker, string errorMessage)
     {
         return new PreparedTickerEvaluationContext(

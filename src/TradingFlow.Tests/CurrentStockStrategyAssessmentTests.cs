@@ -292,6 +292,7 @@ public sealed class CurrentStockStrategyAssessmentTests
             Directory.CreateDirectory(root);
             var manifest = JsonNode.Parse(File.ReadAllText(Path.Combine(repo, "configs", "strategy-catalog.json")))!.AsObject();
             var source = File.ReadAllText(Path.Combine(repo, "src", "TradingFlow.Tests", "Fixtures", "Strategies", "daily-trailing-swing.fixture.yaml"));
+            source += "\nresearch:\n  horizon: swing\n  warmup_sessions: 260\n";
             source = Regex.Replace(source, @"(?m)^(execution:\r?\n  timeframe:) 1d", "$1 " + minutes + "m");
             var strategyRoot = Path.Combine(root, "configs", "strategies");
             Directory.CreateDirectory(strategyRoot);

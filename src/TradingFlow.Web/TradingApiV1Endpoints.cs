@@ -70,7 +70,8 @@ public static class TradingApiV1Endpoints
                         .Cast<string>()
                         .Distinct(StringComparer.OrdinalIgnoreCase)
                         .ToArray(),
-                    null))
+                    null, (option.Definition.Research ?? option.Definition.CatalogResearch)?.Horizon,
+                    (option.Definition.Research ?? option.Definition.CatalogResearch)?.WarmupSessions))
                     .ToArray(), selectionMode == StrategySelectionMode.Backtest ? catalog.GetDecisionContextEvidenceChoices() : []);
             return Results.Ok(response);
         });

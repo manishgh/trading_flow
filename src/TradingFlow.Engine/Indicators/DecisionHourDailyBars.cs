@@ -17,6 +17,9 @@ public static class DecisionHourDailyBars
     /// <summary>Skip reason: the last-hour bar the orders would fill on is missing.</summary>
     public const string LastHourBarMissingReason = "last_hour_bar_missing";
 
+    /// <summary>Skip reason: a completed prerequisite was received after the fixed decision hour.</summary>
+    public const string EvidenceNotKnownReason = "decision_hour_evidence_not_known";
+
     /// <summary>One session's decision evidence: the provisional daily bar, the last-hour fill bar and the decision instant.</summary>
     public sealed record SessionDecision(DateOnly Session, OhlcvBar ProvisionalDailyBar, OhlcvBar LastHourBar, DateTimeOffset DecisionTimeUtc);
 
@@ -38,6 +41,8 @@ public static class DecisionHourDailyBars
         MarketSessionSchedule session, TimeZoneInfo exchangeZone)
     {
         var decisionTime = DecisionTimeUtc(session, exchangeZone);
+        if (sessionHourlyBars.Any(bar => bar.Timestamp + Hour <= decisionTime && bar.KnownAtUtc > decisionTime))
+            return (null, EvidenceNotKnownReason);
         var decisionBar = sessionHourlyBars.FirstOrDefault(bar => bar.Timestamp == decisionTime - Hour);
         if (decisionBar is null) return (null, DecisionBarMissingReason);
         var lastHour = sessionHourlyBars.FirstOrDefault(bar => bar.Timestamp == decisionTime);

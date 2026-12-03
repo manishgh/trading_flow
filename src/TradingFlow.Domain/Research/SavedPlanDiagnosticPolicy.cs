@@ -15,6 +15,14 @@ public static class SavedPlanDiagnosticPolicy
             request.Variants.Count == 0 || request.Variants.Any(variant => variant.DatasetIds.Count == 0 ||
                 variant.Partitions.Count != 1 || variant.Partitions[0].Name != "development" || variant.Partitions[0].EndUtc > review.ObservationCutoffUtc))
             return "The exact saved-plan diagnostic needs a review reference and bounded historical UTC development window; holdout and embargo partitions are not permitted.";
+        var subsetVariants = request.Variants.Count(variant => variant.Formulas.GetValueOrDefault("retrospective_subset") == "true");
+        if (subsetVariants != 0 && (!review.AllowRetrospectiveSubset || review.AllowRetrospectiveWishlist || subsetVariants != request.Variants.Count))
+            return "A later-observed cohort requires a separate exact-plan retrospective-subset diagnostic approval for every variant.";
+        if (review.AllowRetrospectiveSubset && (subsetVariants != request.Variants.Count || request.Variants.Any(variant =>
+                !variant.DatasetEvidenceFrozen || !HasSubsetIdentity(variant) ||
+                !DateTimeOffset.TryParse(variant.Formulas.GetValueOrDefault("retrospective_subset_observed_at_utc"), out var observed) ||
+                observed.Offset != TimeSpan.Zero || observed < review.ObservationCutoffUtc || observed > now)))
+            return "The retrospective-subset diagnostic needs frozen original screen inputs and the honest later cohort observation time.";
         if (!review.AllowRetrospectiveWishlist)
             return request.Variants.Any(variant => !variant.DatasetEvidenceFrozen)
                 ? "This diagnostic review requires exact frozen datasets. Retrospective wishlist membership needs a separate exact-plan review opt-in and verified prepared data before simulation." : null;
@@ -25,6 +33,20 @@ public static class SavedPlanDiagnosticPolicy
             !Guid.TryParseExact(snapshots[0]["discovery-snapshot:".Length..], "N", out _))
             return "The retrospective wishlist opt-in requires one exact discovery snapshot and honestly unfrozen market-input facts for every variant.";
         return null;
+    }
+
+    /// <summary>Requires every scientific reference to bind the same exact source hashes and observed cohort.</summary>
+    private static bool HasSubsetIdentity(FrozenResearchVariant variant)
+    {
+        var facts = variant.Formulas;
+        var roster = facts.GetValueOrDefault("retrospective_subset_sha256");
+        var source = facts.GetValueOrDefault("retrospective_subset_source_sha256");
+        var original = facts.GetValueOrDefault("retrospective_subset_original_plan_sha256");
+        return new[] { roster, source, original }.All(value => value is { Length: 64 } && value.All(Char.IsAsciiHexDigitLower)) &&
+            !String.IsNullOrWhiteSpace(facts.GetValueOrDefault("retrospective_subset_selection_rule")) &&
+            variant.DatasetIds.Contains("retrospective-subset:" + roster, StringComparer.Ordinal) &&
+            variant.DatasetIds.Contains("retrospective-subset-source:" + source, StringComparer.Ordinal) &&
+            variant.DatasetIds.Any(id => id.StartsWith("screen-manifest:", StringComparison.Ordinal) && id.Length == 80 && id[16..].All(Char.IsAsciiHexDigitLower));
     }
 
     /// <summary>Derives worker requirements only from the immutable accepted binding, never from a worker-supplied flag.</summary>

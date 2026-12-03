@@ -1,12 +1,13 @@
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using TradingFlow.Domain.Jobs;
 
 namespace TradingFlow.SavedPlanChain;
 
 public sealed record ChainRoots(string InstalledBin, string RepositoryRoot, string DataRoot, string CacheRoot, string RegistryPath, string ReviewsPath);
 public sealed record ChainExecution(Guid JobId, IReadOnlyList<string> VariantKeys);
-public sealed record ChainJobStatus(Guid JobId, string Status);
+public sealed record ChainJobStatus(Guid JobId, string Status, DateTimeOffset? LeaseExpiresAtUtc = null);
 public sealed record ChainPlan(long PlanId, string PlanSha256, string StartId, string FrozenRequestSha256,
     DateTimeOffset ObservationCutoffUtc, IReadOnlyList<ChainExecution> Executions, string? StartKey = null, string? BindingSha256 = null);
 public sealed record ChainPredecessor(string ManifestPath, string ManifestSha256)
@@ -33,8 +34,12 @@ public sealed record ChainPredecessor(string ManifestPath, string ManifestSha256
         return "complete";
     }
 }
+/// <summary>Immutable opt-in for one guarded explicit-job worker using the same deployment as ordinary admission.</summary>
+public sealed record ChainWorker(string GuardPath, string GuardSha256, string WorkerPath, string WorkingDirectory, string AttemptsRoot,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? GuardAssemblySha256 = null);
 public sealed record ChainManifest(string CodeSha256, ChainRoots Roots, IReadOnlyList<ChainPlan> Plans,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainPredecessor? After = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainPredecessor? After = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainWorker? Worker = null);
 public sealed record ChainState(string ManifestSha256, int CurrentPlanIndex = 0, string Status = "active", string? Detail = null,
     IReadOnlyDictionary<string, string>? Bindings = null);
 public sealed record ChainPlanInspection(string PlanSha256, string StartId, string FrozenRequestSha256, string CodeSha256,
@@ -55,7 +60,8 @@ public sealed record ChainSeedPlan(long PlanId, string PlanSha256, string? Start
 }
 public sealed record ChainSeed(string CodeSha256, ChainRoots Roots, DateTimeOffset ObservationCutoffUtc,
     ChainSeedPlan Baseline, IReadOnlyList<ChainSeedPlan> Successors,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainPredecessor? After = null);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainPredecessor? After = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] ChainWorker? Worker = null);
 
 public interface IChainWorkflow
 {
@@ -63,6 +69,12 @@ public interface IChainWorkflow
     Task<ChainPlanInspection> InspectAsync(ChainPlan plan, CancellationToken token);
     Task<bool> HasCapacityAsync(int requiredJobs, CancellationToken token);
     Task StartAsync(ChainPlan plan, CancellationToken token);
+    /// <summary>Old chains remain admission-only; worker-enabled manifests require an explicit guarded implementation.</summary>
+    Task<int> ExecuteAsync(ChainPlan plan, Guid jobId, CancellationToken token) =>
+        throw new InvalidOperationException("This workflow does not support guarded explicit-job execution.");
+    /// <summary>Manual retry has its own authorization and never uses fresh admission or scheduler ticks.</summary>
+    Task<int> ExecuteRetryAsync(ChainPlan plan, GuardedBacktestRetryAuthorization authorization, CancellationToken token) =>
+        throw new InvalidOperationException("This workflow does not support explicit guarded backtest retry.");
 }
 
 public static class ChainAdmissionPreflight

@@ -1,5 +1,40 @@
 # Configuration
 
+## Research horizon and completed-session warmup
+
+New strategy declarations can include `research.horizon: swing` or `intraday` and
+`research.warmup_sessions: 30`. The current catalog uses schema 2: every executable
+entry needs either this declaration or explicit catalog research metadata bound to
+its exact existing canonical content hash. Catalog metadata does not change the
+strategy YAML, its canonical identity, or any historical snapshot. Schema 1 remains
+readable for historical catalogs. Changing a canonical declaration requires a new
+strategy identity and the ordinary research review.
+
+The Backtests form has an optional **Completed warmup sessions** override. The
+saved-plan API exposes the same nullable `warmupSessions` field; direct run YAML
+uses `time_window.warmup_sessions`. Preview shows the requested, strategy, minimum
+and effective sessions. When a calendar was resolved it also shows the first test
+session's scheduled opening. This is a calendar boundary, not a claim that candles
+exist or a signal can trade.
+
+Blank historical selections retain their existing history and indicator seeds.
+The current exact swing artifacts retain at least 260 observations and their
+existing calendar window; their history cannot be shortened by an override.
+New canonical declarations may choose a smaller supported seed. A 20-period
+Bollinger-only rule can request 30 sessions, but a squeeze ranking 60 historical
+widths needs at least 80 observations. A rising 50-session SPY/QQQ regime with a
+20-session slope comparison needs 71 completed observations including the prior
+decision close. Opening-range strategies retain at least 20 prior completed
+sessions and any larger declared ATR/volume requirement. Under-minimum overrides
+fail before provider reads.
+
+Opted-in runs resolve sessions from the authoritative exchange calendar, including
+closed dates, early closes and DST. Effective session counts and the first test
+session are frozen in generated YAML before prepared market requests are admitted.
+Preparation rejects an unresolved session override. Existing prepared requests and
+their exact source windows are replayed unchanged; changing the requested history
+requires a new plan/request/review and never rewrites the original queue.
+
 Paper and live trading are swing-only; backtests also run same-day research strategies. Runtime profiles select providers, universe sources,
 portfolio limits, execution policy, and exact strategy artifacts; strategy YAML owns
 only strategy behavior.
@@ -166,6 +201,21 @@ evidence uses provider timestamps plus first local receipt time. A strategy with
 declared catalyst rule must not acquire a hidden news gate.
 
 ## Generated Artifacts
+
+ORB five-minute runs without a benchmark evaluate indicators one stock at a time,
+then retain canonical candles in run-owned SQLite projections with a fixed read
+cache (at most eight windows of 512 candles). Matching still uses one shared
+portfolio clock, capital balance, admission order and position limit. The source
+archives and frozen strategy/request identities are unchanged. Benchmark-enabled
+intraday runs retain the original preparation path.
+
+This does not admit unlimited single-stock indicator history. Each indicator pass
+and the cumulative source and replay candle counts still enforce the accepted
+`engine.max_retained_replay_bars` (default 1,000,000); overly long windows fail
+before portfolio replay. The existing `max_strategy_work_items` and
+`max_retained_candidates` also apply across the complete stock cohort. The disk
+projections and failed-run journals remain under the owned run input directory
+until the normal independent quant review authorizes cleanup.
 
 Generated run snapshots and results are immutable audit artifacts. They belong under
 the run-specific data roots and must use atomic writers. They are not hand-edited

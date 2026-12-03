@@ -4,6 +4,7 @@ using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Indicators;
+using TradingFlow.Engine.Pipeline;
 using TradingFlow.Engine.Strategies;
 
 namespace TradingFlow.Backtesting;
@@ -22,30 +23,59 @@ public sealed partial class BacktestRunner
         var openingEvaluator = new OpeningRangeBreakoutEvaluator();
         var recipe = strategy.EntryRules.OpeningRangeBreakout is { IsPublishedRecipe: true } recipeRules ? recipeRules : null;
         var budget = new RetainedCandidateBudget(run.Engine.MaxRetainedCandidates);
-        var batches = new List<StrategyTickerBacktestBatch>();
+        var tickers = run.Tickers.ToArray();
+        var batches = new StrategyTickerBacktestBatch[tickers.Length];
         var zone = TimeZoneInfo.FindSystemTimeZoneById(strategy.Session.ExchangeTimezone);
         var priorDates = IntradayPreviousSessionDates(schedules);
+        var tradingSessions = schedules.Values.Where(session => session.IsTradingDay).OrderBy(session => session.TradeDate).ToArray();
+        var sessionOrdinals = tradingSessions.Select((session, index) => (session.TradeDate, index))
+            .ToDictionary(item => item.TradeDate, item => item.index);
         var ranks = PublishedRanks(memberSessions);
-        foreach (var ticker in run.Tickers)
+        using var clock = UseReferenceExecutionInputs ? null : new BacktestDecisionClock();
+        var evaluations = tickers.Select((ticker, rank) => EvaluateTickerAsync(ticker, rank)).ToArray();
+        try
         {
+            if (clock is not null)
+            {
+                var sources = preparedMarket.MarketState.TickerStates.Values
+                    .SelectMany(state => state.BarsByTimeframe.Select(pair => new CandleFanoutSeries(state.Ticker, pair.Key, pair.Value))).ToArray();
+                await DispatchPreparedDecisionClocksAsync(sources, clock, preparedMarket.WindowEnd, cancellationToken);
+            }
+            await Task.WhenAll(evaluations);
+        }
+        catch
+        {
+            clock?.Cancel();
+            try { await Task.WhenAll(evaluations); } catch { /* Release every suspended ticker before preserving the original failure. */ }
+            throw;
+        }
+        return batches;
+
+        // Preserve the single shared candidate path, with one pending availability request per independently tracked stock.
+        async Task EvaluateTickerAsync(string ticker, int rank)
+        {
+            var participant = clock?.CreateParticipant(rank);
+            try
+            {
             cancellationToken.ThrowIfCancellationRequested();
             var memberDays = memberSessions?.EligibleDays(ticker).ToHashSet();
             if (!preparedMarket.MarketState.TickerStates.TryGetValue(ticker, out var state) ||
                 !state.BarsByTimeframe.TryGetValue("5m", out var bars) ||
                 !state.SnapshotsByTimeframe.TryGetValue("5m", out var snapshots))
             {
-                batches.Add(StrategyTickerBacktestBatch.Failed(ticker, strategy, "five_minute_market_evidence_unavailable"));
-                batches[^1] = batches[^1] with { IntradayUnavailableFromUtc = FirstRequiredOpen(memberDays, schedules, zone, preparedMarket.WindowStart) };
-                continue;
+                batches[rank] = StrategyTickerBacktestBatch.Failed(ticker, strategy, "five_minute_market_evidence_unavailable") with
+                    { IntradayUnavailableFromUtc = FirstRequiredOpen(memberDays, schedules, zone, preparedMarket.WindowStart) };
+                return;
             }
-            var sessionBars = bars.Where(bar => IsIntradayRegularBar(bar, schedules, zone))
-                .GroupBy(bar => IntradaySessionDate(bar.Timestamp, zone))
-                .ToDictionary(group => group.Key, group => group.OrderBy(bar => bar.Timestamp).ToArray());
-            var snapshotMap = snapshots.ToDictionary(snapshot => snapshot.Timestamp);
+            var sessionBars = new IntradaySessionBarWindow(bars, schedules, zone,
+                (recipe is null ? 20 : RecipeBaselineSessions(recipe)) + 2);
+            var requiredIndicatorBars = Math.Max(strategy.Dependencies?.IndicatorWarmupBars ?? run.Engine.IndicatorWarmupBars,
+                strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0);
             var candidates = new List<BacktestCandidateTrade>();
             var diagnostics = new StrategyCandidateDiagnostics(strategy.StrategyId, strategy.StrategyName);
-            var checkedBars = memberDays is null ? sessionBars : RequiredSessionBars(sessionBars,
-                IntradayRequiredSessions(memberDays, schedules, priorDates, recipe is null ? 20 : RecipeBaselineSessions(recipe)));
+            IReadOnlyDictionary<DateOnly, OhlcvBar[]> checkedBars = memberDays is null ? sessionBars : new IntradaySessionBarWindow(
+                bars, schedules, zone, 2, IntradayRequiredSessions(memberDays, schedules, priorDates,
+                    recipe is null ? 20 : RecipeBaselineSessions(recipe)));
             var quiet = await IntradayQuietIntervals.ResolveAsync(ticker, IntradayQuietIntervals.ListGaps(checkedBars, schedules, zone),
                 zone, CreateIntervalTradePrintSource(run), MaximumQuietIntervalGapsPerStock, cancellationToken);
             var quietIntervals = quiet.QuietIntervals.Count > 0 ? quiet.QuietIntervals : null;
@@ -55,13 +85,14 @@ public sealed partial class BacktestRunner
             if (memberDays is null && !sessionBars.Values.SelectMany(value => value).Any(bar => bar.Timestamp >= preparedMarket.WindowStart &&
                 bar.Timestamp.AddMinutes(5) <= preparedMarket.WindowEnd)) unavailableFrom = preparedMarket.WindowStart;
             if (unavailableFrom is not null) diagnostics.IncrementRejection("required_five_minute_setup_source_incomplete");
-            using var journal = new BacktestCandidateJournal(CreateCandidateAuditJournalPath(strategy, ticker));
+            using var journal = new BacktestCandidateJournal(CreateCandidateAuditJournalPath());
             var orchestrator = new StrategyCandidateDecisionOrchestrator(new StrategyDecisionKernel(), journal);
             var simulationRun = BacktestCandidateJournal.CreateRun(
                 new { Run = CandidateIdentityConfiguration(run), Strategy = runtime.Identity, Ticker = ticker },
                 $"{run.RunName}:{runtime.Identity.StrategyId}:{ticker}", preparedMarket.EvaluationStart);
-            foreach (var day in sessionBars.OrderBy(pair => pair.Key))
+            foreach (var date in sessionBars.Keys)
             {
+                var day = new KeyValuePair<DateOnly, OhlcvBar[]>(date, sessionBars[date]);
                 if (memberDays is not null && !memberDays.Contains(day.Key)) continue;
                 if (!priorDates.TryGetValue(day.Key, out var priorDate) ||
                     !sessionBars.TryGetValue(priorDate, out var priorBars))
@@ -70,9 +101,9 @@ public sealed partial class BacktestRunner
                     continue;
                 }
                 // The published recipe declares its own volume look-back and ATR history; the earlier policies keep twenty sessions.
-                var baselineSessions = schedules.Values.Where(session => session.IsTradingDay && session.TradeDate < day.Key)
-                    .OrderBy(session => session.TradeDate)
-                    .TakeLast(recipe is null ? 20 : RecipeBaselineSessions(recipe)).ToArray();
+                var sessionIndex = sessionOrdinals[day.Key];
+                var baselineCount = Math.Min(sessionIndex, recipe is null ? 20 : RecipeBaselineSessions(recipe));
+                var baselineSessions = tradingSessions.AsSpan(sessionIndex - baselineCount, baselineCount).ToArray();
                 var baselineBars = recipe is null
                     ? OpeningRangeBaselineBars(sessionBars, baselineSessions, zone, 15)
                     : OpeningRangeBaselineBars(sessionBars, baselineSessions.TakeLast(recipe.VolumeLookbackSessions!.Value).ToList(),
@@ -80,31 +111,68 @@ public sealed partial class BacktestRunner
                 var dailyBars = recipe is null ? null
                     : PriorSessionDailyBars(sessionBars, baselineSessions.TakeLast(recipe.AtrSessions!.Value + 1).ToList(), zone, quietIntervals);
                 var calendarStart = baselineSessions.Length > 0 ? baselineSessions[0].TradeDate : priorDate;
-                var boundedCalendar = schedules.Where(pair => pair.Key >= calendarStart && pair.Key <= day.Key)
-                    .ToDictionary(pair => pair.Key, pair => pair.Value);
-                // The recipe places its single order when the range completes, so only that bar is evaluated.
-                var firstIndex = recipe is null ? 1 : recipe.RangeBars - 1;
-                var endIndex = recipe is null ? day.Value.Length : Math.Min(day.Value.Length, recipe.RangeBars);
-                for (var index = firstIndex; index < endIndex; index++)
+                var boundedCalendar = Enumerable.Range(calendarStart.DayNumber, day.Key.DayNumber - calendarStart.DayNumber + 1)
+                    .Select(DateOnly.FromDayNumber).Where(schedules.ContainsKey).ToDictionary(date => date, date => schedules[date]);
+                // Grow one exact two-session prefix; a later close can only add to it.
+                var prefixBars = new OhlcvBar[priorBars.Length + day.Value.Length];
+                var prefixSnapshots = new IndicatorSnapshot[prefixBars.Length];
+                priorBars.CopyTo(prefixBars, 0);
+                var minimum = priorBars.Min(bar => bar.Low);
+                var maximum = priorBars.Max(bar => bar.High);
+                var priorOpen = IntradayCalendarAtUtc(priorDate, schedules[priorDate].RegularOpen, zone);
+                var recipeClose = recipe is null ? (DateTimeOffset?)null :
+                    IntradayCalendarAtUtc(day.Key, schedules[day.Key].RegularOpen, zone).AddMinutes(recipe.RangeMinutes!.Value);
+                OhlcvBar? firstMissingPrior = null;
+                OhlcvBar? firstMissingCurrent = null;
+                var priorSnapshotsLoaded = false;
+                for (var index = 0; index < day.Value.Length; index++)
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var confirmation = day.Value[index];
+                    var prefixLength = priorBars.Length + index + 1;
+                    prefixBars[prefixLength - 1] = confirmation;
+                    minimum = Math.Min(minimum, confirmation.Low);
+                    maximum = Math.Max(maximum, confirmation.High);
                     var asOf = confirmation.Timestamp.AddMinutes(5);
-                    if (asOf < preparedMarket.EvaluationStart || asOf > preparedMarket.WindowEnd) continue;
-                    diagnostics.EvaluatedBarCount++;
-                    // A quiet opening interval has no price to form the range: no setup that day, not missing evidence.
-                    if (recipe is not null && OpeningRangeHasQuietInterval(day.Key, schedules, zone, recipe.RangeBars, quietIntervals))
+                    // A late prerequisite receipt delays this snapshot and every later dependent observation.
+                    var observation = IntradaySnapshotIndex(snapshots, confirmation.Timestamp);
+                    if (observation < 0) firstMissingCurrent ??= confirmation;
+                    else
                     {
-                        diagnostics.IncrementRejection("opening_range_interval_without_price_setting_trade");
-                        continue;
+                        var snapshot = snapshots[observation];
+                        prefixSnapshots[prefixLength - 1] = snapshot;
+                        if (snapshot?.AvailableAtUtc is { } available && available > asOf) asOf = available;
                     }
-                    var completed = priorBars.Concat(day.Value.Take(index + 1)).ToArray();
-                    var increment = UsEquityOrderIncrementResolver.Resolve(day.Key,
-                        completed.Min(bar => bar.Low), completed.Max(bar => bar.High));
+                    if (confirmation.KnownAtUtc is { } received && received > asOf) asOf = received;
+                    if (asOf < preparedMarket.EvaluationStart || asOf > preparedMarket.WindowEnd) continue;
+                    if (participant is not null) await participant.WaitAsync(asOf, cancellationToken);
+                    var orderDecisionBar = recipe is null ? index >= 1 : index == recipe.RangeBars - 1;
+                    if (orderDecisionBar) diagnostics.EvaluatedBarCount++;
+                    var increment = UsEquityOrderIncrementResolver.Resolve(day.Key, minimum, maximum);
                     if (increment is null)
                     {
-                        unavailableFrom = EarlierIntradayBoundary(unavailableFrom, asOf);
-                        diagnostics.IncrementRejection("documented_order_increment_unavailable_for_price_or_date");
+                        if (orderDecisionBar)
+                        {
+                            unavailableFrom = EarlierIntradayBoundary(unavailableFrom, asOf);
+                            diagnostics.IncrementRejection("documented_order_increment_unavailable_for_price_or_date");
+                        }
+                        continue;
+                    }
+                    if (!priorSnapshotsLoaded)
+                    {
+                        for (var position = 0; position < priorBars.Length; position++)
+                        {
+                            var priorObservation = IntradaySnapshotIndex(snapshots, priorBars[position].Timestamp);
+                            if (priorObservation < 0) firstMissingPrior ??= priorBars[position];
+                            else prefixSnapshots[position] = snapshots[priorObservation];
+                        }
+                        priorSnapshotsLoaded = true;
+                    }
+                    if ((firstMissingPrior ?? firstMissingCurrent) is { } missing)
+                    {
+                        var boundary = missing.Timestamp < preparedMarket.WindowStart ? asOf : missing.Timestamp;
+                        unavailableFrom = EarlierIntradayBoundary(unavailableFrom, boundary);
+                        diagnostics.IncrementRejection("required_completed_snapshot_missing");
                         continue;
                     }
                     var context = new IntradayBreakoutContext(boundedCalendar, increment.TickSize,
@@ -114,30 +182,16 @@ public sealed partial class BacktestRunner
                     {
                         OpeningRangeBaselineBars = baselineBars, PriorSessionDailyBars = dailyBars,
                         // Only the previous and current session up to the decision, so audit records hold no later times.
-                        ConfirmedQuietIntervalsUtc = IntradayQuietIntervals.Window(quietIntervals,
-                            IntradayCalendarAtUtc(priorDate, schedules[priorDate].RegularOpen, zone), asOf)
+                        ConfirmedQuietIntervalsUtc = IntradayQuietIntervals.Window(quietIntervals, priorOpen, asOf)
                     };
-                    var completedSnapshots = completed.Where(bar => snapshotMap.ContainsKey(bar.Timestamp))
-                        .Select(bar => snapshotMap[bar.Timestamp]).ToArray();
-                    var preview = openingEvaluator.Evaluate(strategy, completed, completedSnapshots, context, asOf);
-                    // Persist every observed crossing, including failed confirmation/pattern evidence; ordinary non-setups stay aggregated.
-                    if (!preview.HasBreakout)
-                    {
-                        if (IntradaySetupEvidenceUnavailable(preview.RejectionReason))
-                            unavailableFrom = EarlierIntradayBoundary(unavailableFrom, asOf);
-                        diagnostics.IncrementRejection(preview.RejectionReason ?? "opening_range_breakout_unavailable");
-                        continue;
-                    }
-                    if (completed.Any(bar => !snapshotMap.ContainsKey(bar.Timestamp)))
-                    {
-                        var missing = completed.First(bar => !snapshotMap.ContainsKey(bar.Timestamp));
-                        var boundary = missing.Timestamp < preparedMarket.WindowStart ? asOf : missing.Timestamp;
-                        unavailableFrom = unavailableFrom is { } existing && existing < boundary ? existing : boundary;
-                        diagnostics.IncrementRejection("required_completed_snapshot_missing");
-                        continue;
-                    }
+                    var completed = new ArraySegment<OhlcvBar>(prefixBars, 0, prefixLength);
+                    var completedSnapshots = new ArraySegment<IndicatorSnapshot>(prefixSnapshots, 0, prefixLength);
+                    // The recipe cannot provide a signal (or change discovery expiry) away from its calendar range close.
+                    // Keep the persisted shared-kernel evaluation on every close, including those outside the order window.
+                    var preview = UseReferenceExecutionInputs || recipe is null || orderDecisionBar || asOf == recipeClose
+                        ? openingEvaluator.Evaluate(strategy, completed, completedSnapshots, context, asOf) : null;
                     var key = StrategyDecisionRequestAssembler.CreateSetupKey(strategy.StrategyId, "5m", completed[^2].Timestamp);
-                    var expiry = preview.Signal?.ExpiresAtUtc ?? asOf.AddMinutes(5);
+                    var expiry = preview?.Signal?.ExpiresAtUtc ?? asOf.AddMinutes(5);
                     var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery(ticker, key, asOf, expiry);
                     var eligibility = new StrategyEligibilityEvidence(true, "static_run_universe",
                         $"{ticker}:{day.Key:yyyy-MM-dd}", asOf, JsonSerializer.Serialize(new { ticker, sessionDate = day.Key }));
@@ -148,6 +202,27 @@ public sealed partial class BacktestRunner
                         eligibility with { Source = "strategy_has_no_regime_gate" }, StrategyCandidateState.DataWarming,
                         0, key, asOf, expiry, 2, simulationRun.RunId, previousSessionContext: context);
                     var persisted = await orchestrator.EvaluateAsync(simulationRun, request, cancellationToken);
+                    request = null!;
+                    if (!orderDecisionBar) continue;
+                    if (observation + 1 < requiredIndicatorBars)
+                    {
+                        diagnostics.IncrementRejection("insufficient_indicator_warmup");
+                        continue;
+                    }
+                    // A quiet opening interval has no price to form the range: no setup that day, not missing evidence.
+                    if (recipe is not null && OpeningRangeHasQuietInterval(day.Key, schedules, zone, recipe.RangeBars, quietIntervals))
+                    {
+                        diagnostics.IncrementRejection("opening_range_interval_without_price_setting_trade");
+                        continue;
+                    }
+                    // Preserve economic admission and aggregate diagnostics while archiving ordinary non-setups through the actual decision entry point.
+                    if (preview?.HasBreakout != true)
+                    {
+                        if (IntradaySetupEvidenceUnavailable(preview?.RejectionReason))
+                            unavailableFrom = EarlierIntradayBoundary(unavailableFrom, asOf);
+                        diagnostics.IncrementRejection(preview?.RejectionReason ?? "opening_range_breakout_unavailable");
+                        continue;
+                    }
                     if (persisted.Decision?.OrderPlan?.PendingEntry is not { } pending)
                     {
                         diagnostics.IncrementRejection(persisted.Decision?.NoEntryReason ?? "opening_range_order_not_triggered");
@@ -160,12 +235,32 @@ public sealed partial class BacktestRunner
                     diagnostics.CandidateTradeCount++;
                 }
             }
-            batches.Add(new StrategyTickerBacktestBatch(ticker, strategy.StrategyId, strategy.StrategyName,
+            batches[rank] = new StrategyTickerBacktestBatch(ticker, strategy.StrategyId, strategy.StrategyName,
                 unavailableFrom is null, unavailableFrom is null ? null :
                     $"Required previous/current regular-session five-minute setup evidence is incomplete; first affected time {unavailableFrom:O}.",
-                candidates, [], journal.DurableJournalPath, diagnostics) { IntradayUnavailableFromUtc = unavailableFrom, IntradayQuietIntervals = quiet });
+                candidates, [], journal.DurableJournalPath, diagnostics) { IntradayUnavailableFromUtc = unavailableFrom, IntradayQuietIntervals = quiet };
+            }
+            finally
+            {
+                participant?.Complete();
+            }
         }
-        return batches;
+    }
+
+    // Resolve an archived observation by ordinal without retaining one timestamp dictionary for the entire history.
+    private static int IntradaySnapshotIndex(IReadOnlyList<IndicatorSnapshot> snapshots, DateTimeOffset timestamp)
+    {
+        var low = 0;
+        var high = snapshots.Count - 1;
+        while (low <= high)
+        {
+            var middle = low + (high - low) / 2;
+            var comparison = snapshots[middle].Timestamp.CompareTo(timestamp);
+            if (comparison == 0) return middle;
+            if (comparison < 0) low = middle + 1;
+            else high = middle - 1;
+        }
+        return -1;
     }
 
     // Capture only the actual opening-range intervals from each required prior session once; absent records stay absent for the shared evaluator.
@@ -297,11 +392,6 @@ public sealed partial class BacktestRunner
             .Select(day => IntradayCalendarAtUtc(day, schedules[day].RegularOpen, zone)).Where(open => open >= windowStart).ToArray();
         return memberDays is null || opens.Length == 0 ? windowStart : opens.Min();
     }
-
-    // The session bars of the required sessions only, so gaps elsewhere are neither listed nor sent to the trade-record check.
-    private static IReadOnlyDictionary<DateOnly, OhlcvBar[]> RequiredSessionBars(IReadOnlyDictionary<DateOnly, OhlcvBar[]> sessionBars,
-        IReadOnlySet<DateOnly> required) =>
-        sessionBars.Where(pair => required.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value);
 
     // Convert calendar wall-clock bounds for explicit interval coverage checks.
     private static DateTimeOffset IntradayCalendarAtUtc(DateOnly date, TimeOnly time, TimeZoneInfo zone) =>

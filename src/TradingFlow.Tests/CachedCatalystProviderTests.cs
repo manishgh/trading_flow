@@ -52,6 +52,92 @@ public sealed class CachedCatalystProviderTests
         Assert.Equal(2, Directory.GetFiles(fixture.ArchiveRoot, "*", SearchOption.AllDirectories).Length);
     }
 
+    // A replay reads its covering window and verifies the receipt without adding files to source roots.
+    [Fact]
+    public async Task ReadOnly_UsesCoveringArchiveAndRejectsChangedBytes()
+    {
+        using var fixture = new CacheFixture("alpaca");
+        await fixture.Provider("use_cache").GetCatalystsAsync("POET", fixture.Start, fixture.End, default);
+        var replay = CachedCatalystProvider.OpenReadOnly("alpaca", Path.Combine(fixture.Root, "cache"), fixture.ArchiveRoot);
+        var files = Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).Order().ToArray();
+
+        var events = await replay.GetCatalystsAsync("POET", fixture.Start.AddMinutes(45), fixture.End.AddHours(-1), default);
+
+        Assert.Equal(2, events.Count);
+        Assert.Equal(fixture.Start.AddMinutes(30), events[0].DecisionAvailableAt);
+        Assert.Equal(files, Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories).Order());
+        Assert.Equal(1, fixture.Inner.CallCount);
+        await File.AppendAllTextAsync(fixture.CachePath, " ");
+        await Assert.ThrowsAsync<InvalidDataException>(() => replay.GetCatalystsAsync("POET", fixture.Start, fixture.End, default));
+    }
+
+    // An existing empty array proves that this cached window returned zero articles.
+    [Fact]
+    public async Task ReadOnly_DistinguishesEmptyCoverageFromMissingAndCreatesNoLocks()
+    {
+        using var fixture = new CacheFixture("alpaca");
+        var replay = CachedCatalystProvider.OpenReadOnly("alpaca", Path.Combine(fixture.Root, "cache"), fixture.ArchiveRoot);
+        await Assert.ThrowsAsync<FileNotFoundException>(() => replay.GetCatalystsAsync("POET", fixture.Start, fixture.End, default));
+        Assert.False(Directory.Exists(fixture.Root));
+
+        Directory.CreateDirectory(Path.GetDirectoryName(fixture.CachePath)!);
+        await File.WriteAllTextAsync(fixture.CachePath, "[]");
+        Assert.Empty(await replay.GetCatalystsAsync("POET", fixture.Start, fixture.End, default));
+        Assert.Equal(fixture.CachePath, Assert.Single(Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories)));
+        Assert.Equal(0, fixture.Inner.CallCount);
+    }
+
+    // The writer's existing exact-window lock prevents readers from treating the first half of a published pair as legacy data.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadOnly_WaitsForInProgressReceiptAndRejectsMismatchedPair(bool covering)
+    {
+        using var fixture = new CacheFixture("alpaca");
+        await fixture.Provider("use_cache").GetCatalystsAsync("POET", fixture.Start, fixture.End, default);
+        var replay = CachedCatalystProvider.OpenReadOnly("alpaca", Path.Combine(fixture.Root, "cache"), fixture.ArchiveRoot);
+        var start = covering ? fixture.Start.AddMinutes(45) : fixture.Start;
+        var end = covering ? fixture.End.AddHours(-1) : fixture.End;
+        Task<IReadOnlyList<CatalystEvent>> read;
+        using (var publisher = new FileStream(fixture.CachePath + ".lock", FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            var stagedReceipt = fixture.ReceiptPath + ".synthetic-staged";
+            File.Move(fixture.ReceiptPath, stagedReceipt);
+            read = replay.GetCatalystsAsync("POET", start, end, default);
+            try
+            {
+                Assert.False(read.IsCompleted);
+                await File.AppendAllTextAsync(fixture.CachePath, " ");
+            }
+            finally
+            {
+                File.Move(stagedReceipt, fixture.ReceiptPath);
+            }
+        }
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => read.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Single(Directory.GetFiles(Path.GetDirectoryName(fixture.CachePath)!, "*.lock"));
+    }
+
+    // Cancellation stops a pending exact-window read before the writer publishes either source file.
+    [Fact]
+    public async Task ReadOnly_CancelsWaitForInProgressFirstPublication()
+    {
+        using var fixture = new CacheFixture("alpaca");
+        Directory.CreateDirectory(Path.GetDirectoryName(fixture.CachePath)!);
+        var lockPath = fixture.CachePath + ".lock";
+        using var publisher = new FileStream(lockPath, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None);
+        using var cancellation = new CancellationTokenSource();
+        var replay = CachedCatalystProvider.OpenReadOnly("alpaca", Path.Combine(fixture.Root, "cache"), fixture.ArchiveRoot);
+
+        var read = replay.GetCatalystsAsync("POET", fixture.Start, fixture.End, cancellation.Token);
+        Assert.False(read.IsCompleted);
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => read.WaitAsync(TimeSpan.FromSeconds(5)));
+        Assert.Equal(lockPath, Assert.Single(Directory.GetFiles(fixture.Root, "*", SearchOption.AllDirectories)));
+    }
+
     /// <summary>A failed archive write cannot publish a new cache or its proof.</summary>
     [Fact]
     public async Task GetCatalystsAsync_ArchiveFailureDoesNotPublishCache()
@@ -307,15 +393,15 @@ public sealed class CachedCatalystProviderTests
         Assert.True(process.ExitCode == 0, "Synthetic junction creation failed: " + process.StandardError.ReadToEnd());
     }
 
-    private sealed class CacheFixture : IDisposable
+    private sealed class CacheFixture(string providerName = "test") : IDisposable
     {
         private readonly string root = Path.Combine(Path.GetTempPath(), "tradingflow-catalyst-archive-tests", Guid.NewGuid().ToString("N"));
         public string Root => root;
         public DateTimeOffset Start { get; } = DateTimeOffset.Parse("2026-06-01T00:00:00Z");
         public DateTimeOffset End => Start.AddDays(1);
-        public CountingCatalystProvider Inner { get; } = new();
+        public CountingCatalystProvider Inner { get; } = new(providerName);
         public string ArchiveRoot => Path.Combine(root, "archive");
-        public string CachePath => Path.Combine(root, "cache", "POET", "catalysts_test_202606010000_202606020000.json");
+        public string CachePath => Path.Combine(root, "cache", "POET", $"catalysts_{Inner.ProviderName}_202606010000_202606020000.json");
         public string ReceiptPath => CachePath + CachedCatalystProvider.ArchiveReceiptSuffix;
 
         /// <summary>Creates only isolated synthetic cache/archive providers under this test's owned temporary directory.</summary>
@@ -334,10 +420,10 @@ public sealed class CachedCatalystProviderTests
         }
     }
 
-    private sealed class CountingCatalystProvider : ICatalystProvider
+    private sealed class CountingCatalystProvider(string providerName) : ICatalystProvider
     {
         public int CallCount { get; private set; }
-        public string ProviderName => "test";
+        public string ProviderName => providerName;
 
         /// <summary>Counts synthetic fetch/classification calls and returns a new identifiable assessment version.</summary>
         public Task<IReadOnlyList<CatalystEvent>> GetCatalystsAsync(string ticker, DateTimeOffset windowStart,

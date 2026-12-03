@@ -159,6 +159,37 @@ public class BacktestRunnerExecutionQualityTests
         Assert.Equal("second", snapshots[3].Catalyst?.Headline);
     }
 
+    // A shared news index must match the old attachment rule on random reads across tied, delayed and stale publications.
+    [Fact]
+    public async Task PagedNews_EnrichesOnlyTheRequestedSnapshotAndMatchesReference()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"tf-news-view-{Guid.NewGuid():N}.sqlite");
+        try
+        {
+            using var store = new BacktestCatalystHistory(path);
+            var receipt = DateTimeOffset.Parse("2026-06-02T10:05:00Z");
+            var articles = new[] { Catalyst("2026-06-02T08:00:00Z", "later") with { DecisionAvailableAt = receipt },
+                Catalyst("2026-06-01T09:00:00Z", "first"),
+                Catalyst("2026-06-02T07:00:00Z", "earlier") with { DecisionAvailableAt = receipt } };
+            async IAsyncEnumerable<CatalystEvent> Source()
+            {
+                foreach (var article in articles) { await Task.Yield(); yield return article; }
+            }
+            var series = await store.AddAsync("POET", Source(), default);
+            var snapshots = new[] { Snapshot("2026-06-01T10:00:00Z"), Snapshot("2026-06-02T09:55:00Z"),
+                Snapshot("2026-06-02T10:00:00Z"), Snapshot("2026-06-06T10:00:00Z") };
+            var reference = snapshots.ToList();
+            CatalystSnapshotAttacher.AttachToSnapshots(reference, articles.OrderBy(x => x.Timestamp).ToArray(), default);
+            var overlay = new HistoricalCatalystView(series.LatestAt);
+            var view = overlay.Attach(new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["5m"] = snapshots }, default)["5m"];
+            foreach (var index in new[] { 3, 2, 0, 1, 2 }) Assert.Equal(reference[index], view[index]);
+            Assert.Equal("later", view[2].Catalyst?.Headline);
+            Assert.All(snapshots, snapshot => Assert.Null(snapshot.Catalyst));
+            Assert.Equal(articles.OrderBy(x => x.Timestamp), series);
+        }
+        finally { File.Delete(path); }
+    }
+
     [Fact]
     public void ConfirmedEntryPlan_FillsAfterConfirmationBar_ToAvoidLookAhead()
     {

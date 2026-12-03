@@ -37,10 +37,11 @@ public sealed partial class CachedMarketDataProvider
         return version is null ? null : await ReadPreparedCalendarAsync(version, cancellationToken);
     }
 
-    /// <summary>Returns a complete verified calendar prefix through the first date when it includes a prior real trading session.</summary>
+    /// <summary>Returns the first verified calendar prefix containing enough completed trading sessions before the first date.</summary>
     public async Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>?> TryReadExistingPreparedSessionContextAsync(
-        DateOnly firstDate, CancellationToken cancellationToken)
+        DateOnly firstDate, CancellationToken cancellationToken, int requiredCompletedSessions = 1)
     {
+        if (requiredCompletedSessions <= 0) throw new ArgumentOutOfRangeException(nameof(requiredCompletedSessions));
         if (!CanReusePrepared()) return null;
         var request = new PreparedSelectionRequest(GetPreparedCalendarRequestSha256(firstDate, firstDate),
             String.Empty, String.Empty, CalendarUtc(firstDate), CalendarUtc(firstDate), true);
@@ -51,7 +52,8 @@ public sealed partial class CachedMarketDataProvider
                 var version = await DescribePreparedVersionAsync(candidate.Path, candidate.Manifest, true, cancellationToken);
                 var sessions = await ReadPreparedCalendarAsync(version, cancellationToken);
                 var prefix = sessions.Where(pair => pair.Key <= firstDate).ToDictionary();
-                if (prefix.Values.Any(session => session.TradeDate < firstDate && session.IsTradingDay)) return prefix;
+                if (prefix.Values.Count(session => session.TradeDate < firstDate && session.IsTradingDay) >= requiredCompletedSessions)
+                    return prefix;
             }
             catch (Exception ex) when (IsPreparedCacheMiss(ex)) { }
         }
@@ -81,8 +83,8 @@ public sealed partial class CachedMarketDataProvider
                 else
                 {
                     var manifest = await VerifyPreparedVersionAsync(parent, cancellationToken);
-                    rows = ReadPreparedBarSlice(parent, manifest, request.Start, request.End,
-                        maximumBars, false, cancellationToken).RowCount;
+                    rows = EnumeratePreparedBarSlice(parent, manifest, request.Start, request.End,
+                        maximumBars, cancellationToken).LongCount();
                 }
                 EnforcePreparedBudget(rows, maximumBars);
                 return parent.RequestSha256 == request.Hash ? parent :

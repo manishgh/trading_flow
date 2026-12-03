@@ -95,7 +95,8 @@ public sealed record ReviewedResearchReplay(
 /// <summary>Deployment-owned permission for one first diagnostic run of an exact saved plan, without a study-pass claim.</summary>
 public sealed record ReviewedSavedPlanDiagnostic(
     string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowRetrospectiveWishlist = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowRetrospectiveWishlist = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowRetrospectiveSubset = false);
 
 public sealed record RetrospectiveWishlistAdmission(string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc,
     Guid UniverseSnapshotId, IReadOnlyList<string> ExecutionIds);

@@ -24,7 +24,13 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
     private readonly FileStream? durableStream;
     private readonly StreamWriter? durableWriter;
     private AuditPersistenceException? persistenceFailure;
-    private readonly SqliteBacktestCandidateStateStore? stateStore;
+    private readonly string? stateStorePath;
+    private static readonly SemaphoreSlim stateConnections = new(4, 4);
+    private static int activeStateConnections;
+    private static int peakStateConnections;
+    private int ownActiveStateConnections;
+    internal int ActiveStateConnections => Volatile.Read(ref ownActiveStateConnections);
+    internal static int PeakStateConnections => Volatile.Read(ref peakStateConnections);
 
     public BacktestCandidateJournal(string? durableJournalPath = null)
     {
@@ -40,7 +46,9 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
             durableStream = new FileStream(DurableJournalPath, FileMode.CreateNew, FileAccess.Write,
                 FileShare.Read, 16 * 1024, FileOptions.WriteThrough);
             durableWriter = new StreamWriter(durableStream, new UTF8Encoding(false), 16 * 1024, leaveOpen: true);
-            stateStore = new SqliteBacktestCandidateStateStore(StatePath(DurableJournalPath));
+            stateStorePath = StatePath(DurableJournalPath);
+            // Idle clock participants retain their durable files, but no SQLite handle or per-book page cache.
+            UseStateStore(readOnly: false, initialize: true, static _ => true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SqliteException)
         {
@@ -79,7 +87,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
             var persisted = Clone(candidate);
             persisted.Version = 0;
             AppendDurable("discovered", persisted, []);
-            if (stateStore is null)
+            if (stateStorePath is null)
             {
                 candidates.Add(persisted.CandidateId, persisted);
                 transitions.Add(persisted.CandidateId, []);
@@ -157,7 +165,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
             updated.SemanticDecisionSha256 = semanticDecisionSha256;
             updated.RevalidatedAtUtc = requestedTransitions[^1].OccurredAtUtc;
             AppendDurable("decision", updated, appended);
-            if (stateStore is null)
+            if (stateStorePath is null)
             {
                 candidates[candidateId] = updated;
                 transitions[candidateId].AddRange(appended);
@@ -186,9 +194,9 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
         lock (sync)
         {
             if (persistenceFailure is not null) throw persistenceFailure;
-            if (stateStore is not null)
+            if (stateStorePath is not null)
             {
-                try { return Task.FromResult(stateStore.GetTransitions(candidateId)); }
+                try { return Task.FromResult(UseStateStore(true, false, store => store.GetTransitions(candidateId))); }
                 catch (Exception exception) when (exception is SqliteException or InvalidDataException or JsonException)
                 {
                     persistenceFailure = new AuditPersistenceException("Candidate transition index read failed.", exception);
@@ -206,7 +214,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
     {
         lock (sync)
         {
-            if (stateStore is not null)
+            if (stateStorePath is not null)
                 throw new InvalidOperationException("Durable audit history must be streamed from its index, not materialized.");
             return candidates.Values
                 .OrderBy(candidate => candidate.DiscoveredAtUtc)
@@ -259,8 +267,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
             try { durableWriter?.Dispose(); }
             finally
             {
-                try { durableStream?.Dispose(); }
-                finally { stateStore?.Dispose(); }
+                durableStream?.Dispose();
             }
         }
     }
@@ -278,7 +285,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
         try
         {
             // Commit immutable fragments before publishing references; any later journal failure poisons this run.
-            var encoded = stateStore!.Save(candidate, appendedTransitions);
+            var encoded = UseStateStore(false, false, store => store.Save(candidate, appendedTransitions));
             durableWriter.WriteLine(JsonSerializer.Serialize(new BacktestCandidateJournalEntry(
                 recordType,
                 DateTimeOffset.UtcNow,
@@ -298,13 +305,38 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
     {
         try
         {
-            return stateStore is not null ? stateStore.Get(candidateId)
+            return stateStorePath is not null ? UseStateStore(true, false, store => store.Get(candidateId))
                 : candidates.TryGetValue(candidateId, out var value) ? Clone(value) : null;
         }
         catch (Exception exception) when (exception is SqliteException or InvalidDataException or JsonException)
         {
             persistenceFailure = new AuditPersistenceException("Candidate audit index read failed.", exception);
             throw persistenceFailure;
+        }
+    }
+
+    // Bound aggregate journal connections and page caches across every suspended book, preserving the original per-file audit indexes.
+    private T UseStateStore<T>(bool readOnly, bool initialize, Func<SqliteBacktestCandidateStateStore, T> action)
+    {
+        stateConnections.Wait();
+        Interlocked.Increment(ref ownActiveStateConnections);
+        var active = Interlocked.Increment(ref activeStateConnections);
+        int previous;
+        do
+        {
+            previous = Volatile.Read(ref peakStateConnections);
+            if (previous >= active) break;
+        } while (Interlocked.CompareExchange(ref peakStateConnections, active, previous) != previous);
+        try
+        {
+            using var store = new SqliteBacktestCandidateStateStore(stateStorePath!, readOnly, initialize, cacheKiB: 64);
+            return action(store);
+        }
+        finally
+        {
+            Interlocked.Decrement(ref activeStateConnections);
+            Interlocked.Decrement(ref ownActiveStateConnections);
+            stateConnections.Release();
         }
     }
 

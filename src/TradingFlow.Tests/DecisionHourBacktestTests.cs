@@ -32,6 +32,18 @@ public sealed class DecisionHourBacktestTests
     private static readonly DateOnly HalfDay = new(2026, 9, 25);
     private static readonly DateOnly[] AllSessions = Sessions();
 
+    // The actual clock dispatcher and retained batch reference use identical immutable run inputs and execution adapters.
+    [Theory]
+    [InlineData("swing-connors-rsi2-published-decision-hour.bt-v9-2.yaml")]
+    [InlineData("swing-connors-rsi2-sma5-risk-managed-decision-hour.bt-v7-2.yaml")]
+    public async Task ClockDispatch_PreservesCandidateIdentityFillsAndCosts(string strategyFile)
+    {
+        using var root = new TemporaryFolder();
+        var result = await RunAsync(root.Path, strategyFile, ["AAA", "GGG"], verifyClockParity: true);
+        Assert.True(result.EconomicResultsComplete, Why(result));
+        Assert.NotEmpty(result.CompletedTrades);
+    }
+
     // 9.2.0: the decision follows the 15:00 price (AAA enters, BBB does not), entries and the SMA5 exit fill on the last-hour
     // bar, a half-day entry fills on the 12:00 bar, a split exit fills at the open of the last hour before the ex-date, missing
     // hourly bars skip their stock-days with named reasons, and every fill is booked to its own New York session.
@@ -127,7 +139,7 @@ public sealed class DecisionHourBacktestTests
     });
 
     // Runs one decision-hour strategy over the fixture with the hourly research profile and an eligible-list screen.
-    private static async Task<BacktestResult> RunAsync(string folder, string strategyFile, string[] pool)
+    private static async Task<BacktestResult> RunAsync(string folder, string strategyFile, string[] pool, bool verifyClockParity = false)
     {
         var repo = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
@@ -147,8 +159,23 @@ public sealed class DecisionHourBacktestTests
             Universe = UniverseConfig.StaticUniverse with { Mode = UniverseConfig.ResolvedSnapshotMode, ResolvedSource = "research_screen",
                 SelectedSourceTickers = pool, ResolvedAtUtc = start, RankedMembership = new(screen.ManifestPath, screen.ManifestSha256) }
         };
+        BacktestResult? reference = null;
+        if (verifyClockParity)
+        {
+            var referenceRunner = new BacktestRunner(reader, catalog, marketDataProviderFactory: _ => new DecisionHourProvider())
+                { UseReferenceExecutionInputs = true };
+            reference = await referenceRunner.RunValidatedAsync(run, [runtime], DateTimeOffset.UtcNow,
+                Path.Combine(run.ResultsRoot, "reference.json"), default);
+        }
         var runner = new BacktestRunner(reader, catalog, marketDataProviderFactory: _ => new DecisionHourProvider());
-        return await runner.RunValidatedAsync(run, [runtime], DateTimeOffset.UtcNow, Path.Combine(run.ResultsRoot, "result.json"), default);
+        var result = await runner.RunValidatedAsync(run, [runtime], DateTimeOffset.UtcNow, Path.Combine(run.ResultsRoot, "result.json"), default);
+        if (reference is not null)
+        {
+            Assert.Equal(JsonSerializer.Serialize(reference.CompletedTrades), JsonSerializer.Serialize(result.CompletedTrades));
+            Assert.Equal(JsonSerializer.Serialize(reference.PortfolioState), JsonSerializer.Serialize(result.PortfolioState));
+            Assert.Equal(JsonSerializer.Serialize(reference.Diagnostics), JsonSerializer.Serialize(result.Diagnostics));
+        }
+        return result;
     }
 
     // An eligible list (prior-close price rule) naming every pool stock on each evaluated session, except EEE from its ex-date.

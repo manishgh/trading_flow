@@ -1,5 +1,6 @@
 using TradingFlow.Domain.Market;
 using TradingFlow.Engine.Indicators;
+using TradingFlow.Backtesting;
 
 namespace TradingFlow.Tests;
 
@@ -11,6 +12,31 @@ public sealed class DecisionHourDailyBarsTests
 {
     private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
     private static readonly DateOnly Day = new(2026, 10, 2);
+
+    // A bar that finished before the fixed decision hour still cannot contribute prices until its actual receipt exists.
+    [Theory]
+    [InlineData(10)]
+    [InlineData(14)]
+    public void DelayedCompletedHour_RefusesTheFixedDecision(int delayedHour)
+    {
+        var hourly = Hourly(Day, 16).Select(bar => bar.Timestamp == At(Day, delayedHour)
+            ? bar with { KnownAtUtc = At(Day, 15).AddSeconds(1) } : bar).ToArray();
+        Assert.Equal((null, DecisionHourDailyBars.EvidenceNotKnownReason),
+            DecisionHourDailyBars.Build(Daily(Day, 129m, 131m), hourly, MarketSessionSchedule.RegularDay(Day), NewYork));
+    }
+
+    // A provisional snapshot must not incorporate an earlier daily close whose receipt arrives after today's decision.
+    [Fact]
+    public void DelayedPriorDailyReceipt_RefusesDependentProvisionalIndicators()
+    {
+        var daily = Prior().Select((bar, index) => index == 10 ? bar with { KnownAtUtc = At(Day, 15).AddSeconds(1) } : bar)
+            .Append(Daily(Day, 129m, 131m)).ToArray();
+        var evidence = DecisionHourEvidenceCache.Compute(new IndicatorEngine(), daily, daily.Length - 1,
+            Hourly(Day, 16), MarketSessionSchedule.RegularDay(Day), NewYork);
+        Assert.Null(evidence.Decision);
+        Assert.Null(evidence.Snapshot);
+        Assert.Equal(DecisionHourDailyBars.EvidenceNotKnownReason, evidence.SkipReason);
+    }
 
     // The decision reads the 15:00 price: RSI(2) on prior closes plus 105 is below 5, while the final 16:00 close of 131 would
     // give an RSI(2) far above it; the provisional bar is known at 15:00 and the order fills on the 15:00-16:00 bar.

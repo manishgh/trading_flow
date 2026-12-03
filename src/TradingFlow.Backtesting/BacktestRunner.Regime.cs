@@ -47,8 +47,8 @@ public sealed partial class BacktestRunner
                 if (candidateSessionSchedules.Count == 0)
                     throw new InvalidOperationException("Authoritative exchange calendar is empty; backtest setup expiry cannot be established.");
             }
-            else if (run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Authoritative exchange calendar unavailable for Alpaca backtest.");
+            else if (UseLocalReplayInputs(run) || run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Authoritative exchange calendar unavailable for {run.Provider} backtest.");
             foreach (var strategy in active)
             {
                 var regime = strategy.Regime!;
@@ -172,7 +172,9 @@ public sealed partial class BacktestRunner
         RegimeRules regime, CancellationToken cancellationToken)
     {
         if (provider is IListingExchangeSource direct) return await direct.LoadListingExchangesAsync(cancellationToken);
-        var configured = _dataProviders.CreateMarket(run, RequireRawArchiveWriter(), _csvSourceRoot);
+        var configured = UseLocalReplayInputs(run)
+            ? OpenFrozenCatalog(run) ?? throw new InvalidDataException("Local replay requires a frozen security-master dataset for listing exchanges.")
+            : _dataProviders.CreateMarket(run, RequireRawArchiveWriter(), _csvSourceRoot);
         try
         {
             if (configured is IListingExchangeSource listings) return await listings.LoadListingExchangesAsync(cancellationToken);

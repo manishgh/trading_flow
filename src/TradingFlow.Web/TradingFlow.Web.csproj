@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TradingFlow.Tests" />
+    <Compile Include="..\..\tools\research\ResearchWorkerGuard\WindowsResearchJobLimits.cs" Link="Services\WindowsResearchJobLimits.cs" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\TradingFlow.Application\TradingFlow.Application.csproj" />

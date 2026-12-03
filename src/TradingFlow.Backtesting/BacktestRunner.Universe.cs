@@ -10,6 +10,14 @@ namespace TradingFlow.Backtesting;
 // per-day screening logic itself lives in the Engine (HistoricalScreenerUniverseProvider).
 public sealed partial class BacktestRunner
 {
+    // Reject a live membership request before resolving warmup or reading a provider in a local-only run.
+    private void RequireLocalUniverseResolved(BacktestRunConfig run)
+    {
+        if (run.Universe is { IsHistoricalScreener: true, UsesFinvizScreen: true } &&
+            (UseLocalReplayInputs(run) || run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidDataException("A local-only backtest requires a captured universe; it cannot fetch Finviz membership.");
+    }
+
     /// <summary>
     /// The failed stock work items that withhold a daily run's economics. A research-screen run (whole market) does not stop
     /// when a stock's data is unavailable for a named reason (<see cref="TradingFlow.Engine.Pipeline.MarketDataUnavailable"/>:
@@ -187,6 +195,17 @@ public sealed partial class BacktestRunner
             ExecutionRules.IsAsTradedResearchTiming(ResolveRuntimeStrategy(strategy).AdmissionProfile.ExecutionTimingPolicy)));
         var (_, evaluationStart, windowEnd) = ResolveWindow(run.TimeWindow);
         var membership = screen.ToMembership(NewYorkDate(evaluationStart), NewYorkDate(windowEnd.AddTicks(-1)));
+        if (run.Universe?.RetrospectiveSubset is { } subset)
+        {
+            var selected = subset.ReadSymbols().ToHashSet(StringComparer.OrdinalIgnoreCase);
+            if (run.Tickers.Any(ticker => !selected.Contains(ticker)))
+                throw new InvalidDataException("A retrospective run contains a ticker outside its hash-bound cohort.");
+            membership = membership.RestrictTo(selected);
+            await _artifactWriter.WriteTextAsync(Path.Combine(run.ResultsRoot, "universe", $"{run.RunName}-retrospective-subset.json"),
+                JsonSerializer.Serialize(new { diagnosticOnly = true, historicalCapitalizationUnproved = true,
+                    originalScreenManifestSha256 = screen.ManifestSha256, originalRankedListSha256 = screen.RankedListSha256,
+                    subset, effectiveTickers = run.Tickers }, new JsonSerializerOptions { WriteIndented = true }), cancellationToken);
+        }
         var eligibleDays = run.Tickers.ToDictionary(ticker => ticker, ticker => membership.EligibleDays(ticker)
             .Select(day => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)).ToArray(), StringComparer.OrdinalIgnoreCase);
         var vixSnapshot = screen.Manifest.Outputs.ContainsKey(TradingFlow.Engine.Universe.ResearchScreenManifest.FredVixFileName)
@@ -250,9 +269,9 @@ public sealed partial class BacktestRunner
         if (run.Universe?.RankedMembership is null || !strategies.Any(strategy =>
                 ExecutionRules.IsAsTradedResearchTiming(ResolveRuntimeStrategy(strategy).AdmissionProfile.ExecutionTimingPolicy)))
             return new HashSet<(string, DateOnly)>();
-        var splits = marketDataProviderFactory?.Invoke(run) as IShareSplitProvider ??
-            (run.Providers.EvidenceCatalog is { } catalog ? TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.Open(catalog,
-                _rawArchiveWriter ?? new TradingFlow.Engine.Storage.FileSystemRawArchiveWriter(new TradingFlow.Engine.Storage.RawArchiveOptions(run.RawRoot))) : null);
+        var splits = UseLocalReplayInputs(run)
+            ? OpenFrozenCatalog(run)
+            : marketDataProviderFactory?.Invoke(run) as IShareSplitProvider ?? OpenFrozenCatalog(run);
         if (splits is null)
             throw new InvalidOperationException("An as-traded research-screen run needs a provider that lists splits " +
                 "(providers.evidence_catalog with corporate_actions_dataset).");

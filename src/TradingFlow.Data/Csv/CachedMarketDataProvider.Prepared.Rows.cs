@@ -32,15 +32,14 @@ public sealed partial class CachedMarketDataProvider
         }
     }
 
-    /// <summary>Checks the complete parent row stream while retaining only the admitted slice, or only its count during selection.</summary>
-    private static (IReadOnlyList<OhlcvBar> Bars, long RowCount) ReadPreparedBarSlice(PreparedMarketDataVersion version,
+    /// <summary>Checks the entire parent, yielding only rows in the admitted bounds. Consumers validating coverage must exhaust the stream.</summary>
+    private static IEnumerable<OhlcvBar> EnumeratePreparedBarSlice(PreparedMarketDataVersion version,
         PreparedVersionManifest manifest, DateTimeOffset start, DateTimeOffset end, long maximumBars,
-        bool retainBars, CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
     {
         var source = manifest.Bars ?? throw new InvalidDataException("Selected version is not a candle query.");
         using var stream = new FileStream(version.DataPath, FileMode.Open, FileAccess.Read, FileShare.Read);
         using var reader = new StreamReader(stream, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-        var admitted = new List<OhlcvBar>();
         long sourceRows = 0, admittedRows = 0;
         DateTimeOffset? first = null, last = null;
         foreach (var bar in ParseCsvRows(reader, source.Timeframe))
@@ -59,10 +58,9 @@ public sealed partial class CachedMarketDataProvider
             if (timestamp < start || timestamp > end) continue;
             admittedRows = checked(admittedRows + 1);
             EnforcePreparedBudget(admittedRows, maximumBars);
-            if (retainBars) admitted.Add(bar);
+            yield return bar;
         }
         if (sourceRows != source.BarCoverage.BarCount || first != source.BarCoverage.FirstBarUtc || last != source.BarCoverage.LastBarUtc)
             throw new InvalidDataException("Pinned candle coverage does not match its immutable source manifest.");
-        return (admitted, admittedRows);
     }
 }

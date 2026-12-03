@@ -13,7 +13,7 @@ using Xunit;
 
 namespace TradingFlow.Tests;
 
-public sealed class ChronologicalBacktestExecutionCoordinatorTests
+public sealed partial class ChronologicalBacktestExecutionCoordinatorTests
 {
     private static readonly DateTimeOffset Start =
         new(2026, 9, 4, 14, 0, 0, TimeSpan.Zero);

@@ -8,7 +8,7 @@ using TradingFlow.Domain.Research;
 
 namespace TradingFlow.Tests;
 
-public sealed class SavedPlanDiagnosticAdmissionTests
+public sealed partial class SavedPlanDiagnosticAdmissionTests
 {
     private static readonly DateTimeOffset From = new(2020, 1, 1, 0, 0, 0, TimeSpan.Zero);
     private static readonly DateTimeOffset Cutoff = new(2024, 1, 1, 0, 0, 0, TimeSpan.Zero);

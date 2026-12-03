@@ -31,8 +31,13 @@ public sealed partial class BacktestRunner
     /// window (the part of the session no hourly bar shows) where resting stops and targets are checked on the daily bar.
     /// </summary>
     private sealed record DecisionHourSession(DateOnly Session, int DailyIndex, DateTimeOffset DecisionTimeUtc,
-        DecisionHourDailyBars.SessionDecision? Decision, IndicatorSnapshot? Snapshot, string? SkipReason,
-        DecisionHourDailyBars.UnresolvedWindow? Window);
+        Lazy<DecisionHourEvidenceCache.SessionEvidence> Evidence)
+    {
+        public DecisionHourDailyBars.SessionDecision? Decision => Evidence.Value.Decision;
+        public IndicatorSnapshot? Snapshot => Evidence.Value.Snapshot;
+        public string? SkipReason => Evidence.Value.SkipReason;
+        public DecisionHourDailyBars.UnresolvedWindow? Window => Evidence.Value.Window;
+    }
 
     /// <summary>A planned exit: the bar it fills on, the price estimate the candidate records, the reason and its stamp.</summary>
     private sealed record DecisionHourExit(OhlcvBar Bar, decimal Price, string Reason, DateTimeOffset At);
@@ -52,14 +57,14 @@ public sealed partial class BacktestRunner
         IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> snapshotsByTimeframe, IReadOnlyCollection<CatalystEvent> catalysts,
         DateTimeOffset evaluationStart, DateTimeOffset evaluationEnd, UniverseMembership? universeMembership, RegimeCalendar? regimeCalendar,
         BacktestCandidateJournal candidateJournal, ExecutionAuditor executionAuditor, RetainedCandidateBudget retainedCandidateBudget,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, BacktestDecisionClock.Participant? decisionClock = null)
     {
         var strategy = runtimeStrategy.Definition;
         RequireDecisionHourSupport(run, strategy);
         var diagnostics = new StrategyCandidateDiagnostics(strategy.StrategyId, strategy.StrategyName);
         var candidates = new List<BacktestCandidateTrade>();
         var hourlyBars = HourlyBarsThrough(barsByTimeframe, evaluationEnd);
-        var startIndex = Math.Max(Math.Max(run.Engine.IndicatorWarmupBars, strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0) - 1, 1);
+        var startIndex = Math.Max(DecisionWarmupBars(run, strategy) - 1, 1);
         var sessions = BuildDecisionHourSessions(strategy, dailyBars, hourlyBars, startIndex, evaluationStart, evaluationEnd, cancellationToken);
         var candidateDecisions = new StrategyCandidateDecisionOrchestrator(new StrategyDecisionKernel(), candidateJournal);
         var simulationRun = BacktestCandidateJournal.CreateRun(
@@ -69,6 +74,7 @@ public sealed partial class BacktestRunner
         for (var index = 0; index < sessions.Count; index++)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            if (decisionClock is not null) await decisionClock.WaitAsync(sessions[index].DecisionTimeUtc, cancellationToken);
             diagnostics.EvaluatedBarCount++;
             if (sessions[index] is not { Decision: { } decision, Snapshot: { } snapshot })
             {
@@ -78,6 +84,8 @@ public sealed partial class BacktestRunner
             var request = await CreateDecisionHourRequestAsync(run, runtimeStrategy, barsByTimeframe, snapshotsByTimeframe, catalysts,
                 decision, snapshot, universeMembership, regimeCalendar, simulationRun.RunId, cancellationToken);
             var persisted = await candidateDecisions.EvaluateAsync(simulationRun, request, cancellationToken);
+            // Release the transient immutable prefix before the next completed-clock suspension.
+            request = null!;
             var evaluated = persisted.Decision
                 ?? throw new InvalidOperationException("Backtest candidate became terminal before its current decision was evaluated.");
             if (!evaluated.IsTriggered || evaluated.OrderPlan is not { } orderPlan || evaluated.Signal is not { } signal)
@@ -119,10 +127,45 @@ public sealed partial class BacktestRunner
     }
 
     /// <summary>The stock's hourly bars that complete by the evaluation end, in time order (empty when it has none).</summary>
-    private static OhlcvBar[] HourlyBarsThrough(IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> barsByTimeframe, DateTimeOffset end) =>
-        barsByTimeframe.TryGetValue(ExecutionRules.DecisionHourFillTimeframe, out var hourly)
-            ? hourly.Where(bar => bar.Timestamp.AddHours(1) <= end).OrderBy(bar => bar.Timestamp).ToArray()
-            : [];
+    private static IReadOnlyList<OhlcvBar> HourlyBarsThrough(IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> barsByTimeframe,
+        DateTimeOffset end)
+    {
+        if (!barsByTimeframe.TryGetValue(ExecutionRules.DecisionHourFillTimeframe, out var hourly)) return [];
+        if (hourly is not IWindowedCandleSeries)
+            return hourly.Where(bar => bar.Timestamp.AddHours(1) <= end).OrderBy(bar => bar.Timestamp).ToArray();
+        var first = 0;
+        var last = hourly.Count;
+        while (first < last)
+        {
+            var middle = first + (last - first) / 2;
+            if (hourly[middle].Timestamp.AddHours(1) <= end) first = middle + 1;
+            else last = middle;
+        }
+        return BorrowCandleOrdinals(hourly, first);
+    }
+
+    // Keep immutable canonical source and clock metadata instead of copying the price history into each strategy book.
+    private static IReadOnlyList<OhlcvBar> BorrowCandleOrdinals(IReadOnlyList<OhlcvBar> source, int count,
+        IReadOnlyList<int>? positions = null) => source is IWindowedCandleSeries && source is ICandleAvailabilitySeries metadata
+        ? new BacktestCanonicalCandleWindow(source, metadata, count, positions)
+        : new BacktestEvidenceWindow<OhlcvBar>(source, count, positions);
+
+    // Read only the requested exchange date from an ordered hourly view; no per-book grouping of all future sessions.
+    private static IReadOnlyList<OhlcvBar> DecisionHourSessionBars(IReadOnlyList<OhlcvBar> hourly, DateOnly date, TimeZoneInfo zone)
+    {
+        var first = 0;
+        var last = hourly.Count;
+        while (first < last)
+        {
+            var middle = first + (last - first) / 2;
+            if (ExchangeDate(hourly[middle].Timestamp, zone) < date) first = middle + 1;
+            else last = middle;
+        }
+        var result = new List<OhlcvBar>(7);
+        for (var index = first; index < hourly.Count && ExchangeDate(hourly[index].Timestamp, zone) == date; index++)
+            result.Add(hourly[index]);
+        return result;
+    }
 
     /// <summary>
     /// Builds the decision evidence of every trading session from the warm-up index on whose last hour completes inside the
@@ -137,8 +180,6 @@ public sealed partial class BacktestRunner
         var engine = decisionHourIndicators ?? throw new InvalidOperationException("Decision-hour snapshots need the pipeline's indicator engine.");
         var schedules = candidateSessionSchedules ?? throw new InvalidDataException("The decision-hour timing requires an authoritative exchange calendar.");
         var zone = TimeZoneInfo.FindSystemTimeZoneById(strategy.Session.ExchangeTimezone);
-        var hourlyBySession = hourlyBars.GroupBy(bar => ExchangeDate(bar.Timestamp, zone))
-            .ToDictionary(group => group.Key, group => (IReadOnlyList<OhlcvBar>)group.ToArray());
         var sessions = new List<DecisionHourSession>();
         for (var index = startIndex; index < dailyBars.Count; index++)
         {
@@ -151,9 +192,11 @@ public sealed partial class BacktestRunner
             if (decisionTime < evaluationStart) continue;
             if (decisionTime.AddHours(1) > evaluationEnd) break;
             var at = index;
-            var evidence = decisionHourEvidence.Get(dailyBars[index].Ticker, date, () =>
-                DecisionHourEvidenceCache.Compute(engine, dailyBars, at, hourlyBySession.GetValueOrDefault(date, []), schedule, zone));
-            sessions.Add(new(date, index, decisionTime, evidence.Decision, evidence.Snapshot, evidence.SkipReason, evidence.Window));
+            // Register only the calendar clock here; provisional prices are first read after that decision's barrier.
+            var evidence = new Lazy<DecisionHourEvidenceCache.SessionEvidence>(() =>
+                decisionHourEvidence.Get(dailyBars[at].Ticker, date, () =>
+                    DecisionHourEvidenceCache.Compute(engine, dailyBars, at, DecisionHourSessionBars(hourlyBars, date, zone), schedule, zone)));
+            sessions.Add(new(date, index, decisionTime, evidence));
         }
         return sessions;
     }
@@ -176,14 +219,14 @@ public sealed partial class BacktestRunner
             var context = pair.Value;
             if (context.ErrorMessage is not null ||
                 !context.BarsByTimeframe.TryGetValue(ExecutionRules.DecisionHourFillTimeframe, out var hourly)) return context;
-            var keep = hourly.Select(Regular).ToArray();
-            dropped += keep.Count(value => !value);
+            var keep = Enumerable.Range(0, hourly.Count).Where(index => Regular(hourly[index])).ToArray();
+            dropped += hourly.Count - keep.Length;
             var bars = new Dictionary<string, IReadOnlyList<OhlcvBar>>(context.BarsByTimeframe, StringComparer.OrdinalIgnoreCase)
-                { [ExecutionRules.DecisionHourFillTimeframe] = hourly.Where((_, i) => keep[i]).ToArray() };
+                { [ExecutionRules.DecisionHourFillTimeframe] = BorrowCandleOrdinals(hourly, keep.Length, keep) };
             var snapshots = new Dictionary<string, IReadOnlyList<IndicatorSnapshot>>(context.SnapshotsByTimeframe, StringComparer.OrdinalIgnoreCase);
-            if (snapshots.TryGetValue(ExecutionRules.DecisionHourFillTimeframe, out var hourlySnapshots) && hourlySnapshots.Count == keep.Length)
-                snapshots[ExecutionRules.DecisionHourFillTimeframe] = hourlySnapshots.Where((_, i) => keep[i]).ToArray();
-            return context with { BarsByTimeframe = bars, SnapshotsByTimeframe = snapshots, ProcessedBars = context.ProcessedBars.Where(Regular).ToArray() };
+            if (snapshots.TryGetValue(ExecutionRules.DecisionHourFillTimeframe, out var hourlySnapshots) && hourlySnapshots.Count == hourly.Count)
+                snapshots[ExecutionRules.DecisionHourFillTimeframe] = new BacktestEvidenceWindow<IndicatorSnapshot>(hourlySnapshots, keep.Length, keep);
+            return context with { BarsByTimeframe = bars, SnapshotsByTimeframe = snapshots, ProcessedBars = context.ProcessedBars.Where(Regular) };
         }, StringComparer.OrdinalIgnoreCase);
         return (kept, dropped);
     }
@@ -211,7 +254,7 @@ public sealed partial class BacktestRunner
         var (universe, regime) = EligibilityEvidence(ticker, strategy, decisionTime, universeMembership, regimeCalendar);
         return StrategyDecisionRequestAssembler.Create(runtimeStrategy, ticker, barsByTimeframe, snapshotsByTimeframe, catalysts,
             decisionTime, discovery, universe, regime, StrategyCandidateState.DataWarming, 0, setupKey, decisionTime, expiry,
-            run.Engine.IndicatorWarmupBars, runId,
+            DecisionWarmupBars(run, strategy), runId,
             drawdownContext: await StrategyDecisionRequestAssembler.ResolveDrawdownContextAsync(_decisionContextProvider,
                 ticker, decisionTime, barsByTimeframe, "backtest", cancellationToken),
             historicalNewsPresence: strategy.EntryRules.HistoricalNewsDiagnostic is not null && _historicalNewsProvider is not null

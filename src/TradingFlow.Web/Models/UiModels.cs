@@ -53,7 +53,8 @@ public sealed record BacktestRunRequest(
     TradingFlow.Domain.Market.DailyScreenRules? DailyEligibility = null,
     TradingFlow.Domain.Market.DailyRankingRules? DailyRanking = null,
     // A research-screen plan's frozen ranked list; the run reads each session's members from it.
-    RankedMembershipReference? RankedMembership = null);
+    RankedMembershipReference? RankedMembership = null,
+    RetrospectiveSubsetReference? RetrospectiveSubset = null);
 
 public sealed record StrategyParameterOverride(
     string StrategyPath,

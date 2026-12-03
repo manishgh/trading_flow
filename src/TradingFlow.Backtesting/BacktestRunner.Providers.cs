@@ -1,5 +1,6 @@
 using TradingFlow.Data.Catalysts;
 using TradingFlow.Data.Csv;
+using TradingFlow.Data.Evidence;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Storage;
@@ -9,10 +10,34 @@ namespace TradingFlow.Backtesting;
 // Research cache wrappers around the shared raw data provider composition.
 public sealed partial class BacktestRunner
 {
-    /// <summary>Wraps ordinary strict news in an isolated cache; a frozen diagnostic package never fetches or attaches strict catalysts.</summary>
+    // Deliver pipeline milestones before subsequent runner stages, without queuing a callback per candle.
+    private sealed class MarketPipelineProgress(IProgress<BacktestProgress> progress, int tickerCount) : IProgress<string>
+    {
+        public void Report(string message) =>
+            progress.Report(new BacktestProgress("market_pipeline", message, null, 0, tickerCount));
+    }
+
+    // A verified replay and a prepared evidence-catalog study use only inputs available on disk.
+    private bool UseLocalReplayInputs(BacktestRunConfig run) => verifiedPreparedReplay ||
+        preparedData is not null && run.Provider.Equals(EvidenceCatalogMarketDataProvider.ProviderName, StringComparison.OrdinalIgnoreCase);
+
+    // Opens only the run's named immutable catalog datasets for listings and splits; this adapter has no network client.
+    private EvidenceCatalogMarketDataProvider? OpenFrozenCatalog(BacktestRunConfig run) =>
+        run.Providers.EvidenceCatalog is { } catalog
+            ? EvidenceCatalogMarketDataProvider.Open(catalog, RequireRawArchiveWriter())
+            : null;
+
+    /// <summary>Uses the original assessment cache for local runs and the configured collection path for ordinary research.</summary>
     private ICatalystProvider? CreateNewsProvider(BacktestRunConfig run)
     {
         if (!run.News.Enabled || _historicalNewsProvider is not null) return null;
+        if (UseLocalReplayInputs(run) || run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase))
+        {
+            if (run.News.ProviderName.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;
+            var original = CandidateIdentityConfiguration(run);
+            return CachedCatalystProvider.OpenReadOnly(run.News.ProviderName,
+                Path.Combine(original.NormalizedRoot, GetCacheWindowSegment(original.TimeWindow)), original.RawRoot);
+        }
         var provider = _dataProviders.CreateNews(run, RequireRawArchiveWriter());
 
         if (provider is null ||
@@ -33,6 +58,7 @@ public sealed partial class BacktestRunner
     private IMarketDataProvider CreateProvider(BacktestRunConfig run)
     {
         if (preparedData is not null) return preparedData.CreateProvider(run);
+        if (verifiedPreparedReplay) throw new InvalidDataException("Verified replay lost its leased candle and exchange session selection.");
         // Research replay may supply a frozen, provenance-bound source. The decision engine is unchanged.
         if (marketDataProviderFactory is not null) return marketDataProviderFactory(run);
         var provider = _dataProviders.CreateMarket(run, RequireRawArchiveWriter(), _csvSourceRoot);

@@ -115,7 +115,7 @@ public sealed partial class RunWorkflowService(
             request.TestWindowEndUtc > now || request.StartingCapital <= 0 ||
             request.AccountRiskBudgetPct is <= 0 or > 100 || request.MaxPositionNotionalPct is <= 0 or > 100 ||
             request.MaxConcurrentPositions is <= 0 or > 1000 || request.RetentionPolicy != "full" ||
-            request.CachePolicy is not ("use_cache" or "refresh") || request.Strategies is null || request.Strategies.Count == 0 ||
+            request.CachePolicy is not ("use_cache" or "cache_only" or "refresh") || request.Strategies is null || request.Strategies.Count == 0 ||
             request.Strategies.Any(item => item is null) || request.Strategies.Distinct().Count() != request.Strategies.Count)
             throw new InvalidOperationException("Select valid backtest dates, distinct strategies, positive portfolio limits, cache policy and full retention.");
     }

@@ -1,0 +1,330 @@
+{
+  "schemaVersion": 1,
+  "recordedUtc": "2026-11-30T00:47:41.0221578+00:00",
+  "syntheticFixtureOnly": true,
+  "actualOperatorJobsStarted": 0,
+  "limits": {
+    "processCommitBytes": 3000000000,
+    "residentStopBytes": 3000000000,
+    "machineUsedRamStopPercent": 90,
+    "nativeSampleMilliseconds": 100,
+    "probePrivateSampleMilliseconds": 10
+  },
+  "scope": "Normal validated synthetic swing/news/fine execution; exact test-owned intraday ORB with benchmark; sequential independent books; sealed618-stock rolling capacity.",
+  "measurements": [
+    {
+      "case": "swing-1-300-reference-v2",
+      "sessions": 300,
+      "symbols": 1,
+      "dependencies": 0,
+      "books": 1,
+      "runtimeMs": 6045,
+      "rows": 23400.0,
+      "trades": 7.0,
+      "fills": 14.0,
+      "privatePeakBytes": 67616768,
+      "residentPeakBytes": 162017280,
+      "maxUsedMachineRamPercent": 62.247,
+      "scratchBytesPerBookMax": 7069440.0,
+      "tradeHashes": [
+        "3032522af761c921443d9d4393c9ba2de16ec1d1dc89c121181153362c1690d6"
+      ],
+      "fillHashes": [
+        "e01679b39f3f4aa33a05020dc4c5035de12bebcbcfc74c849398283b0eefb679"
+      ]
+    },
+    {
+      "case": "swing-1-300-rolling",
+      "sessions": 300,
+      "symbols": 1,
+      "dependencies": 0,
+      "books": 1,
+      "runtimeMs": 7055,
+      "rows": 23400.0,
+      "trades": 7.0,
+      "fills": 14.0,
+      "privatePeakBytes": 91770880,
+      "residentPeakBytes": 186372096,
+      "maxUsedMachineRamPercent": 62.453,
+      "scratchBytesPerBookMax": 41094904.0,
+      "tradeHashes": [
+        "3032522af761c921443d9d4393c9ba2de16ec1d1dc89c121181153362c1690d6"
+      ],
+      "fillHashes": [
+        "e01679b39f3f4aa33a05020dc4c5035de12bebcbcfc74c849398283b0eefb679"
+      ]
+    },
+    {
+      "case": "news-1-300-reference",
+      "sessions": 300,
+      "symbols": 1,
+      "dependencies": 1,
+      "books": 1,
+      "runtimeMs": 7276,
+      "rows": 23400.0,
+      "trades": 7.0,
+      "fills": 14.0,
+      "privatePeakBytes": 90685440,
+      "residentPeakBytes": 186335232,
+      "maxUsedMachineRamPercent": 64.06,
+      "scratchBytesPerBookMax": 8594434.0,
+      "tradeHashes": [
+        "b9bb82abbbce8ca9a2f519c0829fee63698159ff382d4723615a086c67fb8325"
+      ],
+      "fillHashes": [
+        "abbc29e2721ed633c3e665747fd708388fd868975d62eb90a5c98d43f6c52430"
+      ]
+    },
+    {
+      "case": "news-1-300-rolling",
+      "sessions": 300,
+      "symbols": 1,
+      "dependencies": 1,
+      "books": 1,
+      "runtimeMs": 8783,
+      "rows": 23400.0,
+      "trades": 7.0,
+      "fills": 14.0,
+      "privatePeakBytes": 106020864,
+      "residentPeakBytes": 204271616,
+      "maxUsedMachineRamPercent": 66.159,
+      "scratchBytesPerBookMax": 42746882.0,
+      "tradeHashes": [
+        "b9bb82abbbce8ca9a2f519c0829fee63698159ff382d4723615a086c67fb8325"
+      ],
+      "fillHashes": [
+        "abbc29e2721ed633c3e665747fd708388fd868975d62eb90a5c98d43f6c52430"
+      ]
+    },
+    {
+      "case": "news-1-600-rolling",
+      "sessions": 600,
+      "symbols": 1,
+      "dependencies": 1,
+      "books": 1,
+      "runtimeMs": 37116,
+      "rows": 46800.0,
+      "trades": 7.0,
+      "fills": 14.0,
+      "privatePeakBytes": 131198976,
+      "residentPeakBytes": 231477248,
+      "maxUsedMachineRamPercent": 67.359,
+      "scratchBytesPerBookMax": 112141943.0,
+      "tradeHashes": [
+        "4e0cfbf2c8cd699b34268d7c0eaa873616ebce154db3fe865ca17fa3ec3f3c7c"
+      ],
+      "fillHashes": [
+        "d7748ae3a0bb297f25aa5272d2f6c98f25b260ea08922a2d904a3bdfc38ce2b2"
+      ]
+    },
+    {
+      "case": "news-1-300-reference-books2",
+      "sessions": 300,
+      "symbols": 1,
+      "dependencies": 1,
+      "books": 2,
+      "runtimeMs": 11346,
+      "rows": 46800.0,
+      "trades": 14.0,
+      "fills": 28.0,
+      "privatePeakBytes": 109797376,
+      "residentPeakBytes": 213819392,
+      "maxUsedMachineRamPercent": 64.053,
+      "scratchBytesPerBookMax": 8594432.0,
+      "tradeHashes": [
+        "96de059a8f00d2a07cedb548ee3d794f3a2537e2fda2ba1aadbe0f970a9028fb",
+        "3cb0eaccf813b82f10a8d95f3966848070080a85fc06946d24824829e993e2cf"
+      ],
+      "fillHashes": [
+        "7ef2cd8828f97292adc689608fdbb56baa98135e5370100d1d5caba1746d99bd",
+        "30c9a33b7996da5f827fde533eff64d14f99eb4282b7be0be584cc8e2589de96"
+      ]
+    },
+    {
+      "case": "news-1-300-rolling-books2",
+      "sessions": 300,
+      "symbols": 1,
+      "dependencies": 1,
+      "books": 2,
+      "runtimeMs": 13697,
+      "rows": 46800.0,
+      "trades": 14.0,
+      "fills": 28.0,
+      "privatePeakBytes": 118767616,
+      "residentPeakBytes": 222769152,
+      "maxUsedMachineRamPercent": 64.694,
+      "scratchBytesPerBookMax": 42750976.0,
+      "tradeHashes": [
+        "96de059a8f00d2a07cedb548ee3d794f3a2537e2fda2ba1aadbe0f970a9028fb",
+        "3cb0eaccf813b82f10a8d95f3966848070080a85fc06946d24824829e993e2cf"
+      ],
+      "fillHashes": [
+        "7ef2cd8828f97292adc689608fdbb56baa98135e5370100d1d5caba1746d99bd",
+        "30c9a33b7996da5f827fde533eff64d14f99eb4282b7be0be584cc8e2589de96"
+      ]
+    },
+    {
+      "case": "intraday-2-30-reference",
+      "sessions": 30,
+      "symbols": 2,
+      "dependencies": 1,
+      "books": 1,
+      "runtimeMs": 39843,
+      "rows": 7020.0,
+      "trades": 1.0,
+      "fills": 2.0,
+      "privatePeakBytes": 65933312,
+      "residentPeakBytes": 127569920,
+      "maxUsedMachineRamPercent": 65.191,
+      "scratchBytesPerBookMax": 71992107.0,
+      "tradeHashes": [
+        "e3049b02413d42ab491f38c71a085109622cd0b5488c9beffae7a44df1b8bb92"
+      ],
+      "fillHashes": [
+        "bab368fbd4c0e68ba7eac3397f0f0c357de2197e52d1887336d521421a5dd096"
+      ]
+    },
+    {
+      "case": "intraday-2-30-rolling",
+      "sessions": 30,
+      "symbols": 2,
+      "dependencies": 1,
+      "books": 1,
+      "runtimeMs": 42378,
+      "rows": 7020.0,
+      "trades": 1.0,
+      "fills": 2.0,
+      "privatePeakBytes": 82362368,
+      "residentPeakBytes": 140992512,
+      "maxUsedMachineRamPercent": 64.264,
+      "scratchBytesPerBookMax": 80159570.0,
+      "tradeHashes": [
+        "e3049b02413d42ab491f38c71a085109622cd0b5488c9beffae7a44df1b8bb92"
+      ],
+      "fillHashes": [
+        "bab368fbd4c0e68ba7eac3397f0f0c357de2197e52d1887336d521421a5dd096"
+      ]
+    },
+    {
+      "case": "intraday-2-60-rolling",
+      "sessions": 60,
+      "symbols": 2,
+      "dependencies": 1,
+      "books": 1,
+      "runtimeMs": 177458,
+      "rows": 14040.0,
+      "trades": 1.0,
+      "fills": 2.0,
+      "privatePeakBytes": 85880832,
+      "residentPeakBytes": 145375232,
+      "maxUsedMachineRamPercent": 64.605,
+      "scratchBytesPerBookMax": 291927586.0,
+      "tradeHashes": [
+        "1891a755db400ff73f10d76f22d1d07da6792ecae6f3091d7a8f6242909fd6a9"
+      ],
+      "fillHashes": [
+        "6b8612b8c53ddd10e69ab11184a8e0642402d7f822bf3f93a114ce340fe51595"
+      ]
+    },
+    {
+      "case": "capacity-618-300-rolling-v2",
+      "outcome": "completed",
+      "sessions": 300,
+      "fineSessions": 50,
+      "symbols": 618,
+      "dependencies": 1,
+      "books": 1,
+      "candidateLimit": 25000,
+      "candidateTrades": 12978,
+      "runtimeMs": 2696097,
+      "rows": 2410200,
+      "trades": 35,
+      "fills": 70,
+      "privatePeakBytes": 814546944,
+      "residentPeakBytes": 889884672,
+      "privateHeadroomBytes": 2185453056,
+      "residentHeadroomBytes": 2110115328,
+      "maxUsedMachineRamPercent": 78.387,
+      "scratchBytesPerBookMax": 6734575081,
+      "tradeHashes": [
+        "f308359274f913932e56eb83f89d1bf1c70415fb921f5a4af66403b80fc428d7"
+      ],
+      "fillHashes": [
+        "2544a12ae04a91b747ebc5846da611a360d59ee6829247e9d970aed9b54bc79e"
+      ]
+    }
+  ],
+  "failedAttempt": {
+    "case": "capacity-618-300-rolling",
+    "outcome": "configured_candidate_budget_exceeded",
+    "completedCapacity": false,
+    "memoryGateHit": false,
+    "operatorJobsStarted": 0,
+    "expectedFineSourceRows": 2410200,
+    "observedFineSourceRows": null,
+    "candidateLimit": 10000,
+    "elapsedMilliseconds": 1816136.7131,
+    "nativeSampledPrivatePeakBytes": 681885696,
+    "nativeSampledResidentPeakBytes": 773812224,
+    "maxUsedMachineRamPercent": 74.557,
+    "sourceFixtureBudgetCorrection": 25000,
+    "productionCapsChanged": false,
+    "retainedTerminal": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\synthetic-memory-proof-20261129\\capacity-618-300-rolling\\status.jsonl",
+    "retainedFailure": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\synthetic-memory-proof-20261129\\capacity-618-300-rolling\\stderr.log",
+    "rerunNeeded": true
+  },
+  "capacityRuntime": {
+    "syntheticFixtureOnly": true,
+    "actualOperatorJobsStarted": 0,
+    "utc": "2026-11-30T01:00:30.0697114+01:00",
+    "symbols": 618,
+    "dailySessions": 300,
+    "fineSessions": 50,
+    "expectedFineRows": 2410200,
+    "candidateLimit": 25000,
+    "previousCandidateLimit": 10000,
+    "productionCapsChanged": false,
+    "comparison": "release26 current17 exact input/economic hashes matched immutable old report",
+    "startingTempFreeBytes": 37645627392,
+    "tempRoot": "C:\\Users\\manis\\AppData\\Local\\Temp\\",
+    "reservedScratchBytes": 17325930195,
+    "DOTNET_gcServer": "0",
+    "DOTNET_PROCESSOR_COUNT": 2,
+    "files": [
+      {
+        "Path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\stage2-build\\bin\\TradingFlow.Tests\\release\\TradingFlow.Tests.dll",
+        "Hash": "A47CF3A3E5D2D238070CCF54DF9F70E2D26BC5DFB3EAE63F8863BF1F79DDB83B"
+      },
+      {
+        "Path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\stage2-build\\bin\\TradingFlow.Tests\\release\\TradingFlow.Backtesting.dll",
+        "Hash": "ABD80CFB2543981275174CACBA8618C63F5956D3DE5F065ED9294FB2AABDA454"
+      },
+      {
+        "Path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\stage2-build\\bin\\TradingFlow.Tests\\release\\TradingFlow.Engine.dll",
+        "Hash": "2F367A3303C95AC1B5CFA1807523C0479A3DDA0B9AFBE1BFCFCB7E40C383B34D"
+      },
+      {
+        "Path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\stage2-build\\bin\\TradingFlow.Tests\\release\\TradingFlow.Data.dll",
+        "Hash": "32649805F57250911C719427D9F854D673112ED8EB2F3B82743F798E30FCD8AC"
+      },
+      {
+        "Path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\stage2-build\\bin\\TradingFlow.RollingSwingMemoryProbe\\release\\TradingFlow.RollingSwingMemoryProbe.dll",
+        "Hash": "FCF7DE1DEB0C203777503585610B00C330599F5342DAA155F20092C02D442516"
+      },
+      {
+        "Path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\tools\\research\\ResearchWorkerGuard\\bin\\Release\\net10.0-windows\\TradingFlow.ResearchWorkerGuard.exe",
+        "Hash": "6881C139C0E21C104DE55BAC0D2D134EE61D32EE8D7252D1BC00AC8DC561C3C0"
+      }
+    ]
+  },
+  "limitations": [
+    "Only the reported datasets/horizons were measured; no arbitrary-history memory claim.",
+    "Capacity used300daily/50fine sessions (20finewarmup+30evaluation), not300fine sessions for618stocks.",
+    "Two independent books ran sequentially with separate capital/positions; concurrent-book scaling was not measured.",
+    "News uses generated cached assessments with explicit synthetic clocks; no provider requests or original historical receipt claims.",
+    "StrategyDecisionRequestAssembler still materializes the supplied catalyst collection for the active request; arbitrary-size news archives are not proved bounded.",
+    "Canonical strategy/fee/decision comparisons are separate evidence owned by the parent task."
+  ],
+  "receiptRoot": ".tmp/synthetic-memory-proof-20261129",
+  "cleanup": "Fixture-generated temporary inputs were removed automatically after handles closed; measurement reports, raw guard logs, runtime hashes and failed-attempt records are retained."
+}

@@ -49,6 +49,54 @@ I cannot tell you a rule that will make money. Nothing in the evidence supports 
 
 ---
 
+## 0a. Corrections (15 November 2026)
+
+Three change items in section 6.2 were worded too loosely. The implementing review raised them; I checked each against
+the code at commit `6c1e74b` and, for the third, against Alpaca's order page on 15 November. The findings in sections 2
+to 5 are unchanged. The original rows are kept below and marked.
+
+**C1. Fill timestamps (replaces the "exact change" of A1).**
+- **What was wrong:** A1 said to stamp the fill event itself with the session's open. The simulator uses that same time
+  for its own logic, so changing it could change simulated trades:
+  - `CheckFillBarProtection` compares the entry fill time with the bar's end to decide whether a stop and target are
+    placed for the rest of that bar (`ChronologicalBacktestExecutionCoordinator.cs`);
+  - the daily ledger derives each fill's session from that time and rejects a fill whose time and recorded session
+    disagree (`NativeDailySessionLedger.FillSessionDate` and its validation).
+- **Correct change:** leave the simulator's processing stamp untouched. Publish three separate times for each fill:
+  when the price occurred (the modelled execution time), the simulator's processing stamp, and when the bar's data
+  became available. Screens and comparisons with paper fills read the first.
+- **State:** commit `6c1e74b` does this with `BacktestFillTiming` and keeps the original stamps for reconciliation.
+
+**C2. Candidate expiry (replaces the "exact change" of B1).**
+- **What was wrong:** B1 said a paper candidate should live until the strategy's decision window ends. That mixed two
+  different clocks. Making the candidate live longer must not make an old wishlist or Finviz capture count as current.
+- **Correct change:** keep the clocks apart.
+  - **Decision window:** how long a candidate may wait for its decision comes from the strategy and the exchange
+    calendar. This was the defect (3 minutes for a once-a-day rule).
+  - **Source freshness:** a stock may open a new position only while a current, non-diagnostic observation of its source
+    list exists. The sources are re-read after warm-up. A stock that left its list, or whose list could not be re-read,
+    may still exit an existing position but may not enter.
+- **State:** commit `6c1e74b` takes expiry from the decision calendar (`PaperDecisionCalendar.ResolveExpiry`) and checks
+  source membership separately (`HasEntryMembership`) before the decision, before evaluation and before the order is sent.
+- **Open question, not verified:** where a stock is skipped because its membership is not fresh, the code I read moves on
+  without writing a decision record at that point. I did not check whether the skip is recorded elsewhere.
+
+**C3. Monthly paper orders (replaces B5).**
+- **What was wrong:** B5 said to build the 14 November rotation paper design. That design assumed sales sent first would
+  pay for purchases at the same open. They do not:
+  - Alpaca's order page says sell orders "do not replenish your available buying power until they are executed";
+  - opening-auction orders submitted between 09:28 and 19:00 Eastern are rejected, and any unfilled part is cancelled
+    after the open;
+  - the backtest's own admission counts a sale at the prior close, which is how job `457125c8` went $142.91 negative.
+- **Correct change:** a monthly paper driver needs explicit handling of partial fills, rejected orders, buying power
+  that belongs to this run only, order deadlines and restart recovery. If purchases wait for confirmed sale fills, paper
+  fills come later than the backtest's opening fills: decisions can be compared exactly, fills cannot, and the
+  difference must be measured and shown, not hidden.
+- **State:** the revised `docs/design-review/2026-11-14/etf-rotation-paper-design.md` covers these points. The user has
+  set the rotation aside and disabled it for current use, so no monthly driver is being built.
+
+---
+
 ## 1. What I checked, and how
 
 | Area | What I did | Label |
@@ -298,7 +346,7 @@ Each item needs your design approval before it is built (`AGENTS.md`). "Check" s
 
 | # | Observed | Exact change | Where | Check |
 |---|---|---|---|---|
-| A1 | Daily fills are published with the bar-completion time, one day after the open that set the price (F1) | Stamp an open fill with that session's regular open from the exchange calendar (09:30 New York, or the half-day time); keep the "known at" time as a separate field | `ChronologicalBacktestExecutionCoordinator.cs` (fill event time and line 993); result writers | Rotation trade 1 reads 1 February 2017 13:30 or 14:30 UTC; ledger and prices unchanged; replay identity test still passes for prices and quantities |
+| A1 | Daily fills are published with the bar-completion time, one day after the open that set the price (F1) | **Superseded by correction C1 in section 0a.** Original wording: Stamp an open fill with that session's regular open from the exchange calendar (09:30 New York, or the half-day time); keep the "known at" time as a separate field | `ChronologicalBacktestExecutionCoordinator.cs` (fill event time and line 993); result writers | Rotation trade 1 reads 1 February 2017 13:30 or 14:30 UTC; ledger and prices unchanged; replay identity test still passes for prices and quantities |
 | A2 | The SPY comparison spans the warm-up (F2) | Measure the benchmark from the first session of the evaluation window to its last, and publish it per month beside the strategy's months | `BacktestValidator.cs:100-128` | For job `6e1e73fb`'s inputs the field reads about +108% to +111% (window start to end), not +136.45% |
 | A3 | The success draft needs SPY with dividends; bars have none | Add a total-return benchmark series built from as-traded bars plus cash dividends from the corporate-actions data; report strategy and benchmark on the same basis and say which | Evidence catalog reader; benchmark builder; monthly report | First confirm dataset `864016f2…` holds SPY's cash dividends; if not, one corporate-actions request for the benchmark and fund symbols |
 | A4 | The bias block is copied from the profile, not from the run (F4) | Fill `UniverseSource`, the price basis and the list name from what the run actually used | Result builder that writes `Validation.BiasRisk` | Rotation result says research list `sector-funds-top3-…` and raw catalog bars |
@@ -310,11 +358,11 @@ Each item needs your design approval before it is built (`AGENTS.md`). "Check" s
 
 | # | Observed | Exact change | Where | Check |
 |---|---|---|---|---|
-| B1 | Candidates expire three minutes after discovery; the first evaluation came after 15 | A paper run's candidate lives until the strategy's own decision window ends (for a daily rule, the session it fills in). The three-minute lifetime stays for interactive previews only | `UniverseWorkflowAdapters.cs:21`; `LiveRunner.ProcessTicker.cs:236-251` | A test that starts a daily paper run and evaluates 15 minutes later reaches a decision, not `candidate_expired` |
+| B1 | Candidates expire three minutes after discovery; the first evaluation came after 15 | **Superseded by correction C2 in section 0a.** Original wording: A paper run's candidate lives until the strategy's own decision window ends (for a daily rule, the session it fills in). The three-minute lifetime stays for interactive previews only | `UniverseWorkflowAdapters.cs:21`; `LiveRunner.ProcessTicker.cs:236-251` | A test that starts a daily paper run and evaluates 15 minutes later reaches a decision, not `candidate_expired` |
 | B2 | After a rebuild, a running paper run fails on every stock, every cycle, for good | On start, compare the stored and running code version once. If they differ, stop the run with one clear message and one alert, or continue only under an explicit recorded "continue under new build" decision | `ProductionRunPersistence.cs:21-29`; `SqliteOrderIntentRepository.cs:1608`; paper job start-up | A restart with a new build produces one stopped-run record, not 600 rejections |
 | B3 | Failures were written as "Rejected" decisions | A pipeline error is a failure of the run: count it separately, show it on the Paper page, and stop new entries after N in a row | `LiveRunner` audit writing | The 13 November case shows as "run failing since 06:48", not as 600 rejected stocks |
 | B4 | 62 `runs` rows are `running` and none finished | Close the row when the host stops or the next host starts | Run persistence at host start and stop | Only the live host's row is `running` |
-| B5 | No catalog strategy may paper trade | Build the monthly rebalance path in the 14 November design (it reuses the backtest's ranking, schedule and capacity functions) | As that design lists | Its comparison test: every 2017-2023 month-end paper decision equals the backtest's |
+| B5 | No catalog strategy may paper trade | **Superseded by correction C3 in section 0a.** Original wording: Build the monthly rebalance path in the 14 November design (it reuses the backtest's ranking, schedule and capacity functions) | As that design lists | Its comparison test: every 2017-2023 month-end paper decision equals the backtest's |
 | B6 | No fill has ever been compared with the model | For each paper order store the decision price, the quote when sent, and the fill; report the difference by strategy and month | Order journal; Paper page | After the first rebalance, the page shows modelled open against actual fill for each order |
 | B7 | Loss limits are declared, not enforced | Enforce the daily, weekly and peak-to-trough loss limits in the order path; a breach stops new entries and is recorded in `risk_events` | `EntryGateChain.cs`; `ProductionParameterRegistry.cs:163` | A test that books losses past the limit sees the next entry refused |
 
@@ -499,6 +547,8 @@ availability of its short sales are not modelled; (6) no paper driver; (7) the r
 3. **Repair the paper path: B1 to B4**, then build B5 (the approved-for-proposal rotation paper design) and B6. Purpose:
    prove the system can place the orders its backtest would place and measure real fills on the most liquid funds. This
    is worth doing even though the rotation did not pass, **only if** you want the machinery proven; it is not a profit test.
+   (15 November: B1 and B5 are replaced by corrections C2 and C3 in section 0a, and the rotation has since been set aside
+   by the user, so B5 is not a current step.)
 4. **One bounded day-trading study, then a rule decides.** The per-trade ORB study the 12 November review specified: the
    daily top-20 list by opening volume, as-traded prices, results at 0, 5 and 10 bps per side, no portfolio. It needs
    ORB 2.2.0's price handling, about 450 + 130 data requests, and the signal-study pattern, not the portfolio runner.

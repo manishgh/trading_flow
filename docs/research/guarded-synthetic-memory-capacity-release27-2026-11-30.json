@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "recordedUtc": "2026-11-30T02:49:33.2720067+00:00",
+  "summary": {
+    "case": "capacity-618-300-release27",
+    "release": "Release27",
+    "outcome": "completed",
+    "syntheticFixtureOnly": true,
+    "actualOperatorJobsStarted": 0,
+    "productCodeSha256": "9318402443573442acc0313c9dd663c7bff9797479f84e1e361f366330977c6e",
+    "backtestingAssemblySha256": "67eec2e3a0d027f5157ed4a4caf256d4ab6bf6f3b837541b72d9b65820899c52",
+    "productSealsMatchBeforeAndAfter": true,
+    "symbols": 618,
+    "dailySessions": 300,
+    "fineSessions": 50,
+    "benchmarkSymbols": 1,
+    "independentBooks": 1,
+    "candidateLimit": 25000,
+    "candidateTrades": 12978,
+    "fineSourceRows": 2410200,
+    "completedTrades": 35,
+    "fills": 70,
+    "runtimeMilliseconds": 2611556,
+    "sampledPrivatePeakBytes": 735277056,
+    "residentPeakBytes": 800739328,
+    "privateHeadroomBytes": 2264722944,
+    "residentHeadroomBytes": 2199260672,
+    "maxPublishedUsedMachineRamPercent": 77.323,
+    "scratchBytesBeforeFixtureCleanup": 6735320537,
+    "tradesSha256": "f308359274f913932e56eb83f89d1bf1c70415fb921f5a4af66403b80fc428d7",
+    "fillsSha256": "2544a12ae04a91b747ebc5846da611a360d59ee6829247e9d970aed9b54bc79e",
+    "allRelease26EconomicChecksMatch": true,
+    "comparison": {
+      "baseline": "capacity-618-300-rolling-v2",
+      "sameFineRows": true,
+      "sameCandidateCount": true,
+      "sameTradeCount": true,
+      "sameFillCount": true,
+      "exactTradesSha256": true,
+      "exactFillsSha256": true,
+      "tradeEvidenceEqual": true,
+      "fillEvidenceEqual": true
+    }
+  },
+  "runtimeContext": {
+    "syntheticFixtureOnly": true,
+    "actualOperatorJobsStarted": 0,
+    "utc": "2026-11-30T03:04:17.2461288+01:00",
+    "release": "Release27",
+    "productCodeSha256": "9318402443573442acc0313c9dd663c7bff9797479f84e1e361f366330977c6e",
+    "productAssemblies": [
+      {
+        "name": "TradingFlow.Alpaca",
+        "sha256": "75f58c127a1476dfd02051fe5dd2954ad0c348fcb260b8d9cdb25d68f93668b7"
+      },
+      {
+        "name": "TradingFlow.Application",
+        "sha256": "02bd448dccd463abf78ccd6e326e7cb257ac7b655549d7ee21cb6ca5dad91030"
+      },
+      {
+        "name": "TradingFlow.Backtesting",
+        "sha256": "67eec2e3a0d027f5157ed4a4caf256d4ab6bf6f3b837541b72d9b65820899c52"
+      },
+      {
+        "name": "TradingFlow.Data",
+        "sha256": "32649805f57250911c719427d9f854d673112ed8eb2f3b82743f798e30fcd8ac"
+      },
+      {
+        "name": "TradingFlow.Domain",
+        "sha256": "dda6db389d24b0519097f6de2f79912df70773e00719e9514685b4c5bb46e5de"
+      },
+      {
+        "name": "TradingFlow.Engine",
+        "sha256": "2f367a3303c95ac1b5cfa1807523c0479a3dda0b9afbe1bfcfcb7e40c383b34d"
+      },
+      {
+        "name": "TradingFlow.Web",
+        "sha256": "4bb909e3a6056da86196bd37f1d725f8d2efb0bcfa8f47cb4cc235d29234bcb2"
+      }
+    ],
+    "sevenTestsWebPublishedCopiesMatch": true,
+    "testsAssemblySha256": "fc8c96a57730ea9aedca8d711d9583e55dfca9c6ed99660da723faadb9cff08e",
+    "probeAssemblySha256": "fcf7de1deb0c203777503585610b00c330599f5342daa155f20092c02d442516",
+    "guardExecutableSha256": "6881c139c0e21c104de55bac0d2d134ee61d32ee8d7252d1bc00ac8dc561c3c0",
+    "symbols": 618,
+    "dailySessions": 300,
+    "fineSessions": 50,
+    "expectedFineRows": 2410200,
+    "candidateLimit": 25000,
+    "productionCapsChanged": false,
+    "baseline": "capacity-618-300-rolling-v2",
+    "startingTempFreeBytes": 36202000384,
+    "tempRoot": "C:\\Users\\manis\\AppData\\Local\\Temp\\",
+    "reservedScratchBytes": 17325930195,
+    "DOTNET_gcServer": "0",
+    "DOTNET_PROCESSOR_COUNT": 2
+  },
+  "limits": {
+    "processCommitBytes": 3000000000,
+    "residentStopBytes": 3000000000,
+    "machineUsedRamStopPercent": 90,
+    "nativeSampleMilliseconds": 100,
+    "probePrivateSampleMilliseconds": 10
+  },
+  "nativeReceipts": [
+    {
+      "path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\synthetic-memory-proof-20261129\\capacity-618-300-release27\\probe.json",
+      "sha256": "d81d47095645e4d518948436a6cde893cd757f05657727fb7737ae0835c2e1c8"
+    },
+    {
+      "path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\synthetic-memory-proof-20261129\\capacity-618-300-release27\\status.jsonl",
+      "sha256": "e205cc425a2dfc0d66cc1c55b94a3e085ef4523464b121f9e442fd8a22f7f9e8"
+    },
+    {
+      "path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\synthetic-memory-proof-20261129\\capacity-618-300-release27\\stdout.log",
+      "sha256": "747366a2eaa181702d21d51f466397d3287bb5febd91a812fd61c0a4fbba827b"
+    },
+    {
+      "path": "C:\\Users\\manis\\Documents\\Codex\\2026-11-23\\c\\work\\candle-memory\\.tmp\\synthetic-memory-proof-20261129\\capacity-618-300-release27\\stderr.log",
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "baselineProbeSha256": "dc4926a4e9135c6e5d750a01656b3e75f2984e272aec7ae7f0737ce14f950130",
+  "allPriorReceiptsRetained": true,
+  "cleanup": "Fixture removed only its generated temporary inputs after run-owned handles closed. Reports, hashes, prior failed attempt and raw guard logs remain retained.",
+  "limitations": [
+    "Capacity covers300daily/50fine sessions including20finewarmup+30evaluation; not618stocks with300fine sessions.",
+    "This is one synthetic ordinary-runner book with required generated cached news and a daily SPY dependency.",
+    "Private peaks are sampled measurements; machine RAM is the maximum across published guard samples.",
+    "No operator jobs, provider calls, broker orders, strategy promotion or live-data performance claims."
+  ]
+}

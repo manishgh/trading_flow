@@ -10,7 +10,9 @@ public sealed record DurableFileJobRequest(
     DateTimeOffset CapturedAtUtc,
     IReadOnlyList<DurableFileEvidence> Files,
     WorkflowJobContext? Workflow = null,
-    TradingFlow.Domain.Backtesting.PreparedMarketDataRequestReference? PreparedMarketData = null)
+    TradingFlow.Domain.Backtesting.PreparedMarketDataRequestReference? PreparedMarketData = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    bool GuardedWorkerRequired = false)
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 

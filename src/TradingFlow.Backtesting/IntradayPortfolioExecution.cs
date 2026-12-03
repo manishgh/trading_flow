@@ -7,6 +7,14 @@ using TradingFlow.Engine.Risk;
 
 namespace TradingFlow.Backtesting;
 
+/// <summary>Exact immutable interval lookup; the portfolio clock and causal checks remain owned by the existing book.</summary>
+internal interface IIntradayMarketBarLookup
+{
+    OhlcvBar this[(string Symbol, DateTimeOffset Time) key] { get; }
+    bool TryGetValue((string Symbol, DateTimeOffset Time) key, out OhlcvBar bar);
+    OhlcvBar? GetValueOrDefault((string Symbol, DateTimeOffset Time) key);
+}
+
 public sealed record IntradayPortfolioReplayRequest(PortfolioConfig Portfolio,
     IReadOnlyList<StrategyDefinition> Strategies, IReadOnlyList<BacktestCandidateTrade> Candidates,
     IReadOnlyCollection<OhlcvBar> MarketBars, IReadOnlyDictionary<DateOnly, MarketSessionSchedule> Sessions,
@@ -137,7 +145,7 @@ public static partial class IntradayPortfolioExecution
     private sealed partial class Book
     {
         private readonly IntradayPortfolioReplayRequest request;
-        private readonly Dictionary<(string Symbol, DateTimeOffset Time), OhlcvBar> bars;
+        private readonly IIntradayMarketBarLookup bars;
         private readonly Dictionary<string, StrategyDefinition> strategies;
         private readonly BacktestCandidateTrade[] candidates;
         private readonly List<Intent> intents = [];
@@ -171,8 +179,7 @@ public static partial class IntradayPortfolioExecution
             ValidateRequest(request);
             timezone = TimeZoneInfo.FindSystemTimeZoneById(request.Strategies[0].Session.ExchangeTimezone);
             strategies = request.Strategies.ToDictionary(x => x.StrategyId, StringComparer.Ordinal);
-            bars = request.MarketBars.Where(x => x.Timeframe == "5m")
-                .ToDictionary(x => (x.Ticker.ToUpperInvariant(), x.Timestamp));
+            bars = request.MarketBars as IIntradayMarketBarLookup ?? new ReferenceIntradayBars(request.MarketBars);
             candidates = request.Candidates.OrderBy(x => x.EntryTimestamp).ThenByDescending(x => x.SelectionScore)
                 .ThenBy(x => x.Ticker, StringComparer.OrdinalIgnoreCase).ThenBy(x => x.CandidateId, StringComparer.Ordinal).ToArray();
             cash = request.Portfolio.StartingCapital;
@@ -960,5 +967,22 @@ public static partial class IntradayPortfolioExecution
             var local = day.ToDateTime(time, DateTimeKind.Unspecified);
             return new DateTimeOffset(local, timezone.GetUtcOffset(local)).ToUniversalTime();
         }
+    }
+
+    private sealed class ReferenceIntradayBars : IIntradayMarketBarLookup
+    {
+        private readonly Dictionary<(string Symbol, DateTimeOffset Time), OhlcvBar> rows;
+
+        // Preserve duplicate rejection and normalized symbol keys for ordinary in-memory callers and the parity reference path.
+        public ReferenceIntradayBars(IEnumerable<OhlcvBar> source, string timeframe = "5m") => rows = source.Where(bar => bar.Timeframe == timeframe)
+            .ToDictionary(bar => (bar.Ticker.ToUpperInvariant(), bar.Timestamp));
+
+        public OhlcvBar this[(string Symbol, DateTimeOffset Time) key] => rows[key];
+
+        // Look up only the requested source interval; callers retain all existing receipt/clock checks.
+        public bool TryGetValue((string Symbol, DateTimeOffset Time) key, out OhlcvBar bar) => rows.TryGetValue(key, out bar!);
+
+        // Preserve the reference book's optional previous-interval liquidity observation.
+        public OhlcvBar? GetValueOrDefault((string Symbol, DateTimeOffset Time) key) => rows.GetValueOrDefault(key);
     }
 }

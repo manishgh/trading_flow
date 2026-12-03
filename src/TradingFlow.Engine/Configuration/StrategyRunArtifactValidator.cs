@@ -215,7 +215,9 @@ public sealed class StrategyRunArtifactValidator(
                 $"Strategy snapshot '{fullPath}' does not match immutable identity {manifest.Identity.ContentSha256}.");
         }
 
-        return strategy;
+        // Current exact metadata may label a historical snapshot without changing its canonical definition or frozen bytes.
+        var known = strategyArtifacts.GetSnapshot().ExecutableArtifacts.SingleOrDefault(item => item.Identity == manifest.Identity);
+        return strategy with { CatalogResearch = known?.ResolvedStrategy.CatalogResearch };
     }
 
     // A diagnostic recipe cannot become a paper/live snapshot even if an ordinary grant is later created.

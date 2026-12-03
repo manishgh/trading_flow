@@ -7,6 +7,8 @@ using TradingFlow.Domain.Market;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Indicators;
+using TradingFlow.Engine.Pipeline;
+using TradingFlow.Engine.Storage;
 using TradingFlow.Engine.Universe;
 
 namespace TradingFlow.Tests;
@@ -25,6 +27,57 @@ public sealed class ResearchScreenDailyRunTests
     private static readonly DateOnly LastAaaSession = new(2026, 9, 16);
     private static readonly DateOnly SplitExDate = new(2026, 9, 18);
     private static readonly string[] Pool = ["AAA", "BBB", "CCC", "EEE"];
+
+    [Fact]
+    public async Task PreparedCandleLineage_RecordsEachStockActualWarmupPrefix()
+    {
+        var start = Midnight(new(2026, 9, 1));
+        var laterStart = Midnight(new(2026, 9, 8));
+        var end = Midnight(new(2026, 9, 12));
+        var source = CompletedBacktestDataProvider.Wrap(ResearchScreenDataWindows.Apply(new DailyScreenProvider(),
+            new Dictionary<string, DateTimeOffset>(StringComparer.OrdinalIgnoreCase) { ["AAA"] = laterStart }));
+        var prepared = await new CandlePipelineEngine(NullCandleStore.Instance).RunAsync(
+            new CandlePipelineRequest(["AAA", "BBB"], ["1d"], ["1d"], "1d", start, end, 16, 1), source, default);
+
+        Assert.Empty(prepared.Failures);
+        foreach (var (ticker, expectedStart) in new[] { ("AAA", laterStart), ("BBB", start) })
+        {
+            var state = prepared.TickerStates[ticker];
+            Assert.Equal(new CanonicalCandleSeriesSource("1d", expectedStart, end, false), state.SourceByTimeframe["1d"]);
+            Assert.Equal(expectedStart, state.BarsByTimeframe["1d"][0].Timestamp);
+        }
+    }
+
+    [Fact]
+    public async Task PreparedProjection_SeparatesEffectiveCoverageWithIdenticalSourceAndBounds()
+    {
+        var start = Midnight(new(2026, 9, 1));
+        var end = Midnight(new(2026, 9, 12));
+        var source = new DailyScreenProvider(omitsSparseIntervals: true);
+        var request = new CandlePipelineRequest(["AAA"], ["1d"], ["1d"], "1d", start, end, 16, 1);
+        var ordinary = await new CandlePipelineEngine(NullCandleStore.Instance).RunAsync(request,
+            CompletedBacktestDataProvider.Wrap(source), default);
+        var ranked = await new CandlePipelineEngine(NullCandleStore.Instance).RunAsync(request,
+            CompletedBacktestDataProvider.Wrap(ResearchScreenDataWindows.Apply(source,
+                new Dictionary<string, DateTimeOffset> { ["AAA"] = start })), default);
+        var ordinaryState = ordinary.TickerStates["AAA"];
+        var rankedState = ranked.TickerStates["AAA"];
+        var ordinaryLineage = ordinaryState.SourceByTimeframe["1d"];
+        var rankedLineage = rankedState.SourceByTimeframe["1d"];
+        Assert.True(ordinaryLineage.OmittedSubDailyIntervalsMeanNoQualifyingTrades);
+        Assert.Equal(ordinaryLineage with { OmittedSubDailyIntervalsMeanNoQualifyingTrades = false }, rankedLineage);
+        Assert.Equal(end, ordinaryState.BarsByTimeframe["1d"][0].CoverageVerifiedThroughUtc);
+        Assert.Null(rankedState.BarsByTimeframe["1d"][0].CoverageVerifiedThroughUtc);
+
+        var run = new SimpleYamlReader().ReadBacktestRun(RetiredStrategyFixtures.Profile("connors-whole-market-daily-profile.yaml"));
+        object ResolveSource(string ticker, string timeframe, DateTimeOffset from, DateTimeOffset through) =>
+            new { Ticker = ticker, Timeframe = timeframe, From = from, Through = through, Archive = "same-immutable-fixture" };
+        var ordinaryKey = BacktestRunner.ProjectionSourceManifest(run, ordinary, "AAA", "1d", ResolveSource);
+        var rankedKey = BacktestRunner.ProjectionSourceManifest(run, ranked, "AAA", "1d", ResolveSource);
+        Assert.NotNull(ordinaryKey);
+        Assert.NotNull(rankedKey);
+        Assert.NotEqual(ordinaryKey, rankedKey);
+    }
 
     // (a) AAA is closed at its last real close with the labelled reason and October is still valued; (b) CCC is skipped and
     // listed against the pool; (c) EEE is closed at the 17 September close before its split; the run completes and its
@@ -131,9 +184,11 @@ public sealed class ResearchScreenDailyRunTests
         new(ticker, Midnight(day), "1d", close, close + 0.5m, close - 0.5m, close, 2_000_000m, "sip", "raw");
 
     /// <summary>Serves the fixture's daily bars and its weekday calendar; no network and no real data.</summary>
-    private sealed class DailyScreenProvider : IMarketDataProvider, IMarketSessionScheduleProvider, IShareSplitProvider
+    private sealed class DailyScreenProvider(bool omitsSparseIntervals = false) : IMarketDataProvider, IMarketSessionScheduleProvider,
+        IShareSplitProvider, IMarketDataCompletenessProvider
     {
         private readonly OhlcvBar[] bars = DailyBars().ToArray();
+        public bool OmittedSubDailyIntervalsMeanNoQualifyingTrades => omitsSparseIntervals;
 
         /// <summary>EEE's recorded 2-for-1 split, the only one in the fixture's corporate actions.</summary>
         public Task<IReadOnlyDictionary<string, IReadOnlyList<ShareSplit>>> LoadShareSplitsAsync(CancellationToken cancellationToken) =>

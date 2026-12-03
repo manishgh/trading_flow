@@ -12,7 +12,19 @@ public sealed record StrategyDefinition(
     ExitRules ExitRules,
     ExecutionRules Execution,
     SessionRules Session,
-    RegimeRules? Regime = null);
+    RegimeRules? Regime = null)
+{
+    // New declarations are canonical; absent fields preserve every historical strategy identity.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public StrategyResearchSettings? Research { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public StrategyDependencySettings? Dependencies { get; init; }
+
+    // Exact catalog metadata supplies labels and conservative history without rewriting historical strategy documents.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public StrategyResearchSettings? CatalogResearch { get; init; }
+}
 
 /// <summary>
 /// Market-regime gate. A strategy only takes new

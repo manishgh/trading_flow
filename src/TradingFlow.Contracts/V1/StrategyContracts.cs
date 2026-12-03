@@ -15,7 +15,11 @@ public sealed record StrategyCatalogItemResponse(
     string Lifecycle,
     bool UsesNews,
     IReadOnlyList<string> RequiredTimeframes,
-    StrategyEvidenceSummaryResponse? LatestEvidence);
+    StrategyEvidenceSummaryResponse? LatestEvidence,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? DeclaredHorizon = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? WarmupSessions = null);
 
 public sealed record StrategyEvidenceSummaryResponse(
     Guid EvidenceId,

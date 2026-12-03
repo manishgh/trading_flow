@@ -7,12 +7,14 @@ using TradingFlow.Engine.Market;
 namespace TradingFlow.Backtesting;
 
 internal class CompletedBacktestDataProvider(IMarketDataProvider inner) :
-    IMarketDataProvider, IMarketDataCompletenessProvider, IDisposable
+    IMarketDataProvider, IMarketDataCompletenessProvider, IMarketDataRequestBoundsProvider, IDisposable
 {
     public static IMarketDataProvider Wrap(IMarketDataProvider inner) => inner is IMarketSessionScheduleProvider calendar
         ? new CompletedCalendarBacktestDataProvider(inner,calendar) : new CompletedBacktestDataProvider(inner);
     public bool OmittedSubDailyIntervalsMeanNoQualifyingTrades =>
         inner is IMarketDataCompletenessProvider source && source.OmittedSubDailyIntervalsMeanNoQualifyingTrades;
+    public DateTimeOffset ResolveRequestStart(string ticker, DateTimeOffset requestedStart) =>
+        (inner as IMarketDataRequestBoundsProvider)?.ResolveRequestStart(ticker, requestedStart) ?? requestedStart;
     public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(IReadOnlyCollection<string> tickers, IReadOnlyCollection<string> timeframes,
         DateTimeOffset start, DateTimeOffset end, [EnumeratorCancellation] CancellationToken cancellationToken)
     {

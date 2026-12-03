@@ -11,25 +11,33 @@ public sealed partial class BacktestRunner
     private bool intervalTradePrintSourceResolved;
 
     /// <summary>
-    /// The trade-record source used to confirm five-minute intervals without a candle, created once per runner. A caller
-    /// factory wins (tests and research replays); otherwise Alpaca runs on live provider data, and research-screen runs on
-    /// the evidence catalog's SIP bars, get the SIP source, archived under the durable raw root so repeat runs re-read it.
-    /// Other providers get none, so gaps stay gaps.
+    /// Resolves SIP gap evidence using sealed local archives for verified research and cache-only Alpaca runs.
+    /// Online collection remains available for ordinary SIP runs.
     /// </summary>
-    private IIntervalTradePrintSource? CreateIntervalTradePrintSource(BacktestRunConfig run)
+    internal IIntervalTradePrintSource? CreateIntervalTradePrintSource(BacktestRunConfig run)
     {
         if (intervalTradePrintSourceResolved) return intervalTradePrintSource;
         intervalTradePrintSourceResolved = true;
+        var sipCandles = MarketDataSupportsSipGapEvidence(run);
+        if (UseLocalReplayInputs(run) ||
+            run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase) &&
+            run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase))
+            return intervalTradePrintSource = sipCandles
+                ? AlpacaSipIntervalTradePrintSource.OpenReadOnly(Path.Combine(CandidateIdentityConfiguration(run).RawRoot, "sip-interval-trades"))
+                : null;
         if (intervalTradePrintSourceFactory is not null) return intervalTradePrintSource = intervalTradePrintSourceFactory(run);
-        // The trade records are consolidated SIP prints, so they can only explain gaps in SIP candles.
-        var sipCandles = run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase) ||
-            run.Provider.Equals(TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.ProviderName, StringComparison.OrdinalIgnoreCase);
         if (marketDataProviderFactory is not null || !sipCandles ||
             !run.Providers.Alpaca.DataFeed.Equals("sip", StringComparison.OrdinalIgnoreCase)) return null;
         var rawRoot = logicalInputRoots?.RawRoot ?? run.RawRoot;
         return intervalTradePrintSource = new AlpacaSipIntervalTradePrintSource(_dataProviders.CreateAlpacaMarketDataClient(run),
             Path.Combine(rawRoot, "sip-interval-trades"));
     }
+
+    // Match tape evidence to the same SIP feed as the candle source.
+    private static bool MarketDataSupportsSipGapEvidence(BacktestRunConfig run) =>
+        run.Provider.Equals(TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.ProviderName, StringComparison.OrdinalIgnoreCase) ||
+        run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase) &&
+        run.Providers.Alpaca.DataFeed.Equals("sip", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Publishes each stock's confirmed quiet intervals, unresolved gaps and trade-archive references beside the results,

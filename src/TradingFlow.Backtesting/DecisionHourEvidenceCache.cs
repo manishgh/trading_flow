@@ -37,6 +37,10 @@ internal sealed class DecisionHourEvidenceCache
     public static SessionEvidence Compute(IndicatorEngine engine, IReadOnlyList<OhlcvBar> dailyBars, int index,
         IReadOnlyList<OhlcvBar> sessionHourlyBars, MarketSessionSchedule schedule, TimeZoneInfo zone)
     {
+        var decisionTime = DecisionHourDailyBars.DecisionTimeUtc(schedule, zone);
+        if (dailyBars.Take(index).Any(bar => bar.KnownAtUtc > decisionTime))
+            return new(null, null, DecisionHourDailyBars.EvidenceNotKnownReason,
+                DecisionHourDailyBars.OpeningWindow(dailyBars[index], sessionHourlyBars, schedule, zone));
         var (decision, skip) = DecisionHourDailyBars.Build(dailyBars[index], sessionHourlyBars, schedule, zone);
         var snapshot = decision is null ? null
             : DecisionHourDailyBars.ProvisionalSnapshot(engine, dailyBars.Take(index).ToArray(), decision.ProvisionalDailyBar);

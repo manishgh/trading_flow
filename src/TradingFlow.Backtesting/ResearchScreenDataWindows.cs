@@ -43,15 +43,19 @@ internal static class ResearchScreenDataWindows
     /// (which serves only exact pinned requests) and a live source receive the same per-stock request.
     /// </summary>
     private sealed class PerStockStartProvider(IMarketDataProvider inner, IMarketSessionScheduleProvider calendar,
-        IReadOnlyDictionary<string, DateTimeOffset> starts) : IMarketDataProvider, IMarketSessionScheduleProvider
+        IReadOnlyDictionary<string, DateTimeOffset> starts) : IMarketDataProvider, IMarketSessionScheduleProvider,
+        IMarketDataRequestBoundsProvider
     {
+        public DateTimeOffset ResolveRequestStart(string ticker, DateTimeOffset requestedStart) =>
+            starts.TryGetValue(ticker, out var own) && own > requestedStart ? own : requestedStart;
+
         /// <summary>One request per stock, starting at that stock's own start when it is later than the requested start.</summary>
         public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(IReadOnlyCollection<string> tickers, IReadOnlyCollection<string> timeframes,
             DateTimeOffset start, DateTimeOffset end, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
         {
             foreach (var ticker in tickers)
             {
-                var from = starts.TryGetValue(ticker, out var own) && own > start ? own : start;
+                var from = ResolveRequestStart(ticker, start);
                 await foreach (var bar in inner.GetBarsAsync([ticker], timeframes, from, end, cancellationToken)) yield return bar;
             }
         }

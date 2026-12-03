@@ -43,8 +43,10 @@ public sealed class SipExecutionArchiveReader
         Identity = identity; start = SipNanosecondTime.Parse(identity.Request.StartInclusive); end = SipNanosecondTime.Parse(identity.Request.EndExclusive);
     }
 
+    // Opens one sealed inventory, optionally bounding receipt reads to the caller's archive page allowance.
     public static async Task<SipExecutionArchiveReader> OpenAsync(string directory,
-        SipArchiveRequest? expectedRequest = null, string? expectedManifestSha256 = null, CancellationToken ct = default)
+        SipArchiveRequest? expectedRequest = null, string? expectedManifestSha256 = null, CancellationToken ct = default,
+        int? maximumPages = null)
     {
         directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory));
         var manifestBytes = await File.ReadAllBytesAsync(Bound(directory, "manifest.json"), ct);
@@ -63,6 +65,8 @@ public sealed class SipExecutionArchiveReader
             request.Kind is not ("quotes" or "trades") || start < ShareSizeStart || end <= start ||
             !DateOnly.TryParseExact(request.MappingAsOf, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
             throw new InvalidDataException("SIP source contract, complete pagination, interval or share-size basis is invalid.");
+        if (maximumPages is { } maximum && manifest.Pages.Count > maximum)
+            throw new InvalidDataException($"SIP source exceeds its {maximum}-page allowance.");
         var pages = manifest.Pages.ToImmutableArray(); var receipts = ImmutableArray.CreateBuilder<string>();
         var tokens = new HashSet<string>(StringComparer.Ordinal); string? priorToken = null; long? priorTime = null; long count = 0;
         for (var index = 0; index < pages.Length; index++) {

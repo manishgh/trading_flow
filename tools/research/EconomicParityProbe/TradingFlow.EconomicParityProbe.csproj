@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <TradingFlowSourceRoot Condition="'$(TradingFlowSourceRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\</TradingFlowSourceRoot>
+    <ResolvedTradingFlowSourceRoot>$([MSBuild]::EnsureTrailingSlash('$(TradingFlowSourceRoot)'))</ResolvedTradingFlowSourceRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="*.cs" LogicalName="ParityProbe.Source.%(Filename)%(Extension)" />
+    <ProjectReference Include="$(ResolvedTradingFlowSourceRoot)src\TradingFlow.Backtesting\TradingFlow.Backtesting.csproj" />
+    <ProjectReference Include="$(ResolvedTradingFlowSourceRoot)src\TradingFlow.Application\TradingFlow.Application.csproj" />
+    <ProjectReference Include="$(ResolvedTradingFlowSourceRoot)src\TradingFlow.Contracts\TradingFlow.Contracts.csproj" />
+    <ProjectReference Include="$(ResolvedTradingFlowSourceRoot)src\TradingFlow.Web\TradingFlow.Web.csproj" />
+  </ItemGroup>
+</Project>

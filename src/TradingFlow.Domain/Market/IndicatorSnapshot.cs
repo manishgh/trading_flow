@@ -48,4 +48,6 @@ public sealed record IndicatorSnapshot(
     // Median of the 14 completed True Ranges ending on this bar (Experiment V2-01 volatility unit); null until 14 completed True Ranges exist.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? Mtr14 = null,
     // Maximum of those 14 completed True Ranges, used to classify gap-inflated setups (MaxTr14 > 3 * Mtr14).
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxTr14 = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxTr14 = null,
+    // A later receipt can delay the entire dependent prefix beyond the normal candle close.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? AvailableAtUtc = null);

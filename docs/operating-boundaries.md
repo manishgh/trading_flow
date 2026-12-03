@@ -196,6 +196,12 @@ The current integrated decision is `RETAIN_RESEARCH`. No current swing research
 configuration is eligible for a new paper-shadow promotion from the available
 evidence.
 
+### November 29 rolling sector-five Alpaca paper experiment
+
+The operator authorized an isolated $10,000 simulated allocation for the frozen Market Predictor sector-five rule and subsequently approved rolling that same allocation every ten XNYS sessions. The initial receipt is `766de34d25e9881e41bb8d22a05a2b26256602d05e96553385fb54ea399d8a8a`. The five November 30 long entries request $2,000 each. December 14 is their scheduled exit. Restart reconciliation, fractional market orders, a paper-only account binding and regular-session trading apply to every cycle. Each scheduled exit sells the filled shares without a protective stop.
+
+The worker must reconcile all prior orders and verify the sleeve is flat before buying a later basket. Each qualifying name receives at most $2,000, subject to the sleeve cash ledger, broker cash and buying power. The ledger carries losses forward and reserves 10 basis points on filled buy and sell value. A fresh decision must match the original model and rule and have a recorded publication before entry. An expired five-minute entry window leaves the allocation in cash. The unfiltered list and SPY are research comparisons. [Dated selection, approvals, tests and publication evidence](../../market-predictor/docs/reviews/active_edge_rebuild_handoff.md#alpaca-paper-order-flow-review-november-29)
+
 ## Persistence And Deployment Boundary
 
 - Backtest, paper, and live data roots remain isolated.

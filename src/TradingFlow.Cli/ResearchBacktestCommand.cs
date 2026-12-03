@@ -26,7 +26,16 @@ internal static partial class ResearchBacktestCommand
         files.EnsureContains(BacktestRunInputFiles.ResolveForResearchRegistration(configPath, config));
         var validator = new StrategyRunArtifactValidator(reader, artifacts);
         var strategies = config.Strategies.Select(path => validator.ReadAndAuthorizeRuntimeArtifact(path, StrategySelectionMode.Backtest)).ToArray();
+        BacktestWarmupResolver.ValidateFrozen(config, strategies.Select(value => value.Definition).ToArray());
+        if (BacktestWarmupResolver.NeedsResolution(config, strategies.Select(value => value.Definition).ToArray()))
+        {
+            config = PreparedMarketDataService.ResolveRun(config, config.TimeWindow.End ?? DateTimeOffset.UtcNow);
+            config = await BacktestWarmupResolver.ResolveAsync(config, strategies.Select(value => value.Definition).ToArray(),
+                config.TimeWindow.Start!.Value, config.TimeWindow.End!.Value, ConfiguredDataProviders.FromEnvironment(), token);
+        }
         var hash = EvidenceCanonicalJson.ComputeSha256(files.Files);
+        if (config.Engine.Warmup is not null)
+            hash = EvidenceCanonicalJson.ComputeSha256(new { Files = files.Files, config.TimeWindow, config.Engine.Warmup });
         var start = ResearchFileStart.Portfolio("cli-backtest", retryKey ?? hash, "backtest", hash,
             ResearchFileStart.EngineCodeSha256(typeof(ResearchBacktestCommand).Assembly), config, strategies);
         var runner = new BacktestRunner(reader, artifacts);
@@ -35,7 +44,9 @@ internal static partial class ResearchBacktestCommand
             using var protectedObservations = ResearchObservationBoundary.Enter(binding.Binding.ProtectedObservationStartUtc);
             using var observationInputs = DurableFileJobRequest.Capture(BacktestRunInputFiles.Resolve(configPath, config)).AcquireVerifiedReadLease();
             var path = Path.Combine(ResultFolder(config.ResultsRoot, start.StartId), "result.json");
-            var result = await runner.RunAsync(configPath, path, binding.RegisteredAtUtc, ct);
+            var result = config.Engine.Warmup is null
+                ? await runner.RunAsync(configPath, path, binding.RegisteredAtUtc, ct)
+                : await runner.RunResolvedAsync(config, strategies, binding.RegisteredAtUtc, path, ct);
             var publication = await BacktestResearchPublication.VerifyAsync(result.ResultPath, ct, result.ArtifactManifestPath);
             var resultSha = ResearchStartIdentity.HashFile(result.ResultPath);
             return new DirectResearchCompletion<BacktestResult>(result, result.ResultPath, resultSha,

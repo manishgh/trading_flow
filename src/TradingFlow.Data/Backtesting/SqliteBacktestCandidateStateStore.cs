@@ -12,7 +12,8 @@ public sealed class SqliteBacktestCandidateStateStore : IDisposable
     private readonly SqliteConnection connection;
     public CandidateEvidenceIndex Evidence { get; }
 
-    public SqliteBacktestCandidateStateStore(string path, bool readOnly = false)
+    public SqliteBacktestCandidateStateStore(string path, bool readOnly = false, bool initialize = true,
+        int cacheKiB = 2048)
     {
         connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
@@ -24,8 +25,8 @@ public sealed class SqliteBacktestCandidateStateStore : IDisposable
             connection.Open();
             connection.CreateCollation("SYMBOL_ORDER", StringComparer.OrdinalIgnoreCase.Compare);
             connection.CreateCollation("GUID_ORDER", (left, right) => Guid.Parse(left!).CompareTo(Guid.Parse(right!)));
-            Execute(readOnly ? "PRAGMA cache_size=-64; PRAGMA temp_store=FILE;" : "PRAGMA cache_size=-2048; PRAGMA temp_store=FILE;");
-            if (!readOnly)
+            Execute($"PRAGMA cache_size=-{(readOnly ? 64 : Math.Clamp(cacheKiB, 16, 2048))}; PRAGMA temp_store=FILE;");
+            if (!readOnly && initialize)
             {
                 Execute("""
                     PRAGMA journal_mode=DELETE;
@@ -36,7 +37,7 @@ public sealed class SqliteBacktestCandidateStateStore : IDisposable
                         PRIMARY KEY(candidate_id, sequence));
                     """);
             }
-            Evidence = new CandidateEvidenceIndex(connection, create: !readOnly);
+            Evidence = new CandidateEvidenceIndex(connection, create: !readOnly && initialize);
         }
         catch { connection.Dispose(); throw; }
     }

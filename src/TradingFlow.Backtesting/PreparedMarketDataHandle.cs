@@ -16,12 +16,14 @@ public sealed class PreparedMarketDataHandle : IDisposable
     private readonly PreparedMarketDataRequest request;
     private readonly IReadOnlyList<PreparedMarketDataService.Query> queries;
     private readonly IReadOnlyList<PreparedMarketDataPart> parts;
+    private readonly IReadOnlyDictionary<string, IReadOnlyList<PreparedMarketDataEvidenceFile>> projectionEvidence;
     private bool disposed;
 
     /// <summary>Constructs a handle only after the complete request, selection and source files have been verified.</summary>
     internal PreparedMarketDataHandle(PreparedMarketDataRequest request,
         IReadOnlyList<PreparedMarketDataService.Query> queries, IReadOnlyList<PreparedMarketDataPart> parts,
-        PreparedMarketDataSummary summary, IReadOnlyList<FileStream> leases)
+        PreparedMarketDataSummary summary, IReadOnlyList<FileStream> leases,
+        IReadOnlyDictionary<string, IReadOnlyList<PreparedMarketDataEvidenceFile>> projectionEvidence)
     {
         this.request = request;
         this.queries = queries;
@@ -29,13 +31,45 @@ public sealed class PreparedMarketDataHandle : IDisposable
         this.leases = leases;
         Summary = summary;
         VerifiedFiles = leases.Select(stream => stream.Name).ToArray();
+        this.projectionEvidence = projectionEvidence;
     }
 
     public PreparedMarketDataSummary Summary { get; }
     public IReadOnlyList<string> VerifiedFiles { get; }
+    // Index this book's verified native sources once, so each projection can bind its exact prefix without scanning the comparison.
+    internal Func<string, string, DateTimeOffset, DateTimeOffset, object?> CreateProjectionSourceLookup(BacktestRunConfig run)
+    {
+        var selected = SelectParts(run);
+        var calendars = selected.Where(part => part.Version.IsCalendar).OrderBy(part => part.QueryId, StringComparer.Ordinal)
+            .Select(Describe).ToArray();
+        var sources = selected.Where(part => !part.Version.IsCalendar).ToLookup(part => SourceKey.ForVersion(part.Version), Describe);
+        return (ticker, timeframe, start, end) =>
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            var matches = sources[new SourceKey(ticker.ToUpperInvariant(), timeframe.ToUpperInvariant(), start, end)].Take(2).ToArray();
+            return matches.Length == 1 ? matches.Concat(calendars).ToArray() : null;
+        };
+
+        object Describe(PreparedMarketDataPart part) => new
+        {
+            part.Version.Ticker, part.Version.Timeframe, part.Version.StartUtc, part.Version.EndUtc,
+            part.Version.IsCalendar, part.Version.ProviderIdentity, part.Version.DataFeed, part.Version.AdjustmentPolicy,
+            part.Version.OmittedSubDailyIntervalsMeanNoQualifyingTrades,
+            Files = projectionEvidence[part.QueryId].Select(file => new { file.Length, file.Sha256 })
+                .Distinct().OrderBy(file => file.Sha256, StringComparer.Ordinal).ThenBy(file => file.Length).ToArray()
+        };
+    }
 
     /// <summary>Restricts a child to admitted book requirements while ignoring its disposable workspace paths.</summary>
     public IMarketDataProvider CreateProvider(BacktestRunConfig run)
+    {
+        var versions = SelectParts(run).Select(part => part.Version).ToArray();
+        return versions.Any(version => version.IsCalendar)
+            ? new CalendarProvider(this, versions, run.Engine.MaxRetainedReplayBars)
+            : new PinnedProvider(this, versions, run.Engine.MaxRetainedReplayBars);
+    }
+
+    private PreparedMarketDataPart[] SelectParts(BacktestRunConfig run)
     {
         ObjectDisposedException.ThrowIf(disposed, this);
         var resolved = PreparedMarketDataService.ResolveRun(run, request.EvaluationCutoffUtc);
@@ -43,10 +77,13 @@ public sealed class PreparedMarketDataHandle : IDisposable
             .Select(book => book.BookId).ToHashSet(StringComparer.Ordinal);
         if (matches.Count == 0) throw new InvalidDataException("Run is not a book admitted to this prepared comparison.");
         var allowed = queries.Where(query => query.Books.Any(matches.Contains)).Select(query => query.Id).ToHashSet(StringComparer.Ordinal);
-        var versions = parts.Where(part => allowed.Contains(part.QueryId)).Select(part => part.Version).ToArray();
-        return versions.Any(version => version.IsCalendar)
-            ? new CalendarProvider(this, versions, run.Engine.MaxRetainedReplayBars)
-            : new PinnedProvider(this, versions, run.Engine.MaxRetainedReplayBars);
+        return parts.Where(part => allowed.Contains(part.QueryId)).ToArray();
+    }
+
+    private readonly record struct SourceKey(string Ticker, string Timeframe, DateTimeOffset Start, DateTimeOffset End)
+    {
+        internal static SourceKey ForVersion(PreparedMarketDataVersion version) =>
+            new(version.Ticker.ToUpperInvariant(), version.Timeframe.ToUpperInvariant(), version.StartUtc, version.EndUtc);
     }
 
     /// <summary>Matches source semantics and accepted bounds, permitting only resolved historical-universe subsets.</summary>
@@ -70,11 +107,17 @@ public sealed class PreparedMarketDataHandle : IDisposable
     {
         protected readonly PreparedMarketDataHandle Owner;
         protected readonly IReadOnlyList<PreparedMarketDataVersion> Versions;
+        private readonly ILookup<SourceKey, PreparedMarketDataVersion> nativeVersions;
         private readonly long maximum;
 
         /// <summary>Retains immutable version descriptors without opening another source adapter.</summary>
         public PinnedProvider(PreparedMarketDataHandle owner, IReadOnlyList<PreparedMarketDataVersion> versions, long maximum)
-        { Owner = owner; Versions = versions; this.maximum = maximum; }
+        {
+            Owner = owner;
+            Versions = versions;
+            this.maximum = maximum;
+            nativeVersions = versions.Where(version => !version.IsCalendar).ToLookup(SourceKey.ForVersion);
+        }
 
         public bool OmittedSubDailyIntervalsMeanNoQualifyingTrades =>
             Versions.Where(version => !version.IsCalendar).All(version => version.OmittedSubDailyIntervalsMeanNoQualifyingTrades);
@@ -98,13 +141,11 @@ public sealed class PreparedMarketDataHandle : IDisposable
             foreach (var ticker in tickers)
                 foreach (var timeframe in timeframes)
                 {
-                    var selected = Versions.Where(version => !version.IsCalendar &&
-                        version.Ticker.Equals(ticker, StringComparison.OrdinalIgnoreCase) &&
-                        version.Timeframe.Equals(timeframe, StringComparison.OrdinalIgnoreCase) &&
-                        version.StartUtc == start && version.EndUtc == end).ToArray();
+                    var selected = nativeVersions[new SourceKey(ticker.ToUpperInvariant(), timeframe.ToUpperInvariant(), start, end)]
+                        .Take(2).ToArray();
                     if (selected.Length != 1) throw new InvalidDataException($"No unique pinned source request for {ticker} {timeframe} {start:O} through {end:O}.");
-                    var bars = await CachedMarketDataProvider.ReadPreparedBarsAsync(selected[0], maximum, cancellationToken);
-                    foreach (var bar in bars) { cancellationToken.ThrowIfCancellationRequested(); yield return bar; }
+                    await foreach (var bar in CachedMarketDataProvider.StreamPreparedBarsAsync(selected[0], maximum, cancellationToken))
+                        yield return bar;
                 }
         }
     }
@@ -144,8 +185,13 @@ public sealed partial class PreparedMarketDataService
         if (JsonSerializer.Serialize(Summary(selection, binding.SnapshotSha256), Json) != JsonSerializer.Serialize(binding.Summary, Json))
             throw new InvalidDataException("Prepared binding summary differs from its immutable snapshot.");
         var files = new List<PreparedMarketDataEvidenceFile>();
+        var projectionEvidence = new Dictionary<string, IReadOnlyList<PreparedMarketDataEvidenceFile>>(StringComparer.Ordinal);
         foreach (var part in selection.Parts)
-            files.AddRange(await CachedMarketDataProvider.GetPreparedEvidenceAsync(part.Version, token));
+        {
+            var evidence = await CachedMarketDataProvider.GetPreparedEvidenceAsync(part.Version, token);
+            projectionEvidence.Add(part.QueryId, evidence);
+            files.AddRange(evidence);
+        }
         files.Add(new(requestPath, new FileInfo(requestPath).Length, binding.RequestSha256));
         files.Add(new(binding.SnapshotPath, bytes.Length, binding.SnapshotSha256));
         await VerifyFrozenCalendarsAsync(request, selection.Parts, files, token);
@@ -162,7 +208,7 @@ public sealed partial class PreparedMarketDataService
                     throw new InvalidDataException("Prepared source evidence changed before its read lease was acquired.");
                 stream.Position = 0;
             }
-            return new(request, queries, selection.Parts, binding.Summary, streams);
+            return new(request, queries, selection.Parts, binding.Summary, streams, projectionEvidence);
         }
         catch { foreach (var stream in streams) stream.Dispose(); throw; }
     }

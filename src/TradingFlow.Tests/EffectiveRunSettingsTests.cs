@@ -46,9 +46,11 @@ public sealed class EffectiveRunSettingsTests
 
     /// <summary>The preserved previous-session strategy shares runtime-root calendar coverage between review and generation.</summary>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task DayWorkflow_FreezesPriorSessionWarmupWithoutCollectingCandlesDuringReview(bool preparedCalendar)
+    [InlineData(false, "use_cache")]
+    [InlineData(true, "use_cache")]
+    [InlineData(false, "cache_only")]
+    [InlineData(true, "cache_only")]
+    public async Task DayWorkflow_FreezesPriorSessionWarmupWithoutCollectingCandlesDuringReview(bool preparedCalendar, string cachePolicy)
     {
         using var fixture = await Fixture.CreateAsync(dayStrategy: true);
         // This fixture's swing-only terminal override is deliberately removed before selecting day research.
@@ -81,7 +83,15 @@ public sealed class EffectiveRunSettingsTests
         var request = new StartBacktestRequest("1.0", "day-workflow", source.UniverseSnapshotId,
             [new(day.Identity.StrategyId, day.Identity.SemanticVersion, day.Identity.ContentSha256)],
             DateTimeOffset.Parse("2026-10-05T13:30:00Z"), DateTimeOffset.Parse("2026-10-06T20:00:00Z"),
-            10000, 1, 25, 5, "use_cache", "full", "synthetic-day", Path.GetFileName(fixture.ProfilePath));
+            10000, 1, 25, 5, cachePolicy, "full", "synthetic-day", Path.GetFileName(fixture.ProfilePath));
+        if (cachePolicy == "cache_only" && !preparedCalendar)
+        {
+            await Assert.ThrowsAsync<FileNotFoundException>(() => adapter.NormalizeBacktestRequestAsync(request, default));
+            Assert.Equal(0, handler.CalendarRequests);
+            Assert.False(Directory.Exists(preparedRun.NormalizedRoot));
+            return;
+        }
+
         var normalized = await adapter.NormalizeBacktestRequestAsync(request, default);
         Assert.Equal(ExecutionReplayPolicy.IntradayRthFiveMinuteNextBarMarketV1, normalized.ExecutionReplayPolicyId);
         var settings = (await adapter.GetBacktestResolvedSettingsAsync(normalized, default))!;
@@ -90,6 +100,7 @@ public sealed class EffectiveRunSettingsTests
         var generated = await adapter.WriteAsync(normalized, source, "synthetic-day", default);
         var run = fixture.Reader.ReadBacktestRun(generated[0]);
         Assert.Equal(31, run.TimeWindow.WarmupLookbackDays);
+        Assert.Equal(cachePolicy, run.CachePolicy);
         Assert.Equal(0, run.Engine.IndicatorWarmupBars);
         Assert.Equal(new[] { "5m" }, run.Intervals);
         Assert.Equal("5m", run.DerivedTimeframes.Source);

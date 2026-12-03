@@ -23,9 +23,9 @@ public sealed partial class AlpacaMarketDataProvider :
     IHistoricalMarketDataEvidenceProvider,
     ILatestTradeProvider
 {
-    private readonly HttpClient _httpClient;
+    private readonly HttpClient? _httpClient;
     private readonly AlpacaOptions _options;
-    private readonly AlpacaRawResponseArchiver _responseArchiver;
+    private readonly AlpacaRawResponseArchiver? _responseArchiver;
     private readonly string _marketDataFeed;
     private readonly string _adjustmentPolicy;
     private readonly Polly.Bulkhead.AsyncBulkheadPolicy<HttpResponseMessage> _bulkhead = TradingFlow.Domain.Http.RateLimiterFactory.CreateBulkhead(10, 50);
@@ -43,20 +43,29 @@ public sealed partial class AlpacaMarketDataProvider :
         AlpacaOptions options,
         IRawArchiveWriter rawArchiveWriter,
         ILogger<AlpacaMarketDataProvider>? logger = null,
-        string adjustmentPolicy = "all")
+        string adjustmentPolicy = "all") : this(options, adjustmentPolicy)
     {
-        if (adjustmentPolicy is not ("raw" or "all"))
-            throw new ArgumentException("Alpaca price adjustment must be raw or all.", nameof(adjustmentPolicy));
         _httpClient = httpClient;
-        _options = options;
         _responseArchiver = new AlpacaRawResponseArchiver(rawArchiveWriter);
-        _marketDataFeed = options.ResolveMarketDataFeed();
-        _adjustmentPolicy = adjustmentPolicy;
         _httpClient.BaseAddress = AlpacaEndpointResolver.Resolve(_options.Profile).MarketDataRest;
         _httpClient.DefaultRequestHeaders.Add("APCA-API-KEY-ID", _options.KeyId);
         _httpClient.DefaultRequestHeaders.Add("APCA-API-SECRET-KEY", _options.SecretKey);
         logger?.LogInformation("Alpaca REST market data feed configured as {MarketDataFeed}.", _marketDataFeed);
     }
+
+    // Share precisely the source identity used by both live preparation and committed replay verification.
+    private AlpacaMarketDataProvider(AlpacaOptions options, string adjustmentPolicy)
+    {
+        if (adjustmentPolicy is not ("raw" or "all"))
+            throw new ArgumentException("Alpaca price adjustment must be raw or all.", nameof(adjustmentPolicy));
+        _options = options;
+        _marketDataFeed = options.ResolveMarketDataFeed();
+        _adjustmentPolicy = adjustmentPolicy;
+    }
+
+    /// <summary>Exposes the exact request identity without credentials, an HTTP transport or an archive writer.</summary>
+    public static AlpacaMarketDataProvider DescribePreparedSource(AlpacaOptions options, string adjustmentPolicy) =>
+        new(options with { KeyId = String.Empty, SecretKey = String.Empty }, adjustmentPolicy);
 
     /// <summary>Streams only fully archived batches and stops emission when the caller cancels.</summary>
     public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(
@@ -282,6 +291,8 @@ public sealed partial class AlpacaMarketDataProvider :
     private async Task<ArchivedAlpacaResponse> SendWithRetriesAsync(
         string url, string artifactType, CancellationToken cancellationToken)
     {
+        var client = _httpClient ?? throw new InvalidOperationException("Alpaca prepared-source identity cannot request provider data.");
+        var archiver = _responseArchiver ?? throw new InvalidOperationException("Alpaca transport requires a response archive.");
         int retryCount = 0;
         while (retryCount < 3)
         {
@@ -289,7 +300,7 @@ public sealed partial class AlpacaMarketDataProvider :
             try
             {
                 response = await TradingFlow.Domain.Logging.ApiProfiler.ProfileAsync("Alpaca", url, "GET",
-                    () => _bulkhead.ExecuteAsync(ct => _httpClient.GetAsync(url, ct), cancellationToken));
+                    () => _bulkhead.ExecuteAsync(ct => client.GetAsync(url, ct), cancellationToken));
             }
             catch (Polly.Bulkhead.BulkheadRejectedException)
             {
@@ -301,7 +312,7 @@ public sealed partial class AlpacaMarketDataProvider :
             using (response)
             {
                 // GetAsync has buffered the full body; run cancellation must not discard this newly received original.
-                var archivedResponse = await _responseArchiver.ArchiveAsync(
+                var archivedResponse = await archiver.ArchiveAsync(
                     response, artifactType, cancellationToken: CancellationToken.None);
                 _historicalCapture.Value?.Responses.Add(archivedResponse.Archive);
                 cancellationToken.ThrowIfCancellationRequested();

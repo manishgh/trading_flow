@@ -88,6 +88,25 @@ public sealed class PreparedReplaySubmissionTests
         BacktestResult originalLogicalResult;
         using (var pinnedOriginal = await preparation.OpenCommittedAsync(reference, binding, default))
         {
+            var selection = JsonSerializer.Deserialize<PreparedMarketDataSelection>(
+                await File.ReadAllTextAsync(binding.SnapshotPath), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+            var ticker = Assert.Single(run.Tickers);
+            var dailySources = selection.Parts.Where(part => !part.Version.IsCalendar &&
+                part.Version.Ticker == ticker && part.Version.Timeframe == "1d").ToArray();
+            Assert.True(dailySources.Length > 1); // Native preparation and daily screening have distinct admitted prefixes.
+            Assert.True(dailySources.Select(part => part.Version.StartUtc).Distinct().Count() > 1);
+            var resolved = PreparedMarketDataService.ResolveRun(run, cutoff);
+            var nativeStart = resolved.TimeWindow.Start!.Value.AddDays(-Math.Max(0, resolved.TimeWindow.WarmupLookbackDays));
+            var nativeEnd = resolved.TimeWindow.End!.Value;
+            var findProjectionSource = pinnedOriginal.CreateProjectionSourceLookup(run);
+            var sourceEvidence = findProjectionSource(ticker, "1d", nativeStart, nativeEnd);
+            Assert.NotNull(sourceEvidence);
+            using var sourceDocument = JsonDocument.Parse(JsonSerializer.Serialize(sourceEvidence));
+            var nativeEvidence = Assert.Single(sourceDocument.RootElement.EnumerateArray(),
+                part => !part.GetProperty("IsCalendar").GetBoolean());
+            Assert.Equal(nativeStart, nativeEvidence.GetProperty("StartUtc").GetDateTimeOffset());
+            Assert.Equal(nativeEnd, nativeEvidence.GetProperty("EndUtc").GetDateTimeOffset());
+            Assert.Null(findProjectionSource(ticker, "1d", nativeStart.AddTicks(1), nativeEnd));
             using var boundary = ResearchObservationBoundary.Enter(cutoff);
             var ordinaryRunner = new BacktestRunner(reader, fixture.Artifacts, verifiedPreparedData: pinnedOriginal);
             originalLogicalResult = await ordinaryRunner.RunVerifiedPreparedReplayAsync(run, strategies, DateTimeOffset.UtcNow,
@@ -118,6 +137,7 @@ public sealed class PreparedReplaySubmissionTests
         Assert.Equal(originalLogicalResult.CompletedTrades.Select(trade => trade.CandidateId), result.CompletedTrades.Select(trade => trade.CandidateId));
         Assert.Equal(JsonSerializer.Serialize(originalLogicalResult.PortfolioState?.Fills), JsonSerializer.Serialize(result.PortfolioState?.Fills));
         Assert.NotEmpty(Directory.GetFiles(replacementRoot, "*-daily-eligibility.json", SearchOption.AllDirectories));
+        Assert.Empty(Directory.GetDirectories(replacementRoot, "_archive-*", SearchOption.AllDirectories));
         foreach (var originalTree in sourceTrees)
         {
             var retained = SnapshotTree(originalTree.Key).Where(pair => !IsWithin(pair.Key, replacementRoot))

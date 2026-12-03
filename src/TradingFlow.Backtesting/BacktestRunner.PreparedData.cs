@@ -64,8 +64,22 @@ public sealed partial class BacktestRunner
     }
 
     /// <summary>Stamps both returned and persisted results with the verified retrospective membership and source-snapshot facts.</summary>
-    private static BacktestResult AttachRetrospectiveProvenance(BacktestResult result) => RetrospectiveWishlistExecution.Current is { } retrospective
-        ? result with { RetrospectiveWishlist = retrospective.RequireResult(result.PreparedMarketData) } : result;
+    private static BacktestResult AttachRetrospectiveProvenance(BacktestResult result, BacktestRunConfig run)
+    {
+        if (RetrospectiveWishlistExecution.Current is { } retrospective)
+            result = result with { RetrospectiveWishlist = retrospective.RequireResult(result.PreparedMarketData) };
+        if (run.Universe?.RetrospectiveSubset is not { } subset) return result;
+        _ = subset.ReadSymbols();
+        var screen = run.Universe.RankedMembership ?? throw new InvalidDataException("Retrospective subset lost its original screen.");
+        var prepared = result.PreparedMarketData ?? throw new InvalidDataException("Retrospective subset requires verified prepared market data.");
+        return result with
+        {
+            RetrospectiveSubset = new(subset.OriginalPlanSha256!, subset.SymbolsSha256, subset.SourceSha256,
+                subset.ObservedAtUtc, subset.SelectionRule, screen.ManifestSha256, prepared.SnapshotSha256,
+                "Diagnostic only. The later-observed cohort intersects the original dated screen; historical market capitalization and contemporaneous cohort membership are unproved."),
+            UniversePromotion = new(false, (result.UniversePromotion?.Failures ?? []).Append("retrospective_subset_not_promotion_eligible").ToArray())
+        };
+    }
 
     /// <summary>Releases only leases created by this execution; nested workspaces share the parent's immutable selection.</summary>
     internal void ReleasePreparedData()

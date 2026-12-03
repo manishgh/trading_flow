@@ -95,15 +95,14 @@ public sealed class SwingCausalityAndMethodTests
         var contexts=new Dictionary<string,PreparedTickerEvaluationContext>{{"SPY",context}};
         var catalog=RetiredStrategyFixtures.Catalog(reader);
         var runner=new BacktestRunner(reader,catalog);
-        var method=typeof(BacktestRunner).GetMethod("ProcessPreparedStrategyTickerAsync",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance)!;
         var scratch=Path.Combine(Path.GetTempPath(),"TradingFlowWarmup-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(scratch);
         try {
             async Task<StrategyTickerBacktestBatch> Evaluate(bool late,int required=3,
                 IReadOnlyDictionary<string,PreparedTickerEvaluationContext>? selectedContexts=null,
-                TradingFlow.Domain.Strategies.StrategyDefinition? selectedStrategy=null)=>await (Task<StrategyTickerBacktestBatch>)method.Invoke(runner,[
+                TradingFlow.Domain.Strategies.StrategyDefinition? selectedStrategy=null)=>await runner.ProcessPreparedStrategyTickerAsync(
                 profile with {Engine=profile.Engine with {IndicatorWarmupBars=required,AllowLateWarmup=late}},selectedContexts??contexts,selectedStrategy??strategy,"SPY",
                 bars[1].Timestamp,bars[^1].Timestamp.AddDays(1),null,RegimeCalendar.Inactive,new ExecutionAuditor(100),
-                Path.Combine(scratch,$"{late}-{required}-{Guid.NewGuid():N}.ndjson"),new RetainedCandidateBudget(100),CancellationToken.None])!;
+                Path.Combine(scratch,$"{late}-{required}-{Guid.NewGuid():N}.ndjson"),new RetainedCandidateBudget(100),CancellationToken.None);
             var strict=await Evaluate(false);Assert.False(strict.Succeeded);Assert.Contains("insufficient_indicator_warmup",strict.ErrorMessage);
             var late=await Evaluate(true);Assert.True(late.Succeeded,late.ErrorMessage);Assert.NotEmpty(late.CandidateTrades);
             Assert.All(late.CandidateTrades,trade=>Assert.True(trade.EntryTimestamp>=bars[3].Timestamp));
@@ -174,19 +173,17 @@ public sealed class SwingCausalityAndMethodTests
         var run = reader.ReadBacktestRun(Path.Combine(root, "configs/backtest/swing-backtest-profile.yaml"));
         var runner = new BacktestRunner(reader, RetiredStrategyFixtures.Catalog(reader));
         var scratch = Path.Combine(Path.GetTempPath(), "TradingFlowPathLength-" + Guid.NewGuid().ToString("N"));
-        var productionOwnerLength = Path.GetFullPath(Path.Combine(root, "../../outputs/technical-cycle-20261008/results/tech-cycle-v5/portfolio")).Length;
+        // The deployed result owner includes a full durable job ID and lease ID.
+        const int productionOwnerLength = 130;
         var owner = Path.Combine(scratch, new string('p', Math.Max(1, productionOwnerLength - scratch.Length - 1)));
         Directory.CreateDirectory(owner);
         try
         {
             var workspace = runner.CreateWorkspace(run, Path.Combine(owner, "result.json"));
-            var strategy = Read("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml");
-            var path = workspace.Runner.CreateCandidateAuditJournalPath(strategy, "CRDO");
-            Assert.DoesNotContain(strategy.StrategyId, Path.GetFileName(path));
-            Assert.True(Path.GetFileName(path).Length < 70);
+            var path = workspace.Runner.CreateCandidateAuditJournalPath();
+            Assert.Matches(@"^s-[0-9a-f]{32}\.ndjson$", Path.GetFileName(path));
             Assert.True((BacktestCandidateJournal.StatePath(path) + "-journal").Length < 260);
-            Assert.Contains("CRDO", Path.GetFileName(path));
-            Assert.EndsWith(".ndjson", path);
+            Assert.NotEqual(path, workspace.Runner.CreateCandidateAuditJournalPath());
             await workspace.ExecuteAsync(() =>
             {
                 using var journal = new BacktestCandidateJournal(path);

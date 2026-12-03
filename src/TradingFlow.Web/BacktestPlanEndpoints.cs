@@ -15,6 +15,8 @@ public static class BacktestPlanEndpoints
             Execute(() => service.PreviewAsync(request, token)));
         group.MapPost("/backtests/plans", (SaveBacktestPlanRequest request, BacktestPlanService service, CancellationToken token) =>
             Execute(() => service.SaveAsync(request, token)));
+        group.MapPost("/backtests/plans/{id:long}/retrospective-subset", (long id, SaveRetrospectiveSubsetPlanRequest request, BacktestPlanService service, CancellationToken token) =>
+            Execute(() => service.SaveRetrospectiveSubsetAsync(id, request, token)));
         group.MapGet("/backtests/plans", (BacktestPlanService service, CancellationToken token) => service.ListAsync(token));
         group.MapGet("/backtests/plans/{id:long}", async (long id, BacktestPlanService service, CancellationToken token) =>
             await service.GetAsync(id, token) is { } plan ? Results.Ok(plan) : Results.NotFound());

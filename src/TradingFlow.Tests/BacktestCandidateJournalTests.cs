@@ -12,6 +12,37 @@ namespace TradingFlow.Tests;
 
 public sealed class BacktestCandidateJournalTests
 {
+    // A whole-market cohort can suspend with its durable journals alive while SQLite handles and page caches stay bounded.
+    [Fact]
+    public async Task WholeMarketIdleJournals_ReleaseConnectionsAndPreserveDurableCandidateState()
+    {
+        var root = Path.Combine(Path.GetTempPath(), "candidate-cohort-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(root);
+        var journals = new List<BacktestCandidateJournal>();
+        try
+        {
+            for (var index = 0; index < 618; index++)
+                journals.Add(new BacktestCandidateJournal(Path.Combine(root, index.ToString("D4") + ".ndjson")));
+            Assert.All(journals, journal => Assert.Equal(0, journal.ActiveStateConnections));
+            var run = BacktestCandidateJournal.CreateRun(new { Fixture = "whole-market" }, "whole-market", DateTimeOffset.UnixEpoch);
+            await Parallel.ForEachAsync(journals.Select((journal, index) => (journal, index)),
+                new ParallelOptions { MaxDegreeOfParallelism = 8 }, async (item, token) =>
+                {
+                    var candidate = new CandidateRecord { CandidateId = Guid.NewGuid(), RunId = run.RunId,
+                        Symbol = "S" + item.index.ToString("D3"), State = StrategyCandidateState.Discovered };
+                    await item.journal.UpsertDiscoveryAsync(run, candidate, token);
+                    Assert.Equal(candidate.CandidateId, (await item.journal.GetAsync(candidate.CandidateId, token))!.CandidateId);
+                });
+            Assert.All(journals, journal => Assert.Equal(0, journal.ActiveStateConnections));
+            Assert.InRange(BacktestCandidateJournal.PeakStateConnections, 1, 4);
+        }
+        finally
+        {
+            foreach (var journal in journals) journal.Dispose();
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     [Fact]
     public void InitializationFailure_IsAuditFatal_AndDoesNotOverwriteEvidence()
     {

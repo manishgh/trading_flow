@@ -150,7 +150,8 @@ public sealed class KeptStrategyIdentityTests
             try
             {
                 File.WriteAllText(path, TradingFlow.Web.Services.RunConfigWriter.SerializeStrategyYaml(artifact.ResolvedStrategy));
-                Assert.Equivalent(artifact.ResolvedStrategy, reader.ReadStrategy(path), strict: true);
+                // Catalog labels live outside canonical strategy YAML; every persisted rule must still survive exactly.
+                Assert.Equivalent(artifact.ResolvedStrategy with { CatalogResearch = null }, reader.ReadStrategy(path), strict: true);
             }
             finally
             {

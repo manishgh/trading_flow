@@ -18,6 +18,122 @@ namespace TradingFlow.Tests;
 
 public sealed class PreparedComparisonExecutionTests
 {
+    // The public plan workflow accepts and freezes cache-only selection without requesting source data when saved.
+    [Fact]
+    public async Task SavedPlans_AcceptExplicitCacheOnly()
+    {
+        await using var fixture = await BacktestMatrixFixture.CreateAsync(1, 1);
+        var request = fixture.Request with { CachePolicy = "cache_only" };
+
+        var saved = await fixture.Plans.SaveAsync(new(request, 1));
+
+        Assert.Equal("cache_only", saved.Run.CachePolicy);
+        Assert.Equal(0, fixture.HistoricalBarsCaptureCount);
+        Assert.Equal(0, fixture.HistoricalCalendarCaptureCount);
+    }
+
+    // Independent ordinary books overlap only on daily settings; adding hourly confluence consumes the first book's daily projection.
+    [Fact]
+    public async Task SavedPlans_ReuseDailyDependencyWhenSecondBookAddsHourlySetup()
+    {
+        await using var fixture = await BacktestMatrixFixture.CreateAsync(1, 2, overlappingProjections: true);
+        var dailyRequest = fixture.Request with { IdempotencyKey = "overlap-daily", Strategies = [fixture.Request.Strategies[0]] };
+        var dailyPlan = await fixture.Plans.SaveAsync(new(dailyRequest, 1));
+        var daily = await fixture.Plans.StartAsync(dailyPlan.PlanId, new("1.0", "overlap-daily-start"));
+        await ExecuteComparisonAsync(fixture, daily);
+        var firstEvents = fixture.ProjectionEvents.ToArray();
+        Assert.Single(firstEvents, item => item.Event == "IndicatorProjectionCalculated" && item.Timeframe == "1d");
+        var dailySeal = Assert.Single(Directory.GetFiles(fixture.Root, "seal.json", SearchOption.AllDirectories), path => path.Contains("_indicator-projections", StringComparison.Ordinal));
+        var dailySealBytes = await File.ReadAllBytesAsync(dailySeal);
+        var dailyStored = (await fixture.Jobs.GetJobAsync(Assert.Single(daily.Jobs).JobId, default))!;
+        var dailyJson = await File.ReadAllTextAsync(dailyStored.ResultReference!);
+
+        var hourlyRequest = fixture.Request with
+        {
+            IdempotencyKey = "overlap-hourly", Strategies = [fixture.Request.Strategies[1]], StartingCapital = 25000m
+        };
+        var hourlyPlan = await fixture.Plans.SaveAsync(new(hourlyRequest, 1));
+        var hourly = await fixture.Plans.StartAsync(hourlyPlan.PlanId, new("1.0", "overlap-hourly-start"));
+        await ExecuteComparisonAsync(fixture, hourly);
+        var secondEvents = fixture.ProjectionEvents.Skip(firstEvents.Length).ToArray();
+        Assert.Single(secondEvents, item => item.Event == "IndicatorProjectionCacheHit" && item.Timeframe == "1d");
+        Assert.DoesNotContain(secondEvents, item => item.Event == "IndicatorProjectionCalculated" && item.Timeframe == "1d");
+        Assert.Single(secondEvents, item => item.Event == "IndicatorProjectionCalculated" && item.Timeframe == "1h");
+        Assert.Equal(2, Directory.GetFiles(fixture.Root, "seal.json", SearchOption.AllDirectories)
+            .Count(path => path.Contains("_indicator-projections", StringComparison.Ordinal)));
+        Assert.Equal(dailySealBytes, await File.ReadAllBytesAsync(dailySeal));
+        Assert.Equal(dailyJson, await File.ReadAllTextAsync(dailyStored.ResultReference!));
+        var hourlyStored = (await fixture.Jobs.GetJobAsync(Assert.Single(hourly.Jobs).JobId, default))!;
+        var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+        var dailyResult = JsonSerializer.Deserialize<BacktestResult>(dailyJson, options)!;
+        var hourlyResult = JsonSerializer.Deserialize<BacktestResult>(await File.ReadAllTextAsync(hourlyStored.ResultReference!), options)!;
+        Assert.Equal(10000m, dailyResult.StartingCapital);
+        Assert.Equal(25000m, hourlyResult.StartingCapital);
+        Assert.NotEqual(dailyStored.ResultReference, hourlyStored.ResultReference);
+        Assert.True(dailyResult.EconomicResultsComplete);
+        Assert.True(hourlyResult.EconomicResultsComplete);
+        Assert.NotEmpty(dailyResult.CompletedTrades);
+        Assert.NotEmpty(hourlyResult.CompletedTrades);
+    }
+
+    // Normal saved plans borrow identical prepared calculations while their separately admitted capital and results remain private.
+    [Fact]
+    public async Task SavedPlans_ReuseIndicatorFilesAcrossSeparateBooksWithoutSharingCapital()
+    {
+        await using var fixture = await BacktestMatrixFixture.CreateAsync(1, 2);
+        var screenedRequest = fixture.Request with { Eligibility = new(0m, "prior_close", 1, 1) };
+        var firstPlan = await fixture.Plans.SaveAsync(new(screenedRequest with { IdempotencyKey = "projection-first" }, 1));
+        var first = await fixture.Plans.StartAsync(firstPlan.PlanId, new("1.0", "projection-first-start"));
+        await ExecuteComparisonAsync(fixture, first);
+        var firstProjectionEvents = fixture.ProjectionEvents.Count;
+        Assert.Contains(fixture.ProjectionEvents, item => item.Event == "IndicatorProjectionCalculated" && item.Timeframe == "1d");
+        var firstResults = await ReadResultsAsync(first);
+        var firstJson = await ReadResultJsonAsync(first);
+        var sealedFiles = Directory.GetFiles(fixture.Root, "seal.json", SearchOption.AllDirectories)
+            .Where(path => path.Contains("_indicator-projections", StringComparison.Ordinal)).Order().ToArray();
+        Assert.NotEmpty(sealedFiles);
+        var seals = await Task.WhenAll(sealedFiles.Select(path => File.ReadAllTextAsync(path)));
+        var spools = Directory.GetFiles(fixture.Root, "snapshots.sqlite", SearchOption.AllDirectories).Order().ToArray();
+        var pending = Directory.GetDirectories(fixture.Root, ".pending-*", SearchOption.AllDirectories).Order().ToArray();
+
+        var secondRequest = screenedRequest with { IdempotencyKey = "projection-second", StartingCapital = 25000m };
+        var secondPlan = await fixture.Plans.SaveAsync(new(secondRequest, 1));
+        var second = await fixture.Plans.StartAsync(secondPlan.PlanId, new("1.0", "projection-second-start"));
+        await ExecuteComparisonAsync(fixture, second);
+        var reusedProjectionEvents = fixture.ProjectionEvents.Skip(firstProjectionEvents).ToArray();
+        Assert.Contains(reusedProjectionEvents, item => item.Event == "IndicatorProjectionCacheHit" && item.Timeframe == "1d");
+        Assert.DoesNotContain(reusedProjectionEvents, item => item.Event == "IndicatorProjectionCalculated" && item.Timeframe == "1d");
+        var secondResults = await ReadResultsAsync(second);
+        Assert.Equal(sealedFiles, Directory.GetFiles(fixture.Root, "seal.json", SearchOption.AllDirectories)
+            .Where(path => path.Contains("_indicator-projections", StringComparison.Ordinal)).Order().ToArray());
+        Assert.Equal(seals, await Task.WhenAll(sealedFiles.Select(path => File.ReadAllTextAsync(path))));
+        Assert.Equal(spools, Directory.GetFiles(fixture.Root, "snapshots.sqlite", SearchOption.AllDirectories).Order().ToArray());
+        Assert.Equal(pending, Directory.GetDirectories(fixture.Root, ".pending-*", SearchOption.AllDirectories).Order().ToArray());
+        Assert.All(firstResults, result => Assert.Equal(10000m, result.StartingCapital));
+        Assert.All(secondResults, result => Assert.Equal(25000m, result.StartingCapital));
+        Assert.All(firstResults.Concat(secondResults), result => { Assert.True(result.EconomicResultsComplete); Assert.NotEmpty(result.CompletedTrades); });
+        Assert.Equal(firstJson, await ReadResultJsonAsync(first));
+        Assert.Empty(first.Jobs.Select(job => job.JobId).Intersect(second.Jobs.Select(job => job.JobId)));
+
+        var shorterRequest = screenedRequest with
+        {
+            IdempotencyKey = "projection-shorter", TestWindowEndUtc = fixture.Request.TestWindowEndUtc.AddDays(-1)
+        };
+        var shorterPlan = await fixture.Plans.SaveAsync(new(shorterRequest, 1));
+        var shorter = await fixture.Plans.StartAsync(shorterPlan.PlanId, new("1.0", "projection-shorter-start"));
+        await ExecuteComparisonAsync(fixture, shorter);
+        Assert.True(Directory.GetFiles(fixture.Root, "seal.json", SearchOption.AllDirectories)
+            .Count(path => path.Contains("_indicator-projections", StringComparison.Ordinal)) > sealedFiles.Length);
+
+        async Task<string[]> ReadResultJsonAsync(BacktestPlanStartResponse started) => await Task.WhenAll(started.Jobs.Select(async job =>
+        {
+            var stored = (await fixture.Jobs.GetJobAsync(job.JobId, default))!;
+            return await File.ReadAllTextAsync(stored.ResultReference!);
+        }));
+        async Task<BacktestResult[]> ReadResultsAsync(BacktestPlanStartResponse started) => (await ReadResultJsonAsync(started))
+            .Select(json => JsonSerializer.Deserialize<BacktestResult>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })!).ToArray();
+    }
+
     /// <summary>Exercises API admission, durable preparation and every real book against archived synthetic sources, then proves cache reuse.</summary>
     [Fact]
     public async Task ApiComparison_RefreshCapturesEachQueryOnceAndNextComparisonReusesEveryVersion()

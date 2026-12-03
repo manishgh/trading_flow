@@ -125,12 +125,26 @@ public sealed partial class CachedMarketDataProvider
     public static async Task<IReadOnlyList<OhlcvBar>> ReadPreparedBarsAsync(PreparedMarketDataVersion version,
         long maximumBars, CancellationToken cancellationToken)
     {
+        var bars = new List<OhlcvBar>();
+        await foreach (var bar in StreamPreparedBarsAsync(version, maximumBars, cancellationToken))
+            bars.Add(bar);
+        return bars;
+    }
+
+    /// <summary>Streams one previously selected candle version, verifying its source and final count without buffering the series.</summary>
+    public static async IAsyncEnumerable<OhlcvBar> StreamPreparedBarsAsync(PreparedMarketDataVersion version,
+        long maximumBars, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    {
         var manifest = await VerifyPreparedVersionAsync(version, cancellationToken);
-        var admitted = ReadPreparedBarSlice(version, manifest, version.StartUtc, version.EndUtc, maximumBars, true, cancellationToken);
-        if (admitted.RowCount != version.RowCount)
+        EnforcePreparedBudget(version.RowCount, maximumBars);
+        long count = 0;
+        foreach (var bar in EnumeratePreparedBarSlice(version, manifest, version.StartUtc, version.EndUtc, maximumBars, cancellationToken))
+        {
+            count++;
+            yield return bar;
+        }
+        if (count != version.RowCount)
             throw new InvalidDataException("Pinned candle slice row count differs from its admitted receipt.");
-        EnforcePreparedBudget(admitted.RowCount, maximumBars);
-        return admitted.Bars;
     }
 
     /// <summary>Checks every original calendar date and returns only admitted dates without replacement collection.</summary>
@@ -163,6 +177,15 @@ public sealed partial class CachedMarketDataProvider
     {
         var directory = Path.Combine(normalizedRoot, "_historical", request.Hash);
         var pointer = Path.Combine(directory, "latest.json");
+        if (cachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await FindExistingPreparedAsync(request, maximumBars, cancellationToken) ??
+                throw new FileNotFoundException(
+                    $"No verified cached {(request.IsCalendar ? "exchange calendar" : $"{request.Ticker} {request.Timeframe} candles")} covers {request.Start:O} through {request.End:O}.",
+                    pointer);
+        }
+
         var gate = PathGates.GetOrAdd(pointer, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
         try

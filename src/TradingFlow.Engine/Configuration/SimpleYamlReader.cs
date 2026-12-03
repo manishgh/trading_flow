@@ -280,6 +280,21 @@ public sealed class SimpleYamlReader
                 OptionalBool(map, "session.is_continuous_market", false),
                 OptionalBool(map, "session.use_extended_hours", false)),
             ReadRegimeRules(map));
+        if (map.ContainsKey("dependencies") || map.ContainsKey("dependencies.indicator_warmup_bars") ||
+            map.ContainsKey("dependencies.relative_volume_lookback_sessions") || map.ContainsKey("dependencies.relative_volume_minimum_valid_samples"))
+        {
+            strategy = strategy with { Dependencies = new StrategyDependencySettings(
+                OptionalNullableInt(map, "dependencies.indicator_warmup_bars"),
+                OptionalInt(map, "dependencies.relative_volume_lookback_sessions", 20),
+                OptionalInt(map, "dependencies.relative_volume_minimum_valid_samples", 20)) };
+            strategy.Dependencies.Validate();
+        }
+        if (map.ContainsKey("research") || map.ContainsKey("research.horizon") || map.ContainsKey("research.warmup_sessions"))
+        {
+            strategy = strategy with { Research = new StrategyResearchSettings(
+                RequireString(map, "research.horizon"), RequireInt(map, "research.warmup_sessions")) };
+            strategy.Research.Validate(strategy);
+        }
         strategy.Execution.EntryWindow?.Validate(strategy);
         if (strategy.EntryRules.Sma200RisingLookbackBars < 0 || strategy.EntryRules.MinBreakoutVolumeVs50DayAverage is <= 0)
             throw new InvalidOperationException("SMA200 rise lookback must be nonnegative; breakout volume threshold must be positive.");
@@ -408,6 +423,7 @@ public sealed class SimpleYamlReader
                 OptionalDateTimeOffset(runMap, "engine.precommitted_liquidation_source_utc"),
                 OptionalNullableString(runMap, "engine.execution_replay_policy_id")) {
                     AccountLossReplay = ReadBacktestAccountLossReplay(runMap),
+                    Warmup = ReadWarmupResolution(runMap),
                     EvidenceManifestPath = OptionalNullableString(runMap, "engine.evidence_manifest_path"),
                     EvidenceResearchRoot = OptionalNullableString(runMap, "engine.evidence_research_root"),
                     EvidenceManifestSha256 = OptionalNullableString(runMap, "engine.evidence_manifest_sha256"),
@@ -419,7 +435,8 @@ public sealed class SimpleYamlReader
                 RequireInt(runMap, "time_window.lookback_days"),
                 OptionalDateTimeOffset(runMap, "time_window.start"),
                 OptionalDateTimeOffset(runMap, "time_window.end"),
-                OptionalInt(runMap, "time_window.warmup_lookback_days", 0)),
+                OptionalInt(runMap, "time_window.warmup_lookback_days", 0),
+                OptionalNullableInt(runMap, "time_window.warmup_sessions")),
             OptionalList(runMap, "tickers"),
             RequireString(runMap, "market_data.provider"),
             RequireList(runMap, "market_data.download_timeframes"),
@@ -556,6 +573,7 @@ public sealed class SimpleYamlReader
             _ = ReadDailyEligibility(runMap, UniverseConfig.StaticMode);
             _ = ReadDailyRanking(runMap, null);
             _ = ReadRankedMembership(runMap, UniverseConfig.StaticMode, null);
+            _ = ReadRetrospectiveSubset(runMap, null);
             return null;
         }
 
@@ -585,8 +603,22 @@ public sealed class SimpleYamlReader
             ReadDailyRanking(runMap, dailyEligibility),
             rankedMembership)
         {
-            WishlistName = OptionalString(runMap, "universe.wishlist_name", String.Empty) is { Length: > 0 } name ? name : null
+            WishlistName = OptionalString(runMap, "universe.wishlist_name", String.Empty) is { Length: > 0 } name ? name : null,
+            RetrospectiveSubset = ReadRetrospectiveSubset(runMap, rankedMembership)
         };
+    }
+
+    /// <summary>Rejects detached cohort annotations and reads their immutable source references.</summary>
+    private static RetrospectiveSubsetReference? ReadRetrospectiveSubset(IReadOnlyDictionary<string, List<string>> map,
+        RankedMembershipReference? ranked)
+    {
+        const string prefix = "universe.retrospective_subset.";
+        if (!map.Keys.Any(key => key.StartsWith(prefix, StringComparison.Ordinal))) return null;
+        if (ranked is null) throw new InvalidDataException("A retrospective subset must retain its original ranked_membership screen.");
+        return new(RequireString(map, prefix + "symbols_path"), RequireString(map, prefix + "symbols_sha256"),
+            RequireString(map, prefix + "source_path"), RequireString(map, prefix + "source_sha256"),
+            OptionalDateTimeOffset(map, prefix + "observed_at_utc") ?? throw new InvalidDataException("Subset observation time is required."),
+            RequireString(map, prefix + "selection_rule"), RequireString(map, prefix + "original_plan_sha256"));
     }
 
     /// <summary>
@@ -1330,6 +1362,22 @@ public sealed class SimpleYamlReader
     }
 
     // Freeze explicit thresholds and the versioned observation basis. Reject cadence overrides and misspelled settings.
+    // Frozen resolution is optional for historical runs; a partial new resolution is never guessed.
+    private static BacktestWarmupResolution? ReadWarmupResolution(IReadOnlyDictionary<string, List<string>> map)
+    {
+        if (!map.Keys.Any(key => key.StartsWith("engine.warmup.", StringComparison.Ordinal))) return null;
+        var value = new BacktestWarmupResolution(RequireInt(map, "engine.warmup.minimum_sessions"),
+            RequireInt(map, "engine.warmup.strategy_sessions"), OptionalNullableInt(map, "engine.warmup.requested_sessions"),
+            RequireInt(map, "engine.warmup.effective_sessions"),
+            OptionalDateTimeOffset(map, "engine.warmup.first_eligible_session_utc")
+                ?? throw new InvalidDataException("Resolved warmup requires first_eligible_session_utc."));
+        if (value.MinimumSessions < 1 || value.StrategySessions < 1 ||
+            value.EffectiveSessions < value.MinimumSessions || value.EffectiveSessions > 5000 ||
+            value.RequestedSessions is { } requested && requested != value.EffectiveSessions || value.FirstEligibleSessionUtc.Offset != TimeSpan.Zero)
+            throw new InvalidDataException("Resolved warmup sessions or first eligible UTC session are inconsistent.");
+        return value;
+    }
+
     private static BacktestAccountLossReplayConfig? ReadBacktestAccountLossReplay(IReadOnlyDictionary<string, List<string>> map)
     {
         const string path = "engine.account_loss_replay";

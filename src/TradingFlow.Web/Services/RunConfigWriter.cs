@@ -115,6 +115,7 @@ public sealed class RunConfigWriter
         yaml.AppendLine(request.TestWindowStartUtc is null ? "  type: rolling" : "  type: fixed");
         yaml.AppendLine($"  lookback_days: {request.LookbackDays}");
         yaml.AppendLine($"  warmup_lookback_days: {baseConfig.TimeWindow.WarmupLookbackDays}");
+        if (baseConfig.TimeWindow.WarmupSessions is { } sessions) yaml.AppendLine($"  warmup_sessions: {sessions}");
         yaml.AppendLine("  start: " + request.TestWindowStartUtc?.ToString("O", CultureInfo.InvariantCulture));
         yaml.AppendLine("  end: " + request.TestWindowEndUtc?.ToString("O", CultureInfo.InvariantCulture));
         yaml.AppendLine();
@@ -128,6 +129,7 @@ public sealed class RunConfigWriter
         AppendDailyEligibility(yaml, request.DailyEligibility);
         AppendDailyRanking(yaml, request.DailyRanking);
         AppendRankedMembership(yaml, request.RankedMembership);
+        AppendRetrospectiveSubset(yaml, request.RetrospectiveSubset);
         yaml.AppendLine();
         yaml.AppendLine("tickers:");
         foreach (var ticker in request.Tickers.Select(x => x.Trim().ToUpperInvariant()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
@@ -788,10 +790,22 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"    max_per_session: {rules.MaxMembersPerSession.ToString(CultureInfo.InvariantCulture)}");
     }
 
-    /// <summary>
-    /// Writes a research-screen plan's frozen ranked list (manifest path and SHA-256) under the resolved stock list; the run
-    /// reads each session's members from it. Writes nothing for other plans.
-    /// </summary>
+    /// <summary>Freezes retained later-observed cohort evidence beside the unchanged dated screen.</summary>
+    private static void AppendRetrospectiveSubset(StringBuilder yaml, TradingFlow.Domain.Backtesting.RetrospectiveSubsetReference? subset)
+    {
+        if (subset is null) return;
+        _ = subset.ReadSymbols();
+        yaml.AppendLine("  retrospective_subset:");
+        yaml.AppendLine($"    symbols_path: {RunYamlScalar(NormalizePath(subset.SymbolsPath), "subset.symbols_path")}");
+        yaml.AppendLine($"    symbols_sha256: {subset.SymbolsSha256}");
+        yaml.AppendLine($"    source_path: {RunYamlScalar(NormalizePath(subset.SourcePath), "subset.source_path")}");
+        yaml.AppendLine($"    source_sha256: {subset.SourceSha256}");
+        yaml.AppendLine($"    observed_at_utc: {subset.ObservedAtUtc:O}");
+        yaml.AppendLine($"    selection_rule: {RunYamlScalar(subset.SelectionRule, "subset.selection_rule")}");
+        yaml.AppendLine($"    original_plan_sha256: {subset.OriginalPlanSha256}");
+    }
+
+    /// <summary>Writes the original screen manifest reference without replacing its dated membership rules.</summary>
     private static void AppendRankedMembership(StringBuilder yaml, RankedMembershipReference? ranked)
     {
         if (ranked is null) return;
@@ -827,7 +841,22 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"source: {strategy.Source}");
         yaml.AppendLine($"version: {strategy.Version}");
         yaml.AppendLine($"timeframe: {strategy.Timeframe}");
+        if (strategy.Dependencies is { } dependencies)
+        {
+            dependencies.Validate();
+            yaml.AppendLine("dependencies:");
+            if (dependencies.IndicatorWarmupBars is { } bars) yaml.AppendLine($"  indicator_warmup_bars: {bars}");
+            yaml.AppendLine($"  relative_volume_lookback_sessions: {dependencies.RelativeVolumeLookbackSessions}");
+            yaml.AppendLine($"  relative_volume_minimum_valid_samples: {dependencies.RelativeVolumeMinimumValidSamples}");
+        }
         yaml.AppendLine($"direction: {strategy.Direction}");
+        if (strategy.Research is { } research)
+        {
+            research.Validate(strategy);
+            yaml.AppendLine("research:");
+            yaml.AppendLine($"  horizon: {research.Horizon}");
+            yaml.AppendLine($"  warmup_sessions: {research.WarmupSessions}");
+        }
         yaml.AppendLine("entry_rules:");
         yaml.AppendLine($"  setup_type: {strategy.EntryRules.SetupType}");
         if (strategy.EntryRules.OpeningRangeBreakout is { } openingRange)
@@ -1205,8 +1234,8 @@ public sealed class RunConfigWriter
         if (request.StartingCapital <= 0 || request.AccountRiskBudgetPct is <= 0 or > 100 ||
             request.MaxPositionNotionalPct is <= 0 or > 100 || request.MaxConcurrentPositions <= 0)
             throw new InvalidOperationException("Backtest capital, risk budget, position size and open-position limit must be positive; percentages cannot exceed 100.");
-        if (request.CachePolicy is not ("use_cache" or "refresh"))
-            throw new InvalidOperationException("Backtest cache policy must be use_cache or refresh.");
+        if (request.CachePolicy is not ("use_cache" or "cache_only" or "refresh"))
+            throw new InvalidOperationException("Backtest cache policy must be use_cache, cache_only or refresh.");
         if ((request.TestWindowStartUtc is null) != (request.TestWindowEndUtc is null) ||
             request.TestWindowStartUtc >= request.TestWindowEndUtc ||
             (request.TestWindowStartUtc is null && request.LookbackDays <= 0))
@@ -1243,6 +1272,15 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"  max_strategy_work_items: {engine.MaxStrategyWorkItems}");
         yaml.AppendLine($"  max_retained_candidates: {engine.MaxRetainedCandidates}");
         yaml.AppendLine($"  allow_late_warmup: {engine.AllowLateWarmup.ToString().ToLowerInvariant()}");
+        if (engine.Warmup is { } warmup)
+        {
+            yaml.AppendLine("  warmup:");
+            yaml.AppendLine($"    minimum_sessions: {warmup.MinimumSessions}");
+            yaml.AppendLine($"    strategy_sessions: {warmup.StrategySessions}");
+            if (warmup.RequestedSessions is { } requested) yaml.AppendLine($"    requested_sessions: {requested}");
+            yaml.AppendLine($"    effective_sessions: {warmup.EffectiveSessions}");
+            yaml.AppendLine($"    first_eligible_session_utc: {warmup.FirstEligibleSessionUtc:O}");
+        }
         if (engine.PrecommittedLiquidationSourceUtc is { } liquidation)
             yaml.AppendLine($"  precommitted_liquidation_source_utc: {liquidation.ToString("O", CultureInfo.InvariantCulture)}");
         if (engine.ExecutionReplayPolicyId is { } policy)
@@ -1368,28 +1406,17 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"    price_adjustment_policy: {baseConfig.Validation.BiasRisk.PriceAdjustmentPolicy}");
     }
 
-    /// <summary>Preserves profile intervals while adding finer strategy intervals that cannot be derived from the configured source.</summary>
+    /// <summary>Preserves profile intervals and requests every native consumer clock, so higher frames are never reconstructed from incomplete coarse bars.</summary>
     internal static IReadOnlyList<string> ResolveDownloadTimeframes(
         TradingFlow.Domain.Backtesting.BacktestRunConfig baseConfig,
         IReadOnlyCollection<TradingFlow.Domain.Strategies.StrategyDefinition> selectedStrategies)
     {
         var intervals = new HashSet<string>(baseConfig.Intervals, StringComparer.OrdinalIgnoreCase);
-        var deriveDuration = TimeframeParser.Parse(baseConfig.DerivedTimeframes.Source);
-
-        foreach (var timeframe in selectedStrategies.SelectMany(strategy => new[]
-                 {
-                     strategy.Timeframe,
-                     strategy.Execution.Timeframe,
-                     strategy.Confluence.Enabled ? strategy.Confluence.Timeframe : null,
-                     strategy.EntryRules.OpeningRangeMinutes > 0 ? "5m" : null
-                 }))
-        {
-            if (!String.IsNullOrWhiteSpace(timeframe) &&
-                TimeframeParser.Parse(timeframe) < deriveDuration)
-            {
-                intervals.Add(timeframe);
-            }
-        }
+        var subscriptions = TradingFlow.Engine.Indicators.StrategySubscriptionPlan.Create(selectedStrategies, baseConfig.Engine.IndicatorWarmupBars);
+        if (intervals.Count == 0) return subscriptions.NativeTimeframes;
+        var sourceDuration = TimeframeParser.Parse(baseConfig.DerivedTimeframes.Source);
+        // Preserve the configured source of derived bars. The prepared plan requests official closing prints separately.
+        intervals.UnionWith(subscriptions.NativeTimeframes.Where(frame => TimeframeParser.Parse(frame) < sourceDuration));
 
         return intervals
             .OrderBy(TimeframeParser.Parse)

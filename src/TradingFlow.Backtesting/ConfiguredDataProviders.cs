@@ -17,6 +17,7 @@ public sealed class ConfiguredDataProviders
     private readonly Func<string?> sentimentEndpoint;
     private readonly Func<HttpClient> createHttpClient;
     private readonly ILogger<AlpacaNewsProvider>? newsLogger;
+    private Func<AlpacaOptions>? alpacaSourceOptions;
 
     /// <summary>Accepts explicit host-owned sources; it never searches another application's configuration files.</summary>
     public ConfiguredDataProviders(Func<AlpacaOptions> alpacaOptions, Func<FinvizOptions> finvizOptions,
@@ -40,7 +41,10 @@ public sealed class ConfiguredDataProviders
                 SecretKey = read("ALPACA_SECRET_KEY") ?? String.Empty
             },
             () => FinvizOptions.CreateDefault() with { AuthToken = read("FINVIZ_API_KEY") ?? String.Empty },
-            () => read("FINBERT_SENTIMENT_URL"));
+            () => read("FINBERT_SENTIMENT_URL"))
+        {
+            alpacaSourceOptions = () => AlpacaOptions.Create(ProductionProfile.Paper)
+        };
     }
 
     /// <summary>Preserves host credentials and endpoint policy while taking the feed from the accepted run configuration.</summary>
@@ -62,8 +66,7 @@ public sealed class ConfiguredDataProviders
         run.Provider.ToLowerInvariant() switch {
             "csv" => new CsvMarketDataProvider(csvRoot ?? run.NormalizedRoot),
             "alpaca" => new AlpacaMarketDataProvider(createHttpClient(), AlpacaOptionsFor(run), rawArchiveWriter,
-                adjustmentPolicy: run.Engine.ExecutionReplayPolicyId is ExecutionReplayPolicy.DailyRthFiveMinuteV1 or
-                    ExecutionReplayPolicy.DailyRthSipPortfolioV1 ? "raw" : "all"),
+                adjustmentPolicy: AdjustmentFor(run)),
             "finviz" => new FinvizMarketDataProvider(new FinvizClient(createHttpClient(), finvizOptions(), rawArchiveWriter)),
             // Frozen research-screen datasets; read-only and without any network client.
             TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.ProviderName => TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.Open(
@@ -71,6 +74,27 @@ public sealed class ConfiguredDataProviders
                 rawArchiveWriter),
             _ => throw new NotSupportedException($"Unsupported market data provider: {run.Provider}")
         };
+
+    // Both graph verification and historical collection must name the same price basis.
+    private static string AdjustmentFor(BacktestRunConfig run) =>
+        run.Engine.ExecutionReplayPolicyId is ExecutionReplayPolicy.DailyRthFiveMinuteV1 or
+            ExecutionReplayPolicy.DailyRthSipPortfolioV1 ? "raw" : "all";
+
+    // Cache-only Alpaca calendar review can identify compatible receipts without constructing a credentialed client.
+    public IMarketDataProvider CreateCalendarSource(BacktestRunConfig run, IRawArchiveWriter rawArchiveWriter) =>
+        run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase) &&
+        run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase)
+            ? DescribePreparedMarket(run, rawArchiveWriter)
+            : CreateMarket(run, rawArchiveWriter, run.NormalizedRoot);
+
+    // Alpaca graph verification requires endpoint and feed metadata only; the catalog adapter already reads local data.
+    internal IMarketDataProvider DescribePreparedMarket(BacktestRunConfig run, IRawArchiveWriter rawArchiveWriter) =>
+        run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase)
+            ? AlpacaMarketDataProvider.DescribePreparedSource(
+                (alpacaSourceOptions ?? alpacaOptions)() with { MarketDataFeed = run.Providers.Alpaca.DataFeed }, AdjustmentFor(run))
+            : run.Provider.Equals(TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.ProviderName, StringComparison.OrdinalIgnoreCase)
+                ? CreateMarket(run, rawArchiveWriter)
+                : throw new InvalidDataException($"Unsupported committed market source '{run.Provider}'.");
 
     /// <summary>Uses the accepted source, article budget and inference deadline without adding a fallback news provider.</summary>
     public ICatalystProvider? CreateNews(BacktestRunConfig run, IRawArchiveWriter rawArchiveWriter)

@@ -1,4 +1,5 @@
 using TradingFlow.Backtesting;
+using System.Text.Json;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Strategies;
@@ -112,9 +113,24 @@ public sealed partial class IntradayPortfolioExecutionTests
         var strategy = RecipeStrategy(new(OpeningRangeBreakoutRules.PublishedRecipePolicyId, 1, 5, 14, 1m, 14));
         strategy = strategy with { ExitRules = strategy.ExitRules with { ProfitTargetMode = ExitRules.NoProfitTarget, ContinuationProtection = null } };
 
-        var trade = Assert.Single(Replay(strategy, bars, [StopCandidate()], null, minutes).Trades);
+        var reference = Replay(strategy, bars, [StopCandidate()], null, minutes);
+        var trade = Assert.Single(reference.Trades);
 
         Assert.Equal(reason, trade.ExitReason.Split(';')[0]);
+        var path = Path.Combine(Path.GetTempPath(), "tf-orb-minute-" + Guid.NewGuid().ToString("N") + ".sqlite");
+        try
+        {
+            using var spool = ExecutionCandleSpool.Write(path, minutes, default,
+                requireMonotonicReceipts: false, lookupTimeframe: "1m");
+            foreach (var minute in minutes)
+            {
+                Assert.True(spool.TryGetValue((minute.Ticker, minute.Timestamp), out var stored));
+                Assert.Equal(minute, stored);
+            }
+            var replacement = ReplayWith(strategy, bars, [StopCandidate()], minutes: spool);
+            Assert.Equal(JsonSerializer.Serialize(reference), JsonSerializer.Serialize(replacement));
+        }
+        finally { File.Delete(path); }
     }
 
     // The timing strategy with the published recipe's opening-range rules attached; the replay reads only the opt-in flags.
@@ -132,7 +148,7 @@ public sealed partial class IntradayPortfolioExecutionTests
     // The production replay entry point with every opt-in input explicit; unset inputs use the shared synthetic session.
     private static IntradayPortfolioReplayOutcome ReplayWith(StrategyDefinition strategy, OhlcvBar[] bars, BacktestCandidateTrade[] candidates,
         PortfolioConfig? portfolio = null, IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessions = null,
-        IReadOnlyDictionary<(string, DateOnly), decimal>? closes = null, OhlcvBar[]? minutes = null) =>
+        IReadOnlyDictionary<(string, DateOnly), decimal>? closes = null, IReadOnlyCollection<OhlcvBar>? minutes = null) =>
         IntradayPortfolioExecution.Replay(new(portfolio ?? Portfolio(), [strategy],
             candidates.Select(candidate => candidate with { StrategyId = strategy.StrategyId }).ToArray(), bars,
             sessions ?? Sessions(), Start, Start.AddMinutes(45), SessionClosePrices: closes, MinuteBars: minutes));
@@ -188,6 +204,87 @@ public sealed partial class IntradayPortfolioExecutionTests
         if (withMinutes) Assert.Empty(flagged);
         else Assert.Equal(["X", "Y"], flagged.Where(item => item.Reason == IntradayPortfolioExecution.SameBarTriggerOrderUnknown)
             .Select(item => item.Ticker).Order());
+    }
+
+    // A present but late minute makes the entire source ordering unknown, even when the remaining minutes reproduce both extrema.
+    [Theory]
+    [InlineData(false, 15, 24)]
+    [InlineData(true, 24, 15)]
+    public void RankedMinuteReceipts_RequireAvailabilityByTheSurroundingCompletedClock(bool delayed, int xShares, int yShares)
+    {
+        var x = Bars();
+        x[3] = Bar(15, 99.9m, 100.5m, 99.8m, 100.2m);
+        var bars = x.Concat(ForTicker(x, "Y")).ToArray();
+        OhlcvBar Minute(string ticker, int minute, decimal high) =>
+            new(ticker, Start.AddMinutes(15 + minute), "1m", 99.9m, high,
+                high > 100m ? 99.9m : 99.8m, 99.9m, 100m);
+        OhlcvBar[] original = [Minute("X", 0, 99.95m), Minute("X", 1, 99.95m), Minute("X", 2, 99.95m), Minute("X", 3, 100.5m),
+            Minute("Y", 0, 99.95m), Minute("Y", 1, 100.5m)];
+        var completedClock = Start.AddMinutes(20);
+        var minutes = original.Select(minute => minute with { KnownAtUtc =
+            delayed && minute.Ticker == "X" && minute.Timestamp == Start.AddMinutes(16)
+                ? completedClock.AddTicks(1) : completedClock }).ToArray();
+        var candidates = new[] { StopCandidate(), StopCandidate("second") with { Ticker = "Y" } };
+        var portfolio = Portfolio() with { MaxGrossExposurePct = 40 };
+        var result = ReplayWith(TimingStrategy(), bars, candidates, portfolio, minutes: minutes);
+        var path = Path.Combine(Path.GetTempPath(), "tf-ranked-minute-lookup-" + Guid.NewGuid().ToString("N") + ".sqlite");
+        try
+        {
+            using var minuteSource = ExecutionCandleSpool.Write(path, minutes, default,
+                requireMonotonicReceipts: false, lookupTimeframe: "1m");
+            foreach (var minute in minutes)
+            {
+                Assert.True(minuteSource.TryGetValue((minute.Ticker, minute.Timestamp), out var stored));
+                Assert.Equal(minute, stored);
+            }
+            var storedResult = ReplayWith(TimingStrategy(), bars, candidates, portfolio, minutes: minuteSource);
+            Assert.Equal(JsonSerializer.Serialize(result), JsonSerializer.Serialize(storedResult));
+        }
+        finally { File.Delete(path); }
+        Assert.Equal(xShares, result.Trades.Single(trade => trade.Ticker == "X").ShareQuantity);
+        Assert.Equal(yShares, result.Trades.Single(trade => trade.Ticker == "Y").ShareQuantity);
+        if (delayed)
+            Assert.Contains(result.Events, item => item.State == IntradayPortfolioExecution.TriggerOrderAssumedState &&
+                item.Reason == IntradayPortfolioExecution.SameBarTriggerOrderUnknown);
+        else
+        {
+            var reference = ReplayWith(TimingStrategy(), bars, candidates, portfolio, minutes: original);
+            Assert.Equal(JsonSerializer.Serialize(reference.Trades), JsonSerializer.Serialize(result.Trades));
+            Assert.Equal(JsonSerializer.Serialize(reference.PortfolioState.Fills), JsonSerializer.Serialize(result.PortfolioState.Fills));
+            Assert.DoesNotContain(result.Events, item => item.State == IntradayPortfolioExecution.TriggerOrderAssumedState);
+        }
+    }
+
+    // Final-bar participation at the close may use a receipt at that exact instant, but never a volume observation received later.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void SessionCloseLiquidity_RequiresFinalBarKnownByAuctionClock(bool delayed)
+    {
+        var close = Start.AddMinutes(45);
+        var bars = Bars();
+        bars[2] = Bar(10, 100m, 100.5m, 99.5m, 100m, 100_000);
+        bars[8] = Bar(40, 100m, 100.2m, 99.5m, 100m, 100_000) with { KnownAtUtc = delayed ? close.AddTicks(1) : close };
+        var strategy = RecipeStrategy(Recipe(exitAtClose: true));
+        var closes = new Dictionary<(string, DateOnly), decimal> { [("X", Day)] = 100.7m };
+        var candidates = new[] { CloseExitCandidate(close) };
+        var result = ReplayWith(strategy, bars, candidates, Portfolio(participation: 1), closes: closes);
+        if (delayed)
+        {
+            Assert.Empty(result.Trades);
+            Assert.NotEmpty(result.Failures);
+            Assert.DoesNotContain(result.PortfolioState.Fills, fill => !fill.IsEntry && fill.TimestampUtc == close);
+        }
+        else
+        {
+            var referenceBars = bars.Select(bar => bar with { KnownAtUtc = null }).ToArray();
+            var reference = ReplayWith(strategy, referenceBars, candidates, Portfolio(participation: 1), closes: closes);
+            var trade = Assert.Single(result.Trades);
+            Assert.Equal(close, trade.ExitTimestamp);
+            Assert.Equal("session_close", trade.ExitReason.Split(';')[0]);
+            Assert.Equal(JsonSerializer.Serialize(reference.Trades), JsonSerializer.Serialize(result.Trades));
+            Assert.Equal(JsonSerializer.Serialize(reference.PortfolioState.Fills), JsonSerializer.Serialize(result.PortfolioState.Fills));
+        }
     }
 
     // The same two same-bar triggers without one-minute bars, but under a 100% limit both get their full 24 shares: the

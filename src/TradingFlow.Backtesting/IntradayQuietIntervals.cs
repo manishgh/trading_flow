@@ -79,8 +79,9 @@ public static class IntradayQuietIntervals
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule> schedules, TimeZoneInfo zone)
     {
         var gaps = new List<DateTimeOffset>();
-        foreach (var (date, bars) in sessionBars.OrderBy(pair => pair.Key))
+        foreach (var date in sessionBars.Keys.Order())
         {
+            var bars = sessionBars[date];
             if (bars.Length == 0 || !schedules.TryGetValue(date, out var session) || !session.IsTradingDay) continue;
             var starts = bars.Select(bar => bar.Timestamp).ToHashSet();
             var close = AtUtc(date, session.RegularClose, zone);
@@ -164,18 +165,31 @@ public static class IntradayQuietIntervals
 /// Alpaca SIP trades for one gap run, archived page by page with the existing raw collector under the durable raw root.
 /// A repeat run reads the same verified archive instead of requesting again. Every failure returns its reason.
 /// </summary>
-public sealed class AlpacaSipIntervalTradePrintSource(HttpClient client, string archiveRoot) : IIntervalTradePrintSource
+public sealed class AlpacaSipIntervalTradePrintSource : IIntervalTradePrintSource
 {
+    private readonly HttpClient? client;
+    private readonly string archiveRoot;
     // A gap run with more trades than this many 10,000-row pages is too active to be quiet; stop instead of downloading it.
     private const int MaximumPages = 20;
     private static readonly DateTimeOffset ShareSizeArchiveStart = new(2025, 11, 3, 0, 0, 0, TimeSpan.Zero);
 
-    /// <summary>Collects (or re-reads) the archive for [start, end) and returns each trade's time, tape and conditions.</summary>
+    /// <summary>Uses the supplied HTTP client when the committed local archive is unavailable.</summary>
+    public AlpacaSipIntervalTradePrintSource(HttpClient client, string archiveRoot) : this(archiveRoot) => this.client = client;
+
+    // Retain the immutable archive location without opening directories or constructing a client.
+    private AlpacaSipIntervalTradePrintSource(string archiveRoot) => this.archiveRoot = Path.GetFullPath(archiveRoot);
+
+    /// <summary>Opens sealed SIP trade archives with no collection or repair path.</summary>
+    public static AlpacaSipIntervalTradePrintSource OpenReadOnly(string archiveRoot) => new(archiveRoot);
+
+    /// <summary>Returns trade times, tapes and conditions for the exact [start, end) request.</summary>
     public async Task<IntervalTradePrints?> GetTradesAsync(string ticker, DateTimeOffset startUtc, DateTimeOffset endUtc,
         DateOnly sessionDate, CancellationToken cancellationToken)
     {
         if (startUtc < ShareSizeArchiveStart) return IntervalTradePrints.Unavailable("before_2025_11_03_share_size_archive_contract");
         var symbol = ticker.Trim().ToUpperInvariant();
+        if (symbol.Length == 0 || symbol is "." or ".." || symbol.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            return IntervalTradePrints.Unavailable("invalid_trade_archive_symbol");
         var directory = Path.Combine(archiveRoot, symbol,
             startUtc.UtcDateTime.ToString("yyyyMMdd'T'HHmm", CultureInfo.InvariantCulture) + "-" +
             endUtc.UtcDateTime.ToString("yyyyMMdd'T'HHmm", CultureInfo.InvariantCulture));
@@ -183,6 +197,8 @@ public sealed class AlpacaSipIntervalTradePrintSource(HttpClient client, string 
         {
             var request = new SipArchiveRequest(symbol, "trades", Rfc3339(startUtc), Rfc3339(endUtc),
                 sessionDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
+            if (client is null)
+                return await ReadArchivedTradesAsync(directory, request, cancellationToken);
             var manifest = await new SipExecutionArchiveCollector(client).CollectAsync(request, directory,
                 minimumFreeBytes: 1_000_000_000, maximumPages: MaximumPages, cancellationToken: cancellationToken);
             if (!manifest.PaginationComplete) return IntervalTradePrints.Unavailable("trade_pagination_incomplete");
@@ -199,6 +215,18 @@ public sealed class AlpacaSipIntervalTradePrintSource(HttpClient client, string 
             // The reason is recorded with the gap; request credentials travel in headers and never appear in it.
             return IntervalTradePrints.Unavailable($"trade_records_failed:{exception.GetType().Name}:{exception.Message}");
         }
+    }
+
+    // Consume every checked page before marking this exact local range available, even when it contains zero trades.
+    private async Task<IntervalTradePrints> ReadArchivedTradesAsync(string directory, SipArchiveRequest request, CancellationToken token)
+    {
+        if (!File.Exists(Path.Combine(directory, "manifest.json")))
+            return IntervalTradePrints.Unavailable("local_trade_archive_missing");
+        var reader = await SipExecutionArchiveReader.OpenAsync(directory, request, ct: token, maximumPages: MaximumPages);
+        var trades = new List<SipTradePrint>();
+        await foreach (var trade in reader.ReadEventsAsync(token))
+            trades.Add(new(DateTimeOffset.UnixEpoch.AddTicks(trade.TimestampNanoseconds / 100), trade.Tape ?? "", trade.Conditions));
+        return new(trades, $"{Path.GetRelativePath(archiveRoot, directory).Replace('\\', '/')}#manifest-sha256={reader.Identity.ManifestSha256}");
     }
 
     // Reads {"trades":{"SYM":[{"t":..,"c":[..],"z":..}]}} from one verified raw page.

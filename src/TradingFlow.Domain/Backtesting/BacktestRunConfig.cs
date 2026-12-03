@@ -101,6 +101,9 @@ public sealed record UniverseConfig(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? WishlistName { get; init; }
 
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public RetrospectiveSubsetReference? RetrospectiveSubset { get; init; }
+
     /// <summary>Completed daily sessions the screen reads before a decision day: the eligibility rules' needs, or the legacy look-back.</summary>
     public int ScreenLookbackSessions => DailyEligibility?.PriorSessionsNeeded ?? Math.Max(LookbackDays, 1);
 
@@ -156,7 +159,12 @@ public sealed record TimeWindowConfig(
     int LookbackDays,
     DateTimeOffset? Start,
     DateTimeOffset? End,
-    int WarmupLookbackDays = 0);
+    int WarmupLookbackDays = 0,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? WarmupSessions = null);
+
+/// <summary>Resolved completed-session requirement frozen before market-data preparation; calendar information is not a claim of candle availability.</summary>
+public sealed record BacktestWarmupResolution(int MinimumSessions, int StrategySessions, int? RequestedSessions,
+    int EffectiveSessions, DateTimeOffset FirstEligibleSessionUtc);
 
 public sealed record EngineConfig(
     string Pipeline,
@@ -180,6 +188,9 @@ public sealed record EngineConfig(
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public BacktestAccountLossReplayConfig? AccountLossReplay { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public BacktestWarmupResolution? Warmup { get; init; }
 }
 
 public sealed record DerivedTimeframeConfig(string Source);

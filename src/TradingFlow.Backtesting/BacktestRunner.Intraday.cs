@@ -46,9 +46,12 @@ public sealed partial class BacktestRunner
         var batches = await BuildIntradayCandidatesAsync(run, strategy, preparedMarket, token, rankedMembers);
         var candidates = batches.SelectMany(batch => batch.CandidateTrades)
             .OrderBy(candidate => candidate.EntryTimestamp).ThenBy(candidate => candidate.Ticker, StringComparer.Ordinal).ToArray();
-        var bars = preparedMarket.MarketState.TickerStates.Values
+        var sourceSeries = preparedMarket.MarketState.TickerStates.Values
             .Where(state => state.BarsByTimeframe.ContainsKey("5m"))
-            .SelectMany(state => state.BarsByTimeframe["5m"]).ToArray();
+            .Select(state => new KeyValuePair<string, IReadOnlyList<OhlcvBar>>(state.Ticker, state.BarsByTimeframe["5m"])).ToArray();
+        // Borrow the already admitted source index; the ordinary book retains every existing clock, receipt, fill and cost rule.
+        var borrowed = !UseReferenceExecutionInputs ? IntradayMarketSeriesView.TryBorrow(sourceSeries) : null;
+        IReadOnlyCollection<OhlcvBar> bars = borrowed is not null ? borrowed : sourceSeries.SelectMany(source => source.Value).ToArray();
         using var hypotheses = new ExecutionEventJournal(CreateExecutionJournalPath("candidate"));
         using var execution = new ExecutionEventJournal(CreateExecutionJournalPath("portfolio"), new FirstFillProgress(progress).Report);
         var (eligible, notEligible) = SplitByDailyEligibility(candidates, membership);
@@ -57,6 +60,7 @@ public sealed partial class BacktestRunner
             ? await LoadSessionClosePricesAsync(run, preparedMarket.DataStart, preparedMarket.WindowEnd, token) : null;
         var minutes = rankedMembers is null ? null
             : await LoadMemberMinuteBarsAsync(run, rankedMembers, preparedMarket.DataStart, preparedMarket.WindowEnd, token);
+        using var minuteLease = minutes as IDisposable;
         // Regime refusals and VIX risk scales use the same admission helper as the event portfolio (membership is applied above).
         var (regimeExcluded, riskScales) = EntryAdmissions(eligible, null, regimeCalendars);
         var replay = IntradayPortfolioExecution.Replay(new(run.Portfolio, [strategy], eligible, bars,
@@ -65,8 +69,10 @@ public sealed partial class BacktestRunner
         var outcome = IntradayOutcome(replay, candidates, batches, preparedMarket.WindowStart, notEligible);
         IntradayPortfolioEvidence.Publish(hypotheses, execution, candidates, replay);
         // Warm-up candles remain execution/indicator inputs; reported days and bar counts describe only completed evaluation intervals.
-        var evaluationBars = bars.Where(bar => bar.Timestamp >= preparedMarket.EvaluationStart &&
-            bar.Timestamp.AddMinutes(5) <= preparedMarket.WindowEnd).ToArray();
+        IReadOnlyCollection<OhlcvBar> evaluationBars = borrowed is not null
+            ? borrowed.CompletedRange(preparedMarket.EvaluationStart, preparedMarket.WindowEnd, TimeSpan.FromMinutes(5))
+            : bars.Where(bar => bar.Timestamp >= preparedMarket.EvaluationStart &&
+                bar.Timestamp.AddMinutes(5) <= preparedMarket.WindowEnd).ToArray();
         var unified = BuildUnifiedPortfolioResult(run.Portfolio, [strategy], candidates, evaluationBars, null, null, execution, outcome);
         var strategyResults = BuildStrategyResults(run.Portfolio, [strategy], candidates, evaluationBars,
             batches.Select(batch => batch.Diagnostics).ToArray(), eventOutcome: outcome);
@@ -77,13 +83,14 @@ public sealed partial class BacktestRunner
             strategyResults = strategyResults.Select(SuppressStrategyEconomicClaims).ToArray();
         }
         var tickerResults = batches.Select(batch => batch.Succeeded
-            ? TickerBacktestResult.Completed(batch.Ticker, evaluationBars.Count(bar => bar.Ticker == batch.Ticker), batch.CandidateTrades.Count)
+            ? TickerBacktestResult.Completed(batch.Ticker, evaluationBars is IntradayMarketSeriesView selected
+                ? selected.CountForTicker(batch.Ticker) : evaluationBars.Count(bar => bar.Ticker == batch.Ticker), batch.CandidateTrades.Count)
             : TickerBacktestResult.Failed(batch.Ticker, new InvalidDataException(batch.ErrorMessage))).ToArray();
         var single = strategyResults.Single();
         var result = new BacktestResult(run.RunName, resultPath, startedAt, DateTimeOffset.UtcNow,
             run.Portfolio.StartingCapital, unified.EndingCapital, unified.NetProfit, unified.TotalReturnPct,
             single.AverageDailyReturnPct, single.TradingDayCount, unified.MaxDrawdownPct, null,
-            evaluationBars.Length, candidates.Length, unified.AcceptedTradeCount, unified.RejectedTradeCount,
+            evaluationBars.Count, candidates.Length, unified.AcceptedTradeCount, unified.RejectedTradeCount,
             unified.WinningTradeCount, unified.LosingTradeCount, strategyResults, tickerResults,
             _validator.Validate(run, evaluationBars, preparedMarket, strategyResults, sessions),
             complete ? outcome.Trades : [], BuildDiagnostics([strategy], strategyResults,
@@ -93,7 +100,7 @@ public sealed partial class BacktestRunner
         { PortfolioState = outcome.State, AccountLossReplay = BacktestAccountLossReplayReport.From(run.Engine.AccountLossReplay) };
         var journals = batches.Where(batch => batch.CandidateAuditJournalPath is not null)
             .Select(batch => batch.CandidateAuditJournalPath!).ToArray();
-        result = AttachRetrospectiveProvenance(result);
+        result = AttachRetrospectiveProvenance(result, run);
         var artifacts = await WriteResultAsync(resultPath, result, run.Artifacts, hypotheses, execution,
             outcome.Trades, journals, run.Tickers.Count, batches, token);
         progress?.Report(BacktestProgress.StageOnly("completed", complete
@@ -120,8 +127,18 @@ public sealed partial class BacktestRunner
         BacktestRunConfig run, DateTimeOffset start, DateTimeOffset end, CancellationToken token)
     {
         var closes = new Dictionary<(string, DateOnly), decimal>();
+        var schedules = candidateSessionSchedules
+            ?? throw new InvalidDataException("Official session closing prices require authoritative exchange sessions.");
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
         await foreach (var bar in CreateProvider(run).GetBarsAsync(run.Tickers, ["1d"], start, end, token))
-            if (bar.Timestamp < end) closes[(bar.Ticker.ToUpperInvariant(), DateOnly.FromDateTime(bar.Timestamp.UtcDateTime))] = bar.Close;
+        {
+            var day = DateOnly.FromDateTime(bar.Timestamp.UtcDateTime);
+            if (bar.Timestamp >= end || !schedules.TryGetValue(day, out var schedule) || !schedule.IsTradingDay) continue;
+            var close = IntradayCalendarAtUtc(day, schedule.RegularClose, zone);
+            // The last day's daily bar need not finish its midnight duration, but its closing price must be received by the auction clock.
+            if (close <= end && (bar.KnownAtUtc is null || bar.KnownAtUtc <= close))
+                closes[(bar.Ticker.ToUpperInvariant(), day)] = bar.Close;
+        }
         return closes;
     }
 
@@ -133,10 +150,20 @@ public sealed partial class BacktestRunner
         DateTimeOffset start, DateTimeOffset end, CancellationToken token)
     {
         var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
-        var minutes = new List<OhlcvBar>();
+        var store = CreateRollingExecutionInputs();
+        var minutes = store is null ? new List<OhlcvBar>() : null;
         await foreach (var bar in CreateProvider(run).GetBarsAsync(run.Tickers, ["1m"], start, end, token))
-            if (members.IsMember(bar.Ticker, DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(bar.Timestamp, zone).DateTime))) minutes.Add(bar);
-        return minutes;
+        {
+            if (!members.IsMember(bar.Ticker, DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(bar.Timestamp, zone).DateTime))) continue;
+            if (store is null) minutes!.Add(bar);
+            else if (store.Add(bar, token) != RollingCandleAddResult.Added)
+                throw new InvalidDataException($"Duplicate one-minute evidence for {bar.Ticker} at {bar.Timestamp:O}.");
+        }
+        if (store is null) return minutes!;
+        // Publish a reusable exact interval lookup while holding only per-series handles and one input row at a time.
+        var series = run.Tickers.Select(ticker => store.OpenSeries(ticker, "1m", token));
+        return ExecutionCandleSpool.Write(Path.Combine(TransientArtifactRoot, "candles", "orb-minutes-" + Guid.NewGuid().ToString("N") + ".sqlite"),
+            new SortedCandleSeriesCollection(series), token, requireMonotonicReceipts: false, lookupTimeframe: "1m");
     }
 
     /// <summary>

@@ -84,7 +84,7 @@
                         <span class="lab-strategy-body">
                             <span class="lab-strategy-heading"><span class="lab-strategy-name">@StrategyLabel(strategy.Definition.StrategyName)</span><small>v@(strategy.Identity.SemanticVersion)</small></span>
                             <span class="lab-strategy-meta">
-                                @StrategyHorizonResolver.Resolve(strategy.Definition) · @strategy.Definition.Direction · @strategy.Definition.Timeframe / @strategy.Definition.Execution.Timeframe
+                                @((strategy.Definition.Research ?? strategy.Definition.CatalogResearch)?.Horizon ?? (StrategyHorizonResolver.Resolve(strategy.Definition) == "day" ? "intraday" : "swing")) · @strategy.Definition.Direction · @strategy.Definition.Timeframe / @strategy.Definition.Execution.Timeframe
                             </span>
                             @if (strategy.Lifecycle != StrategyLifecycleState.Research)
                             {
@@ -235,6 +235,9 @@
             }
         </select>
         <p class="note">Preview freezes these fill assumptions; the strategy supplies its horizon.</p>
+        <label for="WarmupSessions">Completed warmup sessions (optional override)</label>
+        <input class="input" id="WarmupSessions" name="WarmupSessions" type="number" min="1" max="5000" step="1" aria-describedby="WarmupSessionsHelp" />
+        <p class="note" id="WarmupSessionsHelp">Leave blank to keep the strategy's history. Preview checks indicator and market-regime requirements and shows the effective sessions and first evaluation session. Existing strategy seeds cannot be shortened.</p>
         </section>
 
         <fieldset class="lab-block lab-portfolio-settings">
@@ -261,8 +264,9 @@
                     <select class="input" id="CachePolicy" name="CachePolicy" aria-describedby="CachePolicyHelp">
                         <option value="use_cache" selected="@(profile?.CachePolicy == "use_cache")">Use cache</option>
                         <option value="refresh" selected="@(profile?.CachePolicy == "refresh")">Refresh</option>
+                        <option value="cache_only" selected="@(profile?.CachePolicy == "cache_only")">Cache only</option>
                     </select>
-                    <p class="note" id="CachePolicyHelp">Use cached candles where available, or request a provider refresh. Neither option fills missing evidence with invented values.</p>
+                    <p class="note" id="CachePolicyHelp">Cache only requires existing local candle and calendar coverage. Use cache can fetch missing data, and Refresh requests a new provider capture.</p>
                 </div>
             </div>
             <p class="note">Risk and notional limits must be greater than zero and at most 100% of equity. Completed-bar features, later-bar confirmation and next-bar execution are mandatory.</p>

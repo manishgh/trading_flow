@@ -27,7 +27,12 @@ public sealed record CandlePipelineRequest(
     int MaxRetainedBars = 1_000_000,
     MarketEvidenceOperationalRules? OperationalRules = null,
     DateOnly? CalendarEndDateInclusive = null,
-    IReadOnlyCollection<string>? IndicatorTimeframes = null);
+    IReadOnlyCollection<string>? IndicatorTimeframes = null,
+    IReadOnlyCollection<string>? ExecutionOnlyTimeframes = null,
+    IRollingCandleSeriesStore? RollingExecutionStore = null,
+    IRollingCandleSeriesStore? RollingSourceStore = null,
+    bool PersistCandleArchive = true,
+    bool UseDeterministicProgress = false);
 
 public sealed record CandleEvent(MarketBarEvent MarketEvent)
 {
@@ -55,12 +60,26 @@ public sealed record CandlePipelineMetrics(
     int MaxNormalizeInputDepth,
     int MaxIndicatorInputDepth);
 
+public sealed record CanonicalCandleSeriesSource(string NativeTimeframe, DateTimeOffset StartUtc,
+    DateTimeOffset EndUtc, bool IsDerived)
+{
+    /// <summary>Effective omission and inferred-coverage rules used after applying provider adapters.</summary>
+    public bool OmittedSubDailyIntervalsMeanNoQualifyingTrades { get; init; }
+}
+
 public sealed record TickerMarketState(
     string Ticker,
     IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> BarsByTimeframe,
     IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> SnapshotsByTimeframe)
 {
     public IReadOnlyList<OhlcvBar> AllBars => BarsByTimeframe.Values.SelectMany(x => x).ToArray();
+
+    /// <summary>Whole-series source facts captured at canonical admission, avoiding a second historical scan for subscriptions.</summary>
+    public IReadOnlyDictionary<string, MarketSourceBasis> BasisByTimeframe { get; init; } =
+        new Dictionary<string, MarketSourceBasis>(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Actual admitted native dependency and complete requested seed bounds, captured before derivation.</summary>
+    public IReadOnlyDictionary<string, CanonicalCandleSeriesSource> SourceByTimeframe { get; init; } =
+        new Dictionary<string, CanonicalCandleSeriesSource>(StringComparer.OrdinalIgnoreCase);
 }
 
 public sealed record CandlePipelineResult(
@@ -123,12 +142,17 @@ public sealed class CandlePipelineEngine
         }
 
         var workerCount = ResolveWorkerCount(request.WorkerCount);
+        var executionOnlyTimeframes = ValidateRollingExecutionRequest(request);
+        var sourceStore = request.RollingSourceStore ?? request.RollingExecutionStore;
+        var rollingSeriesKeys = new ConcurrentDictionary<TickerTimeframeKey, byte>();
         var capacity = request.BoundedCapacity <= 0 ? 1000 : request.BoundedCapacity;
         var providerConfirmsSparseNoTradeIntervals =
             provider is IMarketDataCompletenessProvider
             {
                 OmittedSubDailyIntervalsMeanNoQualifyingTrades: true
             };
+        if (request.UseDeterministicProgress && provider is IMarketSessionScheduleProvider)
+            progress?.Report("Reading verified exchange sessions.");
         var marketEvidenceProfile = await ResolveMarketEvidenceProfileAsync(
             request,
             provider,
@@ -146,14 +170,16 @@ public sealed class CandlePipelineEngine
         var barsByKey = new ConcurrentDictionary<
             TickerTimeframeKey,
             ConcurrentDictionary<DateTimeOffset, OhlcvBar>>();
+        var sourceBases = new ConcurrentDictionary<TickerTimeframeKey, MarketSourceBasis>();
         var retainedBarBudget = new RetainedBarBudget(request.MaxRetainedBars);
         ReplayBarBudgetExceededException? budgetExceeded = null;
+        Exception? rollingStoreFailure = null;
         using var pipelineCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var pipelineToken = pipelineCts.Token;
         var failures = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         var metrics = new MutablePipelineMetrics();
         var normalizedProgress = new ThrottledCounterProgress(
-            progress,
+            request.UseDeterministicProgress ? null : progress,
             NormalizedProgressEventInterval,
             NormalizedProgressMinimumInterval,
             count => $"Normalized {count:N0} candle event(s).");
@@ -217,17 +243,39 @@ public sealed class CandlePipelineEngine
                 }
 
                 var key = new TickerTimeframeKey(normalized.Ticker, normalized.Timeframe);
-                var bars = barsByKey.GetOrAdd(key, _ => new ConcurrentDictionary<DateTimeOffset, OhlcvBar>());
-                if (!bars.TryAdd(normalized.Bar.Timestamp, normalized.Bar))
+                if (request.RollingSourceStore is not null || executionOnlyTimeframes.Contains(normalized.Timeframe))
                 {
-                    if (bars[normalized.Bar.Timestamp] != normalized.Bar)
+                    RollingCandleAddResult admitted;
+                    try { admitted = sourceStore!.Add(normalized.Bar, pipelineToken); }
+                    catch (Exception failure)
+                    {
+                        Interlocked.CompareExchange(ref rollingStoreFailure, failure, null);
+                        pipelineCts.Cancel();
+                        throw;
+                    }
+                    if (admitted == RollingCandleAddResult.Conflict)
                     {
                         failures[normalized.Ticker] =
                             $"{MarketDataUnavailable.BarsUnusable}: Conflicting completed {normalized.Timeframe} bars exist at {normalized.Bar.Timestamp:O}.";
+                        return;
                     }
-
-                    return;
+                    rollingSeriesKeys.TryAdd(key, 0);
+                    if (admitted == RollingCandleAddResult.Duplicate) return;
                 }
+                else
+                {
+                    var bars = barsByKey.GetOrAdd(key, _ => new ConcurrentDictionary<DateTimeOffset, OhlcvBar>());
+                    if (!bars.TryAdd(normalized.Bar.Timestamp, normalized.Bar))
+                    {
+                        if (bars[normalized.Bar.Timestamp] != normalized.Bar)
+                            failures[normalized.Ticker] =
+                                $"{MarketDataUnavailable.BarsUnusable}: Conflicting completed {normalized.Timeframe} bars exist at {normalized.Bar.Timestamp:O}.";
+                        return;
+                    }
+                }
+
+                sourceBases.AddOrUpdate(key, static (_, bar) => MarketSourceBasis.FromBar(bar),
+                    static (_, basis, bar) => basis.Observe(bar), normalized.Bar);
 
                 try
                 {
@@ -280,6 +328,8 @@ public sealed class CandlePipelineEngine
         }
         catch (Exception exception)
         {
+            if (Volatile.Read(ref rollingStoreFailure) is { } storageFailure)
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(storageFailure).Throw();
             if (Volatile.Read(ref budgetExceeded) is { } exceeded)
             {
                 throw exceeded;
@@ -350,6 +400,8 @@ public sealed class CandlePipelineEngine
         }
 
         normalizedProgress.Flush(metrics.NormalizedCount);
+        if (request.UseDeterministicProgress)
+            progress?.Report($"Normalized {metrics.NormalizedCount:N0} candle event(s).");
 
         // Any malformed or conflicting bar invalidates the ticker's prepared
         // market state. This prevents parallel normalization order from choosing
@@ -366,6 +418,13 @@ public sealed class CandlePipelineEngine
                 StringComparer.OrdinalIgnoreCase);
         // Release temporary per-ticker grouping dictionaries before indicator computation to lower peak heap commit.
         barsByKey.Clear();
+        // Execution-only frames enter market state as bounded disk windows, never a whole-history dictionary or array.
+        foreach (var key in rollingSeriesKeys.Keys.Where(key => !failures.ContainsKey(key.Ticker)))
+        {
+            if (!grouped.TryGetValue(key.Ticker, out var series))
+                grouped.Add(key.Ticker, series = new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase));
+            series.Add(key.Timeframe, sourceStore!.OpenSeries(key.Ticker, key.Timeframe, cancellationToken));
+        }
 
         foreach (var ticker in request.Tickers)
         {
@@ -378,6 +437,9 @@ public sealed class CandlePipelineEngine
         // Persist provider bars before deriving so recovery/audit can distinguish
         // raw feed candles from bars created by our resampler.
         await PersistCandlesAsync(request, grouped, "provider", cancellationToken);
+        var nativeFrames = grouped.ToDictionary(item => item.Key,
+            item => item.Value.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+        if (request.UseDeterministicProgress) progress?.Report("Preparing required timeframes from admitted candle series.");
         var derivedBars = DeriveMissingTimeframes(
             request,
             grouped,
@@ -385,7 +447,9 @@ public sealed class CandlePipelineEngine
             metrics,
             providerConfirmsSparseNoTradeIntervals,
             barResampler,
-            retainedBarBudget);
+            retainedBarBudget,
+            sourceBases,
+            cancellationToken);
         await PersistCandlesAsync(request, derivedBars, "derived", cancellationToken);
 
         foreach (var failedTicker in failures.Keys)
@@ -404,15 +468,27 @@ public sealed class CandlePipelineEngine
             indicatorEngine,
             cancellationToken);
 
+        var sourceBounds = provider as IMarketDataRequestBoundsProvider;
         var states = new ConcurrentDictionary<string, TickerMarketState>(StringComparer.OrdinalIgnoreCase);
         foreach (var (ticker, barsByTimeframe) in grouped)
         {
+            var sourceStart = sourceBounds?.ResolveRequestStart(ticker, request.Start) ?? request.Start;
             states[ticker] = new TickerMarketState(
                 ticker,
                 barsByTimeframe,
                 snapshotsByTicker.TryGetValue(ticker, out var snapshots)
                     ? snapshots.ToDictionary(x => x.Key, x => x.Value, StringComparer.OrdinalIgnoreCase)
-                    : new Dictionary<string, IReadOnlyList<IndicatorSnapshot>>(StringComparer.OrdinalIgnoreCase));
+                    : new Dictionary<string, IReadOnlyList<IndicatorSnapshot>>(StringComparer.OrdinalIgnoreCase))
+            {
+                BasisByTimeframe = barsByTimeframe.Keys.Where(frame => sourceBases.ContainsKey(new(ticker, frame)))
+                    .ToDictionary(frame => frame, frame => sourceBases[new(ticker, frame)], StringComparer.OrdinalIgnoreCase),
+                SourceByTimeframe = barsByTimeframe.Keys.ToDictionary(frame => frame, frame =>
+                    new CanonicalCandleSeriesSource(nativeFrames[ticker].Contains(frame) ? frame : request.DeriveFromTimeframe,
+                        sourceStart, request.End, !nativeFrames[ticker].Contains(frame))
+                    {
+                        OmittedSubDailyIntervalsMeanNoQualifyingTrades = providerConfirmsSparseNoTradeIntervals
+                    }, StringComparer.OrdinalIgnoreCase)
+            };
         }
 
         progress?.Report($"Built candle pipeline state for {states.Count}/{request.Tickers.Count} ticker(s).");
@@ -421,6 +497,14 @@ public sealed class CandlePipelineEngine
             Indicators = indicatorEngine,
             SharedProviderFailure = sharedProviderFailure
         };
+
+        // Report fixed doubling milestones from the serialized source read, regardless of worker timing.
+        void ReportProviderReadProgress(int count)
+        {
+            if (!request.UseDeterministicProgress || progress is null || count % NormalizedProgressEventInterval != 0) return;
+            var multiple = count / NormalizedProgressEventInterval;
+            if ((multiple & (multiple - 1)) == 0) progress.Report($"Read {count:N0} candle event(s).");
+        }
 
         // Let the caller classify batch and independent read outcomes using the original exception.
         async Task ReadProviderBarsAsync(IReadOnlyCollection<string> tickers)
@@ -439,7 +523,7 @@ public sealed class CandlePipelineEngine
                 if (isStructurallyValid &&
                     !CanonicalMarketBarValidator.IsCompletedAsOf(normalizedBar, request.End))
                 {
-                    metrics.IncrementRead();
+                    ReportProviderReadProgress(metrics.IncrementRead());
                     metrics.IncrementIncompleteBarFiltered();
                     continue;
                 }
@@ -448,7 +532,7 @@ public sealed class CandlePipelineEngine
                     normalizedBar,
                     request.StoreContext?.ProviderName ?? provider.GetType().Name,
                     "historical");
-                metrics.IncrementRead();
+                ReportProviderReadProgress(metrics.IncrementRead());
                 var accepted = await readBuffer.SendAsync(new CandleEvent(replayEvent), pipelineToken);
                 if (!accepted && Volatile.Read(ref budgetExceeded) is { } exceeded)
                 {
@@ -458,6 +542,19 @@ public sealed class CandlePipelineEngine
                 metrics.ObserveReadBufferDepth(readBuffer.Count);
             }
         }
+    }
+
+    // A borrowed execution frame cannot also feed indicators or resampling; callers retain the generic path for those strategies.
+    private static HashSet<string> ValidateRollingExecutionRequest(CandlePipelineRequest request)
+    {
+        var frames = new HashSet<string>(request.ExecutionOnlyTimeframes ?? [], StringComparer.OrdinalIgnoreCase);
+        if (frames.Count == 0) return frames;
+        var downloads = request.DownloadTimeframes.Count == 0 ? request.RequiredTimeframes : request.DownloadTimeframes;
+        if (request.RollingExecutionStore is null || request.IndicatorTimeframes is null ||
+            frames.Overlaps(request.IndicatorTimeframes) || frames.Contains(request.DeriveFromTimeframe) ||
+            frames.Any(frame => !downloads.Contains(frame, StringComparer.OrdinalIgnoreCase)))
+            throw new ArgumentException("Rolling execution frames require a supplied store, explicit non-overlapping indicator frames, a separate derivation source and original download admission.", nameof(request));
+        return frames;
     }
 
     // Generic symbol errors, omissions and transport exceptions without an
@@ -478,7 +575,7 @@ public sealed class CandlePipelineEngine
         string source,
         CancellationToken cancellationToken)
     {
-        if (request.StoreContext is null)
+        if (!request.PersistCandleArchive || request.StoreContext is null)
         {
             return;
         }
@@ -501,7 +598,7 @@ public sealed class CandlePipelineEngine
         string source,
         CancellationToken cancellationToken)
     {
-        if (request.StoreContext is null || bars.Count == 0)
+        if (!request.PersistCandleArchive || request.StoreContext is null || bars.Count == 0)
         {
             return;
         }
@@ -538,7 +635,7 @@ public sealed class CandlePipelineEngine
             {
                 metrics.ObserveIndicatorInputDepth(indicatorComputeBlock!.InputCount);
                 metrics.IncrementIndicatorWorkItem();
-                var snapshots = indicatorEngine.Compute(item.Bars);
+                var snapshots = ApplySnapshotAvailability(indicatorEngine.Compute(item.Bars), item.Bars);
                 return new IndicatorComputeResult(item.Ticker, item.Timeframe, snapshots);
             },
             new ExecutionDataflowBlockOptions
@@ -582,16 +679,35 @@ public sealed class CandlePipelineEngine
         await indicatorMaterializeBlock.Completion;
     }
 
-    private IReadOnlyList<OhlcvBar> DeriveMissingTimeframes(
+    // Batch-reference snapshots obey the same completed-bar and cumulative prerequisite receipt clock as incremental subscriptions.
+    private static IReadOnlyList<IndicatorSnapshot> ApplySnapshotAvailability(IReadOnlyList<IndicatorSnapshot> snapshots,
+        IReadOnlyList<OhlcvBar> bars)
+    {
+        var result = new IndicatorSnapshot[snapshots.Count];
+        var available = DateTimeOffset.MinValue;
+        for (var index = 0; index < snapshots.Count; index++)
+        {
+            var bar = bars[index];
+            var completed = bar.Timestamp.Add(TimeframeParser.Parse(bar.Timeframe));
+            var current = bar.KnownAtUtc is { } known && known > completed ? known : completed;
+            if (current > available) available = current;
+            result[index] = snapshots[index] with { AvailableAtUtc = available > completed ? available : null };
+        }
+        return result;
+    }
+
+    private IReadOnlyCollection<OhlcvBar> DeriveMissingTimeframes(
         CandlePipelineRequest request,
         IDictionary<string, Dictionary<string, IReadOnlyList<OhlcvBar>>> grouped,
         IDictionary<string, string> failures,
         MutablePipelineMetrics metrics,
         bool providerConfirmsSparseNoTradeIntervals,
         BarResampler barResampler,
-        RetainedBarBudget retainedBarBudget)
+        RetainedBarBudget retainedBarBudget,
+        ConcurrentDictionary<TickerTimeframeKey, MarketSourceBasis> sourceBases,
+        CancellationToken cancellationToken)
     {
-        var derivedBars = new List<OhlcvBar>();
+        var derivedSeries = new List<IReadOnlyList<OhlcvBar>>();
         foreach (var (ticker, barsByTimeframe) in grouped)
         {
             var missing = request.RequiredTimeframes
@@ -618,17 +734,60 @@ public sealed class CandlePipelineEngine
                     continue;
                 }
 
-                var resampled = providerConfirmsSparseNoTradeIntervals
-                    ? barResampler.ResampleAuthoritativeSparseHistory(sourceBars, target, request.End)
-                    : barResampler.ResampleComplete(sourceBars, target);
-                for (var i = 0; i < resampled.Count; i++) retainedBarBudget.ReserveUniqueBar();
+                var resampled = request.RollingSourceStore is { } store
+                    ? ResampleToStore(store, sourceBars, target, request.End, providerConfirmsSparseNoTradeIntervals,
+                        barResampler, retainedBarBudget, cancellationToken)
+                    : providerConfirmsSparseNoTradeIntervals
+                        ? barResampler.ResampleAuthoritativeSparseHistory(sourceBars, target, request.End)
+                        : barResampler.ResampleComplete(sourceBars, target);
+                MarketSourceBasis? basis = null;
+                for (var i = 0; i < resampled.Count; i++)
+                {
+                    if (request.RollingSourceStore is null) retainedBarBudget.ReserveUniqueBar();
+                    basis = basis is null ? MarketSourceBasis.FromBar(resampled[i]) : basis.Observe(resampled[i]);
+                }
+                if (basis is not null) sourceBases[new(ticker, target)] = basis;
                 barsByTimeframe[target] = resampled;
-                derivedBars.AddRange(resampled);
+                derivedSeries.Add(resampled);
                 metrics.IncrementDerivedTimeframe();
             }
         }
 
-        return derivedBars;
+        return new SortedCandleSeriesCollection(derivedSeries);
+    }
+
+    // Ordered canonical sources need only one target bucket in memory; the existing resampler still owns coverage and provenance rules.
+    private static IReadOnlyList<OhlcvBar> ResampleToStore(IRollingCandleSeriesStore store,
+        IReadOnlyList<OhlcvBar> source, string target, DateTimeOffset end, bool sparse, BarResampler resampler,
+        RetainedBarBudget retainedBarBudget, CancellationToken cancellationToken)
+    {
+        if (source.Count == 0) return Array.Empty<OhlcvBar>();
+        var bucket = new List<OhlcvBar>();
+        DateTimeOffset? start = null;
+        foreach (var bar in source)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var next = resampler.GetBucketWindow(bar.Timestamp, target).StartUtc;
+            if (start is { } previous && previous != next) FlushBucket();
+            start = next;
+            bucket.Add(bar);
+        }
+        FlushBucket();
+        return store.OpenSeries(source[0].Ticker, target, cancellationToken);
+
+        // Flush completed real records through the shared resampler without inventing absent source intervals.
+        void FlushBucket()
+        {
+            var rows = sparse ? resampler.ResampleAuthoritativeSparseHistory(bucket, target, end)
+                : resampler.ResampleComplete(bucket, target);
+            foreach (var row in rows)
+            {
+                retainedBarBudget.ReserveUniqueBar();
+                if (store.Add(row, cancellationToken) == RollingCandleAddResult.Conflict)
+                    throw new InvalidDataException("A derived canonical interval changed during bounded resampling.");
+            }
+            bucket.Clear();
+        }
     }
 
     /// <summary>Uses the caller's immutable strategy evidence rules with the provider's actual calendar, preserving production defaults.</summary>

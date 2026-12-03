@@ -95,13 +95,16 @@ public sealed class BacktestMatrixExecutionTests
             var handler = fixture.CreateHandler();
             await handler.InitializeAsync(default);
             var processor = new DurableJobProcessor(fixture.Jobs);
+            // Publishing these full books uses ordinary worker timings. The cancellation/recovery tests own the fast lease fixture.
+            var workerOptions = DurableJobWorkerOptions.Default;
             for (var index = 0; index < executionCount; index++)
             {
-                Assert.True(await processor.ProcessNextAsync("matrix-worker", handler, BacktestMatrixFixture.WorkerOptions, default));
-                var failed = (await fixture.Jobs.GetJobsAsync("backtest", default)).Where(job => job.Status == "failed").ToArray();
-                Assert.True(failed.Length == 0, String.Join(Environment.NewLine, failed.Select(job => job.ErrorMessage)));
+                Assert.True(await processor.ProcessNextAsync("matrix-worker", handler, workerOptions, default));
+                var jobs = await fixture.Jobs.GetJobsAsync("backtest", default);
+                Assert.True(jobs.Count(job => job.Status == "completed") == index + 1,
+                    String.Join(Environment.NewLine, jobs.Select(job => $"{job.Id}: {job.Status}, attempts={job.AttemptCount}, {job.ErrorMessage}")));
             }
-            Assert.False(await processor.ProcessNextAsync("matrix-worker", handler, BacktestMatrixFixture.WorkerOptions, default));
+            Assert.False(await processor.ProcessNextAsync("matrix-worker", handler, workerOptions, default));
             foreach (var accepted in started.Jobs)
             {
                 var stored = await fixture.Jobs.GetJobAsync(accepted.JobId, default);

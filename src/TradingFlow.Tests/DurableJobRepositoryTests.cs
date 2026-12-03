@@ -122,6 +122,57 @@ public sealed class DurableJobRepositoryTests : IAsyncLifetime
         Assert.Equal("running", (await repository.GetJobAsync(job.Id, CancellationToken.None))!.Status);
     }
 
+    /// <summary>Claims the exact expired guarded lease once and keeps the previous worker fenced from the published result.</summary>
+    [Fact]
+    public async Task GuardedRetry_ClaimsOnlyReviewedExpiredLeaseAndPublishesOnce()
+    {
+        var repository = new SqliteJobRepository(factory);
+        var job = CreateJob();
+        job.RequestJson = """{"guardedWorkerRequired":true}""";
+        var next = CreateJob();
+        Assert.True(await repository.TryEnqueueBatchAsync([job, next], 10, default));
+        var duration = TimeSpan.FromMinutes(2);
+        var first = await repository.TryAcquireFreshAsync(job.Id, "backtest", "previous-worker", DateTimeOffset.UtcNow, duration, default);
+        Assert.NotNull(first);
+        Assert.True(await repository.SaveSnapshotAsync(job.Id, first.LeaseToken, """{"previousProgress":17}""", DateTimeOffset.UtcNow, default));
+        var prior = new ExpiredBacktestLease(first.LeaseToken, first.Job.AttemptCount, first.Job.LeaseOwner!, first.Job.LeaseExpiresAtUtcTicks!.Value);
+        Assert.Null(await repository.TryAcquireGuardedBacktestRetryAsync(job.Id, prior, "retry", duration, default));
+        Assert.Null(await repository.TryAcquireNextAsync("backtest", "pooled-worker", DateTimeOffset.UtcNow, duration, default));
+
+        var expired = DateTimeOffset.UtcNow.AddMinutes(-1);
+        await using (var context = await factory.CreateDbContextAsync())
+        {
+            await context.Jobs.Where(value => value.Id == job.Id).ExecuteUpdateAsync(setters => setters
+                .SetProperty(value => value.LeaseExpiresAtUtc, expired)
+                .SetProperty(value => value.LeaseExpiresAtUtcTicks, expired.UtcTicks));
+        }
+        prior = prior with { ExpiresAtUtcTicks = expired.UtcTicks };
+        Assert.Null(await repository.TryAcquireGuardedBacktestRetryAsync(job.Id, prior with { Token = Guid.NewGuid() }, "retry", duration, default));
+        Assert.Null(await repository.TryAcquireGuardedBacktestRetryAsync(job.Id, prior with { AttemptCount = 2 }, "retry", duration, default));
+        Assert.Null(await repository.TryAcquireGuardedBacktestRetryAsync(job.Id, prior with { Owner = "wrong" }, "retry", duration, default));
+        Assert.Null(await repository.TryAcquireGuardedBacktestRetryAsync(job.Id, prior with { ExpiresAtUtcTicks = expired.UtcTicks - 1 }, "retry", duration, default));
+        Assert.Null(await repository.TryAcquireAsync(job.Id, "pooled-worker", DateTimeOffset.UtcNow, duration, default));
+        Assert.Null(await repository.TryAcquireFreshAsync(job.Id, "backtest", "fresh-worker", DateTimeOffset.UtcNow, duration, default));
+
+        var claims = await Task.WhenAll(
+            repository.TryAcquireGuardedBacktestRetryAsync(job.Id, prior, "retry-a", duration, default),
+            repository.TryAcquireGuardedBacktestRetryAsync(job.Id, prior, "retry-b", duration, default));
+        var retry = Assert.Single(claims.OfType<DurableJobLease>());
+        Assert.Equal(job.Id, retry.Job.Id);
+        Assert.Equal(2, retry.Job.AttemptCount);
+        Assert.Equal(first.Job.StartedAt, retry.Job.StartedAt);
+        Assert.Equal(job.RequestJson, retry.Job.RequestJson);
+        Assert.Equal("""{"previousProgress":17}""", retry.Job.SnapshotJson);
+        Assert.NotEqual(first.LeaseToken, retry.LeaseToken);
+        Assert.Null(await repository.TryAcquireNextAsync("backtest", "pooled-worker", DateTimeOffset.UtcNow, duration, default));
+        Assert.False(await repository.SaveSnapshotAsync(job.Id, first.LeaseToken, "stale", DateTimeOffset.UtcNow, default));
+        Assert.False(await repository.CompleteAsync(job.Id, first.LeaseToken, "completed", null, "stale", null, DateTimeOffset.UtcNow, default));
+        Assert.True(await repository.CompleteAsync(job.Id, retry.LeaseToken, "completed", null, "winner", null, DateTimeOffset.UtcNow, default));
+        Assert.Null(await repository.TryAcquireGuardedBacktestRetryAsync(job.Id, prior, "again", duration, default));
+        Assert.Equal("winner", (await repository.GetJobAsync(job.Id, default))!.ResultReference);
+        Assert.Equal("queued", (await repository.GetJobAsync(next.Id, default))!.Status);
+    }
+
     [Fact]
     public async Task RequestCancellationAsync_QueuedJob_TerminalizesWithoutDispatch()
     {

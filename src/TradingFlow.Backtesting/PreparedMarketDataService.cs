@@ -203,7 +203,11 @@ public sealed partial class PreparedMarketDataService
             (version.IsCalendar && (DateOnly.FromDateTime(version.StartUtc.UtcDateTime) != query.CalendarStart || DateOnly.FromDateTime(version.EndUtc.UtcDateTime) != query.CalendarEnd)))
             throw new InvalidDataException("Prepared query receipt differs from the admitted source request.");
         if (version.IsCalendar) _ = await CachedMarketDataProvider.ReadPreparedCalendarAsync(version, token);
-        else _ = await CachedMarketDataProvider.ReadPreparedBarsAsync(version, maximum, token);
+        else
+        {
+            // Exhaust the verified stream before admitting this version; coverage checks run at the end.
+            await foreach (var _ in CachedMarketDataProvider.StreamPreparedBarsAsync(version, maximum, token)) { }
+        }
     }
 
     /// <summary>Requires the whole admitted query graph, so a published partial selection cannot authorize execution.</summary>

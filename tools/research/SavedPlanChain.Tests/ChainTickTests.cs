@@ -1,9 +1,10 @@
+using TradingFlow.Domain.Jobs;
 using TradingFlow.SavedPlanChain;
 using Xunit;
 
 namespace TradingFlow.SavedPlanChain.Tests;
 
-public sealed class ChainTickTests
+public sealed partial class ChainTickTests
 {
     private static readonly DateTimeOffset Cutoff = new(2026, 10, 31, 4, 0, 0, TimeSpan.Zero);
     private static readonly string Code = new('a', 64);
@@ -28,6 +29,31 @@ public sealed class ChainTickTests
         public Dictionary<long, ChainPlanInspection> Observed { get; } = [];
         public List<string?> SubmittedKeys { get; } = [];
         public bool Capacity { get; set; } = true;
+        public List<Guid> Executed { get; } = [];
+        public List<GuardedBacktestRetryAuthorization> RetryAuthorizations { get; } = [];
+        public int WorkerExitCode { get; set; }
+        public bool PublishWorkerResult { get; set; } = true;
+
+        /// <summary>Completes only the requested synthetic book and independently controls canonical publication.</summary>
+        public Task<int> ExecuteAsync(ChainPlan plan, Guid jobId, CancellationToken token)
+        {
+            Executed.Add(jobId);
+            if (WorkerExitCode != 0) return Task.FromResult(WorkerExitCode);
+            var current = Observed[plan.PlanId];
+            Observed[plan.PlanId] = current with
+            {
+                Jobs = current.Jobs.Select(job => job.JobId == jobId ? job with { Status = "completed" } : job).ToArray(),
+                Outcomes = PublishWorkerResult ? [.. current.Outcomes ?? [], new(jobId, "completed")] : current.Outcomes
+            };
+            return Task.FromResult(0);
+        }
+
+        /// <summary>Records the explicit retry separately from normal scheduler work.</summary>
+        public Task<int> ExecuteRetryAsync(ChainPlan plan, GuardedBacktestRetryAuthorization authorization, CancellationToken token)
+        {
+            RetryAuthorizations.Add(authorization);
+            return ExecuteAsync(plan, authorization.JobId, token);
+        }
 
         // Produce a snapshot with each queue job and each ledger result independently controllable.
         public static ChainPlanInspection Snapshot(ChainPlan plan, string? state)

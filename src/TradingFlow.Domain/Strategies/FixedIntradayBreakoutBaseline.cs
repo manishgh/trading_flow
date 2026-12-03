@@ -59,5 +59,7 @@ public static class StrategyHorizonResolver
 {
     // Derive the day horizon from the strategy rather than from a caller's swing default.
     public static string Resolve(StrategyDefinition strategy) =>
-        strategy.EntryRules.OpeningRangeBreakout is not null ? "day" : "swing";
+        (strategy.Research ?? strategy.CatalogResearch)?.Horizon is { } declared
+            ? declared == "intraday" ? "day" : "swing"
+            : strategy.EntryRules.OpeningRangeBreakout is not null ? "day" : "swing";
 }

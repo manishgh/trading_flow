@@ -238,7 +238,10 @@ public sealed partial class SqliteJobRepository : IDurableJobRepository, IPaperR
         ValidateLease(ownerId, leaseDuration);
 
         using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
-        var candidateIds = await context.Jobs
+        var candidateIds = await context.Jobs.FromSqlRaw("""
+            SELECT * FROM "Jobs" WHERE "JobType" != 'backtest' OR
+                CASE WHEN json_valid("RequestJson") THEN COALESCE(json_extract("RequestJson", '$.guardedWorkerRequired'), 0) ELSE 0 END = 0
+            """)
             .AsNoTracking()
             .Where(job => job.JobType == jobType &&
                 (job.Status == "queued" || job.Status == "running" || job.Status == "cancelling"))
@@ -277,6 +280,55 @@ public sealed partial class SqliteJobRepository : IDurableJobRepository, IPaperR
         ValidateLease(ownerId, leaseDuration);
         using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
         return await TryAcquireCoreAsync(context, id, ownerId, nowUtc, leaseDuration, cancellationToken);
+    }
+
+    // Apply job kind, cancellation and first-attempt constraints in the same write that grants the lease.
+    public async Task<DurableJobLease?> TryAcquireFreshAsync(Guid id, string jobType, string ownerId, DateTimeOffset nowUtc,
+        TimeSpan leaseDuration, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobType);
+        ValidateLease(ownerId, leaseDuration);
+        using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        return await TryAcquireCoreAsync(context, id, ownerId, nowUtc, leaseDuration, cancellationToken, jobType);
+    }
+
+    /// <summary>Uses the SQLite clock and exact prior ownership to grant one new token without re-enqueueing the book.</summary>
+    public async Task<DurableJobLease?> TryAcquireGuardedBacktestRetryAsync(Guid id, ExpiredBacktestLease previous,
+        string ownerId, TimeSpan leaseDuration, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(previous);
+        ValidateLease(ownerId, leaseDuration);
+        if (previous.Token == Guid.Empty || previous.AttemptCount is <= 0 or int.MaxValue ||
+            String.IsNullOrWhiteSpace(previous.Owner) || previous.ExpiresAtUtcTicks <= 0)
+            throw new ArgumentException("The exact prior backtest lease is required.", nameof(previous));
+
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+        var now = await ProductionRunPersistence.ReadDatabaseTimeAsync(context, cancellationToken);
+        var expiresAt = now.Add(leaseDuration);
+        var token = Guid.NewGuid();
+        var updated = await context.Database.ExecuteSqlInterpolatedAsync($"""
+            UPDATE "Jobs"
+            SET "LeaseOwner" = {ownerId.Trim()}, "LeaseToken" = {token},
+                "LeaseExpiresAtUtc" = {expiresAt}, "LeaseExpiresAtUtcTicks" = {expiresAt.UtcTicks},
+                "HeartbeatAtUtc" = {now}, "AttemptCount" = "AttemptCount" + 1
+            WHERE "Id" = {id} AND "JobType" = 'backtest' AND "Status" = 'running'
+              AND "CancellationRequestedAtUtc" IS NULL AND "ResultReference" IS NULL AND "FinishedAt" IS NULL
+              AND "LeaseToken" = {previous.Token} AND "AttemptCount" = {previous.AttemptCount}
+              AND "LeaseOwner" = {previous.Owner} AND "LeaseExpiresAtUtcTicks" = {previous.ExpiresAtUtcTicks}
+              AND "LeaseExpiresAtUtcTicks" <= {now.UtcTicks}
+              AND CASE WHEN json_valid("RequestJson") THEN json_extract("RequestJson", '$.guardedWorkerRequired') ELSE 0 END = 1
+              AND NOT EXISTS (
+                  SELECT 1 FROM "Jobs" AS other
+                  WHERE other."Id" != {id} AND other."JobType" = 'backtest' AND other."Status" IN ('running', 'cancelling')
+              );
+            """, cancellationToken);
+        if (updated != 1)
+            return null;
+
+        var job = await context.Jobs.AsNoTracking().SingleAsync(candidate => candidate.Id == id, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return new DurableJobLease(job, token, expiresAt);
     }
 
     public async Task<bool> RenewLeaseAsync(
@@ -416,14 +468,14 @@ public sealed partial class SqliteJobRepository : IDurableJobRepository, IPaperR
             status.Equals("interrupted", StringComparison.OrdinalIgnoreCase);
     }
 
-    // Atomic takeover first closes a prior paper attempt whose lease is absent or expired.
+    // Atomically grant an ordinary lease, keep guarded backtests exclusive, and close earlier paper attempts.
     private static async Task<DurableJobLease?> TryAcquireCoreAsync(
         TradingFlowDbContext context,
         Guid id,
         string ownerId,
         DateTimeOffset nowUtc,
         TimeSpan leaseDuration,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken, string? freshJobType = null)
     {
         await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
         var leaseToken = Guid.NewGuid();
@@ -449,6 +501,19 @@ public sealed partial class SqliteJobRepository : IDurableJobRepository, IPaperR
                 "AttemptCount" = "AttemptCount" + 1
             WHERE "Id" = {id}
               AND ("Status" = 'queued' OR "Status" = 'running' OR "Status" = 'cancelling')
+              AND ({(freshJobType is null ? 0 : 1)} = 1 OR "JobType" != 'backtest' OR
+                  CASE WHEN json_valid("RequestJson") THEN COALESCE(json_extract("RequestJson", '$.guardedWorkerRequired'), 0) ELSE 0 END = 0)
+              AND ({(freshJobType is null ? 0 : 1)} = 0 OR ("JobType" = {freshJobType ?? String.Empty}
+                  AND "Status" = 'queued' AND "AttemptCount" = 0 AND "CancellationRequestedAtUtc" IS NULL))
+              AND ("JobType" != 'backtest' OR NOT EXISTS (
+                  SELECT 1 FROM "Jobs" AS other
+                  WHERE other."Id" != {id} AND other."JobType" = 'backtest'
+                    AND other."Status" IN ('running', 'cancelling') AND other."LeaseExpiresAtUtcTicks" > {databaseNowTicks}
+                    AND (
+                        CASE WHEN json_valid(other."RequestJson") THEN json_extract(other."RequestJson", '$.guardedWorkerRequired') ELSE 0 END = 1
+                        OR CASE WHEN json_valid("Jobs"."RequestJson") THEN json_extract("Jobs"."RequestJson", '$.guardedWorkerRequired') ELSE 0 END = 1
+                    )
+              ))
               AND ("LeaseToken" IS NULL OR "LeaseExpiresAtUtcTicks" <=
                     CAST((julianday('now') - 1721425.5) * 864000000000 AS INTEGER));
             """, cancellationToken);

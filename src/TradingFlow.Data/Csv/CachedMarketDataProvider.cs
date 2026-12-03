@@ -87,6 +87,14 @@ public sealed partial class CachedMarketDataProvider :
 
         var calendarRoot = Path.Combine(normalizedRoot, "_market_sessions");
         var manifestPath = Path.Combine(calendarRoot, "manifest.json");
+        if (cachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return await FindCachedCalendarAsync() ?? throw new FileNotFoundException(
+                $"No complete authoritative exchange calendar is cached for {startDateInclusive:yyyy-MM-dd} through {endDateInclusive:yyyy-MM-dd}.",
+                manifestPath);
+        }
+
         var gate = PathGates.GetOrAdd(manifestPath, static _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
         try
@@ -96,28 +104,8 @@ public sealed partial class CachedMarketDataProvider :
                 $"{manifestPath}.lock",
                 cancellationToken);
             if (!cachePolicy.Equals("refresh", StringComparison.OrdinalIgnoreCase) &&
-                sourceDescriptor is not null)
-            {
-                var cached = await TryReadCalendarAsync(
-                    calendarRoot,
-                    manifestPath,
-                    sourceDescriptor.ProviderIdentity,
-                    startDateInclusive,
-                    endDateInclusive,
-                    freshnessPolicy.TimeProvider.GetUtcNow(),
-                    cancellationToken);
-                if (cached is not null)
-                {
-                    return cached;
-                }
-
-                var prepared = await TryReadExistingPreparedCalendarAsync(
-                    startDateInclusive, endDateInclusive, cancellationToken);
-                if (prepared is not null)
-                {
-                    return prepared;
-                }
-            }
+                await FindCachedCalendarAsync() is { } cached)
+                return cached;
 
             if (innerProvider is not IMarketSessionScheduleProvider scheduleProvider)
             {
@@ -148,6 +136,15 @@ public sealed partial class CachedMarketDataProvider :
         {
             gate.Release();
         }
+
+        // Consult only committed cache files. The cache-only route has no writer, lock creation or network fallback.
+        async Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>?> FindCachedCalendarAsync()
+        {
+            if (sourceDescriptor is null) return null;
+            return await TryReadCalendarAsync(calendarRoot, manifestPath, sourceDescriptor.ProviderIdentity,
+                startDateInclusive, endDateInclusive, freshnessPolicy.TimeProvider.GetUtcNow(), cancellationToken) ??
+                await TryReadExistingPreparedCalendarAsync(startDateInclusive, endDateInclusive, cancellationToken);
+        }
     }
 
     /// <summary>Reuses contiguous authoritative cached dates only when they contain all required preceding sessions, otherwise loads the bounded calendar fallback.</summary>
@@ -162,14 +159,13 @@ public sealed partial class CachedMarketDataProvider :
             {
                 return cached;
             }
-            var prepared = await TryReadExistingPreparedSessionContextAsync(firstDate, cancellationToken);
-            if (prepared is not null && prepared.Values.Count(session => session.IsTradingDay && session.TradeDate < firstDate) >= requiredCompletedSessions)
-            {
-                return prepared;
-            }
+            var prepared = await TryReadExistingPreparedSessionContextAsync(firstDate, cancellationToken, requiredCompletedSessions);
+            if (prepared is not null) return prepared;
         }
 
-        return await LoadMarketSessionSchedulesAsync(firstDate.AddYears(-1), firstDate, cancellationToken);
+        var from = requiredCompletedSessions <= 252 ? firstDate.AddYears(-1)
+            : firstDate.AddDays(-checked(requiredCompletedSessions * 2 + 31));
+        return await LoadMarketSessionSchedulesAsync(from, firstDate, cancellationToken);
     }
 
     /// <summary>Requires a validated complete calendar prefix and a prior trading date, so closed dates never stand in for missing dates.</summary>
@@ -480,6 +476,9 @@ public sealed partial class CachedMarketDataProvider :
                 return prepared;
             }
         }
+
+        if (cachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase))
+            throw new FileNotFoundException($"No verified cached {ticker} {timeframe} candles cover {startUtc:O} through {endUtc:O}.", manifestPath);
 
         var downloaded = new List<OhlcvBar>();
         await foreach (var bar in innerProvider.GetBarsAsync(

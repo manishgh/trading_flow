@@ -32,9 +32,8 @@ public sealed class BacktestRunWorkspaceTests
             {
                 Directory.CreateDirectory(workspace.Run.NormalizedRoot);
                 await File.WriteAllTextAsync(Path.Combine(workspace.Run.NormalizedRoot,"download.csv"),"transient");
-                var definition = reader.ReadStrategy(run.Strategies[0]);
                 var spools = new[] {
-                    workspace.Runner.CreateCandidateAuditJournalPath(definition, "X"),
+                    workspace.Runner.CreateCandidateAuditJournalPath(),
                     workspace.Runner.CreateExecutionJournalPath("candidate"),
                     workspace.Runner.CreateExecutionJournalPath("portfolio")
                 };
