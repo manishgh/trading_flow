@@ -129,6 +129,15 @@ public sealed class BacktestValidator
             negativeVolume = spool.NegativeVolume;
             zeroVolume = spool.ZeroVolume;
         }
+        else if (allBars is RollingExecutionMarketView rollingView)
+        {
+            // Canonical rolling slices already deduplicated bars at admission and indexed OHLC/volume quality flags.
+            totalBars = rollingView.Count;
+            duplicateBars = 0;
+            invalidOhlc = rollingView.InvalidOhlc;
+            negativeVolume = rollingView.NegativeVolume;
+            zeroVolume = rollingView.ZeroVolume;
+        }
         else
         {
             (totalBars, duplicateBars, invalidOhlc, negativeVolume, zeroVolume) = ScanDataQualitySinglePass(allBars);

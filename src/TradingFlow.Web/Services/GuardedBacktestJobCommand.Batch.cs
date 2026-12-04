@@ -32,6 +32,10 @@ internal static partial class GuardedBacktestJobCommand
         if (manifest.Books.Count > options.MaximumPendingJobs)
             throw new InvalidDataException("The manifest names more books than the guarded backtest queue allows.");
         var bindings = services.GetRequiredService<IPreparedMarketDataBindingStore>();
+        var executor = manifest.Books.Any(book => !book.ReconcileCompleted)
+            ? services.GetService<IMultiBookBacktestExecutor>() ??
+                throw new InvalidOperationException("The shared replay executor is not installed. No backtest jobs were claimed.")
+            : null;
 
         var starts = (await registry.ReadLedgerAsync(token)).Starts.ToDictionary(item => item.Start.Binding.Request.StartId, StringComparer.Ordinal);
         var books = new Dictionary<Guid, BacktestJobService.BatchBook>();
@@ -89,7 +93,7 @@ internal static partial class GuardedBacktestJobCommand
             if (claims.Count > 0)
             {
                 var processor = new DurableJobProcessor(repository, services.GetRequiredService<TimeProvider>());
-                var executor = services.GetService<IMultiBookBacktestExecutor>() ??
+                var activeExecutor = executor ??
                     throw new InvalidOperationException("The shared replay executor is not installed. No backtest jobs were claimed.");
                 using var observationBoundary = ResearchObservationBoundary.Enter(books.Values.First().Admission.ObservationCutoffUtc);
                 var preparation = services.GetService<PreparedMarketDataService>() ??
@@ -98,7 +102,7 @@ internal static partial class GuardedBacktestJobCommand
                 RequireNoBatchStop(paths);
                 var owner = $"{Environment.MachineName}:{Environment.ProcessId}:guarded-backtest";
                 var claimed = await processor.ProcessSelectedBacktestBatchAsync(claims, owner, handler, options,
-                    (attempts, stop) => handler.ExecuteBatchAsync(attempts, books, market, executor, stop), token);
+                    (attempts, stop) => handler.ExecuteBatchAsync(attempts, books, market, activeExecutor, stop), token);
                 if (!claimed)
                     throw new InvalidOperationException("The guarded batch was not claimed because a selected lease changed or another backtest has ownership.");
             }

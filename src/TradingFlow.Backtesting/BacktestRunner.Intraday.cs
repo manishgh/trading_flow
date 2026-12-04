@@ -145,25 +145,47 @@ public sealed partial class BacktestRunner
     /// <summary>
     /// The one-minute bars of each stock on its member sessions (New York dates), read through the run's own provider with the
     /// exact range the prepared plan admitted (the run's data start to its end). Minutes on other sessions are dropped.
+    /// Streams directly into orb-minutes-*.sqlite without an intermediate rolling store copy.
     /// </summary>
     private async Task<IReadOnlyCollection<OhlcvBar>> LoadMemberMinuteBarsAsync(BacktestRunConfig run, UniverseMembership members,
         DateTimeOffset start, DateTimeOffset end, CancellationToken token)
     {
         var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
-        var store = CreateRollingExecutionInputs();
-        var minutes = store is null ? new List<OhlcvBar>() : null;
-        await foreach (var bar in CreateProvider(run).GetBarsAsync(run.Tickers, ["1m"], start, end, token))
+        if (UseReferenceExecutionInputs || _transientArtifactRoot is null)
         {
-            if (!members.IsMember(bar.Ticker, DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(bar.Timestamp, zone).DateTime))) continue;
-            if (store is null) minutes!.Add(bar);
-            else if (store.Add(bar, token) != RollingCandleAddResult.Added)
-                throw new InvalidDataException($"Duplicate one-minute evidence for {bar.Ticker} at {bar.Timestamp:O}.");
+            var minutes = new List<OhlcvBar>();
+            await foreach (var bar in FilterMemberMinuteBarsAsync(CreateProvider(run).GetBarsAsync(run.Tickers, ["1m"], start, end, token), members, zone, token))
+            {
+                minutes.Add(bar);
+            }
+            return minutes;
         }
-        if (store is null) return minutes!;
-        // Publish a reusable exact interval lookup while holding only per-series handles and one input row at a time.
-        var series = run.Tickers.Select(ticker => store.OpenSeries(ticker, "1m", token));
-        return ExecutionCandleSpool.Write(Path.Combine(TransientArtifactRoot, "candles", "orb-minutes-" + Guid.NewGuid().ToString("N") + ".sqlite"),
-            new SortedCandleSeriesCollection(series), token, requireMonotonicReceipts: false, lookupTimeframe: "1m");
+
+        // Stream filtered member minute bars directly into the single owned lookup spool to avoid a double SQLite write.
+        var spoolPath = Path.Combine(TransientArtifactRoot, "candles", "orb-minutes-" + Guid.NewGuid().ToString("N") + ".sqlite");
+        return await ExecutionCandleSpool.WriteAsync(
+            spoolPath,
+            FilterMemberMinuteBarsAsync(CreateProvider(run).GetBarsAsync(run.Tickers, ["1m"], start, end, token), members, zone, token),
+            token,
+            requireMonotonicReceipts: false,
+            lookupTimeframe: "1m",
+            onDuplicate: bar => new InvalidDataException($"Duplicate one-minute evidence for {bar.Ticker} at {bar.Timestamp:O}."));
+    }
+
+    // Filters raw 1m provider bars to member New York sessions without materializing unrelated dates.
+    private static async IAsyncEnumerable<OhlcvBar> FilterMemberMinuteBarsAsync(
+        IAsyncEnumerable<OhlcvBar> bars,
+        UniverseMembership members,
+        TimeZoneInfo zone,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token)
+    {
+        await foreach (var bar in bars.WithCancellation(token))
+        {
+            if (members.IsMember(bar.Ticker, DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(bar.Timestamp, zone).DateTime)))
+            {
+                yield return bar;
+            }
+        }
     }
 
     /// <summary>

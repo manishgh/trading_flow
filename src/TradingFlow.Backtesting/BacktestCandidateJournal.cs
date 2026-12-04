@@ -19,13 +19,14 @@ namespace TradingFlow.Backtesting;
 internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposable
 {
     private const int FlushBatchThreshold = 64;
-    private const int FlushByteThreshold = 64 * 1024;
+    private const int FlushByteThreshold = 512 * 1024;
     private readonly object sync = new();
     private readonly Dictionary<Guid, CandidateRecord> candidates = [];
     private readonly Dictionary<Guid, List<CandidateTransitionRecord>> transitions = [];
     private readonly List<PendingDurableWrite> pendingWrites = [];
     private readonly Dictionary<Guid, CandidateRecord> pendingCandidates = [];
     private readonly Dictionary<Guid, List<CandidateTransitionRecord>> pendingTransitions = [];
+    private readonly HashSet<Guid> knownCandidateIds = [];
     private int pendingEstimatedBytes;
     private AuditPersistenceException? persistenceFailure;
     private readonly string? stateStorePath;
@@ -349,6 +350,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
             : appendedTransitions.Select(Clone).ToArray();
         pendingWrites.Add(new PendingDurableWrite(recordType, DateTimeOffset.UtcNow, candidateClone, transitionClones));
         pendingCandidates[candidateClone.CandidateId] = candidateClone;
+        knownCandidateIds.Add(candidateClone.CandidateId);
         if (transitionClones.Length > 0)
         {
             if (!pendingTransitions.TryGetValue(candidateClone.CandidateId, out var list))
@@ -385,26 +387,33 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
                     FileShare.Read, 16 * 1024, FileOptions.SequentialScan);
                 using var writer = new StreamWriter(stream, new UTF8Encoding(false), 16 * 1024, leaveOpen: true);
 
-                UseStateStore(false, false, store =>
+                var encodedBatch = UseStateStore(false, false, store =>
                 {
-                    foreach (var entry in pendingWrites)
+                    var batch = new (CandidateRecord Candidate, IReadOnlyList<CandidateTransitionRecord> Appended)[pendingWrites.Count];
+                    for (var i = 0; i < pendingWrites.Count; i++)
                     {
-                        var encoded = store.Save(entry.Candidate, entry.Transitions);
-                        writer.WriteLine(JsonSerializer.Serialize(new BacktestCandidateJournalEntry(
-                            entry.RecordType,
-                            entry.PersistedAtUtc,
-                            entry.Candidate,
-                            encoded)));
-                        committedCount++;
+                        batch[i] = (pendingWrites[i].Candidate, pendingWrites[i].Transitions);
                     }
-                    return true;
+                    return store.SaveBatch(batch);
                 });
+
+                for (var i = 0; i < pendingWrites.Count; i++)
+                {
+                    var entry = pendingWrites[i];
+                    writer.WriteLine(JsonSerializer.Serialize(new BacktestCandidateJournalEntry(
+                        entry.RecordType,
+                        entry.PersistedAtUtc,
+                        entry.Candidate,
+                        encodedBatch[i])));
+                }
 
                 writer.Flush();
                 if (flushToDisk)
                 {
                     stream.Flush(flushToDisk: true);
                 }
+                // Advance committedCount only after both SQLite commit and NDJSON stream flush succeed.
+                committedCount = pendingWrites.Count;
             }
             finally
             {
@@ -438,6 +447,10 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
                 if (pendingCandidates.TryGetValue(candidateId, out var pending))
                 {
                     return Clone(pending);
+                }
+                if (!knownCandidateIds.Contains(candidateId))
+                {
+                    return null;
                 }
                 return UseStateStore(true, false, store => store.Get(candidateId));
             }

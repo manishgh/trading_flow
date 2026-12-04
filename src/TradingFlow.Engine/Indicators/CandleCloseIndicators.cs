@@ -176,15 +176,64 @@ public sealed class CandleCloseIndicators
     }
 
     // Match IncrementalVolumeEvidenceState's exact reliability classification without storing session volume buckets.
-    private string ResolveReliability()
+    private string ResolveReliability() => ResolveReliability(profile, dataFeed, adjustmentPolicy, mixedFeed, mixedAdjustment);
+
+    // Produces a metadata-only IndicatorSnapshot (preserving propagated receipt watermarks) without running numeric indicator state.
+    public static IndicatorSnapshot CreateMetadataSnapshot(
+        OhlcvBar bar,
+        MarketEvidenceProfile profile,
+        MarketSourceBasis? sourceBasis,
+        DateTimeOffset availableAtUtc)
     {
-        if (mixedFeed) return "mixed_feed";
-        if (dataFeed == "unspecified") return "feed_unspecified";
-        if (!String.Equals(dataFeed, profile.OperationalRules.RequiredDataFeed, StringComparison.OrdinalIgnoreCase))
+        ArgumentNullException.ThrowIfNull(bar);
+        ArgumentNullException.ThrowIfNull(profile);
+        var feed = sourceBasis?.DataFeed ?? NormalizeSource(bar.DataFeed);
+        var adjustment = sourceBasis?.AdjustmentPolicy ?? NormalizeSource(bar.AdjustmentPolicy);
+        var hasMixedFeed = sourceBasis?.HasMixedFeeds ?? false;
+        var hasMixedAdjustment = sourceBasis?.HasMixedAdjustments ?? false;
+        var completed = bar.Timestamp.Add(Market.TimeframeParser.Parse(bar.Timeframe));
+        return new IndicatorSnapshot(
+            bar.Ticker,
+            bar.Timestamp,
+            bar.Timeframe,
+            bar.Close,
+            bar.Volume,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            MarketEvidenceProfileVersion: profile.Version,
+            RelativeVolumeMinimumSamples: profile.MinimumValidSamples,
+            DataFeed: hasMixedFeed ? "mixed" : feed,
+            AdjustmentPolicy: hasMixedAdjustment ? "mixed" : adjustment,
+            MarketEvidenceReliability: ResolveReliability(profile, feed, adjustment, hasMixedFeed, hasMixedAdjustment),
+            AvailableAtUtc: availableAtUtc > completed ? availableAtUtc : null);
+    }
+
+    // Classifies source-basis reliability identically to IncrementalVolumeEvidenceState from normalized feed and adjustment labels.
+    private static string ResolveReliability(
+        MarketEvidenceProfile profile,
+        string? feed,
+        string? adjustment,
+        bool hasMixedFeed,
+        bool hasMixedAdjustment)
+    {
+        if (hasMixedFeed) return "mixed_feed";
+        if (feed == "unspecified") return "feed_unspecified";
+        if (!String.Equals(feed, profile.OperationalRules.RequiredDataFeed, StringComparison.OrdinalIgnoreCase))
             return "unexpected_feed";
-        if (mixedAdjustment) return "mixed_adjustment_policy";
-        if (adjustmentPolicy == "unspecified") return "adjustment_policy_unspecified";
-        return String.Equals(adjustmentPolicy, profile.OperationalRules.RequiredAdjustmentPolicy, StringComparison.OrdinalIgnoreCase)
+        if (hasMixedAdjustment) return "mixed_adjustment_policy";
+        if (adjustment == "unspecified") return "adjustment_policy_unspecified";
+        return String.Equals(adjustment, profile.OperationalRules.RequiredAdjustmentPolicy, StringComparison.OrdinalIgnoreCase)
             ? "verified_same_feed" : "unexpected_adjustment_policy";
     }
 

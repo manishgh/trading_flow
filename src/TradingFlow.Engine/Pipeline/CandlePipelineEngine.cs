@@ -449,7 +449,8 @@ public sealed class CandlePipelineEngine
             barResampler,
             retainedBarBudget,
             sourceBases,
-            cancellationToken);
+            cancellationToken,
+            request.UseDeterministicProgress ? null : progress);
         await PersistCandlesAsync(request, derivedBars, "derived", cancellationToken);
 
         foreach (var failedTicker in failures.Keys)
@@ -705,9 +706,13 @@ public sealed class CandlePipelineEngine
         BarResampler barResampler,
         RetainedBarBudget retainedBarBudget,
         ConcurrentDictionary<TickerTimeframeKey, MarketSourceBasis> sourceBases,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IProgress<string>? progress = null)
     {
         var derivedSeries = new List<IReadOnlyList<OhlcvBar>>();
+        var totalTickers = grouped.Count;
+        var completedTickers = 0;
+        var nextProgressReportAt = DateTimeOffset.MinValue;
         foreach (var (ticker, barsByTimeframe) in grouped)
         {
             var missing = request.RequiredTimeframes
@@ -716,6 +721,7 @@ public sealed class CandlePipelineEngine
                 .ToArray();
             if (missing.Length == 0)
             {
+                completedTickers++;
                 continue;
             }
 
@@ -723,6 +729,7 @@ public sealed class CandlePipelineEngine
             {
                 failures[ticker] =
                     $"Cannot derive required timeframes [{String.Join(", ", missing)}] because source timeframe {request.DeriveFromTimeframe} was not loaded.";
+                completedTickers++;
                 continue;
             }
 
@@ -750,6 +757,14 @@ public sealed class CandlePipelineEngine
                 barsByTimeframe[target] = resampled;
                 derivedSeries.Add(resampled);
                 metrics.IncrementDerivedTimeframe();
+            }
+
+            completedTickers++;
+            var now = DateTimeOffset.UtcNow;
+            if (progress is not null && (completedTickers == totalTickers || now >= nextProgressReportAt))
+            {
+                nextProgressReportAt = now.AddSeconds(2);
+                progress.Report($"Derived missing timeframes for {completedTickers}/{totalTickers} ticker(s).");
             }
         }
 

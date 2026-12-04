@@ -62,12 +62,13 @@ public sealed partial class BacktestRunner
         });
     }
 
-    // A profile adds only its own calculation dependencies; adding another consumer never invalidates this immutable projection.
-    private static string ProjectionManifest(string sourceManifest, string key, MarketEvidenceProfile profile) =>
+    // A profile adds only its own calculation dependencies and enabled feature mask so partial projections never collide.
+    private static string ProjectionManifest(string sourceManifest, string key, MarketEvidenceProfile profile,
+        IndicatorFeatureFlags enabledFeatures) =>
         JsonSerializer.Serialize(new
         {
-            SchemaVersion = 3, Source = sourceManifest, Key = key, profile.Version, profile.LookbackSessions,
-            profile.MinimumValidSamples, profile.ExchangeTimeZone, profile.OperationalRules,
-            profile.AllowStandardWeekdayFallback
+            SchemaVersion = 4, Source = sourceManifest, Key = key, EnabledFeatures = (ulong)enabledFeatures,
+            profile.Version, profile.LookbackSessions, profile.MinimumValidSamples, profile.ExchangeTimeZone,
+            profile.OperationalRules, profile.AllowStandardWeekdayFallback
         });
 }

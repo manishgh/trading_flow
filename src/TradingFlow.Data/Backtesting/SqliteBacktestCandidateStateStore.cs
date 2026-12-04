@@ -70,34 +70,65 @@ public sealed class SqliteBacktestCandidateStateStore : IDisposable
     }
 
     /// <summary>Commits fragments, transitions and candidate version together, returning references for the durable journal.</summary>
-    public IReadOnlyList<CandidateTransitionRecord> Save(CandidateRecord candidate, IReadOnlyList<CandidateTransitionRecord> appended)
+    public IReadOnlyList<CandidateTransitionRecord> Save(CandidateRecord candidate, IReadOnlyList<CandidateTransitionRecord> appended) =>
+        SaveBatch([(candidate, appended)])[0];
+
+    /// <summary>Commits an entire batch of candidate mutations inside a single SQLite transaction, preserving exact per-entry evidence encoding.</summary>
+    public IReadOnlyList<IReadOnlyList<CandidateTransitionRecord>> SaveBatch(
+        IReadOnlyList<(CandidateRecord Candidate, IReadOnlyList<CandidateTransitionRecord> Appended)> batch)
     {
+        if (batch.Count == 0) return [];
         using var transaction = connection.BeginTransaction();
-        if (appended.Any(item => item.EvidenceJson.Length > MaximumRecordCharacters))
-            throw new InvalidDataException("Candidate audit record exceeds the supported size; evidence was not truncated.");
-        var encoded = appended.Select(item => Evidence.Encode(item, transaction)).ToArray();
-        using var command = connection.CreateCommand();
-        command.Transaction = transaction;
-        command.CommandText = """
+        using var candidateCommand = connection.CreateCommand();
+        candidateCommand.Transaction = transaction;
+        candidateCommand.CommandText = """
             INSERT INTO candidates(id,at,symbol,payload) VALUES($id,$at,$symbol,$payload)
             ON CONFLICT(id) DO UPDATE SET payload=excluded.payload;
             """;
-        command.Parameters.AddWithValue("$id", candidate.CandidateId.ToString("D"));
-        command.Parameters.AddWithValue("$at", candidate.DiscoveredAtUtc.UtcTicks);
-        command.Parameters.AddWithValue("$symbol", candidate.Symbol);
-        command.Parameters.AddWithValue("$payload", SerializeBounded(candidate));
-        command.ExecuteNonQuery();
-        foreach (var item in encoded)
+        var idParam = candidateCommand.Parameters.Add("$id", SqliteType.Text);
+        var atParam = candidateCommand.Parameters.Add("$at", SqliteType.Integer);
+        var symbolParam = candidateCommand.Parameters.Add("$symbol", SqliteType.Text);
+        var payloadParam = candidateCommand.Parameters.Add("$payload", SqliteType.Text);
+        candidateCommand.Prepare();
+
+        using var transitionCommand = connection.CreateCommand();
+        transitionCommand.Transaction = transaction;
+        transitionCommand.CommandText = "INSERT INTO transitions(candidate_id,sequence,payload) VALUES($id,$sequence,$payload)";
+        var tIdParam = transitionCommand.Parameters.Add("$id", SqliteType.Text);
+        var tSeqParam = transitionCommand.Parameters.Add("$sequence", SqliteType.Integer);
+        var tPayloadParam = transitionCommand.Parameters.Add("$payload", SqliteType.Text);
+        transitionCommand.Prepare();
+
+        var results = new IReadOnlyList<CandidateTransitionRecord>[batch.Count];
+        for (var i = 0; i < batch.Count; i++)
         {
-            command.Parameters.Clear();
-            command.CommandText = "INSERT INTO transitions(candidate_id,sequence,payload) VALUES($id,$sequence,$payload)";
-            command.Parameters.AddWithValue("$id", candidate.CandidateId.ToString("D"));
-            command.Parameters.AddWithValue("$sequence", item.Sequence);
-            command.Parameters.AddWithValue("$payload", SerializeBounded(item));
-            command.ExecuteNonQuery();
+            var (candidate, appended) = batch[i];
+            if (appended.Any(item => item.EvidenceJson.Length > MaximumRecordCharacters))
+                throw new InvalidDataException("Candidate audit record exceeds the supported size; evidence was not truncated.");
+            var encoded = appended.Count == 0
+                ? Array.Empty<CandidateTransitionRecord>()
+                : appended.Select(item => Evidence.Encode(item, transaction)).ToArray();
+            var candidateIdText = candidate.CandidateId.ToString("D");
+            idParam.Value = candidateIdText;
+            atParam.Value = candidate.DiscoveredAtUtc.UtcTicks;
+            symbolParam.Value = candidate.Symbol;
+            payloadParam.Value = SerializeBounded(candidate);
+            candidateCommand.ExecuteNonQuery();
+
+            for (var j = 0; j < encoded.Length; j++)
+            {
+                var item = encoded[j];
+                tIdParam.Value = candidateIdText;
+                tSeqParam.Value = item.Sequence;
+                tPayloadParam.Value = SerializeBounded(item);
+                transitionCommand.ExecuteNonQuery();
+            }
+
+            results[i] = encoded;
         }
+
         transaction.Commit();
-        return encoded;
+        return results;
     }
 
     /// <summary>Reads one candidate at a time using the chronology index, without sorting history in memory.</summary>

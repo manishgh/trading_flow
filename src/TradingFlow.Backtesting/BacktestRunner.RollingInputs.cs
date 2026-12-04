@@ -9,6 +9,9 @@ public sealed partial class BacktestRunner
 {
     private readonly List<RollingCandleSeriesStore> ownedRollingInputs = new();
     internal bool UseReferenceExecutionInputs { get; init; }
+    internal bool CompactIntradayAudit { get; init; }
+    internal bool UseDiskIndicatorProjectionCache { get; init; } = true;
+    internal BacktestReplayMetrics? ReplayMetrics { get; init; }
 
     // Admit canonical candles once on disk for every native signal, execution and resampling consumer.
     private IRollingCandleSeriesStore? CreateRollingExecutionInputs()

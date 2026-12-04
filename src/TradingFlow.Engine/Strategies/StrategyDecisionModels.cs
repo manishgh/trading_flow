@@ -90,7 +90,12 @@ public sealed record StrategyDecisionRequest(
     // The exchange calendar's next trading session after the setup bar's session; required by a scheduled entry rule.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateOnly? NextExchangeSessionDate = null,
     // Authoritative exchange session schedules (honoring early closes such as 13:00 NY) for daily sub-session rules.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableDictionary<DateOnly, MarketSessionSchedule>? SessionSchedules = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableDictionary<DateOnly, MarketSessionSchedule>? SessionSchedules = null)
+{
+    /// <summary>Optional precomputed intraday breakout evaluation from the same bar/context prefix to avoid duplicate evaluation in backtest replay.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IntradayBreakoutEvaluation? PrecomputedIntradayEvaluation { get; init; }
+}
 
 public sealed record StrategyDecisionRule(
     string Stage,

@@ -44,6 +44,30 @@ public sealed partial class BacktestRunner
         return longRejection;
     }
 
+    // Resolves the stop-context snapshot index safely for both full-series snapshots and bounded-tail snapshot slices.
+    internal static int ResolveStopContextSnapshotIndex(IReadOnlyList<IndicatorSnapshot> snapshots, StrategyOrderPlan plan)
+    {
+        var index = plan.StopContextIndex;
+        if (index >= 0 && index < snapshots.Count &&
+            (plan.StopContextTimestampUtc == default || snapshots[index].Timestamp == plan.StopContextTimestampUtc))
+        {
+            return index;
+        }
+
+        if (plan.StopContextTimestampUtc != default)
+        {
+            for (var i = snapshots.Count - 1; i >= 0; i--)
+            {
+                if (snapshots[i].Timestamp == plan.StopContextTimestampUtc)
+                {
+                    return i;
+                }
+            }
+        }
+
+        return -1;
+    }
+
     // Replay a long candidate using the existing order precedence and collect evidence only for the chosen completed close.
     private (BacktestCandidateTrade Candidate, int ExitIndex)? CreateCandidate(
         string candidateId,
@@ -65,7 +89,7 @@ public sealed partial class BacktestRunner
             return null;
         }
 
-        var stopContextIndex = canonicalOrderPlan.StopContextIndex;
+        var stopContextIndex = ResolveStopContextSnapshotIndex(snapshots, canonicalOrderPlan);
         if (stopContextIndex < 0 ||
             stopContextIndex >= entryIndex ||
             stopContextIndex >= snapshots.Count)
@@ -168,18 +192,23 @@ public sealed partial class BacktestRunner
 
             var barsHeld = eligibleBarsHeld;
             eligibleBarsHeld++;
-            var exitPriceLogTrend = TradingFlow.Engine.Execution.TechnicalExecutionEngine.ComputeLogTrend(
-                bars,
-                i,
-                strategy.ExitRules.ExitLogPriceLookbackBars,
-                x => x.Close,
-                addOne: false);
-            var exitVolumeLogTrend = TradingFlow.Engine.Execution.TechnicalExecutionEngine.ComputeLogTrend(
-                bars,
-                i,
-                strategy.ExitRules.ExitLogVolumeLookbackBars,
-                x => x.Volume,
-                addOne: true);
+            var exitPriceLogTrend = strategy.ExitRules.ExitOnLogPriceFade
+                ? TradingFlow.Engine.Execution.TechnicalExecutionEngine.ComputeLogTrend(
+                    bars,
+                    i,
+                    strategy.ExitRules.ExitLogPriceLookbackBars,
+                    x => x.Close,
+                    addOne: false)
+                : null;
+            var exitVolumeLogTrend = strategy.ExitRules.ExitOnLogPriceFade &&
+                strategy.ExitRules.RequireRisingVolumeForLogFadeExit
+                ? TradingFlow.Engine.Execution.TechnicalExecutionEngine.ComputeLogTrend(
+                    bars,
+                    i,
+                    strategy.ExitRules.ExitLogVolumeLookbackBars,
+                    x => x.Volume,
+                    addOne: true)
+                : null;
             var previousEligibleIndex = FindPreviousValidExecutionBarIndex(bars, i - 1, strategy);
             if (previousEligibleIndex >= entryIndex)
             {

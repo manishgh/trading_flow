@@ -33,3 +33,18 @@ public interface ICandleAvailabilitySeries
     // Return completion/receipt instants clamped to the preceding source dependency, in canonical source order.
     IEnumerable<DateTimeOffset> ReadAvailability(CancellationToken cancellationToken);
 }
+
+/// <summary>Precomputed OHLC and volume quality counts for a canonical bar range without re-deserializing bar payloads.</summary>
+public readonly record struct CandleQualityCounts(int TotalBars, int InvalidOhlc, int NegativeVolume, int ZeroVolume);
+
+/// <summary>Metadata-only quality and receipt-monotonicity queries over an admitted rolling candle series.</summary>
+public interface ICandleQualitySummarySeries
+{
+    // Counts total, invalid-OHLC, negative-volume, and zero-volume bars within [startUtc, endUtc] using indexed admission flags.
+    CandleQualityCounts CountQuality(DateTimeOffset startUtc, DateTimeOffset endUtc);
+    // Returns true when any bar in [startUtc, endUtc] becomes available earlier than a preceding bar in the same series.
+    bool HasNonMonotonicReceipts(DateTimeOffset startUtc, DateTimeOffset endUtc);
+}
+
+/// <summary>Marks a canonical disk-backed snapshot series that is strictly 1-to-1 aligned with its canonical bar series and monotonic availability clocks.</summary>
+public interface ICanonicalAlignedSnapshotSeries { }

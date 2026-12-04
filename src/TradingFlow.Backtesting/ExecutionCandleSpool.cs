@@ -44,6 +44,89 @@ internal sealed class ExecutionCandleSpool : IReadOnlyCollection<OhlcvBar>, IExe
         catch { connection.Dispose(); throw; }
     }
 
+    /// <summary>Streams bars directly from an async source into a fresh owned spool without an intermediate SQLite copy.</summary>
+    public static async Task<ExecutionCandleSpool> WriteAsync(string path, IAsyncEnumerable<OhlcvBar> bars, CancellationToken token,
+        bool requireMonotonicReceipts = true, string lookupTimeframe = "5m", Func<OhlcvBar, Exception>? onDuplicate = null)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+        using (new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }
+        var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+        {
+            DataSource = path, Mode = SqliteOpenMode.ReadWrite, Pooling = false
+        }.ToString());
+        try
+        {
+            connection.Open();
+            var spool = new ExecutionCandleSpool(connection, lookupTimeframe.Trim().ToLowerInvariant());
+            await spool.PopulateAsync(bars, token, requireMonotonicReceipts, onDuplicate);
+            return spool;
+        }
+        catch { connection.Dispose(); throw; }
+    }
+
+    // Populates the SQLite spool asynchronously in a single transaction, enforcing uniqueness and optional receipt monotonicity.
+    private async Task PopulateAsync(IAsyncEnumerable<OhlcvBar> bars, CancellationToken token,
+        bool requireMonotonicReceipts, Func<OhlcvBar, Exception>? onDuplicate)
+    {
+        using var schema = db.CreateCommand();
+        schema.CommandText = """
+            PRAGMA cache_size=-8192;
+            PRAGMA temp_store=FILE;
+            CREATE TABLE candles(seq INTEGER PRIMARY KEY, symbol TEXT NOT NULL, frame TEXT NOT NULL,
+                start INTEGER NOT NULL, duration INTEGER NOT NULL, available INTEGER NOT NULL, session INTEGER,
+                payload BLOB NOT NULL, UNIQUE(symbol,frame,start));
+            """;
+        schema.ExecuteNonQuery();
+        using var transaction = db.BeginTransaction();
+        using var insert = db.CreateCommand();
+        insert.Transaction = transaction;
+        insert.CommandText = "INSERT OR IGNORE INTO candles(symbol,frame,start,duration,available,session,payload) VALUES ($s,$f,$t,$d,$a,$n,$p)";
+        foreach (var name in new[] { "$s", "$f" }) insert.Parameters.Add(name, SqliteType.Text);
+        foreach (var name in new[] { "$t", "$d", "$a", "$n" }) insert.Parameters.Add(name, SqliteType.Integer);
+        insert.Parameters.Add("$p", SqliteType.Blob);
+        insert.Prepare();
+        var durations = new Dictionary<string, TimeSpan>(StringComparer.OrdinalIgnoreCase);
+        await foreach (var bar in bars.WithCancellation(token))
+        {
+            token.ThrowIfCancellationRequested();
+            var frame = bar.Timeframe.Trim().ToLowerInvariant();
+            if (!durations.TryGetValue(frame, out var span))
+                durations.Add(frame, span = TimeframeParser.Parse(frame));
+            var end = bar.Timestamp.Add(span);
+            insert.Parameters["$s"].Value = bar.Ticker.Trim().ToUpperInvariant();
+            insert.Parameters["$f"].Value = frame;
+            insert.Parameters["$t"].Value = bar.Timestamp.UtcTicks;
+            insert.Parameters["$d"].Value = span.Ticks;
+            insert.Parameters["$a"].Value = bar.KnownAtUtc > end ? bar.KnownAtUtc.Value.UtcTicks : end.UtcTicks;
+            insert.Parameters["$n"].Value = frame == "1d"
+                ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(bar.Timestamp, NewYork).DateTime).DayNumber : DBNull.Value;
+            insert.Parameters["$p"].Value = JsonSerializer.SerializeToUtf8Bytes(bar);
+            if (insert.ExecuteNonQuery() == 0)
+            {
+                throw onDuplicate?.Invoke(bar)
+                    ?? new InvalidDataException($"Duplicate execution candle for {bar.Ticker} {bar.Timeframe} at {bar.Timestamp:O}.");
+            }
+            if (BacktestValidator.IsInvalidOhlc(bar)) InvalidOhlc++;
+            if (bar.Volume < 0) NegativeVolume++;
+            if (bar.Volume == 0) ZeroVolume++;
+            Count = checked(Count + 1);
+        }
+        using var index = db.CreateCommand();
+        index.Transaction = transaction;
+        index.CommandText = """
+            CREATE INDEX timeline_order ON candles(available,start,symbol,duration,seq);
+            CREATE INDEX frame_order ON candles(frame,seq);
+            CREATE INDEX daily_sessions ON candles(symbol,session) WHERE session IS NOT NULL;
+            SELECT EXISTS(SELECT 1 FROM (
+              SELECT available,lag(available) OVER(PARTITION BY symbol,frame ORDER BY start) previous FROM candles
+            ) WHERE previous > available);
+            """;
+        if (Convert.ToInt32(index.ExecuteScalar()) != 0 && requireMonotonicReceipts)
+            throw new InvalidDataException("Execution candles become available out of event-time order.");
+        token.ThrowIfCancellationRequested();
+        transaction.Commit();
+    }
+
     private void Populate(IEnumerable<OhlcvBar> bars, CancellationToken token, bool requireMonotonicReceipts)
     {
         using var schema = db.CreateCommand();
@@ -156,7 +239,9 @@ internal sealed class ExecutionCandleSpool : IReadOnlyCollection<OhlcvBar>, IExe
     {
         var selected = frames.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (selected.Count == 0) return [];
-        return bars is ExecutionCandleSpool spool ? spool.ReadFrames(selected) : bars.Where(bar => selected.Contains(bar.Timeframe));
+        if (bars is ExecutionCandleSpool spool) return spool.ReadFrames(selected);
+        if (bars is RollingExecutionMarketView rollingView) return rollingView.ReadFrames(selected);
+        return bars.Where(bar => selected.Contains(bar.Timeframe));
     }
 
     // Use bound parameters even when timeframe names originate in an admitted strategy.

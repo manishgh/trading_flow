@@ -8,7 +8,7 @@ namespace TradingFlow.Backtesting;
 /// <summary>Run-owned immutable indicator projections with a fixed shared read cache and bounded write transactions.</summary>
 internal sealed class IndicatorSnapshotSpool : IDisposable
 {
-    internal const int WindowSize = 256, MaximumCachedWindows = 8, TransactionSize = 4096;
+    internal const int WindowSize = 256, MaximumCachedWindows = 64, TransactionSize = 4096;
     private readonly object gate = new();
     private static long nextOwner;
     private readonly long ownerOrder = Interlocked.Increment(ref nextOwner);
@@ -264,7 +264,7 @@ internal sealed class IndicatorSnapshotSpool : IDisposable
     private readonly record struct WindowKey(int Series, int Page);
     private sealed record Window(WindowKey Key, IndicatorSnapshot[] Snapshots);
 
-    internal sealed class Series : IReadOnlyList<IndicatorSnapshot>
+    internal sealed class Series : IReadOnlyList<IndicatorSnapshot>, TradingFlow.Engine.Abstractions.ICanonicalAlignedSnapshotSeries
     {
         private readonly IndicatorSnapshotSpool owner;
         internal int Id { get; }

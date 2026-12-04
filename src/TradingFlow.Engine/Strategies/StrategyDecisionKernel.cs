@@ -211,9 +211,10 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
         var setupAvailableAt = IsDecisionHour(request) ? asOfUtc : latest.Timestamp.Add(TimeframeParser.Parse(request.Strategy.Timeframe));
         if (request.Strategy.EntryRules.OpeningRangeBreakout is not null)
         {
-            var evaluation = request.PreviousSessionContext is { } context
-                ? new OpeningRangeBreakoutEvaluator().Evaluate(request.Strategy, setupBars, setupSnapshots, context, asOfUtc)
-                : new IntradayBreakoutEvaluation(null, "opening_range_context_unavailable");
+            var evaluation = request.PrecomputedIntradayEvaluation
+                ?? (request.PreviousSessionContext is { } context
+                    ? new OpeningRangeBreakoutEvaluator().Evaluate(request.Strategy, setupBars, setupSnapshots, context, asOfUtc)
+                    : new IntradayBreakoutEvaluation(null, "opening_range_context_unavailable"));
             AddRule(rules, "qualification", evaluation.RejectionReason ?? "opening_range_qualified",
                 evaluation.Signal is not null, "opening_range_breakout", new { evaluation, context = request.PreviousSessionContext });
             if (evaluation.Signal is not { } pending)

@@ -363,19 +363,31 @@ public static class StrategyDecisionRequestAssembler
             }
         }
 
-        // Always validate causal KnownAtUtc receipts on [0..startIndex-1] so delayed-receipt bars cannot inflate totalCompletedCount.
+        // Canonical disk-backed availability series precompute the monotonic running max of max(barEnd, KnownAtUtc) in O(1);
+        // when AvailabilityClocks[startIndex - 1] <= asOfUtc, every bar in [0..startIndex-1] is strictly ordered and causal.
         var previousTimestamp = DateTimeOffset.MinValue;
-        for (var i = 0; i < startIndex; i++)
+        var prefixProvenCausal = startIndex > 0 &&
+            sourceBars is IWindowedCandleSeries &&
+            sourceBars is ICandleAvailabilitySeries availability &&
+            availability.AvailabilityClocks[startIndex - 1] <= asOfUtc;
+        if (!prefixProvenCausal)
         {
-            var bar = sourceBars[i];
-            if (bar.Timestamp <= previousTimestamp ||
-                bar.Timestamp.Add(duration) > asOfUtc ||
-                (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
+            for (var i = 0; i < startIndex; i++)
             {
-                return false;
-            }
+                var bar = sourceBars[i];
+                if (bar.Timestamp <= previousTimestamp ||
+                    bar.Timestamp.Add(duration) > asOfUtc ||
+                    (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
+                {
+                    return false;
+                }
 
-            previousTimestamp = bar.Timestamp;
+                previousTimestamp = bar.Timestamp;
+            }
+        }
+        else
+        {
+            previousTimestamp = sourceBars[startIndex - 1].Timestamp;
         }
 
         var sliceLength = prefixLength - startIndex;
@@ -512,22 +524,34 @@ public static class StrategyDecisionRequestAssembler
         var barBuilder = ImmutableArray.CreateBuilder<OhlcvBar>(sliceLength);
         var snapshotBuilder = ImmutableArray.CreateBuilder<IndicatorSnapshot>(sliceLength);
         var previousTimestamp = DateTimeOffset.MinValue;
-        // Always validate causal KnownAtUtc / AvailableAtUtc alignment on [0..startIndex-1] when slicing a full series so
-        // delayed-receipt bars never inflate totalCompletedCount or bypass RequireCausalSnapshotAlignment.
-        for (var i = 0; i < startIndex; i++)
+        // Canonical disk-backed bar + snapshot pairs are strictly 1-to-1 aligned and share monotonic AvailabilityClocks;
+        // when AvailabilityClocks[startIndex - 1] <= asOfUtc, every bar/snapshot in [0..startIndex-1] is proven causal in O(1).
+        var prefixProvenCausal = startIndex > 0 &&
+            sourceBars is IWindowedCandleSeries &&
+            sourceBars is ICandleAvailabilitySeries availability &&
+            sourceSnapshots is ICanonicalAlignedSnapshotSeries &&
+            availability.AvailabilityClocks[startIndex - 1] <= asOfUtc;
+        if (!prefixProvenCausal)
         {
-            var bar = sourceBars[i];
-            var snap = sourceSnapshots[i];
-            if (bar.Timestamp <= previousTimestamp ||
-                snap.Timestamp != bar.Timestamp ||
-                snap.AvailableAtUtc > asOfUtc ||
-                bar.Timestamp.Add(duration) > asOfUtc ||
-                (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
+            for (var i = 0; i < startIndex; i++)
             {
-                return false;
-            }
+                var bar = sourceBars[i];
+                var snap = sourceSnapshots[i];
+                if (bar.Timestamp <= previousTimestamp ||
+                    snap.Timestamp != bar.Timestamp ||
+                    snap.AvailableAtUtc > asOfUtc ||
+                    bar.Timestamp.Add(duration) > asOfUtc ||
+                    (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
+                {
+                    return false;
+                }
 
-            previousTimestamp = bar.Timestamp;
+                previousTimestamp = bar.Timestamp;
+            }
+        }
+        else
+        {
+            previousTimestamp = sourceBars[startIndex - 1].Timestamp;
         }
 
         for (var i = startIndex; i < prefixLength; i++)

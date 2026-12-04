@@ -64,7 +64,10 @@ public sealed partial class BacktestRunner
             ?? throw new InvalidDataException($"Opening execution slice missing: {signal.Ticker} {entryOpen:O}.");
         var isShort = plan.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
         var amount = run.Portfolio.StartingCapital / run.Portfolio.MaxConcurrentPositions;
-        var referenceVolume = snapshots[plan.StopContextIndex].RelativeVolume ?? 1m;
+        var stopContextIndex = ResolveStopContextSnapshotIndex(snapshots, plan);
+        if (stopContextIndex < 0)
+            throw new InvalidDataException($"Stop context snapshot missing for {signal.Ticker} at {plan.StopContextTimestampUtc:O}.");
+        var referenceVolume = snapshots[stopContextIndex].RelativeVolume ?? 1m;
         var entryPrice = isShort
             ? DynamicSlippageModel.ApplyShortEntrySlippage(opening.Open, referenceVolume, strategy.Execution.SlippageBps, amount)
             : DynamicSlippageModel.ApplyLongSlippage(opening.Open, referenceVolume, strategy.Execution.SlippageBps, amount);
@@ -252,10 +255,15 @@ internal static class FineExecutionTiming
                 }
                 else
                 {
-                    var priceTrend = TechnicalExecutionEngine.ComputeLogTrend(daily, i,
-                        strategy.ExitRules.ExitLogPriceLookbackBars, b => b.Close, false);
-                    var volumeTrend = TechnicalExecutionEngine.ComputeLogTrend(daily, i,
-                        strategy.ExitRules.ExitLogVolumeLookbackBars, b => b.Volume, true);
+                    var priceTrend = strategy.ExitRules.ExitOnLogPriceFade
+                        ? TechnicalExecutionEngine.ComputeLogTrend(daily, i,
+                            strategy.ExitRules.ExitLogPriceLookbackBars, b => b.Close, false)
+                        : null;
+                    var volumeTrend = strategy.ExitRules.ExitOnLogPriceFade &&
+                        strategy.ExitRules.RequireRisingVolumeForLogFadeExit
+                        ? TechnicalExecutionEngine.ComputeLogTrend(daily, i,
+                            strategy.ExitRules.ExitLogVolumeLookbackBars, b => b.Volume, true)
+                        : null;
                     reason = engine.GetTechnicalOrTimeExitReason(strategy, snapshots[i], barsHeld,
                         bar.Timestamp, entrySource, priceTrend?.Slope, volumeTrend?.Slope, snapshots[i - 1], observations);
                 }

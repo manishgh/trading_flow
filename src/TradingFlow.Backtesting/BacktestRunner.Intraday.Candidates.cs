@@ -58,15 +58,29 @@ public sealed partial class BacktestRunner
             try
             {
             cancellationToken.ThrowIfCancellationRequested();
+            var features = StrategySubscriptionPlan.ResolveFeatureSet(strategy);
             var memberDays = memberSessions?.EligibleDays(ticker).ToHashSet();
             if (!preparedMarket.MarketState.TickerStates.TryGetValue(ticker, out var state) ||
-                !state.BarsByTimeframe.TryGetValue("5m", out var bars) ||
-                !state.SnapshotsByTimeframe.TryGetValue("5m", out var snapshots))
+                !state.BarsByTimeframe.TryGetValue("5m", out var bars))
             {
                 batches[rank] = StrategyTickerBacktestBatch.Failed(ticker, strategy, "five_minute_market_evidence_unavailable") with
                     { IntradayUnavailableFromUtc = FirstRequiredOpen(memberDays, schedules, zone, preparedMarket.WindowStart) };
                 return;
             }
+            var selectedSnapshots = SelectStrategySnapshots(strategy, ticker, state.SnapshotsByTimeframe, null, cancellationToken);
+            selectedSnapshots.TryGetValue("5m", out var snapshots);
+            if (snapshots is null && features.RequiresFiveMinuteSnapshots)
+            {
+                batches[rank] = StrategyTickerBacktestBatch.Failed(ticker, strategy, "five_minute_market_evidence_unavailable") with
+                    { IntradayUnavailableFromUtc = FirstRequiredOpen(memberDays, schedules, zone, preparedMarket.WindowStart) };
+                return;
+            }
+            var metadataResolver = snapshots is null
+                ? new IntradayMetadataSnapshotResolver(bars,
+                    preparedMarket.MarketState.Indicators?.EvidenceProfile
+                        ?? throw new InvalidDataException("Intraday metadata snapshots require an authoritative evidence profile."),
+                    state.BasisByTimeframe.GetValueOrDefault("5m"))
+                : null;
             var sessionBars = new IntradaySessionBarWindow(bars, schedules, zone,
                 (recipe is null ? 20 : RecipeBaselineSessions(recipe)) + 2);
             var requiredIndicatorBars = Math.Max(strategy.Dependencies?.IndicatorWarmupBars ?? run.Engine.IndicatorWarmupBars,
@@ -135,11 +149,15 @@ public sealed partial class BacktestRunner
                     maximum = Math.Max(maximum, confirmation.High);
                     var asOf = confirmation.Timestamp.AddMinutes(5);
                     // A late prerequisite receipt delays this snapshot and every later dependent observation.
-                    var observation = IntradaySnapshotIndex(snapshots, confirmation.Timestamp);
+                    var observation = snapshots is not null
+                        ? IntradaySnapshotIndex(snapshots, confirmation.Timestamp)
+                        : metadataResolver!.FindIndex(confirmation.Timestamp);
                     if (observation < 0) firstMissingCurrent ??= confirmation;
                     else
                     {
-                        var snapshot = snapshots[observation];
+                        var snapshot = snapshots is not null
+                            ? snapshots[observation]
+                            : metadataResolver!.GetSnapshot(confirmation, observation);
                         prefixSnapshots[prefixLength - 1] = snapshot;
                         if (snapshot?.AvailableAtUtc is { } available && available > asOf) asOf = available;
                     }
@@ -162,9 +180,13 @@ public sealed partial class BacktestRunner
                     {
                         for (var position = 0; position < priorBars.Length; position++)
                         {
-                            var priorObservation = IntradaySnapshotIndex(snapshots, priorBars[position].Timestamp);
+                            var priorObservation = snapshots is not null
+                                ? IntradaySnapshotIndex(snapshots, priorBars[position].Timestamp)
+                                : metadataResolver!.FindIndex(priorBars[position].Timestamp);
                             if (priorObservation < 0) firstMissingPrior ??= priorBars[position];
-                            else prefixSnapshots[position] = snapshots[priorObservation];
+                            else prefixSnapshots[position] = snapshots is not null
+                                ? snapshots[priorObservation]
+                                : metadataResolver!.GetSnapshot(priorBars[position], priorObservation);
                         }
                         priorSnapshotsLoaded = true;
                     }
@@ -175,6 +197,7 @@ public sealed partial class BacktestRunner
                         diagnostics.IncrementRejection("required_completed_snapshot_missing");
                         continue;
                     }
+                    if (CompactIntradayAudit && !orderDecisionBar) continue;
                     var context = new IntradayBreakoutContext(boundedCalendar, increment.TickSize,
                         asOf, increment.PolicyId + ":" + increment.SourceUrl + ";" +
                         UsEquityOrderIncrementResolver.EffectiveBoundarySourceUrl + ";" + UsEquityOrderIncrementResolver.EndBoundarySourceUrl,
@@ -186,8 +209,7 @@ public sealed partial class BacktestRunner
                     };
                     var completed = new ArraySegment<OhlcvBar>(prefixBars, 0, prefixLength);
                     var completedSnapshots = new ArraySegment<IndicatorSnapshot>(prefixSnapshots, 0, prefixLength);
-                    // The recipe cannot provide a signal (or change discovery expiry) away from its calendar range close.
-                    // Keep the persisted shared-kernel evaluation on every close, including those outside the order window.
+                    // Evaluate once and pass the exact precomputed evaluation into the shared kernel to eliminate duplicate work.
                     var preview = UseReferenceExecutionInputs || recipe is null || orderDecisionBar || asOf == recipeClose
                         ? openingEvaluator.Evaluate(strategy, completed, completedSnapshots, context, asOf) : null;
                     var key = StrategyDecisionRequestAssembler.CreateSetupKey(strategy.StrategyId, "5m", completed[^2].Timestamp);
@@ -200,7 +222,10 @@ public sealed partial class BacktestRunner
                         new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["5m"] = completedSnapshots },
                         Array.Empty<CatalystEvent>(), asOf, discovery, eligibility,
                         eligibility with { Source = "strategy_has_no_regime_gate" }, StrategyCandidateState.DataWarming,
-                        0, key, asOf, expiry, 2, simulationRun.RunId, previousSessionContext: context);
+                        0, key, asOf, expiry, 2, simulationRun.RunId, previousSessionContext: context) with
+                        {
+                            PrecomputedIntradayEvaluation = preview
+                        };
                     var persisted = await orchestrator.EvaluateAsync(simulationRun, request, cancellationToken);
                     request = null!;
                     if (!orderDecisionBar) continue;
@@ -461,4 +486,76 @@ public sealed partial class BacktestRunner
     // Keep source-session grouping explicit in New York even when UTC and local dates differ.
     private static DateOnly IntradaySessionDate(DateTimeOffset timestamp, TimeZoneInfo zone) =>
         DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timestamp, zone).DateTime);
+
+    // Supplies metadata-only IndicatorSnapshots with exact monotonic receipt availability when numeric 5m indicators are skipped (e.g. ORB 2.x).
+    private sealed class IntradayMetadataSnapshotResolver
+    {
+        private readonly IReadOnlyList<OhlcvBar> bars;
+        private readonly IIndexedCandleSeries? indexed;
+        private readonly IReadOnlyList<DateTimeOffset>? availabilityClocks;
+        private readonly DateTimeOffset[]? materializedClocks;
+        private readonly MarketEvidenceProfile profile;
+        private readonly MarketSourceBasis? sourceBasis;
+
+        public IntradayMetadataSnapshotResolver(
+            IReadOnlyList<OhlcvBar> bars,
+            MarketEvidenceProfile profile,
+            MarketSourceBasis? sourceBasis)
+        {
+            this.bars = bars;
+            this.profile = profile;
+            this.sourceBasis = sourceBasis;
+            indexed = bars as IIndexedCandleSeries;
+            if (bars is ICandleAvailabilitySeries availability)
+            {
+                availabilityClocks = availability.AvailabilityClocks;
+            }
+            else
+            {
+                var clocks = new DateTimeOffset[bars.Count];
+                var clock = DateTimeOffset.MinValue;
+                var duration = TimeSpan.FromMinutes(5);
+                for (var i = 0; i < bars.Count; i++)
+                {
+                    var bar = bars[i];
+                    var completed = bar.Timestamp.Add(duration);
+                    var available = bar.KnownAtUtc is { } received && received > completed ? received : completed;
+                    if (available > clock) clock = available;
+                    clocks[i] = clock;
+                }
+                materializedClocks = clocks;
+            }
+        }
+
+        // Resolves the canonical 0-based ordinal of timestamp in the 5m bar series without retaining a full timestamp dictionary.
+        public int FindIndex(DateTimeOffset timestamp)
+        {
+            if (indexed is not null)
+            {
+                var position = indexed.LowerBoundTimestamp(timestamp);
+                return position < bars.Count && bars[position].Timestamp == timestamp ? position : -1;
+            }
+
+            var low = 0;
+            var high = bars.Count - 1;
+            while (low <= high)
+            {
+                var middle = low + ((high - low) >> 1);
+                var comparison = bars[middle].Timestamp.CompareTo(timestamp);
+                if (comparison == 0) return middle;
+                if (comparison < 0) low = middle + 1;
+                else high = middle - 1;
+            }
+            return -1;
+        }
+
+        // Constructs the exact metadata-only snapshot for the bar at observation with propagated receipt availability preserved.
+        public IndicatorSnapshot GetSnapshot(OhlcvBar bar, int observation)
+        {
+            var availableAtUtc = availabilityClocks is not null
+                ? availabilityClocks[observation]
+                : materializedClocks![observation];
+            return CandleCloseIndicators.CreateMetadataSnapshot(bar, profile, sourceBasis, availableAtUtc);
+        }
+    }
 }

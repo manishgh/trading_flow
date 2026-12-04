@@ -222,6 +222,7 @@ builder.Services.AddSingleton(services => new TradingFlow.Backtesting.Configured
     newsLogger: services.GetRequiredService<ILogger<TradingFlow.Alpaca.AlpacaNewsProvider>>()));
 builder.Services.AddSingleton<TradingFlow.Backtesting.IPreparedMarketDataBindingStore, PreparedMarketDataEventBindingStore>();
 builder.Services.AddSingleton<TradingFlow.Backtesting.BacktestRunner>();
+builder.Services.AddSingleton<TradingFlow.Backtesting.IMultiBookBacktestExecutor, TradingFlow.Backtesting.SharedMultiBookReplayRunner>();
 builder.Services.AddSingleton<IBacktestRunExecutor, BacktestRunExecutor>();
 builder.Services.AddSingleton(new BacktestJobServiceOptions(
     MaxConcurrentJobs: ParsePositiveInteger(
