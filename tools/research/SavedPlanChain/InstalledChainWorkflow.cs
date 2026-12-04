@@ -24,7 +24,7 @@ using TradingFlow.Web.Services;
 namespace TradingFlow.SavedPlanChain;
 
 /// <summary>Composes existing installed services without running Web startup, migrations, hosted workers or broker clients.</summary>
-public sealed class InstalledChainWorkflow : IChainWorkflow
+public sealed partial class InstalledChainWorkflow : IChainWorkflow
 {
     private readonly ChainRoots roots;
     private readonly string codeSha256;

@@ -47,7 +47,7 @@ public sealed partial class BacktestRunner
                 if (candidateSessionSchedules.Count == 0)
                     throw new InvalidOperationException("Authoritative exchange calendar is empty; backtest setup expiry cannot be established.");
             }
-            else if (UseLocalReplayInputs(run) || run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase))
+            else if (HasPreparedReplayInputs() || run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"Authoritative exchange calendar unavailable for {run.Provider} backtest.");
             foreach (var strategy in active)
             {
@@ -173,7 +173,9 @@ public sealed partial class BacktestRunner
     {
         if (provider is IListingExchangeSource direct) return await direct.LoadListingExchangesAsync(cancellationToken);
         var configured = UseLocalReplayInputs(run)
-            ? OpenFrozenCatalog(run) ?? throw new InvalidDataException("Local replay requires a frozen security-master dataset for listing exchanges.")
+            ? OpenFrozenCatalog(run) ?? throw new InvalidDataException(
+                $"The Nasdaq home-market rule ({regime.NasdaqListingBenchmark}) needs a frozen security-master dataset for listing exchanges. " +
+                "Configure providers.evidence_catalog.security_master_dataset from a published research screen.")
             : _dataProviders.CreateMarket(run, RequireRawArchiveWriter(), _csvSourceRoot);
         try
         {

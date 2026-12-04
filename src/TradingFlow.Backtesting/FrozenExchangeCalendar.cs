@@ -11,13 +11,19 @@ public sealed record FrozenExchangeCalendar(DateOnly From, DateOnly Through, str
     string PayloadSha256, IReadOnlyList<FrozenExchangeSession> Sessions)
 {
     /// <summary>Verifies receipt and payload bytes, declared capture range and actual exchange-session boundaries.</summary>
-    public static FrozenExchangeCalendar Read(string receiptPath, string receiptSha256)
+    public static FrozenExchangeCalendar Read(string receiptPath, string receiptSha256) =>
+        ReadAsync(receiptPath, receiptSha256, static (path, hash) => new ValueTask<JsonDocument>(ReadVerified(path, hash)))
+            .GetAwaiter().GetResult();
+
+    /// <summary>Shares the frozen calendar format checks with callers that already own the receipt and payload leases.</summary>
+    internal static async ValueTask<FrozenExchangeCalendar> ReadAsync(string receiptPath, string receiptSha256,
+        Func<string, string, ValueTask<JsonDocument>> readVerified)
     {
         if (!Path.IsPathFullyQualified(receiptPath) || !receiptPath.EndsWith(".receipt.json", StringComparison.Ordinal))
             throw new InvalidDataException("A frozen calendar requires an absolute captured .receipt.json path.");
         try
         {
-            using var receipt = ReadVerified(receiptPath, receiptSha256);
+            using var receipt = await readVerified(receiptPath, receiptSha256);
             var metadata = receipt.RootElement;
             if (metadata.GetProperty("HttpStatus").GetInt32() != 200 || metadata.GetProperty("OriginalHistoricalReceiptClaim").GetBoolean() ||
                 metadata.GetProperty("CapturedUtc").GetDateTimeOffset().Offset != TimeSpan.Zero)
@@ -26,7 +32,7 @@ public sealed record FrozenExchangeCalendar(DateOnly From, DateOnly Through, str
             var through = DateOnly.ParseExact(metadata.GetProperty("End").GetString()!, "yyyy-MM-dd", CultureInfo.InvariantCulture);
             var payloadPath = receiptPath[..^".receipt.json".Length] + ".json";
             var payloadHash = metadata.GetProperty("Sha256").GetString()!;
-            using var payload = ReadVerified(payloadPath, payloadHash);
+            using var payload = await readVerified(payloadPath, payloadHash);
             if (through < from || payload.RootElement.ValueKind != JsonValueKind.Array ||
                 payload.RootElement.GetArrayLength() != metadata.GetProperty("RowCount").GetInt32())
                 throw new InvalidDataException("Calendar range or captured row count is invalid.");

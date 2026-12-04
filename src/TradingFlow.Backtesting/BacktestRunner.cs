@@ -200,7 +200,7 @@ public sealed partial class BacktestRunner(
     private async Task<BacktestRunConfig> ResolveNewWarmupAsync(BacktestRunConfig run, IReadOnlyCollection<StrategyDefinition> strategies,
         PreparedMarketDataRequestReference? reference, CancellationToken token)
     {
-        RequireLocalUniverseResolved(run);
+        RequireLocalUniverseResolved(run, reference);
         BacktestWarmupResolver.ValidateFrozen(run, strategies);
         if (reference is not null || !BacktestWarmupResolver.NeedsResolution(run, strategies)) return run;
         if (verifiedPreparedReplay)
@@ -464,7 +464,7 @@ public sealed partial class BacktestRunner(
         var (dataStart, evaluationStart, windowEnd) = ResolveWindow(run.TimeWindow);
         // A daily eligible-list research screen reads each stock only from its first eligible day minus the warm-up.
         var source = CreateProvider(run);
-        if (UseLocalReplayInputs(run) && source is not IMarketSessionScheduleProvider)
+        if (HasPreparedReplayInputs() && source is not IMarketSessionScheduleProvider)
             throw new InvalidDataException("Local replay requires exchange sessions from its verified market selection.");
         var provider = CompletedBacktestDataProvider.Wrap(ResearchScreenDataWindows.Apply(source,
             ResearchScreenDataWindows.Starts(run, dataStart, evaluationStart, windowEnd)));

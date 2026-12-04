@@ -7,7 +7,7 @@ using TradingFlow.Domain.Jobs;
 namespace TradingFlow.SavedPlanChain;
 
 /// <summary>Owns one child attempt; a durable intent prevents any crash or stop from silently retrying economic work.</summary>
-public static class GuardedChainWorker
+public static partial class GuardedChainWorker
 {
     private sealed record AttemptIntent(Guid JobId, string StartId, string FrozenRequestSha256, string CodeSha256,
         string OutputDirectory, DateTimeOffset IntendedAtUtc, ChainWorker Worker, int? AttemptNumber, GuardedBacktestRetryIntent? Retry);
@@ -59,6 +59,21 @@ public static class GuardedChainWorker
     public static ProcessStartInfo StartInfo(ChainWorker worker, ChainRoots roots, Guid jobId, string outputDirectory,
         string? retryIntentPath = null, string? retryIntentSha256 = null)
     {
+        var start = GuardStartInfo(worker, roots, outputDirectory);
+        start.ArgumentList.Add("--run-backtest-job");
+        start.ArgumentList.Add(jobId.ToString("D"));
+        if (retryIntentPath is not null)
+        {
+            foreach (var argument in new[] { "--retry-intent", retryIntentPath, "--retry-intent-sha256",
+                retryIntentSha256 ?? throw new ArgumentNullException(nameof(retryIntentSha256)) })
+                start.ArgumentList.Add(argument);
+        }
+        return start;
+    }
+
+    /// <summary>Keeps roots, working directory and containment flags identical across single and batch launches.</summary>
+    private static ProcessStartInfo GuardStartInfo(ChainWorker worker, ChainRoots roots, string outputDirectory)
+    {
         var start = new ProcessStartInfo(worker.GuardPath) { UseShellExecute = false, CreateNoWindow = true,
             WorkingDirectory = worker.WorkingDirectory };
         start.Environment["TRADINGFLOW_DATA_ROOT"] = roots.DataRoot;
@@ -68,14 +83,8 @@ public static class GuardedChainWorker
         start.Environment["TRADINGFLOW_UI_TEST_MODE"] = "false";
         foreach (var argument in new[] { "run", "--output-directory", outputDirectory, "--stop-latch",
             Path.Combine(roots.DataRoot, "research", "worker-memory.stop.json"), "--working-directory", worker.WorkingDirectory,
-            "--", worker.WorkerPath, "--run-backtest-job", jobId.ToString("D") })
+            "--", worker.WorkerPath })
             start.ArgumentList.Add(argument);
-        if (retryIntentPath is not null)
-        {
-            foreach (var argument in new[] { "--retry-intent", retryIntentPath, "--retry-intent-sha256",
-                retryIntentSha256 ?? throw new ArgumentNullException(nameof(retryIntentSha256)) })
-                start.ArgumentList.Add(argument);
-        }
         return start;
     }
 
@@ -88,7 +97,14 @@ public static class GuardedChainWorker
         using var priorIntent = File.OpenRead(priorIntentPath);
         var priorIntentSha256 = Convert.ToHexStringLower(SHA256.HashData(priorIntent));
         priorIntent.Position = 0;
-        var previous = JsonSerializer.Deserialize<AttemptIntent>(priorIntent, ChainJson.Options)
+        using var priorDocument = JsonDocument.Parse(priorIntent);
+        if (priorDocument.RootElement.TryGetProperty("batch", out _))
+        {
+            RequirePriorBatchEvidence(worker, roots, plan, authorization, priorPid, priorOutput, priorIntentPath, priorIntentSha256,
+                priorDocument.RootElement);
+            return;
+        }
+        var previous = priorDocument.RootElement.Deserialize<AttemptIntent>(ChainJson.Options)
             ?? throw new InvalidDataException("The previous launch intent is empty.");
         var priorId = AttemptIdentity(previous.CodeSha256, plan, authorization.JobId, previous.Retry?.Authorization.AuthorizationId);
         if (previous.JobId != authorization.JobId || previous.StartId != plan.StartId ||
@@ -98,6 +114,20 @@ public static class GuardedChainWorker
             !String.Equals(previous.OutputDirectory, priorOutput, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("The previous launch intent does not belong to this exact execution attempt.");
 
+        var exit = ChainStateStore.Read<AttemptExit>(priorOutput + ".exit.json");
+        if (exit.JobId != authorization.JobId)
+            throw new InvalidDataException("The previous supervisor exit does not belong to this execution.");
+        var priorArguments = GuardedBacktestRetryLaunch.WorkerArgumentsSha256(worker.WorkerPath, authorization.JobId,
+            previous.Retry is null ? null : priorIntentPath, previous.Retry is null ? null : priorIntentSha256);
+        RequirePriorSupervisorStop(roots, authorization, priorPid, priorOutput, previous.IntendedAtUtc, priorArguments,
+            exit.GuardExitCode, exit.FinishedAtUtc, exit.OutputDirectory);
+    }
+
+    /// <summary>Verifies the retained stop, exact prior command, terminal supervisor receipt and caller-owned exit receipt.</summary>
+    private static void RequirePriorSupervisorStop(ChainRoots roots, GuardedBacktestRetryAuthorization authorization,
+        int priorPid, string priorOutput, DateTimeOffset intendedAt, string priorArguments, int exitCode, DateTimeOffset finishedAt,
+        string exitOutputDirectory)
+    {
         var latch = Path.Combine(roots.DataRoot, "research", "worker-memory.stop.json");
         var archive = Path.GetFullPath(authorization.ArchivedStopRecordPath);
         if (archive.Equals(Path.GetFullPath(latch), StringComparison.OrdinalIgnoreCase) || File.Exists(latch))
@@ -107,16 +137,12 @@ public static class GuardedChainWorker
         if (stop?.SchemaVersion != 1 || stop.Outcome.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("The archived stop has no verified terminal supervisor outcome.");
         var outcome = stop.Outcome.Deserialize<StopOutcome>(ChainJson.Options);
-        var exit = ChainStateStore.Read<AttemptExit>(priorOutput + ".exit.json");
-        var priorArguments = GuardedBacktestRetryLaunch.WorkerArgumentsSha256(worker.WorkerPath, authorization.JobId,
-            previous.Retry is null ? null : priorIntentPath, previous.Retry is null ? null : priorIntentSha256);
         var (running, terminal) = ReadPriorStatus(Path.Combine(priorOutput, "status.jsonl"), authorization.PriorStatusSha256, priorArguments, priorPid);
         if (outcome is null || outcome.WorkerProcessId != priorPid || outcome.SupervisorExitCode == 0 ||
             String.IsNullOrWhiteSpace(outcome.Reason) || outcome.Reason == "completed" ||
-            exit.JobId != authorization.JobId || exit.GuardExitCode != outcome.SupervisorExitCode ||
-            !String.Equals(exit.OutputDirectory, priorOutput, StringComparison.OrdinalIgnoreCase) ||
-            running.AtUtc < previous.IntendedAtUtc || stop.StoppedAtUtc < running.AtUtc || terminal.AtUtc < stop.StoppedAtUtc ||
-            exit.FinishedAtUtc < terminal.AtUtc || terminal.Reason != outcome.Reason ||
+            exitCode != outcome.SupervisorExitCode || !String.Equals(exitOutputDirectory, priorOutput, StringComparison.OrdinalIgnoreCase) ||
+            running.AtUtc < intendedAt || stop.StoppedAtUtc < running.AtUtc || terminal.AtUtc < stop.StoppedAtUtc ||
+            finishedAt < terminal.AtUtc || terminal.Reason != outcome.Reason ||
             !terminal.Detail.TryGetProperty("outcome", out var terminalOutcome) || !JsonElement.DeepEquals(terminalOutcome, stop.Outcome))
             throw new InvalidDataException("The archived stop and terminal supervisor receipts do not match the exact previous worker attempt.");
     }
@@ -198,13 +224,7 @@ public static class GuardedChainWorker
         }
         using var guard = Process.Start(StartInfo(worker, roots, jobId, output, retry is null ? null : intentPath, retryIntentHash))
             ?? throw new InvalidDataException("The native research guard did not start; the intent remains for operator review.");
-        try { await guard.WaitForExitAsync(token); }
-        catch (OperationCanceledException)
-        {
-            // Only this attempt's supervisor is owned here. Its job handle closes and its sticky latch remains.
-            if (!guard.HasExited) guard.Kill(entireProcessTree: true);
-            throw;
-        }
+        await WaitForGuardAsync(guard, token);
         var receipt = Path.Combine(worker.AttemptsRoot, identity + ".exit.json");
         using (var file = new FileStream(receipt, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 4096, FileOptions.WriteThrough))
         {
@@ -213,5 +233,16 @@ public static class GuardedChainWorker
             file.Flush(true);
         }
         return guard.ExitCode;
+    }
+
+    /// <summary>On coordinator cancellation stops only its child supervisor, leaving the guard's sticky stop for review.</summary>
+    private static async Task WaitForGuardAsync(Process guard, CancellationToken token)
+    {
+        try { await guard.WaitForExitAsync(token); }
+        catch (OperationCanceledException)
+        {
+            if (!guard.HasExited) guard.Kill(entireProcessTree: true);
+            throw;
+        }
     }
 }

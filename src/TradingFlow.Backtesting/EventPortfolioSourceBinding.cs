@@ -109,6 +109,12 @@ public static class EventPortfolioSourceBinding
         if (!actual.Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("Execution source manifest differs from the frozen profile hash.");
         stream.Position = 0;
+        return ReadVerifiedManifest(stream);
+    }
+
+    /// <summary>Parses an execution source manifest from a lease whose bytes have already been verified.</summary>
+    internal static EventPortfolioSourceManifest ReadVerifiedManifest(Stream stream)
+    {
         var manifest = JsonSerializer.Deserialize<EventPortfolioSourceManifest>(stream, Json)
             ?? throw new InvalidDataException("Execution source manifest is empty.");
         if (manifest.SchemaVersion != 1 || manifest.Sessions is null || manifest.Sessions.Count == 0 ||

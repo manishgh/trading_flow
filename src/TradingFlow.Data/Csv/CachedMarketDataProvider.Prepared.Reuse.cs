@@ -82,8 +82,10 @@ public sealed partial class CachedMarketDataProvider
                 }
                 else
                 {
-                    var manifest = await VerifyPreparedVersionAsync(parent, cancellationToken);
-                    rows = EnumeratePreparedBarSlice(parent, manifest, request.Start, request.End,
+                    using var files = new PreparedMarketDataFileSet();
+                    var verified = await VerifyPreparedVersionAsync(parent, files, cancellationToken);
+                    using var stream = files.OpenRead(parent.DataPath);
+                    rows = EnumeratePreparedBarSlice(stream, verified.Manifest, request.Start, request.End,
                         maximumBars, cancellationToken).LongCount();
                 }
                 EnforcePreparedBudget(rows, maximumBars);

@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
-using System.Security.Cryptography;
+using System.Collections.Frozen;
+using System.Diagnostics;
 using System.Text.Json;
 using TradingFlow.Data.Csv;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Storage;
 
@@ -42,20 +44,33 @@ public sealed partial class PreparedMarketDataService
     public async Task<PreparedMarketDataHandle> PrepareAsync(PreparedMarketDataRequestReference reference,
         IProgress<BacktestProgress>? progress, CancellationToken cancellationToken)
     {
-        var request = await ReadVerifiedRequestAsync(reference, cancellationToken);
-        var root = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(reference.Path))!,
-            "_prepared-" + Hash(System.Text.Encoding.UTF8.GetBytes(request.ComparisonId)));
-        return await PrepareCoreAsync(request, reference.Sha256.ToLowerInvariant(), root, reference.Path, progress, cancellationToken);
+        var metrics = new BacktestReplayMetrics();
+        var files = CreateFileSet(metrics);
+        try
+        {
+            var request = await ReadVerifiedRequestAsync(reference, files, cancellationToken);
+            var root = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(reference.Path))!,
+                "_prepared-" + Hash(System.Text.Encoding.UTF8.GetBytes(request.ComparisonId)));
+            return await PrepareCoreAsync(request, reference.Sha256.ToLowerInvariant(), root, progress, files, metrics, cancellationToken);
+        }
+        catch { files.Dispose(); throw; }
     }
 
-    /// <summary>Shares exact admitted request-byte verification between worker policy checks and the actual data preparation path.</summary>
+    /// <summary>Shares exact admitted request-byte verification between worker policy checks and actual preparation.</summary>
     public static async Task<PreparedMarketDataRequest> ReadVerifiedRequestAsync(PreparedMarketDataRequestReference reference, CancellationToken token)
     {
+        using var files = new PreparedMarketDataFileSet();
+        return await ReadVerifiedRequestAsync(reference, files, token);
+    }
+
+    /// <summary>Deserializes the request directly from its verified read lease.</summary>
+    private static async Task<PreparedMarketDataRequest> ReadVerifiedRequestAsync(PreparedMarketDataRequestReference reference,
+        PreparedMarketDataFileSet files, CancellationToken token)
+    {
         if (!Path.IsPathFullyQualified(reference.Path)) throw new InvalidDataException("Prepared request path must be absolute.");
-        var bytes = await File.ReadAllBytesAsync(reference.Path, token);
-        if (!Hash(bytes).Equals(reference.Sha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Prepared comparison request changed after admission.");
-        var request = JsonSerializer.Deserialize<PreparedMarketDataRequest>(bytes, Json)
+        await files.AcquireAsync(reference.Path, reference.Sha256 ?? String.Empty, null, "Prepared comparison request changed after admission.", token);
+        using var stream = files.OpenRead(reference.Path);
+        var request = await JsonSerializer.DeserializeAsync<PreparedMarketDataRequest>(stream, Json, token)
             ?? throw new InvalidDataException("Prepared comparison request is empty.");
         if (request.SchemaVersion != 1 || request.Books.Count == 0)
             throw new InvalidDataException("Prepared comparison request has no valid execution matrix.");
@@ -72,62 +87,68 @@ public sealed partial class PreparedMarketDataService
         Directory.CreateDirectory(root);
         var requestPath = Path.Combine(root, "request.json");
         var reference = await WriteRequestAsync(request, requestPath, cancellationToken);
-        return await PrepareCoreAsync(request, reference.Sha256, root, requestPath, progress, cancellationToken);
+        var metrics = new BacktestReplayMetrics();
+        var files = CreateFileSet(metrics);
+        try
+        {
+            await files.AcquireAsync(reference.Path, reference.Sha256, null, "Prepared comparison request changed after admission.", cancellationToken);
+            return await PrepareCoreAsync(request, reference.Sha256, root, progress, files, metrics, cancellationToken);
+        }
+        catch { files.Dispose(); throw; }
     }
 
     /// <summary>Recovers per-query choices, validates a completed snapshot and binds it once before returning any executable provider.</summary>
     private async Task<PreparedMarketDataHandle> PrepareCoreAsync(PreparedMarketDataRequest request,
-        string requestHash, string root, string requestPath, IProgress<BacktestProgress>? progress, CancellationToken cancellationToken)
+        string requestHash, string root, IProgress<BacktestProgress>? progress, PreparedMarketDataFileSet files,
+        BacktestReplayMetrics metrics, CancellationToken cancellationToken)
     {
         progress?.Report(BacktestProgress.StageOnly("preparing_candles", "Preparing the comparison's fixed candles and exchange calendars."));
-        var queries = BuildQueries(request);
         Directory.CreateDirectory(root);
         var gate = Gates.GetOrAdd(root, _ => new SemaphoreSlim(1, 1));
         await gate.WaitAsync(cancellationToken);
         try
         {
             await using var fileLock = await AcquireLockAsync(Path.Combine(root, "preparation.lock"), cancellationToken);
-            await PublishExactAsync(Path.Combine(root, "request-identity.json"),
-                JsonSerializer.SerializeToUtf8Bytes(new { SchemaVersion = 1, RequestSha256 = requestHash }, Json), cancellationToken);
             var snapshotPath = Path.Combine(root, "snapshot.json");
             var bindingPath = Path.Combine(root, "selection.json");
             var binding = bindingStore is null
                 ? File.Exists(bindingPath) ? await ReadAsync<PreparedMarketDataBinding>(bindingPath, cancellationToken) : null
                 : await bindingStore.GetAsync(request.ComparisonId, cancellationToken);
-            if (binding is not null)
-            {
-                if (!binding.RequestSha256.Equals(requestHash, StringComparison.OrdinalIgnoreCase) ||
-                    !Path.GetFullPath(binding.SnapshotPath).Equals(snapshotPath, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException("Comparison is already bound to different prepared inputs.");
-                return await OpenHandleAsync(request, queries, binding, requestPath, cancellationToken);
-            }
+            var snapshotExists = File.Exists(snapshotPath);
+            if (binding is not null &&
+                (!binding.RequestSha256.Equals(requestHash, StringComparison.OrdinalIgnoreCase) ||
+                 !Path.GetFullPath(binding.SnapshotPath).Equals(snapshotPath, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Comparison is already bound to different prepared inputs.");
 
-            PreparedMarketDataSelection selection;
-            if (File.Exists(snapshotPath))
-            {
-                selection = await ReadAsync<PreparedMarketDataSelection>(snapshotPath, cancellationToken);
-                RequireSelection(selection, requestHash, queries);
-                await VerifyPartsAsync(request, queries, selection.Parts, cancellationToken);
-            }
-            else
+            // Existing selections depend on public source identity only, even when the admitted book used use_cache.
+            var queries = BuildQueries(request, committed: binding is not null || snapshotExists);
+            await PublishExactAsync(Path.Combine(root, "request-identity.json"),
+                JsonSerializer.SerializeToUtf8Bytes(new { SchemaVersion = 1, RequestSha256 = requestHash }, Json), cancellationToken);
+            if (binding is null && !snapshotExists)
             {
                 var parts = await SelectPartsAsync(request, requestHash, queries, root, progress, cancellationToken);
-                await VerifyFrozenCalendarsAsync(request, parts, [], cancellationToken);
-                selection = new(1, requestHash, DateTimeOffset.UtcNow, parts);
-                await PublishExactAsync(snapshotPath, JsonSerializer.SerializeToUtf8Bytes(selection, Json), cancellationToken);
+                await CheckNewSelectionCalendarsAsync(request, parts, files, cancellationToken);
+                var captured = new PreparedMarketDataSelection(1, requestHash, DateTimeOffset.UtcNow, parts);
+                await PublishExactAsync(snapshotPath, JsonSerializer.SerializeToUtf8Bytes(captured, Json), cancellationToken);
             }
-            var snapshotBytes = await File.ReadAllBytesAsync(snapshotPath, cancellationToken);
-            var snapshotHash = Hash(snapshotBytes);
-            binding = new(requestHash, snapshotPath, snapshotHash, Summary(selection, snapshotHash));
-            // Obtain verified read leases before persisting the binding; no book sees an unverified publication.
-            var handle = await OpenHandleAsync(request, queries, binding, requestPath, cancellationToken);
-            try
+
+            var (selection, snapshotHash) = await ReadSnapshotAsync(files, snapshotPath, binding?.SnapshotSha256,
+                "Pinned comparison snapshot changed after binding.", "Prepared comparison snapshot is empty.", cancellationToken);
+            RequireSelection(selection, binding?.RequestSha256 ?? requestHash, queries);
+            var summary = Summary(selection, snapshotHash);
+            if (binding is not null)
             {
-                if (bindingStore is null) await PublishExactAsync(bindingPath, JsonSerializer.SerializeToUtf8Bytes(binding, Json), cancellationToken);
-                else await bindingStore.BindAsync(request.ComparisonId, binding, cancellationToken);
-                return handle;
+                if (JsonSerializer.Serialize(summary, Json) != JsonSerializer.Serialize(binding.Summary, Json))
+                    throw new InvalidDataException("Prepared binding summary differs from its immutable snapshot.");
+                return await OpenHandleAsync(request, queries, selection, binding, files, metrics, cancellationToken);
             }
-            catch { handle.Dispose(); throw; }
+
+            binding = new(requestHash, snapshotPath, snapshotHash, summary);
+            // Obtain verified read leases before persisting the binding; no book sees an unverified publication.
+            var handle = await OpenHandleAsync(request, queries, selection, binding, files, metrics, cancellationToken);
+            if (bindingStore is null) await PublishExactAsync(bindingPath, JsonSerializer.SerializeToUtf8Bytes(binding, Json), cancellationToken);
+            else await bindingStore.BindAsync(request.ComparisonId, binding, cancellationToken);
+            return handle;
         }
         finally { gate.Release(); }
     }
@@ -171,26 +192,70 @@ public sealed partial class PreparedMarketDataService
         return parts;
     }
 
-    /// <summary>Checks exact request membership and row totals during recovery without consulting latest pointers or provider APIs.</summary>
-    private static async Task VerifyPartsAsync(PreparedMarketDataRequest request, IReadOnlyList<Query> queries, IReadOnlyList<PreparedMarketDataPart> parts, CancellationToken token)
+    /// <summary>Checks the exchange session authority before publishing a first snapshot.</summary>
+    private static async Task CheckNewSelectionCalendarsAsync(PreparedMarketDataRequest request,
+        IReadOnlyList<PreparedMarketDataPart> parts, PreparedMarketDataFileSet files, CancellationToken token)
     {
+        if (!request.Books.Any(book => book.Run.Engine.ExecutionSourceManifestPath is not null)) return;
+        var calendars = new List<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>>();
+        foreach (var part in parts.Where(part => part.Version.IsCalendar))
+        {
+            var verified = await CachedMarketDataProvider.VerifyPreparedVersionAsync(part.Version, files, token);
+            calendars.Add(await CachedMarketDataProvider.ReadVerifiedPreparedCalendarAsync(verified, token));
+        }
+        await VerifyFrozenCalendarsAsync(request, calendars, files, token);
+    }
+
+    /// <summary>Checks exact request membership, actual rows, and book budgets on the read leases retained for execution.</summary>
+    private static async Task<IReadOnlyDictionary<string, PreparedMarketDataHandle.VerifiedPart>> VerifyPartsAsync(
+        PreparedMarketDataRequest request, IReadOnlyList<Query> queries, IReadOnlyList<PreparedMarketDataPart> parts,
+        PreparedMarketDataFileSet files, BacktestReplayMetrics metrics, CancellationToken token)
+    {
+        var indexedParts = parts.ToDictionary(part => part.QueryId, StringComparer.Ordinal);
+        var verified = new Dictionary<string, PreparedMarketDataHandle.VerifiedPart>(StringComparer.Ordinal);
         var totals = new Dictionary<string, long>(StringComparer.Ordinal);
         var limits = request.Books.ToDictionary(book => book.BookId, book => (long)book.Run.Engine.MaxRetainedReplayBars, StringComparer.Ordinal);
         foreach (var query in queries)
         {
-            var part = parts.Single(part => part.QueryId == query.Id);
-            await VerifyPartAsync(query, part, query.Books.Min(book => limits[book]), token);
-            if (part.Version.IsCalendar) continue;
+            var part = indexedParts[query.Id];
+            RequirePartRequest(query, part);
+            var source = await CachedMarketDataProvider.VerifyPreparedVersionAsync(part.Version, files, token);
+            if (part.Version.IsCalendar)
+            {
+                var calendar = await CachedMarketDataProvider.ReadVerifiedPreparedCalendarAsync(source, token);
+                verified.Add(query.Id, new(source, calendar.ToFrozenDictionary()));
+                continue;
+            }
+
+            var started = Stopwatch.GetTimestamp();
+            foreach (var _ in CachedMarketDataProvider.ReadVerifiedPreparedBars(source, query.Books.Min(book => limits[book]), token,
+                         metrics.RecordCsvRowsParsed)) { }
+            metrics.RecordStageTicks("prepared_csv_parse", Stopwatch.GetTimestamp() - started);
+            verified.Add(query.Id, new(source, null));
             foreach (var book in query.Books)
                 totals[book] = checked(totals.GetValueOrDefault(book) + part.Version.RowCount);
         }
         foreach (var book in limits.Keys)
             if (totals.GetValueOrDefault(book) > limits[book])
                 throw new InvalidDataException("Prepared source row totals exceed a referencing book's replay allowance.");
+        return verified;
     }
 
-    /// <summary>Rejects altered receipt geometry before strict leaf readers verify payload and original response evidence.</summary>
+    /// <summary>Rejects changed query geometry or evidence before publishing an individual receipt.</summary>
     private static async Task VerifyPartAsync(Query query, PreparedMarketDataPart part, long maximum, CancellationToken token)
+    {
+        RequirePartRequest(query, part);
+        var version = part.Version;
+        if (version.IsCalendar) _ = await CachedMarketDataProvider.ReadPreparedCalendarAsync(version, token);
+        else
+        {
+            // Exhaust the verified stream before admitting this version; coverage checks run at the end.
+            await foreach (var _ in CachedMarketDataProvider.StreamPreparedBarsAsync(version, maximum, token)) { }
+        }
+    }
+
+    /// <summary>Shares exact source request checks between first collection and verification-only reopen.</summary>
+    private static void RequirePartRequest(Query query, PreparedMarketDataPart part)
     {
         var version = part.Version;
         var cache = new CachedMarketDataProvider(query.Provider, query.Run.NormalizedRoot, query.Run.CachePolicy);
@@ -202,12 +267,6 @@ public sealed partial class PreparedMarketDataService
             (!version.IsCalendar && (version.Ticker != query.Ticker || version.Timeframe != query.Timeframe || version.StartUtc != query.Start || version.EndUtc != query.End)) ||
             (version.IsCalendar && (DateOnly.FromDateTime(version.StartUtc.UtcDateTime) != query.CalendarStart || DateOnly.FromDateTime(version.EndUtc.UtcDateTime) != query.CalendarEnd)))
             throw new InvalidDataException("Prepared query receipt differs from the admitted source request.");
-        if (version.IsCalendar) _ = await CachedMarketDataProvider.ReadPreparedCalendarAsync(version, token);
-        else
-        {
-            // Exhaust the verified stream before admitting this version; coverage checks run at the end.
-            await foreach (var _ in CachedMarketDataProvider.StreamPreparedBarsAsync(version, maximum, token)) { }
-        }
     }
 
     /// <summary>Requires the whole admitted query graph, so a published partial selection cannot authorize execution.</summary>

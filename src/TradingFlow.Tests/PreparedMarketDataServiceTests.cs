@@ -18,7 +18,7 @@ using System.Security.Cryptography;
 
 namespace TradingFlow.Tests;
 
-public sealed class PreparedMarketDataServiceTests
+public sealed partial class PreparedMarketDataServiceTests
 {
     private static readonly DateTimeOffset Start = new(2026, 8, 3, 13, 30, 0, TimeSpan.Zero);
 
@@ -597,6 +597,7 @@ public sealed class PreparedMarketDataServiceTests
         IHistoricalMarketDataEvidenceProvider
     {
         protected string RawRoot { get; } = rawRoot;
+        public int RowsPerSymbol { get; init; } = 1;
         public int Calls { get; private set; }
         public TaskCompletionSource? Pause { get; set; }
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -611,9 +612,10 @@ public sealed class PreparedMarketDataServiceTests
             Calls++;
             Entered.TrySetResult();
             if (Pause is not null) await Pause.Task.WaitAsync(cancellationToken);
-            if (maximumBars < 1) throw new InvalidOperationException("Synthetic row allowance exceeded.");
+            if (maximumBars < RowsPerSymbol) throw new InvalidOperationException("Synthetic row allowance exceeded.");
             var now = DateTimeOffset.UtcNow;
-            var bars = new[] { new OhlcvBar(ticker, startUtc, timeframe, 100, 101, 99, 100, 1000, "sip", "all") };
+            var bars = Enumerable.Range(0, RowsPerSymbol).Select(index =>
+                new OhlcvBar(ticker, startUtc.AddMinutes(5 * index), timeframe, 100, 101, 99, 100, 1000, "sip", "all")).ToArray();
             var receipt = await new FileSystemRawArchiveWriter(new(RawRoot)).ArchiveAsync(
                 new("synthetic", "bars", now, "json", "application/json", Attributes: new Dictionary<string, string> { ["evidence_kind"] = "synthetic_fixture" }),
                 JsonSerializer.SerializeToUtf8Bytes(new { ticker, timeframe, startUtc, endUtc, bars }), cancellationToken);

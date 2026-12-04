@@ -19,6 +19,9 @@ public sealed record DurableJobLease(
 /// <summary>Exact expired ownership reviewed by the operator before retrying one guarded backtest.</summary>
 public sealed record ExpiredBacktestLease(Guid Token, int AttemptCount, string Owner, long ExpiresAtUtcTicks);
 
+/// <summary>Claims an admitted book for the first time, or replaces its exact reviewed and expired lease.</summary>
+public sealed record GuardedBacktestClaim(Guid JobId, string RequestJson, ExpiredBacktestLease? PreviousLease = null);
+
 /// <summary>
 /// Durable queue authority for long-running backtest and paper work. A worker may
 /// mutate a claimed job only while it owns the matching lease token.
@@ -77,6 +80,11 @@ public interface IDurableJobRepository : IJobRepository
     Task<DurableJobLease?> TryAcquireGuardedBacktestRetryAsync(Guid id, ExpiredBacktestLease previous, string ownerId,
         TimeSpan leaseDuration, CancellationToken cancellationToken) =>
         throw new NotSupportedException("This repository does not support a supervised backtest retry.");
+
+    /// <summary>Atomically claims every selected book and issues separate tokens while preserving its prior attempt count.</summary>
+    Task<IReadOnlyList<DurableJobLease>?> TryAcquireGuardedBacktestBatchAsync(IReadOnlyList<GuardedBacktestClaim> claims,
+        string ownerId, TimeSpan leaseDuration, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This repository does not support a supervised backtest batch.");
 
     Task<bool> RenewLeaseAsync(
         Guid id,

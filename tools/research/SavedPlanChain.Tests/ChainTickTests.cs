@@ -48,6 +48,21 @@ public sealed partial class ChainTickTests
             return Task.FromResult(0);
         }
 
+        /// <summary>Completes only the selected books and exposes native failure or withheld research outcomes to reconciliation.</summary>
+        public async Task<int> ExecuteBatchAsync(ChainManifest chain, ChainBatchSelection selection, CancellationToken token)
+        {
+            foreach (var book in selection.Books)
+            {
+                var plan = chain.Plans.Single(plan => plan.Executions.Any(item => item.JobId == book.JobId));
+                if (Observed[plan.PlanId].Outcomes?.Any(item => item.JobId == book.JobId && item.Status == "completed") == true)
+                    continue;
+                if (book.Retry is not null) RetryAuthorizations.Add(book.Retry);
+                var exit = await ExecuteAsync(plan, book.JobId, token);
+                if (exit != 0) return exit;
+            }
+            return 0;
+        }
+
         /// <summary>Records the explicit retry separately from normal scheduler work.</summary>
         public Task<int> ExecuteRetryAsync(ChainPlan plan, GuardedBacktestRetryAuthorization authorization, CancellationToken token)
         {

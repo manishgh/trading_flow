@@ -221,7 +221,8 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
     }
 
     /// <summary>Uses the production durable façade and actual runner; only the provider edge supplies fixture candles.</summary>
-    public BacktestJobService CreateHandler(IMarketDataProvider? marketProvider = null, Action<BacktestProgress>? observe = null)
+    public BacktestJobService CreateHandler(IMarketDataProvider? marketProvider = null, Action<BacktestProgress>? observe = null,
+        ResearchQueue? research = null)
     {
         if (marketProvider is BlockingProvider blocking)
             blocking.UseArchiveWriter(new FileSystemRawArchiveWriter(new RawArchiveOptions(Path.Combine(Root, "raw"))));
@@ -229,7 +230,8 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
             preparedDataBindingStore: new PreparedMarketDataEventBindingStore(Database.Workflows));
         IBacktestRunExecutor executor = observe is null ? new BacktestRunExecutor(runner) : new ObservedExecutor(runner, observe);
         return new(executor, Jobs, reader,
-            BacktestJobServiceOptions.Default with { MaximumPendingJobs = 32, RetainedTerminalJobs = 32 }, artifacts, SyntheticResearchQueue.For(Jobs));
+            BacktestJobServiceOptions.Default with { MaximumPendingJobs = 32, RetainedTerminalJobs = 32 }, artifacts,
+            research ?? SyntheticResearchQueue.For(Jobs));
     }
 
     /// <summary>Replays one accepted book through the existing injected-source path for prepared-versus-direct decision and monthly parity.</summary>

@@ -37,7 +37,7 @@ public sealed class ResearchScreenRunTests
     [InlineData("none", "stop_loss_entry_bar_order_unknown", 10, IntradayPortfolioExecution.UnknownNoMinuteBars)]
     public async Task MinuteBars_SettleTheEntryBarOrLeaveTheCountedWorstCase(string scenario, string reason, int exitMinute, string counted)
     {
-        await WithScreenRunAsync(Minutes(scenario), null, null, (result, root) =>
+        await WithScreenRunAsync(Minutes(scenario), null, (result, root) =>
         {
             Assert.True(result.EconomicResultsComplete);
             var trade = Assert.Single(result.CompletedTrades);
@@ -56,19 +56,27 @@ public sealed class ResearchScreenRunTests
     }
 
     // A bar missing on an earlier session that neither the ATR nor the opening-volume baseline reads (18 sessions back) is
-    // never checked or sent to the trade-record source; the same gap on the selected session, or on a baseline session the
-    // ATR reads (10 sessions back), goes to the trade-record check and, unconfirmed, withholds the economics.
+    // never checked; the same gap on the selected session, or on a baseline session the ATR reads (10 sessions back),
+    // requires an archived trade window and, when unresolved, withholds the economics.
     [Theory]
     [InlineData(-18, true)]
     [InlineData(-10, false)]
     [InlineData(0, false)]
     public async Task Coverage_IsCheckedOnlyOnSessionsTheRankedListMakesTheRunRead(int sessionsBack, bool complete)
     {
-        var trades = new RecordingTradeSource();
-        await WithScreenRunAsync(Minutes("low_after_entry"), sessionsBack, trades, (result, _) =>
+        await WithScreenRunAsync(Minutes("low_after_entry"), sessionsBack, (result, root) =>
         {
             Assert.Equal(complete, result.EconomicResultsComplete);
-            Assert.Equal(complete ? 0 : 1, trades.Requests.Count);
+            var evidence = Directory.EnumerateFiles(root, "*-quiet-intervals.json", SearchOption.AllDirectories);
+            if (complete)
+            {
+                Assert.Empty(evidence);
+                return;
+            }
+            using var json = JsonDocument.Parse(File.ReadAllText(Assert.Single(evidence)));
+            var gap = Assert.Single(json.RootElement.GetProperty("stocks").GetProperty("ABC")
+                .GetProperty("unresolvedGapsUtc").EnumerateArray());
+            Assert.Equal("local_trade_archive_missing", gap.GetProperty("reason").GetString());
         });
     }
 
@@ -80,7 +88,7 @@ public sealed class ResearchScreenRunTests
         var hashes = new List<string>();
         var folderName = "tf-research-screen-replay-" + Guid.NewGuid().ToString("N");
         for (var run = 0; run < 2; run++)
-            await WithScreenRunAsync(Minutes("low_after_entry"), null, null, (result, root) =>
+            await WithScreenRunAsync(Minutes("low_after_entry"), null, (result, root) =>
             {
                 Assert.Single(result.CompletedTrades);
                 var file = Assert.Single(Directory.EnumerateFiles(root, "*.unified-completed-trades.json", SearchOption.AllDirectories));
@@ -107,7 +115,7 @@ public sealed class ResearchScreenRunTests
     // Publishes a screen selecting ABC on 1 October and runs ORB 2.1.0 with the whole-market profile through the ordinary
     // prepared runner on synthetic bars, optionally omitting one five-minute bar at 15:00 UTC on a session counted back from
     // 1 October, then deletes the isolated folder.
-    private static async Task WithScreenRunAsync(IReadOnlyList<OhlcvBar> minutes, int? omitSessionsBack, IIntervalTradePrintSource? trades,
+    private static async Task WithScreenRunAsync(IReadOnlyList<OhlcvBar> minutes, int? omitSessionsBack,
         Action<BacktestResult, string> verify, string? folderName = null)
     {
         using var root = new TemporaryFolder(folderName);
@@ -122,7 +130,7 @@ public sealed class ResearchScreenRunTests
         var run = BacktestExecutionProfileResolver.Resolve(profile, [runtime.Definition]) with
         {
             RunName = "synthetic-research-screen",
-            Provider = "synthetic-screen",
+            Provider = "alpaca",
             TimeWindow = new("fixed", 1, Start, end, 1),
             Tickers = ["ABC"],
             Strategies = [strategyPath],
@@ -137,7 +145,7 @@ public sealed class ResearchScreenRunTests
         run = BacktestSessionContextResolver.IncludeCompletedSessions(run, Start, calendar, TimeZoneInfo.FindSystemTimeZoneById("America/New_York"), 20);
         var request = new PreparedMarketDataRequest(1, "synthetic-research-screen", end, [new(run.RunName, run with { Strategies = [] }, [runtime.Definition])]);
         var reference = await PreparedMarketDataService.WriteRequestAsync(request, Path.Combine(root.Path, "admission", "request.json"), default);
-        var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => provider, intervalTradePrintSourceFactory: _ => trades);
+        var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => provider);
 
         var result = await runner.RunAsync(run, [runtime.Definition], DateTimeOffset.UtcNow, Path.Combine(run.ResultsRoot, "result.json"), default,
             preparedDataReference: reference);
@@ -147,19 +155,6 @@ public sealed class ResearchScreenRunTests
         Assert.Equal(screen.Name, result.Validation.BiasRisk.UniverseName);
         Assert.Equal(screen.ManifestSha256, result.Validation.BiasRisk.UniverseManifestSha256);
         verify(result, root.Path);
-    }
-
-    // Answers every trade request with no prints (the gap stays unresolved) and records the requested ranges.
-    private sealed class RecordingTradeSource : IIntervalTradePrintSource
-    {
-        public List<(DateTimeOffset Start, DateTimeOffset End)> Requests { get; } = [];
-
-        public Task<IntervalTradePrints?> GetTradesAsync(string ticker, DateTimeOffset startUtc, DateTimeOffset endUtc, DateOnly sessionDate,
-            CancellationToken cancellationToken)
-        {
-            Requests.Add((startUtc, endUtc));
-            return Task.FromResult<IntervalTradePrints?>(new([], "synthetic-trades"));
-        }
     }
 
     /// <summary>

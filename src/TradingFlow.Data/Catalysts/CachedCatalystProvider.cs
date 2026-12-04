@@ -47,7 +47,7 @@ public sealed class CachedCatalystProvider : ICatalystProvider
         archiveRoot = new RawArchiveOptions(durableArchiveRoot).RootPath;
     }
 
-    /// <summary>Reads existing assessment windows without a news adapter, archive writer or newly created lock file.</summary>
+    /// <summary>Reads existing assessments without a news adapter, sentiment analyzer, archive writer or newly created lock file.</summary>
     public static CachedCatalystProvider OpenReadOnly(string providerName, string cacheRoot, string durableArchiveRoot)
     {
         if (providerName.Trim().ToLowerInvariant() is not ("alpaca" or "finviz"))
@@ -180,7 +180,8 @@ public sealed class CachedCatalystProvider : ICatalystProvider
 
     // Distinguish missing coverage from a valid cached window containing zero articles.
     private FileNotFoundException MissingWindow(string ticker, DateTimeOffset start, DateTimeOffset end, string path) =>
-        new($"No cached {ProviderName} catalysts cover {ticker} from {start:O} through {end:O}.", path);
+        new($"No cached {ProviderName} catalysts cover {ticker} from {start:O} through {end:O}. " +
+            $"Supply the original assessment cache at '{path}' or a verified cache file covering that window.", path);
 
     /// <summary>Chooses the smallest previously fetched window covering the requested timestamps without reassessment.</summary>
     private string? FindCoveringCacheFile(string ticker, DateTimeOffset windowStart, DateTimeOffset windowEnd)

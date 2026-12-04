@@ -17,9 +17,13 @@ public sealed partial class BacktestRunner
             progress.Report(new BacktestProgress("market_pipeline", message, null, 0, tickerCount));
     }
 
-    // A verified replay and a prepared evidence-catalog study use only inputs available on disk.
-    private bool UseLocalReplayInputs(BacktestRunConfig run) => verifiedPreparedReplay ||
-        preparedData is not null && run.Provider.Equals(EvidenceCatalogMarketDataProvider.ProviderName, StringComparison.OrdinalIgnoreCase);
+    // Prepared selections require pinned exchange sessions. A file-declared CSV can be offline without one.
+    private bool HasPreparedReplayInputs(PreparedMarketDataRequestReference? reference = null) =>
+        verifiedPreparedReplay || preparedData is not null || preparedDataReference is not null || reference is not null;
+
+    // Prepared books and explicit cache-only runs use the original inputs available on disk.
+    private bool UseLocalReplayInputs(BacktestRunConfig run, PreparedMarketDataRequestReference? reference = null) =>
+        HasPreparedReplayInputs(reference) || run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase);
 
     // Opens only the run's named immutable catalog datasets for listings and splits; this adapter has no network client.
     private EvidenceCatalogMarketDataProvider? OpenFrozenCatalog(BacktestRunConfig run) =>
@@ -31,7 +35,7 @@ public sealed partial class BacktestRunner
     private ICatalystProvider? CreateNewsProvider(BacktestRunConfig run)
     {
         if (!run.News.Enabled || _historicalNewsProvider is not null) return null;
-        if (UseLocalReplayInputs(run) || run.CachePolicy.Equals("cache_only", StringComparison.OrdinalIgnoreCase))
+        if (UseLocalReplayInputs(run))
         {
             if (run.News.ProviderName.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;
             var original = CandidateIdentityConfiguration(run);

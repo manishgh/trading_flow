@@ -105,6 +105,98 @@ public sealed class ChainTickRunner(IChainWorkflow workflow)
             Detail = $"Completed and published the manually retried book {authorization.JobId}." }, Outcome: "executed");
     }
 
+    /// <summary>Authorizes the next ordered guarded books or reconciles existing results without admitting new work.</summary>
+    public async Task<ChainTickResult> BatchAsync(ChainManifest manifest, ChainState state, ChainBatchSelection selection,
+        CancellationToken token = default)
+    {
+        if (manifest.Worker is null || state.Status is not ("active" or "stopped" or "complete") ||
+            selection.ManifestSha256 != state.ManifestSha256 || !GuardedBacktestBatchManifest.IsSha256(selection.SnapshotSha256) ||
+            selection.Books is not { Count: > 0 } || selection.Books.Any(book => book is null || book.JobId == Guid.Empty) ||
+            selection.Books.Select(book => book.JobId).Distinct().Count() != selection.Books.Count)
+            throw new InvalidDataException("A guarded batch requires distinct books, the exact chain state and a pinned candle snapshot.");
+        if (state.Status == "complete" && state.CurrentPlanIndex != manifest.Plans.Count)
+            throw new InvalidDataException("The completed chain receipt has an invalid plan index.");
+        ValidateManifest(manifest, state with
+        {
+            Status = "active",
+            CurrentPlanIndex = state.Status == "complete" ? manifest.Plans.Count - 1 : state.CurrentPlanIndex
+        });
+        if (manifest.After is { } predecessor && predecessor.ReadStatus() != "complete")
+            throw new InvalidDataException("The predecessor chain still has unpublished work.");
+
+        await workflow.ValidateEnvironmentAsync(manifest, token);
+        var bindings = state.Bindings?.ToDictionary() ?? new Dictionary<string, string>();
+        var inspected = await InspectBatchPlansAsync(manifest, bindings, token);
+        var index = Array.FindIndex(inspected, inspection => !Completed(inspection));
+        if (index >= 0 && state.CurrentPlanIndex > index)
+            throw new InvalidDataException("An earlier completed plan no longer has its exact completed jobs and outcomes.");
+        RequireBatchOrder(manifest, state, selection, inspected);
+        var exit = await workflow.ExecuteBatchAsync(manifest, selection, token);
+        if (exit != 0)
+            return new(state with { Status = "stopped", Bindings = bindings,
+                Detail = $"Guarded batch exited {exit}. The reviewed selection and attempt evidence were retained." }, Outcome: "stopped");
+
+        var published = await InspectBatchPlansAsync(manifest, bindings, token);
+        var allJobs = published.SelectMany(item => item.Jobs).ToDictionary(job => job.JobId);
+        var allOutcomes = published.SelectMany(item => item.Outcomes ?? []).ToDictionary(job => job.JobId);
+        if (selection.Books.Any(book => allJobs.GetValueOrDefault(book.JobId)?.Status != "completed" ||
+                allOutcomes.GetValueOrDefault(book.JobId)?.Status != "completed"))
+            throw new InvalidDataException("The guarded batch exited successfully without both durable completion and research publication for every selected book.");
+        var remaining = Array.FindIndex(published, inspection => !Completed(inspection));
+        var mayResume = state.Status != "stopped" || selection.Books.Any(book => book.Retry is not null);
+        return remaining < 0
+            ? new(state with { Status = "complete", CurrentPlanIndex = manifest.Plans.Count, Bindings = bindings,
+                  Detail = "Every exact execution and its research outcome completed." }, Outcome: "complete")
+            : new(state with { Status = mayResume ? "active" : "stopped", CurrentPlanIndex = remaining, Bindings = bindings,
+                  Detail = $"Completed and published {selection.Books.Count} guarded books." }, Outcome: "executed");
+    }
+
+    /// <summary>Verifies exact research and binding identities using the same inspection as a scheduler tick.</summary>
+    private async Task<ChainPlanInspection[]> InspectBatchPlansAsync(ChainManifest manifest, Dictionary<string, string> bindings,
+        CancellationToken token)
+    {
+        var inspections = new List<ChainPlanInspection>();
+        foreach (var plan in manifest.Plans)
+        {
+            var inspection = await workflow.InspectAsync(plan, token);
+            VerifyInspection(manifest, plan, inspection, bindings);
+            inspections.Add(inspection);
+        }
+        return inspections.ToArray();
+    }
+
+    /// <summary>Preserves the frozen order while accepting reviewed expired leases and completed-result reconciliation.</summary>
+    private static void RequireBatchOrder(ChainManifest manifest, ChainState state, ChainBatchSelection selection,
+        ChainPlanInspection[] inspected)
+    {
+        var jobs = inspected.Where(plan => plan.StartState == "Admitted" && plan.BindingSha256 is not null)
+            .SelectMany(plan => plan.Jobs).ToDictionary(job => job.JobId);
+        var outcomes = inspected.SelectMany(plan => plan.Outcomes ?? []).ToDictionary(book => book.JobId);
+        if (selection.Books.Any(book => !jobs.ContainsKey(book.JobId) ||
+            (book.Retry is not null && (jobs[book.JobId].Status != "running" || outcomes.ContainsKey(book.JobId))) ||
+            (book.Retry is null && jobs[book.JobId].Status is not ("queued" or "completed")) ||
+            (jobs[book.JobId].Status == "queued" && outcomes.ContainsKey(book.JobId))))
+            throw new InvalidDataException("A batch may select only fresh admitted jobs, their exact reviewed lost leases, or durable completions.");
+
+        foreach (var book in selection.Books.Where(book => book.Retry is not null))
+        {
+            book.Retry!.RequireIdentity(book.JobId, manifest.CodeSha256);
+            if (book.Retry.ManifestSha256 != selection.ManifestSha256 || book.Retry.CandleSnapshotSha256 != selection.SnapshotSha256)
+                throw new InvalidDataException("A retry authorization does not cover this saved chain and prepared snapshot.");
+        }
+        if (state.Status == "stopped" && selection.Books.All(book => book.Retry is null) &&
+            selection.Books.Any(book => jobs[book.JobId].Status != "completed"))
+            throw new InvalidDataException("A stopped chain requires an explicit expired-lease authorization before starting more books.");
+
+        // Published books may be rechecked. Any work or pending publication must consume the next exact prefix.
+        var pending = manifest.Plans.SelectMany(plan => plan.Executions).Where(book =>
+            jobs.GetValueOrDefault(book.JobId)?.Status != "completed" || outcomes.GetValueOrDefault(book.JobId)?.Status != "completed");
+        var selected = selection.Books.Where(book =>
+            jobs[book.JobId].Status != "completed" || outcomes.GetValueOrDefault(book.JobId)?.Status != "completed").ToArray();
+        if (!pending.Take(selected.Length).Select(book => book.JobId).SequenceEqual(selected.Select(book => book.JobId)))
+            throw new InvalidDataException("The batch would skip an earlier unpublished execution in the frozen chain.");
+    }
+
     /// <summary>Requires completed earlier books, the exact lost job, and unstarted later books in the current plan.</summary>
     private static void RequireRetryOrder(ChainPlan plan, ChainPlanInspection inspection, Guid jobId)
     {

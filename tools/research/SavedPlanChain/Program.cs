@@ -15,9 +15,10 @@ static async Task<int> RunAsync(string[] arguments)
     var guard = arguments.Length == 2 && arguments[0] == "switch-check";
     var subset = arguments.Length == 2 && arguments[0] == "save-subset";
     var retry = arguments.Length == 3 && arguments[0] == "retry";
-    if (!staged && !guard && !subset && !retry && (arguments.Length != 3 || arguments[0] != "init") && (arguments.Length != 2 || arguments[0] != "tick"))
+    var batch = arguments.Length == 3 && arguments[0] == "batch";
+    if (!staged && !guard && !subset && !retry && !batch && (arguments.Length != 3 || arguments[0] != "init") && (arguments.Length != 2 || arguments[0] != "tick"))
     {
-        Console.Error.WriteLine("Usage: TradingFlow.SavedPlanChain save-subset <request.json> | init <seed.json> <chain.json> | init-staged <seed.json> <chain.json> <release-bin> | tick <chain.json> | retry <chain.json> <authorization.json>");
+        Console.Error.WriteLine("Usage: TradingFlow.SavedPlanChain save-subset <request.json> | init <seed.json> <chain.json> | init-staged <seed.json> <chain.json> <release-bin> | tick <chain.json> | retry <chain.json> <authorization.json> | batch <chain.json> <selection.json>");
         return 64;
     }
     try
@@ -90,6 +91,17 @@ static async Task<int> RunAsync(string[] arguments)
         var statePath = path + ".state.json";
         var state = File.Exists(statePath) ? ChainStateStore.Read<ChainState>(statePath) : new(ChainJson.Hash(specification));
         if (state.ManifestSha256 != ChainJson.Hash(specification)) throw new InvalidDataException("The persisted state belongs to another manifest.");
+        if (batch)
+        {
+            if (!File.Exists(statePath))
+                throw new InvalidDataException("An exact existing chain state is required for a guarded replay batch.");
+            var selection = ChainStateStore.Read<ChainBatchSelection>(Path.GetFullPath(arguments[2]));
+            var workflow = new InstalledChainWorkflow(specification.Roots, specification.CodeSha256);
+            var executed = await new ChainTickRunner(workflow).BatchAsync(specification, state, selection);
+            ChainStateStore.Save(path, executed.State);
+            Console.WriteLine(JsonSerializer.Serialize(executed, ChainJson.Options));
+            return executed.Outcome == "stopped" ? 20 : 0;
+        }
         if (retry)
         {
             if (!File.Exists(statePath)) throw new InvalidDataException("An exact existing chain state is required for manual retry.");

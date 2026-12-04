@@ -97,16 +97,19 @@ public static class BacktestWarmupResolver
     {
         _ = Requirements(run, strategies);
         if (endUtc <= startUtc) throw new InvalidOperationException("Warmup requires a nonempty evaluation window.");
+        var cachePolicy = CalendarCachePolicy(run);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(strategies.First().Session.ExchangeTimezone);
+        var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(startUtc, zone).DateTime);
+        if (cachePolicy == "cache_only" && providerFactory is null && run.Provider.Equals("finviz", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"Session warmup through {date:yyyy-MM-dd} requires a cached authoritative exchange calendar; Finviz does not supply one.");
         var provider = providerFactory?.Invoke(run) ?? providers.CreateCalendarSource(run,
             new FileSystemRawArchiveWriter(new RawArchiveOptions(run.RawRoot)));
         try
         {
             if (provider is not IMarketSessionScheduleProvider)
                 throw new InvalidOperationException("Session warmup requires an authoritative exchange calendar; this provider cannot supply one.");
-            var zone = TimeZoneInfo.FindSystemTimeZoneById(strategies.First().Session.ExchangeTimezone);
-            var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(startUtc, zone).DateTime);
             var requirements = Requirements(run, strategies);
-            var calendar = new CachedMarketDataProvider(provider, run.NormalizedRoot, CalendarCachePolicy(run));
+            var calendar = new CachedMarketDataProvider(provider, run.NormalizedRoot, cachePolicy);
             var plan = StrategySubscriptionPlan.Create(strategies, run.Engine.IndicatorWarmupBars);
             // At least one completed bar can fit in a trading session, so this is a safe metadata-only upper bound.
             var calendarSessions = Math.Max(requirements.Effective, plan.Consumers.Where(consumer =>
@@ -119,6 +122,11 @@ public static class BacktestWarmupResolver
             var future = await calendar.LoadMarketSessionSchedulesAsync(date, lastDate < through ? lastDate : through, token);
             return ResolveCalendar(run, strategies, startUtc, endUtc, schedules.Concat(future)
                 .GroupBy(pair => pair.Key).ToDictionary(group => group.Key, group => group.Last().Value));
+        }
+        catch (FileNotFoundException exception) when (cachePolicy == "cache_only")
+        {
+            throw new InvalidDataException($"{exception.Message} Supply that date range in the existing calendar cache at " +
+                $"'{exception.FileName}' or its compatible prepared calendar selection.", exception);
         }
         finally { (provider as IDisposable)?.Dispose(); }
     }
