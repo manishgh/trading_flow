@@ -15,7 +15,8 @@ namespace TradingFlow.Backtesting;
 // partial file for readability; behavior is identical to the inline version.
 public sealed partial class BacktestRunner
 {
-    // Compare hindsight move windows with actual entry fills, including holdings still open at cutoff.
+    // Compare hindsight move windows with actual entry fills using bounded per-series sliding buffers (<= lookaheadBars + 1)
+    // and a top-100 selector so full history is never grouped or materialized in RAM.
     internal static IReadOnlyList<MissedMoveAudit> BuildMissedMoveAudits(
         IReadOnlyCollection<StrategyDefinition> strategies,
         IReadOnlyList<BacktestTrade> completedTrades,
@@ -23,7 +24,10 @@ public sealed partial class BacktestRunner
         BacktestPortfolioState? portfolioState = null)
     {
         const decimal majorMoveThresholdPct = 8m;
-        var filledEntries = ResolveMissedMoveEntries(strategies, completedTrades, portfolioState);
+        const int maxAudits = 100;
+        var filledEntriesByTicker = ResolveMissedMoveEntries(strategies, completedTrades, portfolioState)
+            .GroupBy(entry => entry.Ticker, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
         var strategyNames = strategies
             .Select(strategy => strategy.StrategyName)
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -34,32 +38,214 @@ public sealed partial class BacktestRunner
             .Where(timeframe => !String.IsNullOrWhiteSpace(timeframe))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var audits = new List<MissedMoveAudit>();
+        var topAudits = new BoundedTopMissedMoveSelector(maxAudits);
+        var scanners = new Dictionary<string, MissedMoveSeriesScanner>(StringComparer.OrdinalIgnoreCase);
+        var seriesOrder = 0;
+        var requiresFullUnsortedFallback = false;
 
+        foreach (var bar in ExecutionCandleSpool.SelectFrames(allBars, executionTimeframes))
+        {
+            var ticker = bar.Ticker.ToUpperInvariant();
+            var key = $"{ticker}|{bar.Timeframe}";
+            if (!scanners.TryGetValue(key, out var scanner))
+            {
+                var lookaheadBars = ResolveMissedMoveLookaheadBars(bar.Timeframe);
+                var timeframeDuration = TimeframeParser.Parse(bar.Timeframe);
+                filledEntriesByTicker.TryGetValue(ticker, out var tickerEntries);
+                scanner = new MissedMoveSeriesScanner(
+                    ticker,
+                    bar.Timeframe,
+                    timeframeDuration,
+                    lookaheadBars,
+                    majorMoveThresholdPct,
+                    seriesOrder++,
+                    strategyNames,
+                    tickerEntries ?? Array.Empty<MissedMoveEntry>(),
+                    topAudits);
+                scanners.Add(key, scanner);
+            }
+
+            if (!scanner.Append(bar))
+            {
+                // Mid-stream out-of-order bar arrived after window eviction; rebuild cleanly from scratch.
+                requiresFullUnsortedFallback = true;
+                break;
+            }
+        }
+
+        if (requiresFullUnsortedFallback)
+        {
+            return BuildMissedMoveAuditsUnsortedFallback(
+                allBars,
+                executionTimeframes,
+                strategyNames,
+                filledEntriesByTicker,
+                majorMoveThresholdPct,
+                maxAudits);
+        }
+
+        foreach (var scanner in scanners.Values)
+        {
+            scanner.Complete();
+        }
+
+        return topAudits.ToSortedArray();
+    }
+
+    // Exact unsorted fallback invoked only when an arbitrary synthetic caller emits an out-of-order timestamp after window eviction.
+    private static MissedMoveAudit[] BuildMissedMoveAuditsUnsortedFallback(
+        IReadOnlyCollection<OhlcvBar> allBars,
+        IReadOnlySet<string> executionTimeframes,
+        string[] strategyNames,
+        Dictionary<string, MissedMoveEntry[]> filledEntriesByTicker,
+        decimal majorMoveThresholdPct,
+        int maxAudits)
+    {
+        var topAudits = new BoundedTopMissedMoveSelector(maxAudits);
+        var seriesOrder = 0;
         foreach (var group in ExecutionCandleSpool.SelectFrames(allBars, executionTimeframes)
             .GroupBy(bar => $"{bar.Ticker.ToUpperInvariant()}|{bar.Timeframe}", StringComparer.OrdinalIgnoreCase))
         {
             var keyParts = group.Key.Split('|', 2);
             var ticker = keyParts[0];
             var timeframe = keyParts.Length > 1 ? keyParts[1] : String.Empty;
-            var bars = group
-                .OrderBy(bar => bar.Timestamp)
-                .ToArray();
-            if (bars.Length < 2)
+            var bars = group.OrderBy(bar => bar.Timestamp).ToList();
+            filledEntriesByTicker.TryGetValue(ticker, out var tickerEntries);
+            var scanner = new MissedMoveSeriesScanner(
+                ticker,
+                timeframe,
+                TimeframeParser.Parse(timeframe),
+                ResolveMissedMoveLookaheadBars(timeframe),
+                majorMoveThresholdPct,
+                seriesOrder++,
+                strategyNames,
+                tickerEntries ?? Array.Empty<MissedMoveEntry>(),
+                topAudits);
+            scanner.EvaluateSortedArray(bars);
+        }
+        return topAudits.ToSortedArray();
+    }
+
+    // Streams one (ticker, timeframe) series with a bounded sliding buffer of lookaheadBars + 1 candles (returning false if
+    // an out-of-order timestamp arrives after head eviction so the caller can run a clean full unsorted fallback).
+    private sealed class MissedMoveSeriesScanner(
+        string ticker,
+        string timeframe,
+        TimeSpan timeframeDuration,
+        int lookaheadBars,
+        decimal majorMoveThresholdPct,
+        int seriesOrder,
+        string[] strategyNames,
+        MissedMoveEntry[] tickerEntries,
+        BoundedTopMissedMoveSelector selector)
+    {
+        private readonly Queue<OhlcvBar> window = new(lookaheadBars + 1);
+        private List<OhlcvBar>? unsortedFallback;
+        private DateTimeOffset? lastTimestamp;
+        private int pendingSkipCount;
+        private int barOrdinal;
+
+        // Accepts the next bar in the series; returns false if a late out-of-order bar arrives after earlier bars were already dequeued.
+        public bool Append(OhlcvBar bar)
+        {
+            if (unsortedFallback is not null)
             {
-                continue;
+                unsortedFallback.Add(bar);
+                return true;
             }
 
-            var lookaheadBars = ResolveMissedMoveLookaheadBars(timeframe);
-            for (var startIndex = 0; startIndex < bars.Length - 1; startIndex++)
+            if (lastTimestamp is { } previous && bar.Timestamp < previous)
             {
-                var startBar = bars[startIndex];
-                if (startBar.Close <= 0m)
+                if (barOrdinal > 0)
                 {
-                    continue;
+                    return false;
                 }
 
-                var endIndex = Math.Min(bars.Length - 1, startIndex + lookaheadBars);
+                // Out-of-order before any bar left the window: retain this series' full bars and sort cleanly on Complete().
+                unsortedFallback = new List<OhlcvBar>(window.Count + 1);
+                unsortedFallback.AddRange(window);
+                unsortedFallback.Add(bar);
+                window.Clear();
+                return true;
+            }
+
+            lastTimestamp = bar.Timestamp;
+            window.Enqueue(bar);
+            if (window.Count > lookaheadBars)
+            {
+                EvaluateWindowHead();
+            }
+            return true;
+        }
+
+        // Drains any remaining trailing bars (< lookaheadBars + 1) at end of stream.
+        public void Complete()
+        {
+            if (unsortedFallback is not null)
+            {
+                var ordered = unsortedFallback.OrderBy(bar => bar.Timestamp).ToList();
+                EvaluateSortedArray(ordered);
+                unsortedFallback = null;
+                return;
+            }
+
+            while (window.Count >= 2)
+            {
+                EvaluateWindowHead();
+            }
+            window.Clear();
+        }
+
+        // Evaluates the oldest buffered bar against its available lookahead window (1..lookaheadBars ahead) and applies peak skip semantics.
+        private void EvaluateWindowHead()
+        {
+            var startBar = window.Dequeue();
+            var startOrdinal = barOrdinal++;
+            if (pendingSkipCount > 0)
+            {
+                pendingSkipCount--;
+                return;
+            }
+
+            if (startBar.Close <= 0m || window.Count == 0)
+            {
+                return;
+            }
+
+            var offset = 0;
+            var peakOffset = 1;
+            var peakHigh = decimal.MinValue;
+            DateTimeOffset peakTimestamp = default;
+            foreach (var candidate in window)
+            {
+                offset++;
+                if (offset == 1 || candidate.High > peakHigh)
+                {
+                    peakHigh = candidate.High;
+                    peakOffset = offset;
+                    peakTimestamp = candidate.Timestamp;
+                }
+            }
+
+            var movePct = ((peakHigh - startBar.Close) / startBar.Close) * 100m;
+            if (movePct < majorMoveThresholdPct)
+            {
+                return;
+            }
+
+            selector.Add(CreateAudit(startBar, peakTimestamp, peakHigh, movePct, peakOffset), seriesOrder, startOrdinal);
+            pendingSkipCount = Math.Max(0, peakOffset - 1);
+        }
+
+        // Exact fallback evaluation when a single series arrived out of timestamp order.
+        public void EvaluateSortedArray(List<OhlcvBar> bars)
+        {
+            if (bars.Count < 2) return;
+            for (var startIndex = 0; startIndex < bars.Count - 1; startIndex++)
+            {
+                var startBar = bars[startIndex];
+                if (startBar.Close <= 0m) continue;
+                var endIndex = Math.Min(bars.Count - 1, startIndex + lookaheadBars);
                 var peakIndex = startIndex + 1;
                 var peakHigh = bars[peakIndex].High;
                 for (var index = startIndex + 2; index <= endIndex; index++)
@@ -72,46 +258,97 @@ public sealed partial class BacktestRunner
                 }
 
                 var movePct = ((peakHigh - startBar.Close) / startBar.Close) * 100m;
-                if (movePct < majorMoveThresholdPct)
-                {
-                    continue;
-                }
-
-                var peakTimestamp = bars[peakIndex].Timestamp;
-                var entries = filledEntries
-                    .Where(candidate =>
-                        candidate.Ticker.Equals(ticker, StringComparison.OrdinalIgnoreCase) &&
-                        candidate.EntryTimestamp >= startBar.Timestamp.Add(TimeframeParser.Parse(timeframe)) &&
-                        candidate.EntryTimestamp <= peakTimestamp.Add(TimeframeParser.Parse(timeframe)))
-                    .Select(candidate => candidate.StrategyName)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-                    .ToArray();
-                var missing = strategyNames
-                    .Where(strategy => !entries.Contains(strategy, StringComparer.OrdinalIgnoreCase))
-                    .ToArray();
-
-                audits.Add(new MissedMoveAudit(
-                    ticker,
-                    timeframe,
-                    startBar.Timestamp,
-                    peakTimestamp,
-                    Decimal.Round(startBar.Close, 4),
-                    Decimal.Round(peakHigh, 4),
-                    Decimal.Round(movePct, 4),
-                    peakIndex - startIndex,
-                    entries,
-                    missing));
-
+                if (movePct < majorMoveThresholdPct) continue;
+                selector.Add(CreateAudit(startBar, bars[peakIndex].Timestamp, peakHigh, movePct, peakIndex - startIndex),
+                    seriesOrder, startIndex);
                 startIndex = Math.Max(startIndex, peakIndex - 1);
             }
         }
 
-        return audits
-            .OrderByDescending(audit => audit.MovePct)
-            .ThenBy(audit => audit.Ticker, StringComparer.OrdinalIgnoreCase)
-            .Take(100)
-            .ToArray();
+        // Builds one MissedMoveAudit and resolves captured vs missing strategy entries for this ticker window.
+        private MissedMoveAudit CreateAudit(OhlcvBar startBar, DateTimeOffset peakTimestamp, decimal peakHigh, decimal movePct, int barsToPeak)
+        {
+            var minEntry = startBar.Timestamp.Add(timeframeDuration);
+            var maxEntry = peakTimestamp.Add(timeframeDuration);
+            var entries = tickerEntries.Length == 0
+                ? Array.Empty<string>()
+                : tickerEntries
+                    .Where(candidate => candidate.EntryTimestamp >= minEntry && candidate.EntryTimestamp <= maxEntry)
+                    .Select(candidate => candidate.StrategyName)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+                    .ToArray();
+            var missing = entries.Length == 0
+                ? strategyNames
+                : strategyNames.Where(strategy => !entries.Contains(strategy, StringComparer.OrdinalIgnoreCase)).ToArray();
+            return new MissedMoveAudit(
+                ticker,
+                timeframe,
+                startBar.Timestamp,
+                peakTimestamp,
+                Decimal.Round(startBar.Close, 4),
+                Decimal.Round(peakHigh, 4),
+                Decimal.Round(movePct, 4),
+                barsToPeak,
+                entries,
+                missing);
+        }
+    }
+
+    // Retains only the top capacity MissedMoveAudit items ordered by MovePct desc, Ticker asc, and discovery order.
+    private sealed class BoundedTopMissedMoveSelector(int capacity)
+    {
+        private readonly PriorityQueue<RankedAudit, RankedAuditKey> minHeap = new(capacity + 1, WorstFirstComparer.Instance);
+
+        // Inserts an audit candidate and evicts the worst ranked element whenever capacity is exceeded.
+        public void Add(MissedMoveAudit audit, int seriesOrder, int barOrdinal)
+        {
+            var key = new RankedAuditKey(audit.MovePct, audit.Ticker, seriesOrder, barOrdinal);
+            minHeap.Enqueue(new RankedAudit(audit, key), key);
+            if (minHeap.Count > capacity)
+            {
+                minHeap.Dequeue();
+            }
+        }
+
+        // Returns the retained top audits sorted best-first to match OrderByDescending(MovePct).ThenBy(Ticker).Take(100).
+        public MissedMoveAudit[] ToSortedArray()
+        {
+            var items = new List<RankedAudit>(minHeap.Count);
+            while (minHeap.TryDequeue(out var item, out _))
+            {
+                items.Add(item);
+            }
+            items.Sort((left, right) => BestFirstCompare(left.Key, right.Key));
+            var result = new MissedMoveAudit[items.Count];
+            for (var i = 0; i < items.Count; i++) result[i] = items[i].Audit;
+            return result;
+        }
+
+        // Orders better audits first: higher MovePct, then ordinal-ignore-case Ticker, then original series/bar order.
+        private static int BestFirstCompare(RankedAuditKey left, RankedAuditKey right)
+        {
+            var cmp = right.MovePct.CompareTo(left.MovePct);
+            if (cmp != 0) return cmp;
+            cmp = StringComparer.OrdinalIgnoreCase.Compare(left.Ticker, right.Ticker);
+            if (cmp != 0) return cmp;
+            cmp = left.SeriesOrder.CompareTo(right.SeriesOrder);
+            return cmp != 0 ? cmp : left.BarOrdinal.CompareTo(right.BarOrdinal);
+        }
+
+        // Pairs a MissedMoveAudit payload with its deterministic ranking key inside the bounded min-heap.
+        private readonly record struct RankedAudit(MissedMoveAudit Audit, RankedAuditKey Key);
+
+        // Deterministic sort key preserving MovePct desc, Ticker asc, and discovery order across ties.
+        private readonly record struct RankedAuditKey(decimal MovePct, string Ticker, int SeriesOrder, int BarOrdinal);
+
+        // Min-heap priority comparer that places the worst ranked audit at the head for O(log K) eviction.
+        private sealed class WorstFirstComparer : IComparer<RankedAuditKey>
+        {
+            public static readonly WorstFirstComparer Instance = new();
+            // Inverts BestFirstCompare so PriorityQueue dequeues the lowest-priority audit when capacity is exceeded.
+            public int Compare(RankedAuditKey left, RankedAuditKey right) => BestFirstCompare(right, left);
+        }
     }
 
     // Native books expose authoritative fills; older and SIP books retain their completed-fill evidence.

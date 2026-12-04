@@ -106,23 +106,35 @@ public sealed class BacktestValidator
         return windows;
     }
 
-    private static DataQualityValidation BuildDataQuality(BacktestRunConfig config, IReadOnlyCollection<OhlcvBar> allBars)
+    // Validates bar quality in O(1) for indexed spools and in a single streaming pass with O(series) memory for sorted collections.
+    internal static DataQualityValidation BuildDataQuality(BacktestRunConfig config, IReadOnlyCollection<OhlcvBar> allBars)
     {
         if (!config.Validation.DataQuality.Enabled)
         {
             return new DataQualityValidation(allBars.Count, 0, 0, 0, 0, Array.Empty<string>());
         }
 
-        // The spool enforces a unique source identity at insertion, so validating it needs no history-sized hash table.
-        var duplicateBars = allBars is ExecutionCandleSpool ? 0 : allBars
-            .GroupBy(x => (x.Ticker, x.Timeframe, x.Timestamp))
-            .Where(x => x.Count() > 1)
-            .Sum(x => x.Count() - 1);
-        var spool = allBars as ExecutionCandleSpool;
-        var invalidOhlc = spool?.InvalidOhlc ?? allBars.Count(IsInvalidOhlc);
-        var negativeVolume = spool?.NegativeVolume ?? allBars.Count(x => x.Volume < 0);
-        var zeroVolume = spool?.ZeroVolume ?? allBars.Count(x => x.Volume == 0);
-        var zeroVolumePct = allBars.Count == 0 ? 0 : (zeroVolume / (decimal)allBars.Count) * 100m;
+        int totalBars;
+        int duplicateBars;
+        int invalidOhlc;
+        int negativeVolume;
+        int zeroVolume;
+
+        if (allBars is ExecutionCandleSpool spool)
+        {
+            // The spool enforces unique source identity at insertion and tracks quality counts during ingest.
+            totalBars = spool.Count;
+            duplicateBars = 0;
+            invalidOhlc = spool.InvalidOhlc;
+            negativeVolume = spool.NegativeVolume;
+            zeroVolume = spool.ZeroVolume;
+        }
+        else
+        {
+            (totalBars, duplicateBars, invalidOhlc, negativeVolume, zeroVolume) = ScanDataQualitySinglePass(allBars);
+        }
+
+        var zeroVolumePct = totalBars == 0 ? 0 : (zeroVolume / (decimal)totalBars) * 100m;
         var warnings = new List<string>();
 
         if (duplicateBars > config.Validation.DataQuality.MaxDuplicateBars)
@@ -141,12 +153,77 @@ public sealed class BacktestValidator
         }
 
         return new DataQualityValidation(
-            allBars.Count,
+            totalBars,
             duplicateBars,
             invalidOhlc,
             negativeVolume,
             zeroVolume,
             warnings);
+    }
+
+    // Streams allBars once to count duplicates, invalid OHLC, and volume anomalies in O(symbols * timeframes) memory for sorted series,
+    // falling back to exact hash-based duplicate counting only if an out-of-order timestamp is encountered.
+    private static (int TotalBars, int DuplicateBars, int InvalidOhlc, int NegativeVolume, int ZeroVolume) ScanDataQualitySinglePass(
+        IReadOnlyCollection<OhlcvBar> allBars)
+    {
+        var lastTimestampBySeries = new Dictionary<(string Ticker, string Timeframe), DateTimeOffset>();
+        var totalBars = 0;
+        var duplicateBars = 0;
+        var invalidOhlc = 0;
+        var negativeVolume = 0;
+        var zeroVolume = 0;
+        var sawUnsorted = false;
+
+        foreach (var bar in allBars)
+        {
+            totalBars++;
+            if (IsInvalidOhlc(bar)) invalidOhlc++;
+            if (bar.Volume < 0) negativeVolume++;
+            else if (bar.Volume == 0) zeroVolume++;
+
+            if (!sawUnsorted)
+            {
+                var key = (bar.Ticker, bar.Timeframe);
+                if (!lastTimestampBySeries.TryGetValue(key, out var previousTimestamp))
+                {
+                    lastTimestampBySeries.Add(key, bar.Timestamp);
+                }
+                else if (bar.Timestamp > previousTimestamp)
+                {
+                    lastTimestampBySeries[key] = bar.Timestamp;
+                }
+                else if (bar.Timestamp == previousTimestamp)
+                {
+                    duplicateBars++;
+                }
+                else
+                {
+                    sawUnsorted = true;
+                }
+            }
+        }
+
+        if (sawUnsorted)
+        {
+            duplicateBars = CountDuplicatesUnsorted(allBars);
+        }
+
+        return (totalBars, duplicateBars, invalidOhlc, negativeVolume, zeroVolume);
+    }
+
+    // Exact duplicate fallback invoked only when a synthetic caller supplies unsorted timestamps within a series.
+    private static int CountDuplicatesUnsorted(IReadOnlyCollection<OhlcvBar> allBars)
+    {
+        var seen = new HashSet<(string Ticker, string Timeframe, DateTimeOffset Timestamp)>();
+        var duplicates = 0;
+        foreach (var bar in allBars)
+        {
+            if (!seen.Add((bar.Ticker, bar.Timeframe, bar.Timestamp)))
+            {
+                duplicates++;
+            }
+        }
+        return duplicates;
     }
 
     // Use the same price-quality predicate when ingesting a spool and when validating a materialized market.

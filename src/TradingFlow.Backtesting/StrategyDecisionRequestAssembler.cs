@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using TradingFlow.Domain.Discovery;
@@ -26,6 +27,15 @@ public sealed record ProvisionalSetupObservation(OhlcvBar Bar, IndicatorSnapshot
 /// </summary>
 public static class StrategyDecisionRequestAssembler
 {
+    // Retain at least 45 calendar days (~30+ trading sessions) of auxiliary 5m bars so daily News ORB baselines
+    // survive extended-hours feeds (~192 bars/session), holidays, and skipped incomplete opening sessions.
+    private const int DailyAuxiliaryFiveMinuteLookbackDays = 45;
+    private static readonly ConditionalWeakTable<CatalystEvent, MemoizedCatalystSnapshot> CatalystSnapshotMemo = new();
+    private static long catalystHashComputations;
+
+    // Exposes total uncached catalyst SHA-256 snapshot builds for O(articles) memoization verification.
+    internal static long CatalystHashComputations => Volatile.Read(ref catalystHashComputations);
+
     // Freeze completed adapter evidence and preserve the runtime selection mode for isolated Research diagnostics.
     public static StrategyDecisionRequest Create(
         AuthorizedRuntimeStrategy runtimeStrategy,
@@ -50,7 +60,10 @@ public static class StrategyDecisionRequestAssembler
         HistoricalNewsPresenceContext? historicalNewsPresence = null,
         IntradayBreakoutContext? previousSessionContext = null,
         ProvisionalSetupObservation? provisionalSetup = null,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null,
+        IReadOnlyDictionary<string, int>? totalCompletedBarsByTimeframe = null,
+        int? maxBarsPerTimeframe = null,
+        TimeSpan? maxCatalystLookback = null)
     {
         ArgumentNullException.ThrowIfNull(runtimeStrategy);
         ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
@@ -58,6 +71,14 @@ public static class StrategyDecisionRequestAssembler
         if (runId == Guid.Empty)
         {
             throw new ArgumentException("Candidate identity requires its owning run ID.", nameof(runId));
+        }
+        if (maxBarsPerTimeframe is <= 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxBarsPerTimeframe), "Bounded lookback cap must be positive when specified.");
+        }
+        if (maxCatalystLookback is { } catalystLookback && catalystLookback < TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(nameof(maxCatalystLookback), "Catalyst lookback window cannot be negative.");
         }
         requiredWarmupBars = Math.Max(requiredWarmupBars, runtimeStrategy.Definition.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0);
         // The squeeze ranks the previous bar's 20-session Bollinger width among its look-back widths: the earliest of those
@@ -109,12 +130,23 @@ public static class StrategyDecisionRequestAssembler
             var duration = TimeframeParser.Parse(timeframe);
             if (isDailyAuxiliaryFiveMinute)
             {
-                var completedFiveMinuteBars = hasBars
-                    ? SliceCompletedBarsFastOrFallback(sourceBars!, duration, asOfUtc)
-                    : ImmutableArray<OhlcvBar>.Empty;
+                // When bounded slicing is enabled, anchor at min(latestDailyBar.Timestamp, asOfUtc) - 45 calendar days so
+                // delayed daily KnownAtUtc, extended-hours bars (~192/day), and skipped incomplete sessions do not truncate baselines.
+                DateTimeOffset? auxiliaryMinTimestampUtc = null;
+                if (maxBarsPerTimeframe is not null)
+                {
+                    var dailyAnchorUtc = barsByTimeframe.TryGetValue("1d", out var dailyBars) && dailyBars.Count > 0
+                        ? ResolveLatestCompletedTimestampOrDefault(dailyBars, TimeSpan.FromDays(1), asOfUtc)
+                        : asOfUtc;
+                    auxiliaryMinTimestampUtc = (dailyAnchorUtc < asOfUtc ? dailyAnchorUtc : asOfUtc)
+                        .AddDays(-DailyAuxiliaryFiveMinuteLookbackDays);
+                }
+                var (completedFiveMinuteBars, slicedCount) = hasBars
+                    ? SliceCompletedBarsFastOrFallback(sourceBars!, duration, asOfUtc, auxiliaryMinTimestampUtc)
+                    : (ImmutableArray<OhlcvBar>.Empty, 0);
                 bars[timeframe] = completedFiveMinuteBars;
                 snapshots[timeframe] = ImmutableArray<IndicatorSnapshot>.Empty;
-                counts[timeframe] = completedFiveMinuteBars.Length;
+                counts[timeframe] = ResolveTotalCompletedCount(timeframe, slicedCount, totalCompletedBarsByTimeframe);
                 warmups[timeframe] = Math.Max(2, runtimeStrategy.Definition.EntryRules.OpeningRangeMinutes / 5);
                 continue;
             }
@@ -125,18 +157,23 @@ public static class StrategyDecisionRequestAssembler
                 throw new InvalidOperationException($"Required timeframe {timeframe} is unavailable for {symbol}.");
             }
 
-            var (completedBars, completedSnapshots) = SliceCompletedSeriesFastOrFallback(
+            var (completedBars, completedSnapshots, completedTotalCount) = SliceCompletedSeriesFastOrFallback(
                 symbol,
                 timeframe,
                 sourceBars!,
                 sourceSnapshots!,
                 duration,
-                asOfUtc);
+                asOfUtc,
+                maxBarsPerTimeframe);
+            var totalCount = ResolveTotalCompletedCount(timeframe, completedTotalCount, totalCompletedBarsByTimeframe);
             if (provisionalSetup is not null && timeframe.Equals(runtimeStrategy.Definition.Timeframe, StringComparison.OrdinalIgnoreCase))
+            {
                 (completedBars, completedSnapshots) = AppendProvisional(completedBars, completedSnapshots, provisionalSetup, asOfUtc);
+                totalCount = checked(totalCount + 1);
+            }
             bars[timeframe] = completedBars;
             snapshots[timeframe] = completedSnapshots;
-            counts[timeframe] = Math.Min(completedBars.Length, completedSnapshots.Length);
+            counts[timeframe] = totalCount;
             warmups[timeframe] = requiredWarmupBars;
         }
 
@@ -192,9 +229,7 @@ public static class StrategyDecisionRequestAssembler
                 candidateVersion),
             bars.ToImmutable(),
             snapshots.ToImmutable(),
-            catalysts.Select(ToCatalystSnapshot)
-                .OfType<StrategyCatalystSnapshot>()
-                .ToImmutableArray(),
+            ResolveCatalystSnapshots(catalysts, latestBar.Timestamp.ToUniversalTime(), asOfUtc, maxCatalystLookback),
             asOfUtc,
             runtimeStrategy.Definition.EntryRules.TechnicalFactor?.Metric == TechnicalFactorRules.RelativeRoc
                 ? CompletedReferenceBars(referenceBars ?? Array.Empty<OhlcvBar>(), asOfUtc) : null,
@@ -209,33 +244,61 @@ public static class StrategyDecisionRequestAssembler
                 : null);
     }
 
-    // Fast path for already-ordered bar-only auxiliary series (e.g. 5m bars on daily ORB strategies without 5m snapshots),
-    // falling back to full causal LINQ filtering and sorting when bars are unordered or contain delayed KnownAtUtc receipts.
-    private static ImmutableArray<OhlcvBar> SliceCompletedBarsFastOrFallback(
-        IReadOnlyList<OhlcvBar> sourceBars,
-        TimeSpan duration,
-        DateTimeOffset asOfUtc)
+    // Resolves the authoritative total completed count so bounded tail slices keep identical StrategyMarketStateEvidence hashes.
+    private static int ResolveTotalCompletedCount(
+        string timeframe,
+        int observedCompletedCount,
+        IReadOnlyDictionary<string, int>? totalCompletedBarsByTimeframe)
     {
-        if (TrySliceCompletedBarsPrefixFast(sourceBars, duration, asOfUtc, out var fastBars))
+        if (totalCompletedBarsByTimeframe is null ||
+            !totalCompletedBarsByTimeframe.TryGetValue(timeframe, out var declaredTotal))
         {
-            return fastBars;
+            return observedCompletedCount;
         }
 
-        return sourceBars
+        if (declaredTotal < observedCompletedCount)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(totalCompletedBarsByTimeframe),
+                $"Declared completed count {declaredTotal} for {timeframe} cannot be smaller than sliced count {observedCompletedCount}.");
+        }
+
+        return declaredTotal;
+    }
+
+    // Fast path for already-ordered bar-only auxiliary series (e.g. 5m bars on daily ORB strategies without 5m snapshots),
+    // falling back to full causal LINQ filtering and sorting when bars are unordered or contain delayed KnownAtUtc receipts.
+    private static (ImmutableArray<OhlcvBar> Bars, int TotalCompletedCount) SliceCompletedBarsFastOrFallback(
+        IReadOnlyList<OhlcvBar> sourceBars,
+        TimeSpan duration,
+        DateTimeOffset asOfUtc,
+        DateTimeOffset? minTimestampUtc)
+    {
+        if (TrySliceCompletedBarsPrefixFast(sourceBars, duration, asOfUtc, minTimestampUtc, out var fastBars, out var totalCount))
+        {
+            return (fastBars, totalCount);
+        }
+
+        var full = sourceBars
             .Where(bar => bar.Timestamp.Add(duration) <= asOfUtc &&
                 (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOfUtc))
             .OrderBy(bar => bar.Timestamp)
-            .ToImmutableArray();
+            .ToArray();
+        return (TakeFromTimestamp(full, minTimestampUtc), full.Length);
     }
 
-    // Binary-searches the completed prefix in O(log N) and verifies monotonic timestamps and causal KnownAtUtc receipts.
+    // Binary-searches the completed prefix in O(log N), verifies monotonic timestamps and causal KnownAtUtc receipts across
+    // the entire completed prefix, and copies only bars at or after minTimestampUtc while reporting the full completed count.
     private static bool TrySliceCompletedBarsPrefixFast(
         IReadOnlyList<OhlcvBar> sourceBars,
         TimeSpan duration,
         DateTimeOffset asOfUtc,
-        out ImmutableArray<OhlcvBar> completedBars)
+        DateTimeOffset? minTimestampUtc,
+        out ImmutableArray<OhlcvBar> completedBars,
+        out int totalCompletedCount)
     {
         completedBars = default;
+        totalCompletedCount = 0;
         var count = sourceBars.Count;
         if (count == 0)
         {
@@ -279,9 +342,45 @@ public static class StrategyDecisionRequestAssembler
             return true;
         }
 
-        var barBuilder = ImmutableArray.CreateBuilder<OhlcvBar>(prefixLength);
+        var startIndex = 0;
+        if (minTimestampUtc is { } minTs)
+        {
+            var tLo = 0;
+            var tHi = prefixLength - 1;
+            startIndex = prefixLength;
+            while (tLo <= tHi)
+            {
+                var mid = tLo + ((tHi - tLo) >> 1);
+                if (sourceBars[mid].Timestamp >= minTs)
+                {
+                    startIndex = mid;
+                    tHi = mid - 1;
+                }
+                else
+                {
+                    tLo = mid + 1;
+                }
+            }
+        }
+
+        // Always validate causal KnownAtUtc receipts on [0..startIndex-1] so delayed-receipt bars cannot inflate totalCompletedCount.
         var previousTimestamp = DateTimeOffset.MinValue;
-        for (var i = 0; i < prefixLength; i++)
+        for (var i = 0; i < startIndex; i++)
+        {
+            var bar = sourceBars[i];
+            if (bar.Timestamp <= previousTimestamp ||
+                bar.Timestamp.Add(duration) > asOfUtc ||
+                (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
+            {
+                return false;
+            }
+
+            previousTimestamp = bar.Timestamp;
+        }
+
+        var sliceLength = prefixLength - startIndex;
+        var barBuilder = ImmutableArray.CreateBuilder<OhlcvBar>(sliceLength);
+        for (var i = startIndex; i < prefixLength; i++)
         {
             var bar = sourceBars[i];
             if (bar.Timestamp <= previousTimestamp ||
@@ -296,23 +395,38 @@ public static class StrategyDecisionRequestAssembler
         }
 
         completedBars = barBuilder.MoveToImmutable();
+        totalCompletedCount = prefixLength;
         return true;
+    }
+
+    // Copies bars at or after minTimestampUtc from an already-ordered array for the fallback path.
+    private static ImmutableArray<OhlcvBar> TakeFromTimestamp(OhlcvBar[] bars, DateTimeOffset? minTimestampUtc)
+    {
+        if (bars.Length == 0) return ImmutableArray<OhlcvBar>.Empty;
+        if (minTimestampUtc is not { } minTs) return [.. bars];
+        var start = 0;
+        while (start < bars.Length && bars[start].Timestamp < minTs) start++;
+        if (start >= bars.Length) return ImmutableArray<OhlcvBar>.Empty;
+        var builder = ImmutableArray.CreateBuilder<OhlcvBar>(bars.Length - start);
+        for (var i = start; i < bars.Length; i++) builder.Add(bars[i]);
+        return builder.MoveToImmutable();
     }
 
     // Fast path for already-ordered, timestamp-aligned bar/snapshot series (avoiding O(M log M) LINQ sorting and
     // tuple allocations on every daily evaluation when 5m bars are attached). Falls back to full LINQ sort +
     // RequireCausalSnapshotAlignment if the input is unordered, misaligned, or contains a receipt-delayed bar.
-    private static (ImmutableArray<OhlcvBar> Bars, ImmutableArray<IndicatorSnapshot> Snapshots) SliceCompletedSeriesFastOrFallback(
+    private static (ImmutableArray<OhlcvBar> Bars, ImmutableArray<IndicatorSnapshot> Snapshots, int TotalCompletedCount) SliceCompletedSeriesFastOrFallback(
         string symbol,
         string timeframe,
         IReadOnlyList<OhlcvBar> sourceBars,
         IReadOnlyList<IndicatorSnapshot> sourceSnapshots,
         TimeSpan duration,
-        DateTimeOffset asOfUtc)
+        DateTimeOffset asOfUtc,
+        int? maxBars)
     {
-        if (TrySliceAlignedPrefixFast(sourceBars, sourceSnapshots, duration, asOfUtc, out var fastBars, out var fastSnapshots))
+        if (TrySliceAlignedPrefixFast(sourceBars, sourceSnapshots, duration, asOfUtc, maxBars, out var fastBars, out var fastSnapshots, out var totalCount))
         {
-            return (fastBars, fastSnapshots);
+            return (fastBars, fastSnapshots, totalCount);
         }
 
         var completedBars = sourceBars
@@ -326,21 +440,25 @@ public static class StrategyDecisionRequestAssembler
             .OrderBy(snapshot => snapshot.Timestamp)
             .ToImmutableArray();
         RequireCausalSnapshotAlignment(symbol, timeframe, sourceBars, completedBars, completedSnapshots, duration, asOfUtc);
-        return (completedBars, completedSnapshots);
+        var fullCount = Math.Min(completedBars.Length, completedSnapshots.Length);
+        return (TakeTail(completedBars, maxBars), TakeTail(completedSnapshots, maxBars), fullCount);
     }
 
-    // Attempts a single-pass O(K) prefix slice when sourceBars and sourceSnapshots have matching counts, strictly
+    // Attempts a single-pass O(K) bounded tail slice when sourceBars and sourceSnapshots have matching counts, strictly
     // ascending aligned timestamps, no later bar completes at or before asOfUtc, and no completed bar has KnownAtUtc > asOfUtc.
     private static bool TrySliceAlignedPrefixFast(
         IReadOnlyList<OhlcvBar> sourceBars,
         IReadOnlyList<IndicatorSnapshot> sourceSnapshots,
         TimeSpan duration,
         DateTimeOffset asOfUtc,
+        int? maxBars,
         out ImmutableArray<OhlcvBar> completedBars,
-        out ImmutableArray<IndicatorSnapshot> completedSnapshots)
+        out ImmutableArray<IndicatorSnapshot> completedSnapshots,
+        out int totalCompletedCount)
     {
         completedBars = default;
         completedSnapshots = default;
+        totalCompletedCount = 0;
         var count = sourceBars.Count;
         if (count != sourceSnapshots.Count)
         {
@@ -389,10 +507,30 @@ public static class StrategyDecisionRequestAssembler
             suffixPrev = barTs;
         }
 
-        var barBuilder = ImmutableArray.CreateBuilder<OhlcvBar>(prefixLength);
-        var snapshotBuilder = ImmutableArray.CreateBuilder<IndicatorSnapshot>(prefixLength);
+        var startIndex = maxBars is { } cap && prefixLength > cap ? prefixLength - cap : 0;
+        var sliceLength = prefixLength - startIndex;
+        var barBuilder = ImmutableArray.CreateBuilder<OhlcvBar>(sliceLength);
+        var snapshotBuilder = ImmutableArray.CreateBuilder<IndicatorSnapshot>(sliceLength);
         var previousTimestamp = DateTimeOffset.MinValue;
-        for (var i = 0; i < prefixLength; i++)
+        // Always validate causal KnownAtUtc / AvailableAtUtc alignment on [0..startIndex-1] when slicing a full series so
+        // delayed-receipt bars never inflate totalCompletedCount or bypass RequireCausalSnapshotAlignment.
+        for (var i = 0; i < startIndex; i++)
+        {
+            var bar = sourceBars[i];
+            var snap = sourceSnapshots[i];
+            if (bar.Timestamp <= previousTimestamp ||
+                snap.Timestamp != bar.Timestamp ||
+                snap.AvailableAtUtc > asOfUtc ||
+                bar.Timestamp.Add(duration) > asOfUtc ||
+                (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
+            {
+                return false;
+            }
+
+            previousTimestamp = bar.Timestamp;
+        }
+
+        for (var i = startIndex; i < prefixLength; i++)
         {
             var bar = sourceBars[i];
             var snap = sourceSnapshots[i];
@@ -412,7 +550,25 @@ public static class StrategyDecisionRequestAssembler
 
         completedBars = barBuilder.MoveToImmutable();
         completedSnapshots = snapshotBuilder.MoveToImmutable();
+        totalCompletedCount = prefixLength;
         return true;
+    }
+
+    // Copies only the final maxBars items of an already-ordered sequence when a bounded tail cap is active.
+    private static ImmutableArray<T> TakeTail<T>(IReadOnlyList<T> items, int? maxBars)
+    {
+        if (items.Count == 0) return ImmutableArray<T>.Empty;
+        if (maxBars is not { } cap || items.Count <= cap)
+        {
+            return items is ImmutableArray<T> immutable ? immutable : [.. items];
+        }
+
+        var builder = ImmutableArray.CreateBuilder<T>(cap);
+        for (var i = items.Count - cap; i < items.Count; i++)
+        {
+            builder.Add(items[i]);
+        }
+        return builder.MoveToImmutable();
     }
 
     // A snapshot can depend on an earlier unavailable bar; timestamp filtering cannot reconstruct those indicator dependencies.
@@ -586,6 +742,7 @@ public static class StrategyDecisionRequestAssembler
 
     // Projects a completed setup signal onto the planner's validated execution stop-context snapshot, preserving
     // volatility units (ATR and, when enabled, MTR-14) and binding the resolved structural stop price.
+    // Supports both full-prefix snapshots (direct O(1) index) and bounded-tail snapshots (timestamp-verified reverse lookup).
     public static TradeSignal CreateExecutionSignal(
         TradeSignal signal,
         StrategyOrderPlan orderPlan,
@@ -594,10 +751,9 @@ public static class StrategyDecisionRequestAssembler
         var duration = TimeframeParser.Parse(orderPlan.ExecutionTimeframe);
         // The actionable decision can be later than its completed stop context.
         // Use the planner's context instead of inventing a bar from trigger time.
-        var index = orderPlan.StopContextIndex;
-        if (index < 0 || index >= executionSnapshots.Count)
+        var executionSnapshot = ResolveExecutionSnapshot(executionSnapshots, orderPlan);
+        if (executionSnapshot is null)
             throw new InvalidOperationException("Triggered execution context is unavailable.");
-        var executionSnapshot = executionSnapshots[index];
         if (executionSnapshot.Timestamp != orderPlan.StopContextTimestampUtc ||
             !executionSnapshot.Timeframe.Equals(orderPlan.ExecutionTimeframe, StringComparison.OrdinalIgnoreCase) ||
             executionSnapshot.Timestamp.Add(duration) > orderPlan.TriggeredAtUtc ||
@@ -617,6 +773,48 @@ public static class StrategyDecisionRequestAssembler
         };
     }
 
+    // Resolves the exact stop-context snapshot in O(1) when full-series index matches StopContextTimestampUtc,
+    // or by reverse timestamp lookup when a bounded tail slice is supplied.
+    private static IndicatorSnapshot? ResolveExecutionSnapshot(
+        IReadOnlyList<IndicatorSnapshot> executionSnapshots,
+        StrategyOrderPlan orderPlan)
+    {
+        var index = orderPlan.StopContextIndex;
+        if (index >= 0 && index < executionSnapshots.Count &&
+            executionSnapshots[index].Timestamp == orderPlan.StopContextTimestampUtc)
+        {
+            return executionSnapshots[index];
+        }
+
+        for (var i = executionSnapshots.Count - 1; i >= 0; i--)
+        {
+            if (executionSnapshots[i].Timestamp == orderPlan.StopContextTimestampUtc)
+            {
+                return executionSnapshots[i];
+            }
+        }
+
+        return index >= 0 && index < executionSnapshots.Count ? executionSnapshots[index] : null;
+    }
+
+    // Finds the latest completed bar timestamp at or before asOfUtc to anchor auxiliary lookback windows without future leakage.
+    private static DateTimeOffset ResolveLatestCompletedTimestampOrDefault(
+        IReadOnlyList<OhlcvBar> bars,
+        TimeSpan duration,
+        DateTimeOffset asOfUtc)
+    {
+        for (var i = bars.Count - 1; i >= 0; i--)
+        {
+            var bar = bars[i];
+            if (bar.Timestamp.Add(duration) <= asOfUtc && (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOfUtc))
+            {
+                return bar.Timestamp.ToUniversalTime();
+            }
+        }
+
+        return asOfUtc;
+    }
+
     public static Guid CreateDeterministicId(object value)
     {
         var hash = SHA256.HashData(EvidenceCanonicalJson.SerializeToUtf8Bytes(value));
@@ -630,7 +828,72 @@ public static class StrategyDecisionRequestAssembler
         $"{strategyId.Trim()}:{signalTimeframe.Trim().ToLowerInvariant()}:" +
         $"{signalBarTimestamp.ToUniversalTime():O}";
 
-    private static StrategyCatalystSnapshot? ToCatalystSnapshot(CatalystEvent catalyst)
+    // Resolves memoized catalyst snapshots, optionally restricted to [min(latestBarTimestampUtc, asOfUtc) - maxCatalystLookback, asOfUtc]
+    // while preserving observed-receipt (DecisionAvailableAt), historical-delay (Timestamp), and revision (UpdatedAt) clocks.
+    // Anchoring the start at latestBarTimestampUtc prevents delayed daily bar KnownAtUtc from dropping valid fresh-news vetoes.
+    private static ImmutableArray<StrategyCatalystSnapshot> ResolveCatalystSnapshots(
+        IReadOnlyCollection<CatalystEvent> catalysts,
+        DateTimeOffset latestBarTimestampUtc,
+        DateTimeOffset asOfUtc,
+        TimeSpan? maxCatalystLookback)
+    {
+        if (catalysts.Count == 0)
+        {
+            return ImmutableArray<StrategyCatalystSnapshot>.Empty;
+        }
+
+        if (maxCatalystLookback is { } lookback && lookback == TimeSpan.Zero)
+        {
+            return ImmutableArray<StrategyCatalystSnapshot>.Empty;
+        }
+
+        var windowAnchorUtc = latestBarTimestampUtc < asOfUtc ? latestBarTimestampUtc : asOfUtc;
+        if (catalysts is BacktestCatalystHistory.Series series)
+        {
+            var seriesSnapshots = maxCatalystLookback is { } window
+                ? series.ReadSnapshotsInWindow(windowAnchorUtc - window, asOfUtc, ToCatalystSnapshot)
+                : series.ReadAllSnapshots(ToCatalystSnapshot);
+            return seriesSnapshots.Count == 0
+                ? ImmutableArray<StrategyCatalystSnapshot>.Empty
+                : [.. seriesSnapshots];
+        }
+
+        var windowStartUtc = maxCatalystLookback is { } span ? windowAnchorUtc - span : (DateTimeOffset?)null;
+        var builder = ImmutableArray.CreateBuilder<StrategyCatalystSnapshot>();
+        foreach (var catalyst in catalysts)
+        {
+            if (windowStartUtc is { } start && !IsWithinCatalystWindow(catalyst, start, asOfUtc))
+            {
+                continue;
+            }
+
+            var snapshot = ToCatalystSnapshot(catalyst);
+            if (snapshot is not null)
+            {
+                builder.Add(snapshot);
+            }
+        }
+
+        return builder.ToImmutable();
+    }
+
+    // Matches BacktestCatalystHistory's triple-clock window check so observed-receipt, historical-delay, and updated articles stay visible.
+    private static bool IsWithinCatalystWindow(CatalystEvent catalyst, DateTimeOffset startUtc, DateTimeOffset endUtc)
+    {
+        var published = catalyst.Timestamp.ToUniversalTime();
+        var updated = (catalyst.UpdatedAt ?? catalyst.Timestamp).ToUniversalTime();
+        var available = (catalyst.DecisionAvailableAt ?? catalyst.Timestamp).ToUniversalTime();
+        return (available >= startUtc && available <= endUtc) ||
+            (published >= startUtc && published <= endUtc) ||
+            (updated >= startUtc && updated <= endUtc);
+    }
+
+    // Memoizes StrategyCatalystSnapshot per CatalystEvent reference so SHA-256 digests are computed once per article instead of once per decision bar.
+    private static StrategyCatalystSnapshot? ToCatalystSnapshot(CatalystEvent catalyst) =>
+        CatalystSnapshotMemo.GetValue(catalyst, static item => new MemoizedCatalystSnapshot(ComputeCatalystSnapshotUncached(item))).Snapshot;
+
+    // Computes canonical provider/revision/dedup SHA-256 digests for a single catalyst article.
+    private static StrategyCatalystSnapshot? ComputeCatalystSnapshotUncached(CatalystEvent catalyst)
     {
         if (catalyst.ReceivedAt is not { } receivedAt ||
             catalyst.DecisionAvailableAt is not { } decisionKnownAt ||
@@ -642,6 +905,7 @@ public static class StrategyDecisionRequestAssembler
             return null;
         }
 
+        Interlocked.Increment(ref catalystHashComputations);
         var provider = catalyst.Provider?.Trim().ToLowerInvariant() ?? "unknown";
         var articleId = !String.IsNullOrWhiteSpace(catalyst.ExternalId)
             ? catalyst.ExternalId.Trim()
@@ -673,6 +937,12 @@ public static class StrategyDecisionRequestAssembler
             catalyst.DecisionAvailabilityEvidence ?? catalyst.AvailabilityEvidence!,
             deduplicationKey,
             catalyst);
+    }
+
+    // Ephemeron-compatible reference box caching a CatalystEvent's nullable StrategyCatalystSnapshot in ConditionalWeakTable.
+    private sealed class MemoizedCatalystSnapshot(StrategyCatalystSnapshot? snapshot)
+    {
+        public StrategyCatalystSnapshot? Snapshot { get; } = snapshot;
     }
 
     /// <summary>Returns exactly the setup, execution, enabled confluence, and daily sub-session confirmation timeframes consumed by the shared decision kernel.</summary>

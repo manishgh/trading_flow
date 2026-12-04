@@ -28,8 +28,9 @@ public static class StrategyWarmupRequirements
         if (StrategyHorizonResolver.Resolve(strategy) == "day")
         {
             var sessions = strategy.Dependencies?.RelativeVolumeLookbackSessions ?? 20;
+            // Daily ATR over N true ranges requires N + 1 completed daily closes.
             if (strategy.EntryRules.OpeningRangeBreakout is { } orb)
-                sessions = Math.Max(sessions, Math.Max(orb.VolumeLookbackSessions ?? 20, orb.AtrSessions ?? 14));
+                sessions = Math.Max(sessions, Math.Max(orb.VolumeLookbackSessions ?? 20, checked((orb.AtrSessions ?? 14) + 1)));
             if (strategy.EntryRules.RequirePriceAboveSma200Daily) sessions = Math.Max(sessions, 200);
             if (strategy.EntryRules.RequirePriceAboveSma50Daily) sessions = Math.Max(sessions, 50);
             if (strategy.Regime is { IsActive: true } dailyRegime) sessions = Math.Max(sessions, checked(dailyRegime.RequiredCloses + 1));

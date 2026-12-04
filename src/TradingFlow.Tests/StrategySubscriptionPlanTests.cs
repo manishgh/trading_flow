@@ -68,6 +68,123 @@ public sealed class StrategySubscriptionPlanTests
             TimeWindow = run.TimeWindow with { WarmupSessions = 20 } }, [strategy], start, start.AddDays(8), calendar));
     }
 
+    // All 13 active catalog variants declare exact indicator masks, parity guards, catalyst windows, and admission profile keys.
+    [Fact]
+    public void FeatureSets_AllThirteenActiveVariantsEnforceParityGuardsAndProfileKeys()
+    {
+        var root = TestRepository.FindRoot();
+        var reader = new SimpleYamlReader();
+        var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
+        var active = catalog.GetSnapshot().ExecutableArtifacts
+            .Where(artifact => !artifact.Identity.SemanticVersion.Contains("-gate-", StringComparison.Ordinal))
+            .ToArray();
+
+        Assert.Equal(13, active.Length);
+
+        var runtimes = active.Select(artifact => new AuthorizedRuntimeStrategy(
+            artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile)).ToArray();
+        var plan = StrategySubscriptionPlan.Create(runtimes);
+        var byKey = runtimes.Zip(plan.Consumers).ToDictionary(
+            pair => $"{pair.First.Identity.StrategyId}@{pair.First.Identity.SemanticVersion}",
+            pair => pair.Second,
+            StringComparer.Ordinal);
+
+        // Parity Guard 4: ORB 1.2.0 needs FiveMinuteRvol only; ORB 2.0.0 & 2.1.0 need zero 5m technicals and zero 5m snapshots.
+        var orb12 = byKey["technical.opening-range-breakout@1.2.0"];
+        Assert.Equal(IndicatorFeatureFlags.FiveMinuteRvol, orb12.Features.Flags);
+        Assert.True(orb12.Features.RequiresFiveMinuteSnapshots);
+        Assert.Equal(TimeSpan.Zero, orb12.Features.MaxCatalystLookback);
+
+        foreach (var version in new[] { "2.0.0", "2.1.0" })
+        {
+            var orbRecipe = byKey[$"technical.opening-range-breakout@{version}"];
+            Assert.Equal(IndicatorFeatureFlags.None, orbRecipe.Features.Flags);
+            Assert.False(orbRecipe.Features.RequiresFiveMinuteSnapshots);
+            Assert.Equal(TimeSpan.Zero, orbRecipe.Features.MaxCatalystLookback);
+        }
+
+        // Parity Guards 1 & 2: every swing variant keeps Atr14 + DailyRvol and never requires 5m snapshots.
+        var swingEntries = byKey.Where(pair => !pair.Key.StartsWith("technical.opening-range-breakout@", StringComparison.Ordinal)).ToArray();
+        Assert.Equal(10, swingEntries.Length);
+        foreach (var (_, sub) in swingEntries)
+        {
+            Assert.True(sub.Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14));
+            Assert.True(sub.Features.Flags.HasFlag(IndicatorFeatureFlags.DailyRvol));
+            Assert.False(sub.Features.RequiresFiveMinuteSnapshots);
+        }
+
+        // Parity Guard 1 (MTR-14 treatments): EMA21 1.1.0 variants keep BOTH Atr14 (entry bands) and Mtr14 (stops/targets).
+        foreach (var id in new[] { "technical.ema21-trend-pullback@1.1.0", "technical.ema21-rejection-short@1.1.0" })
+        {
+            var mtr = byKey[id];
+            Assert.Equal(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.Mtr14 | IndicatorFeatureFlags.DailyRvol |
+                IndicatorFeatureFlags.Ema21 | IndicatorFeatureFlags.Sma50, mtr.Features.Flags);
+        }
+
+        // Parity Guard 3: Bollinger Squeeze Breakout 1.0.0 omits YAML ADR%/ADV and requests Bollinger20 + Atr14 + DailyRvol.
+        var bsb = byKey["technical.bollinger-squeeze-breakout@1.0.0"];
+        Assert.Null(bsb.Strategy.EntryRules.MinAverageRangePct);
+        Assert.Null(bsb.Strategy.EntryRules.MinAverageDollarVolume);
+        Assert.Equal(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.DailyRvol | IndicatorFeatureFlags.Bollinger20, bsb.Features.Flags);
+
+        // News ORB & Rubber Band declare non-zero catalyst windows; non-news swing strategies declare TimeSpan.Zero.
+        Assert.True(byKey["technical.news-orb-swing@1.0.0"].Features.MaxCatalystLookback > TimeSpan.FromHours(40));
+        Assert.True(byKey["technical.news-orb-breakdown@1.0.0"].Features.MaxCatalystLookback > TimeSpan.FromHours(40));
+        Assert.True(byKey["technical.rubber-band-reclaim@1.0.0"].Features.MaxCatalystLookback >= TimeSpan.FromHours(72));
+        Assert.Equal(TimeSpan.Zero, byKey["technical.parabolic-exhaustion-short@1.0.0"].Features.MaxCatalystLookback);
+
+        // Admission profile DerivedIndicatorProfileVersion (2.4.0 vs 2.5.0) produces distinct indicator keys.
+        Assert.NotEqual(
+            byKey["technical.bollinger-squeeze-breakout@1.0.0"].GetIndicatorKey("1d"),
+            byKey["technical.ema21-trend-pullback@1.0.0"].GetIndicatorKey("1d"));
+    }
+
+    // Generic config-driven strategies declare exact flags for SMA stacks, RSI-2/SMA200, technical factors, VWAP targets,
+    // execution confirmation, and non-5m intraday RVOL without strategy-name branching.
+    [Fact]
+    public void ResolveFeatureSet_CoversGenericRulesConfirmationTechnicalFactorsAndNon5mIntradayRvol()
+    {
+        var seed = Seed();
+
+        var smaStack = seed with { EntryRules = seed.EntryRules with { TrendFilter = "sma_stack_10_20_50" } };
+        var smaStackFlags = StrategySubscriptionPlan.ResolveFeatureSet(smaStack).Flags;
+        Assert.True(smaStackFlags.HasFlag(IndicatorFeatureFlags.Sma10 | IndicatorFeatureFlags.Sma20 | IndicatorFeatureFlags.Sma50));
+        Assert.False(smaStackFlags.HasFlag(IndicatorFeatureFlags.Ema50));
+
+        var rsi2 = seed with { EntryRules = seed.EntryRules with { SetupType = "rsi2_oversold", MaxReversionRsi2 = 10m } };
+        Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(rsi2).Flags.HasFlag(IndicatorFeatureFlags.Rsi2 | IndicatorFeatureFlags.Sma200));
+
+        var atrDist = seed with { EntryRules = seed.EntryRules with { TechnicalFactor = new(TechnicalFactorRules.AtrDistance, 20, MaxValue: 2m) } };
+        Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(atrDist).Flags.HasFlag(IndicatorFeatureFlags.Sma20));
+
+        var squeezeFactor = seed with { EntryRules = seed.EntryRules with { TechnicalFactor = new(TechnicalFactorRules.Squeeze, 20, MaxValue: 0.2m) } };
+        Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(squeezeFactor).Flags.HasFlag(IndicatorFeatureFlags.Bollinger20));
+
+        var vwapTarget = seed with { ExitRules = seed.ExitRules with { ProfitTargetMode = "vwap" } };
+        Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(vwapTarget).Flags.HasFlag(IndicatorFeatureFlags.Vwap));
+
+        var confirmed = seed with
+        {
+            Execution = seed.Execution with
+            {
+                Timeframe = "5m",
+                Confirmation = new ExecutionConfirmationRules(true, 3, "none", "ema10_above_ema20", "macd_positive")
+            }
+        };
+        var confirmedFlags = StrategySubscriptionPlan.ResolveFeatureSet(confirmed).Flags;
+        Assert.True(confirmedFlags.HasFlag(IndicatorFeatureFlags.DailyRvol | IndicatorFeatureFlags.FiveMinuteRvol |
+            IndicatorFeatureFlags.Ema10 | IndicatorFeatureFlags.Ema20 | IndicatorFeatureFlags.Macd));
+
+        var hourlyIntraday = seed with
+        {
+            Timeframe = "1h",
+            Research = new("intraday", 30),
+            Execution = seed.Execution with { Timeframe = "1h" },
+            EntryRules = seed.EntryRules with { MinVolumeSpike = 1.5m }
+        };
+        Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(hourlyIntraday).Flags.HasFlag(IndicatorFeatureFlags.FiveMinuteRvol));
+    }
+
     // Test fixtures use the strict normal parser and fixed source files, never operator data or providers.
     private static StrategyDefinition Seed()
     {

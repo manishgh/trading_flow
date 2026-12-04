@@ -18,19 +18,28 @@ namespace TradingFlow.Backtesting;
 /// </summary>
 internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposable
 {
+    private const int FlushBatchThreshold = 64;
+    private const int FlushByteThreshold = 64 * 1024;
     private readonly object sync = new();
     private readonly Dictionary<Guid, CandidateRecord> candidates = [];
     private readonly Dictionary<Guid, List<CandidateTransitionRecord>> transitions = [];
-    private readonly FileStream? durableStream;
-    private readonly StreamWriter? durableWriter;
+    private readonly List<PendingDurableWrite> pendingWrites = [];
+    private readonly Dictionary<Guid, CandidateRecord> pendingCandidates = [];
+    private readonly Dictionary<Guid, List<CandidateTransitionRecord>> pendingTransitions = [];
+    private int pendingEstimatedBytes;
     private AuditPersistenceException? persistenceFailure;
     private readonly string? stateStorePath;
+    private bool disposed;
     private static readonly SemaphoreSlim stateConnections = new(4, 4);
     private static int activeStateConnections;
     private static int peakStateConnections;
     private int ownActiveStateConnections;
+    private int openJournalStreams;
+    private long journalFlushCount;
     internal int ActiveStateConnections => Volatile.Read(ref ownActiveStateConnections);
     internal static int PeakStateConnections => Volatile.Read(ref peakStateConnections);
+    internal int OpenJournalStreamCount => Volatile.Read(ref openJournalStreams);
+    internal long JournalFlushCount => Interlocked.Read(ref journalFlushCount);
 
     public BacktestCandidateJournal(string? durableJournalPath = null)
     {
@@ -43,17 +52,14 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
         {
             DurableJournalPath = Path.GetFullPath(durableJournalPath);
             Directory.CreateDirectory(Path.GetDirectoryName(DurableJournalPath)!);
-            durableStream = new FileStream(DurableJournalPath, FileMode.CreateNew, FileAccess.Write,
-                FileShare.Read, 16 * 1024, FileOptions.WriteThrough);
-            durableWriter = new StreamWriter(durableStream, new UTF8Encoding(false), 16 * 1024, leaveOpen: true);
+            // Validate exclusive CreateNew ownership immediately, then release the OS file handle until a batch flush runs.
+            using (new FileStream(DurableJournalPath, FileMode.CreateNew, FileAccess.Write, FileShare.Read)) { }
             stateStorePath = StatePath(DurableJournalPath);
-            // Idle clock participants retain their durable files, but no SQLite handle or per-book page cache.
+            // Idle clock participants retain their durable files, but no SQLite handle, FileStream handle, or page cache.
             UseStateStore(readOnly: false, initialize: true, static _ => true);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SqliteException)
         {
-            try { durableWriter?.Dispose(); }
-            finally { durableStream?.Dispose(); }
             throw new AuditPersistenceException("Candidate audit initialization failed.", exception);
         }
     }
@@ -70,6 +76,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
             if (persistenceFailure is not null) throw persistenceFailure;
             var existing = Find(candidate.CandidateId);
             if (existing is not null)
@@ -108,6 +115,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
             if (persistenceFailure is not null) throw persistenceFailure;
             if (requestedTransitions.Count == 0)
                 throw new ArgumentException("A decision must include at least one transition.", nameof(requestedTransitions));
@@ -157,7 +165,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
                 current = transition.NewState;
             }
 
-            // Validate the entire batch and persist it before publishing any mutable state.
+            // Validate the entire batch and stage/persist it before publishing any mutable state.
             var updated = Clone(candidate);
             updated.State = current;
             updated.Version = sequence;
@@ -181,11 +189,13 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
             if (persistenceFailure is not null) throw persistenceFailure;
             return Task.FromResult(Find(candidateId));
         }
     }
 
+    // Returns committed SQLite transitions in sequence order followed by any uncommitted buffered transitions for candidateId.
     public Task<IReadOnlyList<CandidateTransitionRecord>> GetTransitionsAsync(
         Guid candidateId,
         CancellationToken cancellationToken = default)
@@ -193,10 +203,23 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
         cancellationToken.ThrowIfCancellationRequested();
         lock (sync)
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
             if (persistenceFailure is not null) throw persistenceFailure;
             if (stateStorePath is not null)
             {
-                try { return Task.FromResult(UseStateStore(true, false, store => store.GetTransitions(candidateId))); }
+                try
+                {
+                    var committed = UseStateStore(true, false, store => store.GetTransitions(candidateId));
+                    if (!pendingTransitions.TryGetValue(candidateId, out var buffered) || buffered.Count == 0)
+                    {
+                        return Task.FromResult(committed);
+                    }
+
+                    var combined = new List<CandidateTransitionRecord>(committed.Count + buffered.Count);
+                    combined.AddRange(committed);
+                    foreach (var item in buffered) combined.Add(Clone(item));
+                    return Task.FromResult<IReadOnlyList<CandidateTransitionRecord>>(combined);
+                }
                 catch (Exception exception) when (exception is SqliteException or InvalidDataException or JsonException)
                 {
                     persistenceFailure = new AuditPersistenceException("Candidate transition index read failed.", exception);
@@ -214,6 +237,7 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
     {
         lock (sync)
         {
+            ObjectDisposedException.ThrowIf(disposed, this);
             if (stateStorePath is not null)
                 throw new InvalidOperationException("Durable audit history must be streamed from its index, not materialized.");
             return candidates.Values
@@ -227,6 +251,17 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
                         .Select(Clone)
                         .ToArray()))
                 .ToArray();
+        }
+    }
+
+    // Flushes all buffered SQLite state and NDJSON audit entries to disk, releasing file and SQLite handles immediately afterwards.
+    public void Flush(bool flushToDisk = true)
+    {
+        lock (sync)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (persistenceFailure is not null) throw persistenceFailure;
+            FlushPendingLocked(flushToDisk);
         }
     }
 
@@ -260,53 +295,153 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
         };
     }
 
+    // Flushes any remaining buffered candidate entries to disk with flushToDisk=true unless an earlier persistence failure already poisoned the run.
     public void Dispose()
     {
         lock (sync)
         {
-            try { durableWriter?.Dispose(); }
-            finally
+            if (disposed) return;
+            disposed = true;
+            if (persistenceFailure is null)
             {
-                durableStream?.Dispose();
+                FlushPendingLocked(flushToDisk: true);
             }
         }
     }
 
+    // Stages a durable audit entry into the bounded per-journal batch after validating record size limits,
+    // flushing to SQLite + NDJSON when batch count or byte thresholds are met.
     private void AppendDurable(
         string recordType,
         CandidateRecord candidate,
         IReadOnlyList<CandidateTransitionRecord> appendedTransitions)
     {
-        if (durableWriter is null || durableStream is null)
+        if (stateStorePath is null || DurableJournalPath is null)
         {
             return;
         }
 
+        var candidateSerializedLength = JsonSerializer.Serialize(candidate).Length;
+        if (candidateSerializedLength > SqliteBacktestCandidateStateStore.MaximumRecordCharacters)
+        {
+            persistenceFailure = new AuditPersistenceException(
+                "Candidate audit append failed; the run cannot claim complete evidence.",
+                new InvalidDataException("Candidate audit record exceeds the supported size; evidence was not truncated."));
+            throw persistenceFailure;
+        }
+
+        var estimatedBytes = candidateSerializedLength + 256;
+        foreach (var item in appendedTransitions)
+        {
+            if (item.EvidenceJson.Length > SqliteBacktestCandidateStateStore.MaximumRecordCharacters)
+            {
+                persistenceFailure = new AuditPersistenceException(
+                    "Candidate audit append failed; the run cannot claim complete evidence.",
+                    new InvalidDataException("Candidate audit record exceeds the supported size; evidence was not truncated."));
+                throw persistenceFailure;
+            }
+            estimatedBytes += item.EvidenceJson.Length + 256;
+        }
+
+        var candidateClone = Clone(candidate);
+        var transitionClones = appendedTransitions.Count == 0
+            ? Array.Empty<CandidateTransitionRecord>()
+            : appendedTransitions.Select(Clone).ToArray();
+        pendingWrites.Add(new PendingDurableWrite(recordType, DateTimeOffset.UtcNow, candidateClone, transitionClones));
+        pendingCandidates[candidateClone.CandidateId] = candidateClone;
+        if (transitionClones.Length > 0)
+        {
+            if (!pendingTransitions.TryGetValue(candidateClone.CandidateId, out var list))
+            {
+                list = [];
+                pendingTransitions.Add(candidateClone.CandidateId, list);
+            }
+            list.AddRange(transitionClones);
+        }
+        pendingEstimatedBytes += estimatedBytes;
+
+        if (pendingWrites.Count >= FlushBatchThreshold || pendingEstimatedBytes >= FlushByteThreshold)
+        {
+            FlushPendingLocked(flushToDisk: false);
+        }
+    }
+
+    // Persists staged entries in lockstep across one SQLite connection open and one sequential FileStream open so
+    // SQLite and NDJSON stay aligned per committed entry while holding zero idle OS or SQLite handles.
+    private void FlushPendingLocked(bool flushToDisk)
+    {
+        if (stateStorePath is null || DurableJournalPath is null || pendingWrites.Count == 0)
+        {
+            return;
+        }
+
+        var committedCount = 0;
         try
         {
-            // Commit immutable fragments before publishing references; any later journal failure poisons this run.
-            var encoded = UseStateStore(false, false, store => store.Save(candidate, appendedTransitions));
-            durableWriter.WriteLine(JsonSerializer.Serialize(new BacktestCandidateJournalEntry(
-                recordType,
-                DateTimeOffset.UtcNow,
-                Clone(candidate),
-                encoded)));
-            durableWriter.Flush();
-            durableStream.Flush(flushToDisk: true);
+            Interlocked.Increment(ref openJournalStreams);
+            try
+            {
+                using var stream = new FileStream(DurableJournalPath, FileMode.Append, FileAccess.Write,
+                    FileShare.Read, 16 * 1024, FileOptions.SequentialScan);
+                using var writer = new StreamWriter(stream, new UTF8Encoding(false), 16 * 1024, leaveOpen: true);
+
+                UseStateStore(false, false, store =>
+                {
+                    foreach (var entry in pendingWrites)
+                    {
+                        var encoded = store.Save(entry.Candidate, entry.Transitions);
+                        writer.WriteLine(JsonSerializer.Serialize(new BacktestCandidateJournalEntry(
+                            entry.RecordType,
+                            entry.PersistedAtUtc,
+                            entry.Candidate,
+                            encoded)));
+                        committedCount++;
+                    }
+                    return true;
+                });
+
+                writer.Flush();
+                if (flushToDisk)
+                {
+                    stream.Flush(flushToDisk: true);
+                }
+            }
+            finally
+            {
+                Interlocked.Decrement(ref openJournalStreams);
+            }
+
+            Interlocked.Increment(ref journalFlushCount);
+            pendingWrites.Clear();
+            pendingCandidates.Clear();
+            pendingTransitions.Clear();
+            pendingEstimatedBytes = 0;
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or SqliteException or JsonException or InvalidDataException)
         {
+            if (committedCount > 0 && committedCount <= pendingWrites.Count)
+            {
+                pendingWrites.RemoveRange(0, committedCount);
+            }
             persistenceFailure = new AuditPersistenceException("Candidate audit append failed; the run cannot claim complete evidence.", exception);
             throw persistenceFailure;
         }
     }
 
+    // Looks up candidateId in uncommitted staged writes first (read-your-own-writes), then in the durable SQLite index or in-memory map.
     private CandidateRecord? Find(Guid candidateId)
     {
         try
         {
-            return stateStorePath is not null ? UseStateStore(true, false, store => store.Get(candidateId))
-                : candidates.TryGetValue(candidateId, out var value) ? Clone(value) : null;
+            if (stateStorePath is not null)
+            {
+                if (pendingCandidates.TryGetValue(candidateId, out var pending))
+                {
+                    return Clone(pending);
+                }
+                return UseStateStore(true, false, store => store.Get(candidateId));
+            }
+            return candidates.TryGetValue(candidateId, out var value) ? Clone(value) : null;
         }
         catch (Exception exception) when (exception is SqliteException or InvalidDataException or JsonException)
         {
@@ -314,6 +449,13 @@ internal sealed class BacktestCandidateJournal : ICandidateRepository, IDisposab
             throw persistenceFailure;
         }
     }
+
+    // One staged discovery or decision mutation awaiting a batched SQLite + NDJSON flush.
+    private sealed record PendingDurableWrite(
+        string RecordType,
+        DateTimeOffset PersistedAtUtc,
+        CandidateRecord Candidate,
+        IReadOnlyList<CandidateTransitionRecord> Transitions);
 
     // Bound aggregate journal connections and page caches across every suspended book, preserving the original per-file audit indexes.
     private T UseStateStore<T>(bool readOnly, bool initialize, Func<SqliteBacktestCandidateStateStore, T> action)

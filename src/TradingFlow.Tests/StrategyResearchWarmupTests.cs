@@ -135,6 +135,28 @@ public sealed class StrategyResearchWarmupTests
         BacktestWarmupResolver.ValidateFrozen(resolved, [strategy]);
     }
 
+    // Daily ATR over 14 true ranges needs 15 completed daily closes even when RVOL lookback is reduced to 14 sessions.
+    [Fact]
+    public void OrbMinimumSessions_EnforcesAtrSessionsPlusOne()
+    {
+        var baseOrb = new SimpleYamlReader().ReadStrategy(Path.Combine(TestRepository.FindRoot(),
+            "configs", "backtest", "strategies", "opening-range-breakout.bt-v4.yaml"));
+        var reducedRvol = baseOrb with
+        {
+            Dependencies = new StrategyDependencySettings(null, 14, 10),
+            EntryRules = baseOrb.EntryRules with
+            {
+                OpeningRangeBreakout = baseOrb.EntryRules.OpeningRangeBreakout! with
+                {
+                    VolumeLookbackSessions = 14,
+                    AtrSessions = 14
+                }
+            }
+        };
+
+        Assert.Equal(15, StrategyWarmupRequirements.MinimumSessions(reducedRvol));
+    }
+
     // A 09:30 opening start must retain the first warmup daily bar's local-midnight timestamp on both sides of DST.
     [Theory]
     [InlineData("2026-11-02T14:30:00Z")]

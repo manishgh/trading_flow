@@ -108,8 +108,7 @@ public sealed partial class SignalGenerator
         var (averageRangePct, averageDollarVolume) = needsAdrOrAdv
             ? ComputeAverageRangeAndDollarVolume(bars, index, 20, strategy.EntryRules.AverageRangeMethod)
             : (null, null);
-        decimal? breakoutVolume50 = index < 50 ? null : bars.Skip(index - 50).Take(50).Average(x => x.Volume);
-        breakoutVolume50 = breakoutVolume50 > 0 ? bar.Volume / breakoutVolume50 : null;
+        decimal? breakoutVolume50 = ComputeBreakoutVolumeVs50DayAverage(bars, index);
         var isPriceAboveEma5 = snapshot.Ema5 is not null && snapshot.CurrentPrice > snapshot.Ema5.Value;
         var anchoredVwap = ComputePrimaryAnchoredVwap(strategy, bars, index);
         var isAboveAnchoredVwap = anchoredVwap is not null && snapshot.CurrentPrice > anchoredVwap.Value;
@@ -125,19 +124,17 @@ public sealed partial class SignalGenerator
         decimal? vwapExtensionAtr = snapshot.Vwap is null || snapshot.Atr.Value <= 0
             ? null
             : Math.Max(0, snapshot.CurrentPrice - snapshot.Vwap.Value) / snapshot.Atr.Value;
-        var priceLogTrend = ComputeLogTrend(
+        var priceLogTrend = ComputeLogTrendFast(
             bars,
             index,
             strategy.EntryRules.LogPriceLookbackBars,
-            bar => bar.Close,
-            addOne: false);
-        var volumeLogTrend = ComputeLogTrend(
+            useVolumePlusOne: false);
+        var volumeLogTrend = ComputeLogTrendFast(
             bars,
             index,
             strategy.EntryRules.LogVolumeLookbackBars,
-            bar => bar.Volume,
-            addOne: true);
-        var previousRegularClose = GetPreviousRegularClose(strategy, bars, snapshots, index);
+            useVolumePlusOne: true);
+        var previousRegularClose = GetPreviousRegularCloseFast(strategy, bars, snapshots, index);
         decimal? gapUpPct = previousRegularClose is null ? null : ((bar.Open / previousRegularClose.Value) - 1m) * 100m;
         decimal? gapUpAtr = strategy.EntryRules.MinGapUpAtr is not null
             ? ComputeGapUpAtr(bars, snapshots, index)
@@ -221,25 +218,19 @@ public sealed partial class SignalGenerator
                     strategy.EntryRules.RequirePriceAboveSma200))
             : null;
         var bollingerContext = GetBollingerContext(snapshot);
-        var price52WeekContext = Get52WeekPriceContext(bars, index);
-        var volumeSmaTrend = GetVolumeSmaTrend(
-            strategy,
-            bars,
-            index);
-        var adxTrend = GetNullableIndicatorTrend(
-            snapshots,
-            index,
-            strategy.EntryRules.AdxRisingLookbackBars,
-            snapshot => snapshot.Adx);
-        var obvTrend = GetNullableIndicatorTrend(
-            snapshots,
-            index,
-            strategy.EntryRules.ObvRisingLookbackBars,
-            snapshot => snapshot.Obv);
-        var priorEntryGainPct = ComputePriorEntryGainPct(
-            bars,
-            index,
-            strategy.EntryRules.PriorEntryGainLookbackBars);
+        var price52WeekContext = Compute52WeekPriceContextFast(bars, index);
+        var volumeSmaTrend = (strategy.EntryRules.RequireVolumeSmaRising || strategy.EntryRules.MinVolumeSmaRisePct is not null)
+            ? GetVolumeSmaTrend(strategy, bars, index)
+            : (IsRising: false, CurrentSma: (decimal?)null, PreviousSma: (decimal?)null, RisePct: (decimal?)null);
+        var adxTrend = strategy.EntryRules.RequireAdxRising
+            ? GetNullableIndicatorTrend(snapshots, index, strategy.EntryRules.AdxRisingLookbackBars, item => item.Adx)
+            : (IsRising: false, Previous: (decimal?)null, Change: (decimal?)null);
+        var obvTrend = (strategy.EntryRules.RequireObvRising || strategy.EntryRules.MinObvChange is not null)
+            ? GetNullableIndicatorTrend(snapshots, index, strategy.EntryRules.ObvRisingLookbackBars, item => item.Obv)
+            : (IsRising: false, Previous: (decimal?)null, Change: (decimal?)null);
+        var priorEntryGainPct = strategy.EntryRules.MaxPriorEntryGainPct is not null
+            ? ComputePriorEntryGainPct(bars, index, strategy.EntryRules.PriorEntryGainLookbackBars)
+            : null;
         return new TradeSignal(
             Ticker: snapshot.Ticker,
             Timestamp: snapshot.Timestamp,
@@ -253,9 +244,9 @@ public sealed partial class SignalGenerator
             IsVwapReclaim: isVwapReclaim,
             IsVwapRejection: isVwapRejection,
             IsEma20Pullback: isEma20Pullback,
-            IsRecentHighBreakout: IsRecentHighBreakout(strategy, bars, index),
+            IsRecentHighBreakout: ComputeRecentHighBreakoutFast(strategy, bars, index),
             IsRecentLowBreakdown: IsRecentLowBreakdown(strategy, bars, index),
-            IsVolatilityContraction: IsVolatilityContraction(strategy, bars, snapshots, index),
+            IsVolatilityContraction: ComputeVolatilityContractionFast(strategy, bars, snapshots, index),
             IsPriceAboveEma20: isPriceAboveEma20,
             IsPriceAboveEma50: isPriceAboveEma50,
             IsEma20AboveEma50: isEma20AboveEma50,
@@ -596,6 +587,184 @@ public sealed partial class SignalGenerator
             _ => null
         };
         return sma is > 0m ? (sma.Value - snapshot.CurrentPrice) / sma.Value * 100m : null;
+    }
+
+    // Computes current-bar volume divided by the prior 50 completed bars' mean volume without LINQ allocations.
+    private static decimal? ComputeBreakoutVolumeVs50DayAverage(IReadOnlyList<OhlcvBar> bars, int index)
+    {
+        if (index < 50) return null;
+        decimal sum = 0m;
+        for (var i = index - 50; i < index; i++)
+        {
+            sum += bars[i].Volume;
+        }
+        var average = sum / 50m;
+        return average > 0m ? bars[index].Volume / average : null;
+    }
+
+    // Computes 252-session high/low percentage distance in a single allocation-free scan; returns nulls when history < 252 bars.
+    private static (decimal? PriceVsLowPct, decimal? PriceVsHighPct) Compute52WeekPriceContextFast(
+        IReadOnlyList<OhlcvBar> bars,
+        int index)
+    {
+        const int tradingSessions = 252;
+        if (index < tradingSessions - 1)
+        {
+            return (null, null);
+        }
+
+        var start = index - tradingSessions + 1;
+        var high = bars[start].High;
+        var low = bars[start].Low;
+        for (var i = start + 1; i <= index; i++)
+        {
+            var bar = bars[i];
+            if (bar.High > high) high = bar.High;
+            if (bar.Low < low) low = bar.Low;
+        }
+
+        var price = bars[index].Close;
+        return (
+            low <= 0m ? null : ((price / low) - 1m) * 100m,
+            high <= 0m ? null : ((price / high) - 1m) * 100m);
+    }
+
+    // Computes OLS log-linear slope and R2 over the trailing lookback window using stackalloc for small windows to avoid heap allocations.
+    private static (decimal Slope, decimal R2)? ComputeLogTrendFast(
+        IReadOnlyList<OhlcvBar> bars,
+        int index,
+        int lookback,
+        bool useVolumePlusOne)
+    {
+        if (lookback < 2 || index < lookback - 1)
+        {
+            return null;
+        }
+
+        var startIndex = index - lookback + 1;
+        var n = lookback;
+        var sumX = 0d;
+        var sumY = 0d;
+        var sumX2 = 0d;
+        var sumXY = 0d;
+        Span<double> yValues = n <= 64 ? stackalloc double[n] : new double[n];
+
+        for (var offset = 0; offset < n; offset++)
+        {
+            var bar = bars[startIndex + offset];
+            var rawValue = useVolumePlusOne ? (double)bar.Volume + 1d : (double)bar.Close;
+            if (rawValue <= 0d)
+            {
+                return null;
+            }
+
+            var x = (double)offset;
+            var y = Math.Log(rawValue);
+            yValues[offset] = y;
+            sumX += x;
+            sumY += y;
+            sumX2 += x * x;
+            sumXY += x * y;
+        }
+
+        var denominator = n * sumX2 - sumX * sumX;
+        if (Math.Abs(denominator) < Double.Epsilon)
+        {
+            return null;
+        }
+
+        var slope = (n * sumXY - sumX * sumY) / denominator;
+        var intercept = (sumY - slope * sumX) / n;
+        var meanY = sumY / n;
+        var sse = 0d;
+        var sst = 0d;
+
+        for (var offset = 0; offset < n; offset++)
+        {
+            var predicted = intercept + slope * offset;
+            var residual = yValues[offset] - predicted;
+            sse += residual * residual;
+            var variance = yValues[offset] - meanY;
+            sst += variance * variance;
+        }
+
+        var r2 = sst <= Double.Epsilon
+            ? 1d
+            : Math.Clamp(1d - sse / sst, 0d, 1d);
+
+        return ((decimal)slope, (decimal)r2);
+    }
+
+    // Finds the latest completed regular-session close on a prior exchange date by scanning backwards with a single timezone lookup.
+    private static decimal? GetPreviousRegularCloseFast(
+        StrategyDefinition strategy,
+        IReadOnlyList<OhlcvBar> bars,
+        IReadOnlyList<IndicatorSnapshot> snapshots,
+        int index)
+    {
+        var zone = ResolveTimezone(strategy.Session.ExchangeTimezone);
+        var currentDate = TimeZoneInfo.ConvertTime(snapshots[index].Timestamp, zone).Date;
+        var regularOpen = new TimeSpan(9, 30, 0);
+        var regularClose = new TimeSpan(16, 0, 0);
+        for (var i = index - 1; i >= 0; i--)
+        {
+            var exchangeTime = TimeZoneInfo.ConvertTime(bars[i].Timestamp, zone).DateTime;
+            if (exchangeTime.Date < currentDate &&
+                exchangeTime.TimeOfDay >= regularOpen &&
+                exchangeTime.TimeOfDay <= regularClose)
+            {
+                return bars[i].Close;
+            }
+        }
+
+        return null;
+    }
+
+    // Allocation-free check whether bar[index] closes strictly above the highest high of the prior RecentHighLookbackBars.
+    private static bool ComputeRecentHighBreakoutFast(
+        StrategyDefinition strategy,
+        IReadOnlyList<OhlcvBar> bars,
+        int index)
+    {
+        var lookback = strategy.EntryRules.RecentHighLookbackBars;
+        if (lookback <= 0 || index <= lookback)
+        {
+            return false;
+        }
+
+        var priorHigh = bars[index - lookback].High;
+        for (var i = index - lookback + 1; i < index; i++)
+        {
+            if (bars[i].High > priorHigh) priorHigh = bars[i].High;
+        }
+        return bars[index].Close > priorHigh;
+    }
+
+    // Allocation-free volatility contraction check matching IsVolatilityContraction without LINQ allocations.
+    private static bool ComputeVolatilityContractionFast(
+        StrategyDefinition strategy,
+        IReadOnlyList<OhlcvBar> bars,
+        IReadOnlyList<IndicatorSnapshot> snapshots,
+        int index)
+    {
+        var lookback = strategy.EntryRules.VolatilityContractionLookbackBars;
+        if (lookback <= 0 ||
+            index <= lookback ||
+            snapshots[index].Atr is null ||
+            snapshots[index - lookback].Atr is null)
+        {
+            return false;
+        }
+
+        decimal rangeSum = 0m;
+        for (var i = index - lookback; i < index; i++)
+        {
+            rangeSum += bars[i].High - bars[i].Low;
+        }
+        var priorWindowAverageRange = rangeSum / lookback;
+        var currentRange = bars[index].High - bars[index].Low;
+        return snapshots[index].Atr!.Value < snapshots[index - lookback].Atr!.Value &&
+            currentRange <= priorWindowAverageRange;
     }
 
     private static (decimal? Position, decimal? WidthPct) GetBollingerContext(IndicatorSnapshot snapshot)

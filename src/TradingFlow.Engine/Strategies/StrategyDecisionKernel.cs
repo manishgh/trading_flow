@@ -425,6 +425,14 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             : triggerSnapshot.Timestamp.Add(TimeframeParser.Parse(request.Strategy.Execution.Timeframe));
         if (triggeredAtUtc < setupAvailableAt) triggeredAtUtc = setupAvailableAt;
         if (triggeredAtUtc < asOfUtc) triggeredAtUtc = asOfUtc;
+        // Canonicalize local tail indices onto the authoritative completed-series index space so bounded tail slices
+        // produce byte-identical OrderPlan.StopContextIndex and SemanticDecisionSha256 vs full-prefix evaluation.
+        var executionSeriesOffset = request.Candidate.MarketState.CompletedBarsByTimeframe
+            .TryGetValue(request.Strategy.Execution.Timeframe, out var completedExecutionBars)
+            ? Math.Max(0, completedExecutionBars - executionSnapshots.Length)
+            : 0;
+        var canonicalStopContextIndex = checked(executionSeriesOffset + stopContextIndex);
+        var canonicalConfirmationIndex = checked(executionSeriesOffset + confirmationIndex);
         var orderPlan = new StrategyOrderPlan(
             request.Strategy.StrategyId,
             request.Strategy.StrategyName,
@@ -432,7 +440,7 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             setupAvailableAt,
             triggeredAtUtc,
             request.Strategy.Execution.Timeframe,
-            stopContextIndex,
+            canonicalStopContextIndex,
             triggerSnapshot.CurrentPrice,
             invalidationPrice,
             request.Strategy.ExitRules.TargetRMultiple,
@@ -445,8 +453,8 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             executionSnapshots[stopContextIndex].Timestamp.ToUniversalTime());
         AddRule(rules, "trigger", "execution_trigger_satisfied", true, "execution_confirmation", new
         {
-            trigger.ConfirmationIndex,
-            trigger.StopContextIndex,
+            ConfirmationIndex = canonicalConfirmationIndex,
+            StopContextIndex = canonicalStopContextIndex,
             orderPlan
         });
         if (request.Strategy.EntryRules.DrawdownQualification is { Mode: "gate" } && drawdown is not null)
