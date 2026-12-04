@@ -135,18 +135,20 @@ public sealed class OfflineReplayTrack1BTests
         for (var i = 0; i < 265; i++)
         {
             var ts = start.AddDays(i + (i / 5 * 2));
-            if (i < 180)
+            if (i < 245)
             {
-                // Wide early volatility so prior 60-bar Bollinger widths rank high earlier and low during squeeze.
-                var close = 100m + ((i % 2 == 0 ? 1m : -1m) * 6m);
-                bars[i] = new OhlcvBar("AAPL", ts, "1d", close - 1m, close + 4m, close - 4m, close,
+                // Steadily tapering volatility across bars 0..244 so bar 263's width ranks strictly in the bottom 15% of its 60-bar window.
+                var amplitude = 6m * (1m - (i / 300m));
+                var close = 100m + ((i % 2 == 0 ? 1m : -1m) * amplitude);
+                bars[i] = new OhlcvBar("AAPL", ts, "1d", close - 0.5m, close + 2m, close - 2m, close,
                     1_000_000m, "sip", "raw", KnownAtUtc: ts.AddDays(1), CoverageVerifiedThroughUtc: ts.AddDays(1));
             }
             else if (i < 264)
             {
-                // Tight Bollinger squeeze (lowest 15% width) across bars 180..263.
-                var close = 100m + (i % 2 == 0 ? 0.1m : -0.1m);
-                bars[i] = new OhlcvBar("AAPL", ts, "1d", close - 0.1m, close + 0.25m, close - 0.25m, close,
+                // Tight Bollinger squeeze in the final 19 completed sessions (bars 245..263) with monotonically tightening closes.
+                var amplitude = Math.Max(0.02m, 0.25m - ((i - 245) * 0.012m));
+                var close = 100m + ((i % 2 == 0 ? 1m : -1m) * amplitude);
+                bars[i] = new OhlcvBar("AAPL", ts, "1d", close - 0.05m, close + 0.15m, close - 0.15m, close,
                     1_000_000m, "sip", "raw", KnownAtUtc: ts.AddDays(1), CoverageVerifiedThroughUtc: ts.AddDays(1));
             }
             else
