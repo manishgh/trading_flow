@@ -185,6 +185,25 @@ public sealed class StrategySubscriptionPlanTests
         Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(hourlyIntraday).Flags.HasFlag(IndicatorFeatureFlags.FiveMinuteRvol));
     }
 
+    // Timeframe-scoped feature resolution isolates secondary confluence and execution-confirmation flags from primary daily projections.
+    [Fact]
+    public void ResolveFeatureFlagsForTimeframe_IsolatesConfluenceAndConfirmationFromPrimaryTimeframe()
+    {
+        var dailyOnly = Seed() with { Confluence = new(false, "1h", 20, "none") };
+        var withHourlyConfluence = dailyOnly with { Confluence = new(true, "1h", 20, "none") };
+
+        var dailyFlagsWithoutConfluence = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(dailyOnly, "1d");
+        var dailyFlagsWithConfluence = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(withHourlyConfluence, "1d");
+        var hourlyConfluenceFlags = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(withHourlyConfluence, "1h");
+
+        Assert.Equal(dailyFlagsWithoutConfluence, dailyFlagsWithConfluence);
+        Assert.Equal(IndicatorFeatureFlags.Macd | IndicatorFeatureFlags.Ema20, hourlyConfluenceFlags);
+
+        var sameFrameConfluence = dailyOnly with { Confluence = new(true, "1d", 50, "not_bearish") };
+        var sameFrameFlags = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(sameFrameConfluence, "1d");
+        Assert.True(sameFrameFlags.HasFlag(IndicatorFeatureFlags.Macd | IndicatorFeatureFlags.Ema50));
+    }
+
     // Test fixtures use the strict normal parser and fixed source files, never operator data or providers.
     private static StrategyDefinition Seed()
     {

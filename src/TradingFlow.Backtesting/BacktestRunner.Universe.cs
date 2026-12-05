@@ -263,20 +263,28 @@ public sealed partial class BacktestRunner
     /// research screen, or whose strategies read split-adjusted prices, needs none. Refuses an as-traded research-screen run
     /// whose provider cannot list splits, because a split during a hold would otherwise be booked as a price move.
     /// </summary>
-    private async Task<IReadOnlySet<(string Symbol, DateOnly ExDate)>> ResearchScreenSplitExDatesAsync(BacktestRunConfig run,
+    internal async Task<IReadOnlySet<(string Symbol, DateOnly ExDate)>> ResearchScreenSplitExDatesAsync(BacktestRunConfig run,
         IReadOnlyList<StrategyDefinition> strategies, CancellationToken cancellationToken)
     {
         if (run.Universe?.RankedMembership is null || !strategies.Any(strategy =>
                 ExecutionRules.IsAsTradedResearchTiming(ResolveRuntimeStrategy(strategy).AdmissionProfile.ExecutionTimingPolicy)))
             return new HashSet<(string, DateOnly)>();
-        var splits = UseLocalReplayInputs(run)
-            ? OpenFrozenCatalog(run)
-            : marketDataProviderFactory?.Invoke(run) as IShareSplitProvider ?? OpenFrozenCatalog(run);
-        if (splits is null)
-            throw new InvalidOperationException("An as-traded research-screen run needs a provider that lists splits " +
-                "(providers.evidence_catalog with corporate_actions_dataset).");
-        return (await splits.LoadShareSplitsAsync(cancellationToken))
-            .SelectMany(pair => pair.Value.Select(split => (pair.Key.ToUpperInvariant(), split.ExDate))).ToHashSet();
+        // Prefer an explicitly injected split provider (matching LoadListingExchangesAsync); normal prepared/cache-only
+        // runs leave marketDataProviderFactory null and still open OpenFrozenCatalog(run) offline with zero network.
+        var injected = marketDataProviderFactory?.Invoke(run);
+        try
+        {
+            var splits = injected as IShareSplitProvider ?? OpenFrozenCatalog(run);
+            if (splits is null)
+                throw new InvalidOperationException("An as-traded research-screen run needs a provider that lists splits " +
+                    "(providers.evidence_catalog with corporate_actions_dataset).");
+            return (await splits.LoadShareSplitsAsync(cancellationToken))
+                .SelectMany(pair => pair.Value.Select(split => (pair.Key.ToUpperInvariant(), split.ExDate))).ToHashSet();
+        }
+        finally
+        {
+            (injected as IDisposable)?.Dispose();
+        }
     }
 
     /// <summary>

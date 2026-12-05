@@ -766,16 +766,18 @@ public static class StrategyDecisionRequestAssembler
 
     // Projects a completed setup signal onto the planner's validated execution stop-context snapshot, preserving
     // volatility units (ATR and, when enabled, MTR-14) and binding the resolved structural stop price.
-    // Supports both full-prefix snapshots (direct O(1) index) and bounded-tail snapshots (timestamp-verified reverse lookup).
+    // Fails closed if StopContextIndex is out of bounds for full-series inputs, or translates StopContextIndex
+    // by (totalSnapshotCount - executionSnapshots.Count) when the caller explicitly passes a bounded tail slice.
     public static TradeSignal CreateExecutionSignal(
         TradeSignal signal,
         StrategyOrderPlan orderPlan,
-        IReadOnlyList<IndicatorSnapshot> executionSnapshots)
+        IReadOnlyList<IndicatorSnapshot> executionSnapshots,
+        int? totalSnapshotCount = null)
     {
         var duration = TimeframeParser.Parse(orderPlan.ExecutionTimeframe);
         // The actionable decision can be later than its completed stop context.
         // Use the planner's context instead of inventing a bar from trigger time.
-        var executionSnapshot = ResolveExecutionSnapshot(executionSnapshots, orderPlan);
+        var executionSnapshot = ResolveExecutionSnapshot(executionSnapshots, orderPlan, totalSnapshotCount);
         if (executionSnapshot is null)
             throw new InvalidOperationException("Triggered execution context is unavailable.");
         if (executionSnapshot.Timestamp != orderPlan.StopContextTimestampUtc ||
@@ -797,28 +799,34 @@ public static class StrategyDecisionRequestAssembler
         };
     }
 
-    // Resolves the exact stop-context snapshot in O(1) when full-series index matches StopContextTimestampUtc,
-    // or by reverse timestamp lookup when a bounded tail slice is supplied.
+    // Resolves the exact stop-context snapshot in O(1) via direct index validation for full-series inputs,
+    // or offset-translated index validation when a bounded tail slice is supplied with totalSnapshotCount.
     private static IndicatorSnapshot? ResolveExecutionSnapshot(
         IReadOnlyList<IndicatorSnapshot> executionSnapshots,
-        StrategyOrderPlan orderPlan)
+        StrategyOrderPlan orderPlan,
+        int? totalSnapshotCount)
     {
-        var index = orderPlan.StopContextIndex;
-        if (index >= 0 && index < executionSnapshots.Count &&
-            executionSnapshots[index].Timestamp == orderPlan.StopContextTimestampUtc)
+        int localIndex;
+        if (totalSnapshotCount is { } total)
         {
-            return executionSnapshots[index];
-        }
-
-        for (var i = executionSnapshots.Count - 1; i >= 0; i--)
-        {
-            if (executionSnapshots[i].Timestamp == orderPlan.StopContextTimestampUtc)
+            if (total < executionSnapshots.Count)
             {
-                return executionSnapshots[i];
+                return null;
             }
+
+            localIndex = orderPlan.StopContextIndex - (total - executionSnapshots.Count);
+        }
+        else
+        {
+            localIndex = orderPlan.StopContextIndex;
         }
 
-        return index >= 0 && index < executionSnapshots.Count ? executionSnapshots[index] : null;
+        if (localIndex < 0 || localIndex >= executionSnapshots.Count)
+        {
+            return null;
+        }
+
+        return executionSnapshots[localIndex];
     }
 
     // Finds the latest completed bar timestamp at or before asOfUtc to anchor auxiliary lookback windows without future leakage.

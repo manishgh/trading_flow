@@ -451,7 +451,7 @@ internal sealed class SharedChronologicalMarketStream : IDisposable
                 {
                     var normalizedFrame = timeframe.ToLowerInvariant();
                     var indicatorKey = consumer.GetIndicatorKey(normalizedFrame);
-                    var frameFlags = BacktestRunner.ResolveTimeframeFeatureFlags(consumer.Features.Flags, normalizedFrame);
+                    var frameFlags = BacktestRunner.ResolveTimeframeFeatureFlags(consumer.Strategy, normalizedFrame);
 
                     foreach (var ticker in book.ResolvedRun.Tickers)
                     {

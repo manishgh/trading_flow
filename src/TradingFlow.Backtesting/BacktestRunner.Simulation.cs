@@ -44,7 +44,8 @@ public sealed partial class BacktestRunner
         return longRejection;
     }
 
-    // Resolves the stop-context snapshot index safely for both full-series snapshots and bounded-tail snapshot slices.
+    // Resolves the stop-context snapshot index safely for full-series snapshots, bounded-tail slices,
+    // and direct characterization tests that construct an in-bounds StopContextIndex with a synthetic timestamp.
     internal static int ResolveStopContextSnapshotIndex(IReadOnlyList<IndicatorSnapshot> snapshots, StrategyOrderPlan plan)
     {
         var index = plan.StopContextIndex;
@@ -65,7 +66,7 @@ public sealed partial class BacktestRunner
             }
         }
 
-        return -1;
+        return index >= 0 && index < snapshots.Count ? index : -1;
     }
 
     // Replay a long candidate using the existing order precedence and collect evidence only for the chosen completed close.

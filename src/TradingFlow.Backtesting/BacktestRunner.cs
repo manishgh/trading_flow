@@ -295,6 +295,12 @@ public sealed partial class BacktestRunner(
     internal static string ResolveSharedExchangeTimezone(IReadOnlyCollection<StrategyDefinition> strategies) =>
         ResolveExchangeTimezone(strategies);
 
+    // Resolves the bounded lookback cap passed to StrategyDecisionRequestAssembler; returns null for reference replay or full-history strategies.
+    internal static int? ResolveDecisionMaxBarsPerTimeframe(StrategyDefinition strategy, bool useReferenceExecutionInputs) =>
+        useReferenceExecutionInputs
+            ? null
+            : StrategySubscriptionPlan.ResolveFeatureSet(strategy).RequiredLookbackBars;
+
     // Direct callers retain authorized strategy identities after resolving and freezing session history before registration.
     public Task<BacktestResult> RunResolvedAsync(BacktestRunConfig run, AuthorizedRuntimeStrategy[] strategies,
         DateTimeOffset startedAt, string resultPath, CancellationToken token)
@@ -1849,9 +1855,7 @@ public sealed partial class BacktestRunner(
             var candidateState = StrategyCandidateState.DataWarming;
             string? lastReason = null;
             var candidateCreated = false;
-            var maxBarsPerTimeframe = !UseReferenceExecutionInputs
-                ? StrategySubscriptionPlan.ResolveFeatureSet(strategy).RequiredLookbackBars
-                : (int?)null;
+            var maxBarsPerTimeframe = ResolveDecisionMaxBarsPerTimeframe(strategy, UseReferenceExecutionInputs);
 
             foreach (var decisionTime in decisionTimes)
             {

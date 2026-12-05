@@ -31,16 +31,15 @@ public sealed partial class BacktestRunner
             ? EvidenceCatalogMarketDataProvider.Open(catalog, RequireRawArchiveWriter())
             : null;
 
-    /// <summary>Uses the original assessment cache for local runs and the configured collection path for ordinary research.</summary>
-    private ICatalystProvider? CreateNewsProvider(BacktestRunConfig run)
+    /// <summary>Uses seeded local catalyst files when present, otherwise falls back to the logical replay cache; ordinary research uses the configured collection path.</summary>
+    internal ICatalystProvider? CreateNewsProvider(BacktestRunConfig run)
     {
         if (!run.News.Enabled || _historicalNewsProvider is not null) return null;
         if (UseLocalReplayInputs(run))
         {
             if (run.News.ProviderName.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;
-            var original = CandidateIdentityConfiguration(run);
-            return CachedCatalystProvider.OpenReadOnly(run.News.ProviderName,
-                Path.Combine(original.NormalizedRoot, GetCacheWindowSegment(original.TimeWindow)), original.RawRoot);
+            var (cacheSegment, archiveRoot) = ResolveLocalCatalystCache(run);
+            return CachedCatalystProvider.OpenReadOnly(run.News.ProviderName, cacheSegment, archiveRoot);
         }
         var provider = _dataProviders.CreateNews(run, RequireRawArchiveWriter());
 
@@ -56,6 +55,46 @@ public sealed partial class BacktestRunner
             run.CachePolicy,
             RequireRawArchiveWriter(),
             run.RawRoot);
+    }
+
+    // Resolves the read-only catalyst cache root for local/cache-only replays: prefers seeded provider-matching
+    // catalyst files under run.NormalizedRoot (or pre-workspace logicalInputRoots) when present, otherwise falls back
+    // to CandidateIdentityConfiguration so prepared replays with an empty scratch workspace still open their original cache.
+    private (string CacheSegment, string ArchiveRoot) ResolveLocalCatalystCache(BacktestRunConfig run)
+    {
+        var windowSegment = GetCacheWindowSegment(run.TimeWindow);
+        var runSegment = Path.Combine(run.NormalizedRoot, windowSegment);
+        if (HasCachedCatalystFiles(runSegment, run.News.ProviderName, run.Tickers))
+            return (runSegment, run.RawRoot);
+        if (logicalInputRoots is { } inputRoots)
+        {
+            var inputSegment = Path.Combine(inputRoots.NormalizedRoot, windowSegment);
+            if (!String.Equals(inputSegment, runSegment, StringComparison.OrdinalIgnoreCase) &&
+                HasCachedCatalystFiles(inputSegment, run.News.ProviderName, run.Tickers))
+                return (inputSegment, inputRoots.RawRoot);
+        }
+        var original = CandidateIdentityConfiguration(run);
+        return (Path.Combine(original.NormalizedRoot, GetCacheWindowSegment(original.TimeWindow)), original.RawRoot);
+    }
+
+    // Returns true when a cache segment contains at least one provider-matching catalyst payload JSON file
+    // (excluding archive receipts) inside immediate 1-level {TICKER} subdirectories.
+    private static bool HasCachedCatalystFiles(string cacheSegment, string providerName, IReadOnlyCollection<string> tickers)
+    {
+        if (!Directory.Exists(cacheSegment)) return false;
+        var provider = providerName.Trim().ToLowerInvariant();
+        if (provider.Length == 0) return false;
+        var pattern = $"catalysts_{provider}_*.json";
+        var tickerDirs = tickers.Count > 0
+            ? tickers.Select(ticker => ticker.Trim().ToUpperInvariant())
+                .Where(ticker => ticker.Length > 0)
+                .Distinct(StringComparer.Ordinal)
+                .Select(ticker => Path.Combine(cacheSegment, ticker))
+            : Directory.EnumerateDirectories(cacheSegment);
+        return tickerDirs.Any(tickerDir =>
+            Directory.Exists(tickerDir) &&
+            Directory.EnumerateFiles(tickerDir, pattern, SearchOption.TopDirectoryOnly)
+                .Any(path => !path.EndsWith(CachedCatalystProvider.ArchiveReceiptSuffix, StringComparison.OrdinalIgnoreCase)));
     }
 
     /// <summary>Reuses the shared adapter wiring while retaining research cache policy and frozen provider overrides.</summary>

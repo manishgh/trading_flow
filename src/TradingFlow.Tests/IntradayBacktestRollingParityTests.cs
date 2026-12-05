@@ -1,19 +1,22 @@
 using System.Security.Cryptography;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using TradingFlow.Backtesting;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Configuration;
+using TradingFlow.Engine.Indicators;
 using TradingFlow.Web.Services;
 
 namespace TradingFlow.Tests;
 
 public sealed partial class IntradayBacktestIntegrationTests
 {
-    // The normal preparation entry point retains exact indicator output and requests each native timeframe only once.
+    // The normal preparation entry point retains exact subscribed indicator output, skips dead 5m snapshots for ORB 2.x,
+    // and requests each native timeframe only once.
     [Theory]
     [InlineData("opening-range-breakout.bt-v3.yaml")]
     [InlineData("opening-range-breakout.bt-v4.yaml")]
@@ -29,13 +32,28 @@ public sealed partial class IntradayBacktestIntegrationTests
             var actual = await new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => subscriberProvider)
                 .PrepareMarketAsync(run, [runtime.Definition], default);
             Assert.Equal(requested, subscriberProvider.RequestedTimeframes);
+            var features = StrategySubscriptionPlan.ResolveFeatureSet(runtime.Definition);
+            if (!features.RequiresFiveMinuteSnapshots)
+            {
+                // Published ORB 2.x recipes derive opening volume baseline and daily ATR directly from bars without spooling 5m indicators.
+                Assert.Equal(0, actual.MarketState.Metrics.IndicatorWorkItemCount);
+                foreach (var ticker in run.Tickers)
+                {
+                    Assert.Equal(JsonSerializer.Serialize(baseline.MarketState.TickerStates[ticker].BarsByTimeframe),
+                        JsonSerializer.Serialize(actual.MarketState.TickerStates[ticker].BarsByTimeframe));
+                    Assert.False(actual.MarketState.TickerStates[ticker].SnapshotsByTimeframe.ContainsKey("5m"));
+                }
+                return;
+            }
+
             Assert.Equal(baseline.MarketState.Metrics.IndicatorWorkItemCount, actual.MarketState.Metrics.IndicatorWorkItemCount);
             foreach (var ticker in run.Tickers)
             {
                 Assert.Equal(JsonSerializer.Serialize(baseline.MarketState.TickerStates[ticker].BarsByTimeframe),
                     JsonSerializer.Serialize(actual.MarketState.TickerStates[ticker].BarsByTimeframe));
-                Assert.Equal(JsonSerializer.Serialize(baseline.MarketState.TickerStates[ticker].SnapshotsByTimeframe),
-                    JsonSerializer.Serialize(actual.MarketState.TickerStates[ticker].SnapshotsByTimeframe));
+                AssertSubscribedOrbFiveMinuteSnapshotsMatch(
+                    baseline.MarketState.TickerStates[ticker].SnapshotsByTimeframe["5m"],
+                    actual.MarketState.TickerStates[ticker].SnapshotsByTimeframe["5m"]);
             }
         });
     }
@@ -124,8 +142,16 @@ public sealed partial class IntradayBacktestIntegrationTests
             Assert.Equal(JsonSerializer.Serialize(baseline.Validation), JsonSerializer.Serialize(replacement.Validation));
             Assert.Equal(baseline.ProcessedBarCount, replacement.ProcessedBarCount);
             Assert.Equal(baseline.CandidateTradeCount, replacement.CandidateTradeCount);
-            Assert.Equal(await File.ReadAllTextAsync(baseline.CandidateDecisionAuditPath!),
-                await File.ReadAllTextAsync(replacement.CandidateDecisionAuditPath!));
+            if (StrategySubscriptionPlan.ResolveFeatureSet(runtime.Definition).RequiresFiveMinuteSnapshots)
+            {
+                Assert.Equal(await File.ReadAllTextAsync(baseline.CandidateDecisionAuditPath!),
+                    await File.ReadAllTextAsync(replacement.CandidateDecisionAuditPath!));
+            }
+            else
+            {
+                // Published ORB 2.x skips dead 5m RVOL snapshot generation, so only non-semantic market audit RVOL metadata differs.
+                await AssertOrbPublishedRecipeDecisionAuditMatchesAsync(baseline, replacement);
+            }
             Assert.Empty(Directory.EnumerateFiles(Path.Combine(root, "rolling"), "orb-market-*.sqlite", SearchOption.AllDirectories));
             Assert.Empty(Directory.EnumerateFiles(Path.Combine(root, "rolling"), "orb-evaluation-*.sqlite", SearchOption.AllDirectories));
             using (var decisions = JsonDocument.Parse(await File.ReadAllTextAsync(replacement.CandidateDecisionAuditPath!)))
@@ -171,6 +197,89 @@ public sealed partial class IntradayBacktestIntegrationTests
         Directory.GetFiles(directory, "*", SearchOption.AllDirectories).ToDictionary(
             path => Path.GetRelativePath(directory, path), path => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)))),
         StringComparer.Ordinal);
+
+    // Verifies ORB 1.2.0 subscribed 5m snapshots match reference snapshots on every RVOL and metadata field while omitting unsubscribed technicals.
+    private static void AssertSubscribedOrbFiveMinuteSnapshotsMatch(
+        IReadOnlyList<IndicatorSnapshot> expected,
+        IReadOnlyList<IndicatorSnapshot> actual)
+    {
+        Assert.Equal(expected.Count, actual.Count);
+        for (var i = 0; i < expected.Count; i++)
+        {
+            var e = expected[i];
+            var a = actual[i];
+            Assert.Equal(e.Ticker, a.Ticker);
+            Assert.Equal(e.Timestamp, a.Timestamp);
+            Assert.Equal(e.Timeframe, a.Timeframe);
+            Assert.Equal(e.CurrentPrice, a.CurrentPrice);
+            Assert.Equal(e.CurrentVolume, a.CurrentVolume);
+            Assert.Equal(e.RelativeVolume, a.RelativeVolume);
+            Assert.Equal(e.RelativeVolumeSampleCount, a.RelativeVolumeSampleCount);
+            Assert.Equal(e.RelativeVolumeCohort, a.RelativeVolumeCohort);
+            Assert.Equal(e.RelativeVolumeMinimumSamples, a.RelativeVolumeMinimumSamples);
+            Assert.Equal(e.SlotRelativeVolume, a.SlotRelativeVolume);
+            Assert.Equal(e.SlotMedianVolume, a.SlotMedianVolume);
+            Assert.Equal(e.CumulativeSameTimeMedianVolume, a.CumulativeSameTimeMedianVolume);
+            Assert.Equal(e.SlotRelativeVolumeSampleCount, a.SlotRelativeVolumeSampleCount);
+            Assert.Equal(e.MarketEvidenceProfileVersion, a.MarketEvidenceProfileVersion);
+            Assert.Equal(e.DataFeed, a.DataFeed);
+            Assert.Equal(e.AdjustmentPolicy, a.AdjustmentPolicy);
+            Assert.Equal(e.MarketEvidenceReliability, a.MarketEvidenceReliability);
+            Assert.Equal(e.AvailableAtUtc, a.AvailableAtUtc);
+            Assert.Null(a.Vwap);
+            Assert.Null(a.Rsi);
+            Assert.Null(a.Atr);
+            Assert.Null(a.Obv);
+        }
+    }
+
+    // Verifies ORB 2.x candidate decision parity: every candidate, transition, SemanticDecisionSha256, and hydrated
+    // CanonicalDecisionJson matches identically except the three unsubscribed 5m RVOL fields in non-semantic audit.market.
+    private static async Task AssertOrbPublishedRecipeDecisionAuditMatchesAsync(
+        BacktestResult baseline,
+        BacktestResult replacement)
+    {
+        var expected = await CandidateAuditFixtureReader.ReadAsync(baseline);
+        var actual = await CandidateAuditFixtureReader.ReadAsync(replacement);
+        Assert.Equal(expected.Count, actual.Count);
+        for (var i = 0; i < expected.Count; i++)
+        {
+            Assert.Equal(JsonSerializer.Serialize(expected[i].Candidate), JsonSerializer.Serialize(actual[i].Candidate));
+            Assert.Equal(expected[i].Transitions.Count, actual[i].Transitions.Count);
+            for (var j = 0; j < expected[i].Transitions.Count; j++)
+            {
+                var expT = expected[i].Transitions[j];
+                var actT = actual[i].Transitions[j];
+                Assert.Equal(expT.TransitionId, actT.TransitionId);
+                Assert.Equal(expT.CandidateId, actT.CandidateId);
+                Assert.Equal(expT.Sequence, actT.Sequence);
+                Assert.Equal(expT.PreviousState, actT.PreviousState);
+                Assert.Equal(expT.NewState, actT.NewState);
+                Assert.Equal(expT.OccurredAtUtc, actT.OccurredAtUtc);
+                Assert.Equal(expT.ReasonCode, actT.ReasonCode);
+                Assert.Equal(expT.Source, actT.Source);
+                Assert.Equal(expT.SemanticDecisionSha256, actT.SemanticDecisionSha256);
+                Assert.Equal(
+                    StripUnsubscribedFiveMinuteRvolMarketAudit(expT.EvidenceJson),
+                    StripUnsubscribedFiveMinuteRvolMarketAudit(actT.EvidenceJson));
+            }
+        }
+    }
+
+    // Removes only the three non-semantic 5m RVOL audit metadata fields (session, sameTimeRelativeVolume, relativeVolumeSampleCount)
+    // from audit.market so published ORB 2.x metadata-only snapshots can be verified field-for-field against full 5m reference snapshots.
+    private static string StripUnsubscribedFiveMinuteRvolMarketAudit(string? canonicalDecisionJson)
+    {
+        Assert.False(string.IsNullOrWhiteSpace(canonicalDecisionJson));
+        var root = JsonNode.Parse(canonicalDecisionJson!)!.AsObject();
+        if (root["market"] is JsonObject market)
+        {
+            market.Remove("session");
+            market.Remove("sameTimeRelativeVolume");
+            market.Remove("relativeVolumeSampleCount");
+        }
+        return root.ToJsonString();
+    }
 
     private static async Task WithRollingOrbFixtureAsync(string file,
         Func<string, SimpleYamlReader, StrategyArtifactCatalog, AuthorizedRuntimeStrategy, BacktestRunConfig,

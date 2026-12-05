@@ -1,6 +1,7 @@
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
+using System.Text.Json;
 using TradingFlow.Alpaca;
 using TradingFlow.Backtesting;
 using TradingFlow.Domain.Backtesting;
@@ -99,7 +100,8 @@ public sealed class Checkpoint10SafeguardsTests
             .PrepareMarketAsync(run, [newsOrbArtifact.ResolvedStrategy], default);
         var subscribedState = subscribed.MarketState.TickerStates["ORBX"];
         Assert.Equal(selectiveState.BarsByTimeframe["5m"], subscribedState.BarsByTimeframe["5m"]);
-        Assert.Equal(selectiveState.SnapshotsByTimeframe["1d"], subscribedState.SnapshotsByTimeframe["1d"]);
+        var expectedDailyFlags = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(newsOrbArtifact.ResolvedStrategy, "1d");
+        AssertSubscribedDailySnapshotsMatch(selectiveState.SnapshotsByTimeframe["1d"], subscribedState.SnapshotsByTimeframe["1d"], expectedDailyFlags);
         Assert.False(subscribedState.SnapshotsByTimeframe.ContainsKey("5m"));
         Assert.Equal(1, subscribed.MarketState.Metrics.IndicatorWorkItemCount);
 
@@ -157,8 +159,76 @@ public sealed class Checkpoint10SafeguardsTests
             discovery, eligible, eligible, StrategyCandidateState.DataWarming, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
             requiredWarmupBars: 21, runId, sessionSchedules: schedules);
         var subscribedDecision = kernel.Evaluate(subscribedRequest);
+        Assert.True(subscribedDecision.IsTriggered, $"Expected subscribed decision triggered; state={subscribedDecision.State}, reason={subscribedDecision.NoEntryReason}");
+        Assert.Equal(selectiveDecision.Direction, subscribedDecision.Direction);
+        Assert.Equal(selectiveDecision.OrderPlan, subscribedDecision.OrderPlan);
+        Assert.Equal(selectiveDecision.Signal!.CurrentAtr, subscribedDecision.Signal!.CurrentAtr);
+        Assert.Equal(selectiveDecision.Signal.OpeningRangeHigh, subscribedDecision.Signal.OpeningRangeHigh);
+        Assert.Equal(selectiveDecision.Signal.OpeningRangeLow, subscribedDecision.Signal.OpeningRangeLow);
+        Assert.Equal(selectiveDecision.Signal.OpeningRelativeVolume, subscribedDecision.Signal.OpeningRelativeVolume);
+        Assert.Equal(selectiveDecision.Signal.SessionVwap, subscribedDecision.Signal.SessionVwap);
         Assert.Equal(selectiveDecision.SemanticDecisionSha256, subscribedDecision.SemanticDecisionSha256);
-        Assert.Equal(selectiveDecision.CanonicalDecisionJson, subscribedDecision.CanonicalDecisionJson);
+        // Semantic decision and market audit sections match byte-for-byte; only unsubscribed diagnostic fields on TradeSignal
+        // (such as CurrentRsi when min/max RSI is 0..100) differ inside non-semantic audit rule payloads.
+        using (var expectedAudit = JsonDocument.Parse(selectiveDecision.CanonicalDecisionJson))
+        using (var actualAudit = JsonDocument.Parse(subscribedDecision.CanonicalDecisionJson))
+        {
+            Assert.Equal(
+                expectedAudit.RootElement.GetProperty("semantic").GetRawText(),
+                actualAudit.RootElement.GetProperty("semantic").GetRawText());
+            Assert.Equal(
+                expectedAudit.RootElement.GetProperty("market").GetRawText(),
+                actualAudit.RootElement.GetProperty("market").GetRawText());
+        }
+    }
+
+    // Verifies that subscribed daily snapshots match full-indicator snapshots on every metadata and subscribed indicator
+    // field while omitting unsubscribed indicators (such as VWAP, OBV, and RSI-2) on strategies that do not declare them.
+    private static void AssertSubscribedDailySnapshotsMatch(
+        IReadOnlyList<IndicatorSnapshot> full,
+        IReadOnlyList<IndicatorSnapshot> subscribed,
+        IndicatorFeatureFlags subscribedFlags)
+    {
+        Assert.Equal(full.Count, subscribed.Count);
+        for (var i = 0; i < full.Count; i++)
+        {
+            var expected = full[i];
+            var actual = subscribed[i];
+            Assert.Equal(expected.Ticker, actual.Ticker);
+            Assert.Equal(expected.Timestamp, actual.Timestamp);
+            Assert.Equal(expected.Timeframe, actual.Timeframe);
+            Assert.Equal(expected.CurrentPrice, actual.CurrentPrice);
+            Assert.Equal(expected.CurrentVolume, actual.CurrentVolume);
+            Assert.Equal(expected.MarketEvidenceProfileVersion, actual.MarketEvidenceProfileVersion);
+            Assert.Equal(expected.RelativeVolumeCohort, actual.RelativeVolumeCohort);
+            Assert.Equal(expected.RelativeVolumeMinimumSamples, actual.RelativeVolumeMinimumSamples);
+            Assert.Equal(expected.DataFeed, actual.DataFeed);
+            Assert.Equal(expected.AdjustmentPolicy, actual.AdjustmentPolicy);
+            Assert.Equal(expected.MarketEvidenceReliability, actual.MarketEvidenceReliability);
+            Assert.Equal(expected.AvailableAtUtc, actual.AvailableAtUtc);
+
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.DailyRvol))
+            {
+                Assert.Equal(expected.RelativeVolume, actual.RelativeVolume);
+                Assert.Equal(expected.RelativeVolumeSampleCount, actual.RelativeVolumeSampleCount);
+            }
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.Atr14)) Assert.Equal(expected.Atr, actual.Atr);
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.Rsi14)) Assert.Equal(expected.Rsi, actual.Rsi);
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.Sma20)) Assert.Equal(expected.Sma20, actual.Sma20);
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.Sma50)) Assert.Equal(expected.Sma50, actual.Sma50);
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.Sma200)) Assert.Equal(expected.Sma200, actual.Sma200);
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.Ema20)) Assert.Equal(expected.Ema20, actual.Ema20);
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.Ema50)) Assert.Equal(expected.Ema50, actual.Ema50);
+            if (subscribedFlags.HasFlag(IndicatorFeatureFlags.Macd))
+            {
+                Assert.Equal(expected.MacdLine, actual.MacdLine);
+                Assert.Equal(expected.MacdSignal, actual.MacdSignal);
+                Assert.Equal(expected.MacdHistogram, actual.MacdHistogram);
+            }
+            if (!subscribedFlags.HasFlag(IndicatorFeatureFlags.Vwap)) Assert.Null(actual.Vwap);
+            if (!subscribedFlags.HasFlag(IndicatorFeatureFlags.Obv)) Assert.Null(actual.Obv);
+            if (!subscribedFlags.HasFlag(IndicatorFeatureFlags.Rsi2)) Assert.Null(actual.Rsi2);
+        }
     }
 
     [Fact]

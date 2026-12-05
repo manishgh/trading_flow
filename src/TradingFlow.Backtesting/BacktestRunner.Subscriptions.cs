@@ -42,7 +42,7 @@ public sealed partial class BacktestRunner
                 }
 
                 var key = consumer.GetIndicatorKey(timeframe);
-                var flags = ResolveTimeframeFeatureFlags(consumer.Features.Flags, timeframe);
+                var flags = ResolveTimeframeFeatureFlags(consumer.Strategy, timeframe);
                 if (!settings.TryGetValue(key, out var existing))
                 {
                     settings.Add(key, new ProjectionGroupSpec(
@@ -81,15 +81,9 @@ public sealed partial class BacktestRunner
         } }, projections);
     }
 
-    // Filters daily-only or intraday-only RVOL flags cleanly by timeframe while keeping all requested technical flags intact.
-    internal static IndicatorFeatureFlags ResolveTimeframeFeatureFlags(IndicatorFeatureFlags flags, string timeframe)
-    {
-        if (TimeframeParser.IsDailyOrHigher(timeframe))
-        {
-            return flags & ~IndicatorFeatureFlags.FiveMinuteRvol;
-        }
-        return flags & ~IndicatorFeatureFlags.DailyRvol;
-    }
+    // Resolves timeframe-scoped indicator flags so secondary confluence or execution-confirmation rules do not pollute primary-timeframe cache keys.
+    internal static IndicatorFeatureFlags ResolveTimeframeFeatureFlags(StrategyDefinition strategy, string timeframe) =>
+        StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(strategy, timeframe);
 
     // Route a strategy to its own declared profile and attach news only when that profile differs from the default projection.
     private IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> SelectStrategySnapshots(StrategyDefinition strategy,

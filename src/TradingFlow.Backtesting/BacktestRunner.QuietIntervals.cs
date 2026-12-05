@@ -21,7 +21,7 @@ public sealed partial class BacktestRunner
         var sipCandles = MarketDataSupportsSipGapEvidence(run);
         if (UseLocalReplayInputs(run))
             return intervalTradePrintSource = sipCandles
-                ? AlpacaSipIntervalTradePrintSource.OpenReadOnly(Path.Combine(CandidateIdentityConfiguration(run).RawRoot, "sip-interval-trades"))
+                ? AlpacaSipIntervalTradePrintSource.OpenReadOnly(ResolveLocalSipIntervalTradesRoot(run))
                 : null;
         if (intervalTradePrintSourceFactory is not null) return intervalTradePrintSource = intervalTradePrintSourceFactory(run);
         if (marketDataProviderFactory is not null || !sipCandles ||
@@ -30,6 +30,30 @@ public sealed partial class BacktestRunner
         return intervalTradePrintSource = new AlpacaSipIntervalTradePrintSource(_dataProviders.CreateAlpacaMarketDataClient(run),
             Path.Combine(rawRoot, "sip-interval-trades"));
     }
+
+    // Prefers a populated sip-interval-trades archive under run.RawRoot (or pre-workspace logicalInputRoots)
+    // before falling back to CandidateIdentityConfiguration so an empty local folder never hides sealed archives.
+    internal string ResolveLocalSipIntervalTradesRoot(BacktestRunConfig run)
+    {
+        var runArchiveRoot = Path.Combine(run.RawRoot, "sip-interval-trades");
+        if (HasSealedSipTradeArchives(runArchiveRoot))
+            return runArchiveRoot;
+        if (logicalInputRoots is { } inputRoots &&
+            !String.Equals(inputRoots.RawRoot, run.RawRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            var inputArchiveRoot = Path.Combine(inputRoots.RawRoot, "sip-interval-trades");
+            if (HasSealedSipTradeArchives(inputArchiveRoot))
+                return inputArchiveRoot;
+        }
+        return Path.Combine(CandidateIdentityConfiguration(run).RawRoot, "sip-interval-trades");
+    }
+
+    // Checks the bounded 2-level {SYMBOL}/{window}/manifest.json archive layout without deep directory scans.
+    private static bool HasSealedSipTradeArchives(string archiveRoot) =>
+        Directory.Exists(archiveRoot) &&
+        Directory.EnumerateDirectories(archiveRoot)
+            .SelectMany(symbolDir => Directory.EnumerateDirectories(symbolDir))
+            .Any(windowDir => File.Exists(Path.Combine(windowDir, "manifest.json")));
 
     // Match tape evidence to the same SIP feed as the candle source.
     private static bool MarketDataSupportsSipGapEvidence(BacktestRunConfig run) =>

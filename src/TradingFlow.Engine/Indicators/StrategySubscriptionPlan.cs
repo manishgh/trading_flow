@@ -20,10 +20,10 @@ public enum IndicatorFeatureFlags : ulong
     All = (1UL << 24) - 1
 }
 
-/// <summary>Declarative feature mask, bounded lookback bar depth, catalyst window, and 5m snapshot requirement.</summary>
+/// <summary>Declarative feature mask, bounded lookback bar depth (null when full history is required), catalyst window, and 5m snapshot requirement.</summary>
 public sealed record IndicatorFeatureSet(
     IndicatorFeatureFlags Flags,
-    int RequiredLookbackBars,
+    int? RequiredLookbackBars,
     TimeSpan MaxCatalystLookback,
     bool RequiresFiveMinuteSnapshots);
 
@@ -153,6 +153,88 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             ResolveRequiredLookbackBars(strategy),
             ResolveMaxCatalystLookback(strategy),
             requiresFiveMinuteSnapshots);
+    }
+
+    // Declaratively resolves the indicator flags required on a specific timeframe so secondary confluence or
+    // execution-confirmation timeframes do not pollute primary-timeframe projection cache keys.
+    public static IndicatorFeatureFlags ResolveFeatureFlagsForTimeframe(StrategyDefinition strategy, string timeframe)
+    {
+        ArgumentNullException.ThrowIfNull(strategy);
+        if (string.IsNullOrWhiteSpace(timeframe)) throw new ArgumentException("Timeframe is required.", nameof(timeframe));
+
+        var normalized = timeframe.Trim();
+        var isDailyOrHigher = TimeframeParser.IsDailyOrHigher(normalized);
+        var rules = strategy.EntryRules;
+        var exit = strategy.ExitRules;
+
+        if (rules.OpeningRangeBreakout is { } orb)
+        {
+            return !orb.IsPublishedRecipe && !isDailyOrHigher
+                ? IndicatorFeatureFlags.FiveMinuteRvol
+                : IndicatorFeatureFlags.None;
+        }
+
+        var horizon = StrategyHorizonResolver.Resolve(strategy);
+        var usesShort = AllowsShortEntries(strategy);
+        var isDecision = normalized.Equals(strategy.Timeframe.Trim(), StringComparison.OrdinalIgnoreCase);
+        var isExecution = normalized.Equals(strategy.Execution.Timeframe.Trim(), StringComparison.OrdinalIgnoreCase);
+        var isConfluence = strategy.Confluence.Enabled &&
+            normalized.Equals(strategy.Confluence.Timeframe.Trim(), StringComparison.OrdinalIgnoreCase);
+
+        var flags = IndicatorFeatureFlags.None;
+
+        if (isDecision)
+        {
+            // Parity Guard 1: SignalGenerator unconditionally requires Atr != null, and EMA21 pullback/rejection zones use Wilder ATR(14).
+            flags |= IndicatorFeatureFlags.Atr14;
+            // Parity Guard 2: DynamicSlippageModel reads daily snapshot RelativeVolume on swing strategies even without an RVOL entry gate.
+            if (isDailyOrHigher && (horizon == "swing" || TimeframeParser.IsDailyOrHigher(strategy.Timeframe)))
+            {
+                flags |= IndicatorFeatureFlags.DailyRvol;
+            }
+            else if (!isDailyOrHigher && UsesRelativeVolumeRule(strategy))
+            {
+                // CandleCloseIndicators gates non-daily RVOL accumulators via FiveMinuteRvol for all intraday timeframes (5m, 15m, 1h, 65m).
+                flags |= IndicatorFeatureFlags.FiveMinuteRvol;
+            }
+
+            flags |= ResolveEntryIndicatorFlags(rules, usesShort);
+            // SignalGenerator also reads exit volatility/VWAP indicators (e.g. Mtr14, VWAP initial stop) on the decision snapshot.
+            flags |= ResolveExitIndicatorFlags(exit);
+        }
+
+        if (isExecution)
+        {
+            flags |= IndicatorFeatureFlags.Atr14;
+            if (isDailyOrHigher && (horizon == "swing" || TimeframeParser.IsDailyOrHigher(strategy.Timeframe)))
+            {
+                flags |= IndicatorFeatureFlags.DailyRvol;
+            }
+            else if (!isDailyOrHigher && (strategy.Execution.Confirmation?.Enabled == true || UsesRelativeVolumeRule(strategy)))
+            {
+                flags |= IndicatorFeatureFlags.FiveMinuteRvol;
+            }
+
+            flags |= ResolveExitIndicatorFlags(exit);
+            flags |= ResolveExecutionConfirmationFlags(strategy.Execution.Confirmation);
+        }
+
+        if (isConfluence)
+        {
+            flags |= ResolveConfluenceIndicatorFlags(strategy.Confluence);
+        }
+
+        if (isDailyOrHigher)
+        {
+            if (rules.RequirePriceAboveSma50Daily) flags |= IndicatorFeatureFlags.Sma50;
+            if (rules.RequirePriceAboveSma200Daily) flags |= IndicatorFeatureFlags.Sma200;
+        }
+        if (normalized.Equals("65m", StringComparison.OrdinalIgnoreCase) && rules.RequirePriceAboveEma5_65m)
+        {
+            flags |= IndicatorFeatureFlags.Ema5;
+        }
+
+        return flags;
     }
 
     // Keep all calculation-affecting settings in the key; calendars and candle provenance remain isolated by run data identity.
@@ -376,9 +458,15 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
     };
 
     // Resolve the bounded tail bar count needed by SignalGenerator/evaluators once indicators are already precomputed in snapshots.
-    private static int ResolveRequiredLookbackBars(StrategyDefinition strategy)
+    // Returns null when DrawdownQualification gates on MinimumMaturedEpisodes so full history reaches StrategyDecisionKernel without truncation.
+    private static int? ResolveRequiredLookbackBars(StrategyDefinition strategy)
     {
         var rules = strategy.EntryRules;
+        if (rules.DrawdownQualification is { MinimumMaturedEpisodes: > 0 } drawdown &&
+            drawdown.Mode.Equals("gate", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
         var usesShort = AllowsShortEntries(strategy);
         var maxBars = 25; // Covers index-1, 20-bar ADR/ADV, and short setup lookbacks.
         maxBars = Math.Max(maxBars, checked(rules.Sma200RisingLookbackBars + 1));
@@ -395,11 +483,11 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.ReversionStretchLookbackBars) + Math.Max(0, rules.MinConsecutiveDownClosesForStretch) + 2));
         if (rules.MinPriceVs52WeekLowPct is not null || rules.MaxPriceVs52WeekHighPct is not null)
             maxBars = Math.Max(maxBars, 252);
-        if (rules.RequireVolumeSmaRising || rules.MinVolumeSmaRisePct is not null)
-            maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.VolumeSmaPeriod) + Math.Max(1, rules.VolumeSmaRisingLookbackBars) + 1));
+        // Always cover volume-SMA trend and prior-entry gain lookbacks because SignalGenerator computes both unconditionally for audit parity.
+        maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.VolumeSmaPeriod) + Math.Max(1, rules.VolumeSmaRisingLookbackBars) + 1));
         if (rules.RequireAdxRising) maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.AdxRisingLookbackBars) + 1));
         if (rules.RequireObvRising || rules.MinObvChange is not null) maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.ObvRisingLookbackBars) + 1));
-        if (rules.MaxPriorEntryGainPct is not null) maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.PriorEntryGainLookbackBars) + 1));
+        maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.PriorEntryGainLookbackBars) + 1));
         if (rules.RequireLogPriceRising || rules.RejectFallingPriceRisingVolume) maxBars = Math.Max(maxBars, rules.LogPriceLookbackBars);
         if (rules.RequireLogVolumeRising || rules.RejectFallingPriceRisingVolume) maxBars = Math.Max(maxBars, rules.LogVolumeLookbackBars);
         if (!rules.AnchoredVwapMode.Equals("none", StringComparison.OrdinalIgnoreCase) || !String.IsNullOrWhiteSpace(rules.AnchorType))

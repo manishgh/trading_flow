@@ -219,18 +219,16 @@ public sealed partial class SignalGenerator
             : null;
         var bollingerContext = GetBollingerContext(snapshot);
         var price52WeekContext = Compute52WeekPriceContextFast(bars, index);
-        var volumeSmaTrend = (strategy.EntryRules.RequireVolumeSmaRising || strategy.EntryRules.MinVolumeSmaRisePct is not null)
-            ? GetVolumeSmaTrend(strategy, bars, index)
-            : (IsRising: false, CurrentSma: (decimal?)null, PreviousSma: (decimal?)null, RisePct: (decimal?)null);
+        // Compute volume-SMA trend and prior-entry gain unconditionally so TradeSignal audit fields and rule evidence
+        // remain populated even when the corresponding entry gates are disabled.
+        var volumeSmaTrend = GetVolumeSmaTrend(strategy, bars, index);
         var adxTrend = strategy.EntryRules.RequireAdxRising
             ? GetNullableIndicatorTrend(snapshots, index, strategy.EntryRules.AdxRisingLookbackBars, item => item.Adx)
             : (IsRising: false, Previous: (decimal?)null, Change: (decimal?)null);
         var obvTrend = (strategy.EntryRules.RequireObvRising || strategy.EntryRules.MinObvChange is not null)
             ? GetNullableIndicatorTrend(snapshots, index, strategy.EntryRules.ObvRisingLookbackBars, item => item.Obv)
             : (IsRising: false, Previous: (decimal?)null, Change: (decimal?)null);
-        var priorEntryGainPct = strategy.EntryRules.MaxPriorEntryGainPct is not null
-            ? ComputePriorEntryGainPct(bars, index, strategy.EntryRules.PriorEntryGainLookbackBars)
-            : null;
+        var priorEntryGainPct = ComputePriorEntryGainPct(bars, index, strategy.EntryRules.PriorEntryGainLookbackBars);
         return new TradeSignal(
             Ticker: snapshot.Ticker,
             Timestamp: snapshot.Timestamp,

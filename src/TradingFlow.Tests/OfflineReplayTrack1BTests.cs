@@ -11,6 +11,7 @@ using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Strategies;
+using TradingFlow.Engine.Universe;
 
 namespace TradingFlow.Tests;
 
@@ -210,13 +211,20 @@ public sealed class OfflineReplayTrack1BTests
         Assert.Equal(fullDecision.SemanticDecisionSha256, boundedDecision.SemanticDecisionSha256);
         Assert.Equal(fullDecision.SemanticDecisionSha256, ringDecision.SemanticDecisionSha256);
 
-        // CreateExecutionSignal works identically whether given full 265-bar snapshots or 80-bar tail snapshots.
+        // CreateExecutionSignal works identically whether given full 265-bar snapshots or 80-bar tail snapshots with explicit totalSnapshotCount.
         var fullExec = StrategyDecisionRequestAssembler.CreateExecutionSignal(fullDecision.Signal!, fullDecision.OrderPlan, snapshots);
-        var tailExec = StrategyDecisionRequestAssembler.CreateExecutionSignal(ringDecision.Signal!, ringDecision.OrderPlan!, tailSnaps);
+        var tailExec = StrategyDecisionRequestAssembler.CreateExecutionSignal(
+            ringDecision.Signal!, ringDecision.OrderPlan!, tailSnaps, totalSnapshotCount: snapshots.Count);
         Assert.Equal(fullExec.Timestamp, tailExec.Timestamp);
         Assert.Equal(fullExec.CurrentPrice, tailExec.CurrentPrice);
         Assert.Equal(fullExec.CurrentAtr, tailExec.CurrentAtr);
         Assert.Equal(fullExec.SetupStructuralStopPrice, tailExec.SetupStructuralStopPrice);
+        // Without totalSnapshotCount, an out-of-bounds StopContextIndex on a bounded tail must fail closed.
+        Assert.Throws<InvalidOperationException>(() =>
+            StrategyDecisionRequestAssembler.CreateExecutionSignal(ringDecision.Signal!, ringDecision.OrderPlan!, tailSnaps));
+        Assert.Throws<InvalidOperationException>(() =>
+            StrategyDecisionRequestAssembler.CreateExecutionSignal(
+                ringDecision.Signal!, ringDecision.OrderPlan!, tailSnaps, totalSnapshotCount: tailSnaps.Length - 1));
     }
 
     // Catalyst snapshot hashing must scale O(articles) across repeated decision bars, and windowed reads must preserve
@@ -767,6 +775,595 @@ public sealed class OfflineReplayTrack1BTests
         {
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
+    }
+
+    // SignalGenerator must unconditionally populate VolumeSma, PreviousVolumeSma, VolumeSmaRisePct, and PriorEntryGainPct
+    // even when RequireVolumeSmaRising is false and MaxPriorEntryGainPct is null, and ResolveFeatureSet().RequiredLookbackBars
+    // must cover both lookbacks so bounded-tail replay preserves full-prefix audit parity.
+    [Fact]
+    public void SignalGenerator_PopulatesVolumeSmaAndPriorEntryGainUnconditionallyWithBoundedTailParity()
+    {
+        var root = TestRepository.FindRoot();
+        var reader = new SimpleYamlReader();
+        var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
+        var artifact = catalog.GetSnapshot().ExecutableArtifacts
+            .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
+                            item.Identity.SemanticVersion == "1.1.0");
+        var customStrategy = artifact.ResolvedStrategy with
+        {
+            EntryRules = artifact.ResolvedStrategy.EntryRules with
+            {
+                RequireVolumeSmaRising = false,
+                MinVolumeSmaRisePct = null,
+                MaxPriorEntryGainPct = null,
+                VolumeSmaPeriod = 30,
+                VolumeSmaRisingLookbackBars = 10,
+                PriorEntryGainLookbackBars = 45
+            }
+        };
+        var featureSet = StrategySubscriptionPlan.ResolveFeatureSet(customStrategy);
+        Assert.True(featureSet.RequiredLookbackBars is >= 46,
+            $"Expected RequiredLookbackBars >= 46 for VolumeSma(30+10+1) and PriorEntryGain(45+1), got {featureSet.RequiredLookbackBars}.");
+
+        var start = new DateTimeOffset(2025, 1, 2, 5, 0, 0, TimeSpan.Zero);
+        var bars = Enumerable.Range(0, 265)
+            .Select(i =>
+            {
+                var close = 100m + (i * 0.40m);
+                var ts = start.AddDays(i);
+                return new OhlcvBar("AAPL", ts, "1d", close - 0.2m, close + 1.0m, close - 0.8m, close,
+                    1_000_000m + (i * 25_000m), "sip", "raw", KnownAtUtc: ts.AddDays(1),
+                    CoverageVerifiedThroughUtc: ts.AddDays(1));
+            })
+            .ToArray();
+        var rawProfile = new MarketEvidenceProfile(
+            MarketEvidenceProfile.ProductionVersion, 20, 10, "America/New_York",
+            operationalRules: MarketEvidenceOperationalRules.Production with { RequiredAdjustmentPolicy = "raw" });
+        var snapshots = new IndicatorEngine(rawProfile).Compute(bars);
+        var generator = new SignalGenerator();
+
+        // Direct SignalGenerator check on custom large-lookback rules with both gates disabled.
+        var fullSignal = generator.CreateTradeSignal(customStrategy, bars, snapshots, bars.Length - 1);
+        var tailLength = featureSet.RequiredLookbackBars!.Value;
+        var tailBars = bars[^tailLength..];
+        var tailSnaps = snapshots.Skip(snapshots.Count - tailLength).ToArray();
+        var tailSignal = generator.CreateTradeSignal(customStrategy, tailBars, tailSnaps, tailBars.Length - 1);
+
+        Assert.NotNull(fullSignal);
+        Assert.NotNull(tailSignal);
+        Assert.True(fullSignal!.IsVolumeSmaRising);
+        Assert.NotNull(fullSignal.VolumeSma);
+        Assert.NotNull(fullSignal.PreviousVolumeSma);
+        Assert.NotNull(fullSignal.VolumeSmaRisePct);
+        Assert.NotNull(fullSignal.PriorEntryGainPct);
+        Assert.Equal(fullSignal.IsVolumeSmaRising, tailSignal!.IsVolumeSmaRising);
+        Assert.Equal(fullSignal.VolumeSma, tailSignal.VolumeSma);
+        Assert.Equal(fullSignal.PreviousVolumeSma, tailSignal.PreviousVolumeSma);
+        Assert.Equal(fullSignal.VolumeSmaRisePct, tailSignal.VolumeSmaRisePct);
+        Assert.Equal(fullSignal.PriorEntryGainPct, tailSignal.PriorEntryGainPct);
+
+        // Canonical strategy check via StrategyDecisionKernel to verify Decision.Signal and Rules audit parity.
+        Assert.False(artifact.ResolvedStrategy.EntryRules.RequireVolumeSmaRising);
+        Assert.Null(artifact.ResolvedStrategy.EntryRules.MinVolumeSmaRisePct);
+        Assert.Null(artifact.ResolvedStrategy.EntryRules.MaxPriorEntryGainPct);
+        var runtime = new AuthorizedRuntimeStrategy(
+            artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile);
+        var canonicalTail = StrategySubscriptionPlan.ResolveFeatureSet(artifact.ResolvedStrategy).RequiredLookbackBars;
+        var asOfUtc = bars[^1].Timestamp.AddDays(1);
+        var runId = Guid.NewGuid();
+        var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(runtime.Identity.StrategyId, "1d", bars[^1].Timestamp);
+        var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery("AAPL", setupKey, asOfUtc, asOfUtc.AddDays(1)) with { IsPersisted = true };
+        var eligible = new StrategyEligibilityEvidence(true, "ok", "ok", asOfUtc, "{}");
+        var kernel = new StrategyDecisionKernel();
+        var fullDecision = kernel.Evaluate(StrategyDecisionRequestAssembler.Create(
+            runtime, "AAPL",
+            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = bars },
+            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = snapshots },
+            Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
+            StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
+            requiredWarmupBars: 260, runId));
+        var boundedDecision = kernel.Evaluate(StrategyDecisionRequestAssembler.Create(
+            runtime, "AAPL",
+            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = bars },
+            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = snapshots },
+            Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
+            StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
+            requiredWarmupBars: 260, runId,
+            maxBarsPerTimeframe: canonicalTail));
+
+        Assert.NotNull(fullDecision.Signal!.VolumeSma);
+        Assert.NotNull(fullDecision.Signal.PreviousVolumeSma);
+        Assert.NotNull(fullDecision.Signal.VolumeSmaRisePct);
+        Assert.NotNull(fullDecision.Signal.PriorEntryGainPct);
+        Assert.Equal(fullDecision.Signal.VolumeSma, boundedDecision.Signal!.VolumeSma);
+        Assert.Equal(fullDecision.Signal.PreviousVolumeSma, boundedDecision.Signal.PreviousVolumeSma);
+        Assert.Equal(fullDecision.Signal.VolumeSmaRisePct, boundedDecision.Signal.VolumeSmaRisePct);
+        Assert.Equal(fullDecision.Signal.PriorEntryGainPct, boundedDecision.Signal.PriorEntryGainPct);
+        Assert.Equal(fullDecision.SemanticDecisionSha256, boundedDecision.SemanticDecisionSha256);
+    }
+
+    // ResearchScreenSplitExDatesAsync must respect an explicitly injected IShareSplitProvider even when CachePolicy is cache_only.
+    [Fact]
+    public async Task ResearchScreenSplitExDates_RespectsInjectedShareSplitProviderUnderCacheOnly()
+    {
+        var root = TestRepository.FindRoot();
+        var reader = new SimpleYamlReader();
+        var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
+        var artifact = catalog.GetSnapshot().ExecutableArtifacts
+            .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
+                            item.Identity.SemanticVersion == "1.1.0");
+        Assert.True(ExecutionRules.IsAsTradedResearchTiming(artifact.AdmissionProfile.ExecutionTimingPolicy));
+
+        var baseRun = reader.ReadBacktestRun(Path.Combine(root, "configs", "backtest", "swing-backtest-profile.yaml"));
+        var run = baseRun with
+        {
+            CachePolicy = "cache_only",
+            Providers = baseRun.Providers with { EvidenceCatalog = null },
+            Universe = UniverseConfig.StaticUniverse with
+            {
+                RankedMembership = new RankedMembershipReference("research-screen-manifest.json", new string('a', 64))
+            }
+        };
+        var expectedExDate = new DateOnly(2025, 6, 9);
+        var splitProvider = new StubShareSplitProvider(new Dictionary<string, IReadOnlyList<ShareSplit>>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["aapl"] = [new ShareSplit(expectedExDate, 4m)]
+        });
+        var runner = new BacktestRunner(reader, catalog, marketDataProviderFactory: _ => splitProvider);
+
+        var splits = await runner.ResearchScreenSplitExDatesAsync(run, [artifact.ResolvedStrategy], CancellationToken.None);
+
+        Assert.Equal(1, splitProvider.Calls);
+        Assert.True(splitProvider.Disposed);
+        Assert.Single(splits);
+        Assert.Contains(("AAPL", expectedExDate), splits);
+    }
+
+    // ResearchScreenSplitExDatesAsync under cache_only must throw InvalidOperationException when no split provider is
+    // available (null factory or non-IShareSplitProvider with null EvidenceCatalog) and always dispose injected IDisposable providers.
+    [Fact]
+    public async Task ResearchScreenSplitExDates_CacheOnlyThrowsWithoutSplitProviderAndDisposesInjectedProvider()
+    {
+        var root = TestRepository.FindRoot();
+        var reader = new SimpleYamlReader();
+        var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
+        var artifact = catalog.GetSnapshot().ExecutableArtifacts
+            .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
+                            item.Identity.SemanticVersion == "1.1.0");
+        var baseRun = reader.ReadBacktestRun(Path.Combine(root, "configs", "backtest", "swing-backtest-profile.yaml"));
+        var run = baseRun with
+        {
+            CachePolicy = "cache_only",
+            Providers = baseRun.Providers with { EvidenceCatalog = null },
+            Universe = UniverseConfig.StaticUniverse with
+            {
+                RankedMembership = new RankedMembershipReference("research-screen-manifest.json", new string('b', 64))
+            }
+        };
+
+        var nullFactoryRunner = new BacktestRunner(reader, catalog);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            nullFactoryRunner.ResearchScreenSplitExDatesAsync(run, [artifact.ResolvedStrategy], CancellationToken.None));
+
+        var nonSplitProvider = new StubDisposableMarketDataProvider();
+        var nonSplitRunner = new BacktestRunner(reader, catalog, marketDataProviderFactory: _ => nonSplitProvider);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            nonSplitRunner.ResearchScreenSplitExDatesAsync(run, [artifact.ResolvedStrategy], CancellationToken.None));
+        Assert.True(nonSplitProvider.Disposed);
+    }
+
+    // ResolveLocalSipIntervalTradesRoot must ignore empty sip-interval-trades directories in favor of logicalReplayConfiguration,
+    // prefer populated {SYMBOL}/{window}/manifest.json archives under run.RawRoot, and keep CreateIntervalTradePrintSource strictly read-only.
+    [Fact]
+    public async Task ResolveLocalSipIntervalTradesRoot_EmptyFallsBackPopulatedPrefersRunAndStaysReadOnly()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "tf-sip-local-1b-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var repoRoot = TestRepository.FindRoot();
+            var reader = new SimpleYamlReader();
+            var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
+            var baseRun = reader.ReadBacktestRun(Path.Combine(repoRoot, "configs", "backtest", "swing-backtest-profile.yaml"));
+
+            var runRawRoot = Path.Combine(tempRoot, "run-raw");
+            var logicalRawRoot = Path.Combine(tempRoot, "logical-raw");
+            var resultsRoot = Path.Combine(tempRoot, "results");
+            Directory.CreateDirectory(runRawRoot);
+            Directory.CreateDirectory(logicalRawRoot);
+            Directory.CreateDirectory(resultsRoot);
+
+            var run = baseRun with
+            {
+                Provider = "alpaca",
+                CachePolicy = "cache_only",
+                Providers = baseRun.Providers with { Alpaca = baseRun.Providers.Alpaca with { DataFeed = "sip" } },
+                RawRoot = runRawRoot,
+                ResultsRoot = resultsRoot
+            };
+            var logical = run with { RunName = "logical-sip-run", RawRoot = logicalRawRoot };
+            var expectedLogicalArchive = Path.Combine(logicalRawRoot, "sip-interval-trades");
+            var expectedRunArchive = Path.Combine(runRawRoot, "sip-interval-trades");
+
+            // Empty sip-interval-trades folder (even with empty symbol/window dirs lacking manifest.json) falls back to logicalReplayConfiguration.
+            Directory.CreateDirectory(Path.Combine(expectedRunArchive, "AAPL", "20260302T1430-20260302T1435"));
+            var runner = new BacktestRunner(reader, catalog, logicalReplayConfiguration: logical);
+            Assert.Equal(expectedLogicalArchive, runner.ResolveLocalSipIntervalTradesRoot(run));
+
+            // Populating {SYMBOL}/{window}/manifest.json under run.RawRoot prefers run.RawRoot.
+            await File.WriteAllTextAsync(
+                Path.Combine(expectedRunArchive, "AAPL", "20260302T1430-20260302T1435", "manifest.json"),
+                "{}");
+            Assert.Equal(expectedRunArchive, runner.ResolveLocalSipIntervalTradesRoot(run));
+
+            // CreateIntervalTradePrintSource under cache_only must stay strictly offline/read-only and ignore online factory overrides.
+            var readOnlyRunner = new BacktestRunner(
+                reader,
+                catalog,
+                intervalTradePrintSourceFactory: _ => throw new InvalidOperationException("cache_only must not invoke online trade-print factory."),
+                logicalReplayConfiguration: logical);
+            var source = readOnlyRunner.CreateIntervalTradePrintSource(run);
+            Assert.IsType<AlpacaSipIntervalTradePrintSource>(source);
+            var missing = await source!.GetTradesAsync(
+                "MSFT",
+                new DateTimeOffset(2026, 3, 2, 14, 30, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 3, 2, 14, 35, 0, TimeSpan.Zero),
+                new DateOnly(2026, 3, 2),
+                CancellationToken.None);
+            Assert.NotNull(missing);
+            Assert.Empty(missing!.Trades);
+            Assert.Equal("local_trade_archive_missing", missing.UnavailableReason);
+            Assert.False(Directory.Exists(Path.Combine(expectedRunArchive, "MSFT")));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    // CreateNewsProvider under cache_only must ignore empty dirs, archive-receipt-only dirs, wrong-provider files, and
+    // deeper nested subdirectories, falling back to logicalReplayConfiguration.NormalizedRoot until matching 1-level files exist.
+    [Fact]
+    public async Task CreateNewsProvider_CacheOnlyFallsBackOnEmptyReceiptOnlyAndWrongProviderDirs()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "tf-news-edge-1b-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var repoRoot = TestRepository.FindRoot();
+            var reader = new SimpleYamlReader();
+            var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
+            var baseRun = reader.ReadBacktestRun(Path.Combine(repoRoot, "configs", "backtest", "swing-backtest-profile.yaml"));
+            var start = new DateTimeOffset(2026, 3, 1, 5, 0, 0, TimeSpan.Zero);
+            var end = new DateTimeOffset(2026, 3, 10, 5, 0, 0, TimeSpan.Zero);
+            var segment = $"{start:yyyyMMdd}-{end:yyyyMMdd}";
+            var alpacaFile = $"catalysts_alpaca_{start.AddDays(-1):yyyyMMddHHmm}_{end.AddDays(1):yyyyMMddHHmm}.json";
+            var finvizFile = $"catalysts_finviz_{start.AddDays(-1):yyyyMMddHHmm}_{end.AddDays(1):yyyyMMddHHmm}.json";
+            var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+
+            var runRawRoot = Path.Combine(tempRoot, "run-raw");
+            var runNormRoot = Path.Combine(tempRoot, "run-norm");
+            var logicalRawRoot = Path.Combine(tempRoot, "logical-raw");
+            var logicalNormRoot = Path.Combine(tempRoot, "logical-norm");
+            var resultsRoot = Path.Combine(tempRoot, "results");
+            Directory.CreateDirectory(runRawRoot);
+            Directory.CreateDirectory(runNormRoot);
+            Directory.CreateDirectory(logicalRawRoot);
+            Directory.CreateDirectory(logicalNormRoot);
+            Directory.CreateDirectory(resultsRoot);
+
+            var run = baseRun with
+            {
+                Tickers = ["AAPL"],
+                CachePolicy = "cache_only",
+                News = baseRun.News with { Enabled = true, ProviderName = "alpaca" },
+                TimeWindow = new("fixed", 0, start, end, 0),
+                RawRoot = runRawRoot,
+                NormalizedRoot = runNormRoot,
+                ResultsRoot = resultsRoot
+            };
+            var logical = run with
+            {
+                RunName = "logical-edge-run",
+                RawRoot = logicalRawRoot,
+                NormalizedRoot = logicalNormRoot
+            };
+
+            // Seed logical fallback cache with a valid alpaca payload.
+            var logicalDir = Path.Combine(logicalNormRoot, segment, "AAPL");
+            Directory.CreateDirectory(logicalDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(logicalDir, alpacaFile),
+                JsonSerializer.Serialize(new[]
+                {
+                    new CatalystEvent("AAPL", start.AddDays(2), CatalystType.EarningsRelease, "Logical fallback", 0.5m,
+                        Provider: "alpaca", ExternalId: "logical-fallback")
+                }, jsonOptions));
+
+            var runner = new BacktestRunner(reader, catalog, logicalReplayConfiguration: logical);
+
+            // 1. Empty segment + ticker dir falls back to logicalReplayConfiguration.NormalizedRoot.
+            var runTickerDir = Path.Combine(runNormRoot, segment, "AAPL");
+            Directory.CreateDirectory(runTickerDir);
+            var emptyEvents = await runner.CreateNewsProvider(run)!.GetCatalystsAsync("AAPL", start, end, CancellationToken.None);
+            Assert.Equal("logical-fallback", Assert.Single(emptyEvents).ExternalId);
+
+            // 2. Archive-receipt-only dir falls back to logicalReplayConfiguration.NormalizedRoot.
+            await File.WriteAllTextAsync(
+                Path.Combine(runTickerDir, alpacaFile + TradingFlow.Data.Catalysts.CachedCatalystProvider.ArchiveReceiptSuffix),
+                "{}");
+            var receiptOnlyEvents = await runner.CreateNewsProvider(run)!.GetCatalystsAsync("AAPL", start, end, CancellationToken.None);
+            Assert.Equal("logical-fallback", Assert.Single(receiptOnlyEvents).ExternalId);
+
+            // 3. Wrong-provider dir (catalysts_finviz_*.json when ProviderName == "alpaca") falls back to logicalReplayConfiguration.
+            await File.WriteAllTextAsync(
+                Path.Combine(runTickerDir, finvizFile),
+                JsonSerializer.Serialize(new[]
+                {
+                    new CatalystEvent("AAPL", start.AddDays(2), CatalystType.NewsReport, "Finviz event", 0.4m,
+                        Provider: "finviz", ExternalId: "finviz-wrong")
+                }, jsonOptions));
+            var wrongProviderEvents = await runner.CreateNewsProvider(run)!.GetCatalystsAsync("AAPL", start, end, CancellationToken.None);
+            Assert.Equal("logical-fallback", Assert.Single(wrongProviderEvents).ExternalId);
+
+            // 4. Deeply nested matching file under {TICKER}/nested/ is ignored (no AllDirectories scan) and still falls back.
+            var nestedDir = Path.Combine(runTickerDir, "nested");
+            Directory.CreateDirectory(nestedDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(nestedDir, alpacaFile),
+                JsonSerializer.Serialize(new[]
+                {
+                    new CatalystEvent("AAPL", start.AddDays(2), CatalystType.EarningsRelease, "Nested ignored", 0.7m,
+                        Provider: "alpaca", ExternalId: "nested-ignored")
+                }, jsonOptions));
+            var nestedEvents = await runner.CreateNewsProvider(run)!.GetCatalystsAsync("AAPL", start, end, CancellationToken.None);
+            Assert.Equal("logical-fallback", Assert.Single(nestedEvents).ExternalId);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    // DrawdownQualification in gate mode with MinimumMaturedEpisodes > 0 must disable bounded-tail truncation so full
+    // daily history reaches StrategyDecisionKernel, while observe mode and MinimumMaturedEpisodes == 0 stay bounded.
+    [Fact]
+    public void DrawdownQualification_GateWithMinimumMaturedEpisodesUnboundsLookbackWhileObserveStaysBounded()
+    {
+        var root = TestRepository.FindRoot();
+        var reader = new SimpleYamlReader();
+        var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
+        var artifact = catalog.GetSnapshot().ExecutableArtifacts
+            .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
+                            item.Identity.SemanticVersion == "1.1.0");
+        var baseStrategy = artifact.ResolvedStrategy;
+
+        var observeStrategy = baseStrategy with
+        {
+            EntryRules = baseStrategy.EntryRules with
+            {
+                DrawdownQualification = new DrawdownQualificationRules(Mode: "observe", MinimumMaturedEpisodes: 2)
+            }
+        };
+        var gateZeroEpisodes = baseStrategy with
+        {
+            EntryRules = baseStrategy.EntryRules with
+            {
+                DrawdownQualification = new DrawdownQualificationRules(Mode: "gate", Metric: "close_drawdown_fraction", MinValue: 0.05m, MinimumMaturedEpisodes: 0)
+            }
+        };
+        var gateStrategy = baseStrategy with
+        {
+            EntryRules = baseStrategy.EntryRules with
+            {
+                DrawdownQualification = new DrawdownQualificationRules(Mode: "gate", MinimumMaturedEpisodes: 2)
+            }
+        };
+        var gateCaseInsensitive = baseStrategy with
+        {
+            EntryRules = baseStrategy.EntryRules with
+            {
+                DrawdownQualification = new DrawdownQualificationRules(Mode: "GATE", MinimumMaturedEpisodes: 1)
+            }
+        };
+
+        var observeLookback = StrategySubscriptionPlan.ResolveFeatureSet(observeStrategy).RequiredLookbackBars;
+        var gateZeroLookback = StrategySubscriptionPlan.ResolveFeatureSet(gateZeroEpisodes).RequiredLookbackBars;
+        Assert.NotNull(observeLookback);
+        Assert.NotNull(gateZeroLookback);
+        Assert.Equal(observeLookback, BacktestRunner.ResolveDecisionMaxBarsPerTimeframe(observeStrategy, useReferenceExecutionInputs: false));
+        Assert.Equal(gateZeroLookback, BacktestRunner.ResolveDecisionMaxBarsPerTimeframe(gateZeroEpisodes, useReferenceExecutionInputs: false));
+
+        Assert.Null(StrategySubscriptionPlan.ResolveFeatureSet(gateStrategy).RequiredLookbackBars);
+        Assert.Null(StrategySubscriptionPlan.ResolveFeatureSet(gateCaseInsensitive).RequiredLookbackBars);
+        Assert.Null(BacktestRunner.ResolveDecisionMaxBarsPerTimeframe(gateStrategy, useReferenceExecutionInputs: false));
+
+        // Verify StrategyDecisionRequestAssembler preserves full history when gate cap is null and slices when observe cap is non-null.
+        var start = new DateTimeOffset(2025, 1, 2, 5, 0, 0, TimeSpan.Zero);
+        var bars = Enumerable.Range(0, 120).Select(i =>
+        {
+            var ts = start.AddDays(i);
+            var close = 100m + (i * 0.2m);
+            return new OhlcvBar("AAPL", ts, "1d", close - 0.3m, close + 1.0m, close - 1.0m, close,
+                1_000_000m, "sip", "raw", KnownAtUtc: ts.AddDays(1), CoverageVerifiedThroughUtc: ts.AddDays(1));
+        }).ToArray();
+        var rawProfile = new MarketEvidenceProfile(
+            MarketEvidenceProfile.ProductionVersion, 20, 10, "America/New_York",
+            operationalRules: MarketEvidenceOperationalRules.Production with { RequiredAdjustmentPolicy = "raw" });
+        var snapshots = new IndicatorEngine(rawProfile).Compute(bars);
+        var asOfUtc = bars[^1].Timestamp.AddDays(1);
+        var runId = Guid.NewGuid();
+        var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(artifact.Identity.StrategyId, "1d", bars[^1].Timestamp);
+        var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery("AAPL", setupKey, asOfUtc, asOfUtc.AddDays(1));
+        var eligible = new StrategyEligibilityEvidence(true, "ok", "ok", asOfUtc, "{}");
+
+        var gateRuntime = new AuthorizedRuntimeStrategy(artifact.Identity, StrategySelectionMode.Backtest, gateStrategy, artifact.AdmissionProfile);
+        var observeRuntime = new AuthorizedRuntimeStrategy(artifact.Identity, StrategySelectionMode.Backtest, observeStrategy, artifact.AdmissionProfile);
+
+        var gateReq = StrategyDecisionRequestAssembler.Create(
+            gateRuntime, "AAPL",
+            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = bars },
+            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = snapshots },
+            Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
+            StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
+            requiredWarmupBars: 60, runId,
+            maxBarsPerTimeframe: BacktestRunner.ResolveDecisionMaxBarsPerTimeframe(gateStrategy, useReferenceExecutionInputs: false));
+        var observeReq = StrategyDecisionRequestAssembler.Create(
+            observeRuntime, "AAPL",
+            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = bars },
+            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = snapshots },
+            Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
+            StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
+            requiredWarmupBars: 60, runId,
+            maxBarsPerTimeframe: BacktestRunner.ResolveDecisionMaxBarsPerTimeframe(observeStrategy, useReferenceExecutionInputs: false));
+
+        Assert.Equal(bars.Length, gateReq.BarsByTimeframe["1d"].Length);
+        Assert.Equal(observeLookback!.Value, observeReq.BarsByTimeframe["1d"].Length);
+        Assert.True(observeReq.BarsByTimeframe["1d"].Length < bars.Length);
+    }
+
+    // CreateNewsProvider under cache_only must prefer seeded catalysts under run.NormalizedRoot (including pre-workspace
+    // logicalInputRoots) when present alongside a different logicalReplayConfiguration, and fall back to
+    // logicalReplayConfiguration.NormalizedRoot when run.NormalizedRoot has no catalyst files.
+    [Fact]
+    public async Task CreateNewsProvider_CacheOnlyPrefersSeededRunNormalizedRootAndFallsBackToLogicalReplayConfiguration()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), "tf-news-local-1b-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var repoRoot = TestRepository.FindRoot();
+            var reader = new SimpleYamlReader();
+            var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
+            var baseRun = reader.ReadBacktestRun(Path.Combine(repoRoot, "configs", "backtest", "swing-backtest-profile.yaml"));
+            var start = new DateTimeOffset(2026, 3, 1, 5, 0, 0, TimeSpan.Zero);
+            var end = new DateTimeOffset(2026, 3, 10, 5, 0, 0, TimeSpan.Zero);
+            var segment = $"{start:yyyyMMdd}-{end:yyyyMMdd}";
+
+            var runRawRoot = Path.Combine(tempRoot, "run-raw");
+            var runNormRoot = Path.Combine(tempRoot, "run-norm");
+            var logicalRawRoot = Path.Combine(tempRoot, "logical-raw");
+            var logicalNormRoot = Path.Combine(tempRoot, "logical-norm");
+            var resultsRoot = Path.Combine(tempRoot, "results");
+            Directory.CreateDirectory(runRawRoot);
+            Directory.CreateDirectory(runNormRoot);
+            Directory.CreateDirectory(logicalRawRoot);
+            Directory.CreateDirectory(logicalNormRoot);
+            Directory.CreateDirectory(resultsRoot);
+
+            var run = baseRun with
+            {
+                CachePolicy = "cache_only",
+                News = baseRun.News with { Enabled = true, ProviderName = "alpaca" },
+                TimeWindow = new("fixed", 0, start, end, 0),
+                RawRoot = runRawRoot,
+                NormalizedRoot = runNormRoot,
+                ResultsRoot = resultsRoot
+            };
+            var logical = run with
+            {
+                RunName = "logical-identity-run",
+                RawRoot = logicalRawRoot,
+                NormalizedRoot = logicalNormRoot
+            };
+
+            // Seed logicalReplayConfiguration.NormalizedRoot only first -> CreateNewsProvider must fall back to it.
+            var logicalDir = Path.Combine(logicalNormRoot, segment, "AAPL");
+            Directory.CreateDirectory(logicalDir);
+            var fileName = $"catalysts_alpaca_{start.AddDays(-1):yyyyMMddHHmm}_{end.AddDays(1):yyyyMMddHHmm}.json";
+            var jsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            await File.WriteAllTextAsync(
+                Path.Combine(logicalDir, fileName),
+                JsonSerializer.Serialize(new[]
+                {
+                    new CatalystEvent("AAPL", start.AddDays(2), CatalystType.EarningsRelease, "From logical cache", 0.6m,
+                        Provider: "alpaca", ExternalId: "logical-1")
+                }, jsonOptions));
+
+            var runner = new BacktestRunner(reader, catalog, logicalReplayConfiguration: logical);
+            var fallbackProvider = runner.CreateNewsProvider(run);
+            Assert.NotNull(fallbackProvider);
+            var fallbackEvents = await fallbackProvider!.GetCatalystsAsync("AAPL", start, end, CancellationToken.None);
+            Assert.Single(fallbackEvents);
+            Assert.Equal("logical-1", fallbackEvents[0].ExternalId);
+
+            // Now seed run.NormalizedRoot -> CreateNewsProvider must prefer run's local catalyst cache directly and across CreateWorkspace.
+            var runDir = Path.Combine(runNormRoot, segment, "AAPL");
+            Directory.CreateDirectory(runDir);
+            await File.WriteAllTextAsync(
+                Path.Combine(runDir, fileName),
+                JsonSerializer.Serialize(new[]
+                {
+                    new CatalystEvent("AAPL", start.AddDays(3), CatalystType.EarningsRelease, "From run cache", 0.9m,
+                        Provider: "alpaca", ExternalId: "run-1")
+                }, jsonOptions));
+
+            var directProvider = runner.CreateNewsProvider(run);
+            Assert.NotNull(directProvider);
+            var directEvents = await directProvider!.GetCatalystsAsync("AAPL", start, end, CancellationToken.None);
+            Assert.Single(directEvents);
+            Assert.Equal("run-1", directEvents[0].ExternalId);
+
+            var workspace = runner.CreateWorkspace(run, Path.Combine(resultsRoot, "out.json"));
+            var workspaceEvents = await workspace.ExecuteAsync(async () =>
+            {
+                var workspaceProvider = workspace.Runner.CreateNewsProvider(workspace.Run);
+                Assert.NotNull(workspaceProvider);
+                return await workspaceProvider!.GetCatalystsAsync("AAPL", start, end, CancellationToken.None);
+            });
+            Assert.Single(workspaceEvents);
+            Assert.Equal("run-1", workspaceEvents[0].ExternalId);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    // Minimal IDisposable IMarketDataProvider + IShareSplitProvider stub used to confirm cache_only split lookups honor and dispose injected providers.
+    private sealed class StubShareSplitProvider(IReadOnlyDictionary<string, IReadOnlyList<ShareSplit>> splits)
+        : IMarketDataProvider, IShareSplitProvider, IDisposable
+    {
+        public int Calls { get; private set; }
+        public bool Disposed { get; private set; }
+
+        public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(
+            IReadOnlyCollection<string> tickers,
+            IReadOnlyCollection<string> timeframes,
+            DateTimeOffset start,
+            DateTimeOffset end,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+
+        public Task<IReadOnlyDictionary<string, IReadOnlyList<ShareSplit>>> LoadShareSplitsAsync(CancellationToken cancellationToken)
+        {
+            Calls++;
+            return Task.FromResult(splits);
+        }
+
+        public void Dispose() => Disposed = true;
+    }
+
+    // Minimal IDisposable IMarketDataProvider without IShareSplitProvider used to verify fail-closed disposal under cache_only.
+    private sealed class StubDisposableMarketDataProvider : IMarketDataProvider, IDisposable
+    {
+        public bool Disposed { get; private set; }
+
+        public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(
+            IReadOnlyCollection<string> tickers,
+            IReadOnlyCollection<string> timeframes,
+            DateTimeOffset start,
+            DateTimeOffset end,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        {
+            await Task.CompletedTask;
+            yield break;
+        }
+
+        public void Dispose() => Disposed = true;
     }
 
     // Minimal IWindowedCandleSeries wrapper used to verify causal delayed-receipt handling on windowed sources.
