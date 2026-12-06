@@ -17,7 +17,7 @@ flowchart LR
     TF --> I["Indicator Engine"]
     I --> K["Strategy Decision Kernel"]
 
-    News["Alpaca / Finviz / Go News Sidecar"] --> PT["Point-in-Time Catalyst Snapshot"]
+    News["Alpaca / Finviz / FinBERT Sidecar"] --> PT["Point-in-Time Catalyst Snapshot"]
     PT --> K
     D --> K
 
@@ -38,9 +38,29 @@ flowchart LR
     L --> LA["data/live/results"]
 ```
 
+## Assembly Map
+
+| Project | Responsibility |
+|---|---|
+| `TradingFlow.Domain` | Pure records and enums: strategies, run config, backtest results, orders, wishlists, news. No I/O. |
+| `TradingFlow.Contracts` | Shared transport/API DTOs and boundary contracts consumed by Web, Mobile, and tests. |
+| `TradingFlow.Engine` | Shared decision brain: indicators, signal generation, evaluator, risk/order planning, candle pipeline, universe screen, sessions, config parsing. |
+| `TradingFlow.Backtesting` | Batch simulator (`BacktestRunner`) and `LiveRunner` (paper/live loop) built on `TradingFlow.Engine`. |
+| `TradingFlow.Application` | Shared operator workflow orchestration services consumed by Web and CLI. |
+| `TradingFlow.Data` | Persistence: local candle store, immutable evidence repository, SQLite (jobs, production order journal, wishlists, news, authorizations). |
+| `TradingFlow.Alpaca` / `TradingFlow.Finviz` | Centralized Alpaca endpoint/broker/market-data/news adapters and Finviz screener support behind Engine interfaces. |
+| `TradingFlow.Earnings` | Point-in-time earnings schedule/result monitoring and completed-bar reaction analysis; advisory only. |
+| `TradingFlow.Web` | ASP.NET Core Razor Pages UI + `/api/v1` endpoints + SSE streams. Resolves config/credentials and calls application/engine services; does not compute indicators. |
+| `TradingFlow.Cli` | Command-line entry point for backtests, data collection, and research workflows. |
+| `TradingFlow.Research` / `.Orchestration` / `.Workflows` | Compiler-isolated research studies, trial registration, partition enforcement, immutable evidence publication, and promotion decisions. |
+| `TradingFlow.PaperExperiment` | Isolated paper-experiment runner pinned to Alpaca's paper REST endpoint via `AlpacaEndpointResolver`. |
+| `TradingFlow.Mobile` | .NET MAUI Android client targeting `TradingFlow.Web` APIs. |
+| `TradingFlow.Etoro` | Dormant reference-only adapter excluded from production solution composition. |
+| `sidecars/finbert-sentiment` | Optional Python FastAPI FinBERT sidecar (`POST /analyze`, pinned Hugging Face commit via `FINBERT_MODEL_REVISION`); falls back to VADER if unavailable. |
+
 ## One Brain Model
 
-Backtest, paper, and live modes should all use the same strategy evaluation path:
+Backtest, paper, and live modes use the same strategy evaluation path:
 
 ```text
 OHLCV candles
@@ -71,13 +91,13 @@ each other's setup.
 The kernel's canonical order plan freezes strategy direction, trigger reference,
 completed pre-fill stop, target policy/reference, slippage, and expiry. Account risk,
 portfolio reservations, fills, and position protection remain downstream
-responsibilities. The first Phase 5 checkpoint now atomically commits
-`Triggered -> Consumed`, the immutable order intent, its initial `INTENT` event, and
-the evidence hashes that bind them. A database invariant permits only one intent per
-candidate. An exact candidate that expires before reservation is atomically moved to
-`Expired` without creating an intent. Strategy authorization and authoritative
-provider-session evidence are resolved in the ordered gate chain; the provider trade
-date, rather than a caller timestamp, owns the session-scoped intent identity.
+responsibilities. Triggered candidates commit atomically (`Triggered -> Consumed`)
+alongside the immutable order intent, its initial `INTENT` event, and the evidence
+hashes that bind them. A database invariant permits only one intent per candidate.
+An exact candidate that expires before reservation is atomically moved to `Expired`
+without creating an intent. Strategy authorization and authoritative provider-session
+evidence are resolved in the ordered gate chain; the provider trade date, rather than
+a caller timestamp, owns the session-scoped intent identity.
 
 Protective-stop reconciliation derives one deterministic owner intent per persisted
 position generation, symbol, side, and replacement revision. A nonterminal owner is
@@ -87,7 +107,7 @@ deterministic supplemental revision for only the remaining deficit. Canceled or
 rejected owners may advance. A filled owner advances only after fresh broker queries
 confirm both the fill and the exact remaining position. Broker/local quantity
 mismatches continue through protective handling under EXE-08/09 while globally
-blocking new entries. Account-scoped risk reservation now commits with candidate
+blocking new entries. Account-scoped risk reservation commits with candidate
 consumption and the intent. A leased dispatcher adopts exact broker contracts by
 client order ID, recovers unsent intents, and leaves ambiguous submissions pending
 instead of posting duplicates. Exact cumulative fills are projected idempotently
@@ -96,15 +116,16 @@ and verified successor IDs are durable and recoverable. Replacement verification
 the successor lifecycle event commit atomically, and chained commands resolve the
 latest verified successor. Recovery expires protection work from stale position
 generations, resumes exits that crashed before preparation using their original
-intent, and publishes its initial-cycle result into trading readiness. A deterministic
-execution kernel now models time-valid quote-side or explicitly synthetic fills,
-shared bar liquidity, partial/no-fill outcomes, spread, slippage, impact, fees,
+intent, and publishes its initial-cycle result into trading readiness.
+
+A deterministic execution kernel models time-valid quote-side or explicitly synthetic
+fills, shared bar liquidity, partial/no-fill outcomes, spread, slippage, impact, fees,
 partial exits, stop-limit activation, and stable replay. Its stateful execution book
 cannot reverse a position through competing exits, rejects conflicting idempotency
 contracts, applies regulatory fees only to sell fills, and resolves ambiguous
 stop/target bars conservatively. A conditional fill overlapping a mid-slice cancel
 or replacement fails closed and requires a smaller input slice. The central
-chronological coordinator now uses that stateful book for the portfolio replay,
+chronological coordinator uses that stateful book for the portfolio replay,
 including shared liquidity, persistent remainders, and causally resting stop/target
 orders. Live fills are protected before remainder or abort decisions.
 
@@ -121,8 +142,8 @@ operator entry is a typed, paper-only policy; a selected strategy manages its ex
 but the override cannot claim strategy authorization.
 
 Short decisions are supported for deterministic research parity. Paper/live short
-execution remains explicitly fail-closed until Phase 5 supplies short-specific broker,
-borrow, risk, protection, and reconciliation invariants.
+execution remains explicitly fail-closed until short-specific broker, borrow, risk,
+protection, and reconciliation invariants are approved and verified.
 
 ## Operating Boundary Enforcement
 
@@ -233,7 +254,7 @@ audit, statistical evidence, exclusions, effective sample size, cost stresses, a
 promotion decision. Missing evidence produces `RETAIN_RESEARCH` or `REJECT`, never an
 implicit pass.
 
-## Web UI
+## Web UI And Mobile
 
 `TradingFlow.Web` is an ASP.NET Core Razor Pages app for local research and paper operations. Its
 primary navigation follows the operator's workflow:
@@ -242,7 +263,7 @@ primary navigation follows the operator's workflow:
 Desk        -> wishlist monitoring, current evidence, news, and explicit symbol selection
 Positions   -> broker positions, protection state, P/L, and reviewed close workflow
 Research    -> backtests, optimization jobs, result details, and decision audits
-Operations  -> paper runs, paper-job details, warm-up, and wishlist administration
+Operations  -> paper runs, paper-job details, and wishlist administration
 ```
 
 Trade Desk rows are read-only. A protected paper buy starts only after explicit symbol selection and
@@ -250,16 +271,16 @@ a server-owned review on the dedicated order ticket. The review token is short-l
 revalidates broker and market evidence before confirmation. UI code calls application APIs; strategy,
 risk, admission, execution, and orchestration remain outside Razor page logic.
 
-The Android shell uses `Watch`, `Earnings`, `Positions`, `Activity`, and `More`. Symbol details and the reviewed
-paper-order ticket are secondary routes, so monitoring stays compact while execution remains
-deliberate. See `docs/ui-operator-runbook.md` for the implemented navigation and safety boundaries.
+The Android shell (`TradingFlow.Mobile`) uses `Watch`, `Earnings`, `Positions`, `Activity`, and `More`.
+Symbol details and the reviewed paper-order ticket are secondary routes, so monitoring stays compact
+while execution remains deliberate. See [UI Operator Runbook](ui-operator-runbook.md) for the
+implemented navigation and safety boundaries.
 
-The earnings calendar is a separate advisory application module. It combines point-in-time Finviz
-schedule/results, shared news, and completed Alpaca SIP bars, then exposes read models to the web and
-Android clients. It does not call strategy execution or broker routing. See
-[Earnings Calendar And Reaction Monitor](earnings-calendar.md).
+The earnings calendar (`TradingFlow.Earnings`) is a separate advisory application module. It combines
+point-in-time Finviz schedule/results, shared news, and completed Alpaca SIP bars, then exposes read
+models to the web and Android clients. It does not call strategy execution or broker routing.
 
-## Timeframe Model
+## Timeframe Model And Swing Execution Contract
 
 Each strategy owns three timeframe roles:
 
@@ -271,9 +292,22 @@ confluence.timeframe  -> optional higher-timeframe trend filter
 
 The run config declares provider downloads and a derivation source. The engine derives only the strategy-required missing timeframes.
 
-## Portfolio Allocation
+For daily swing setups with sub-daily execution, a daily structural or multi-ATR stop is commonly
+wider than 1% of entry price. That is valid when quantity is reduced so the planned dollar loss
+remains within the account-equity risk budget while position notional is constrained independently.
+The shared execution contract:
 
-Each strategy is tested independently from the configured starting capital. Within one strategy test, all tickers compete for simultaneous positions. Allocation is controlled by:
+1. form the setup from a completed daily bar,
+2. confirm on a completed 1h or 15m bar,
+3. fill no earlier than the next executable bar,
+4. derive the initial stop only from data known before that fill,
+5. retain daily technical management while continuously honoring the hard broker stop, and
+6. use the same planner and state machine in backtest, paper, and live modes.
+
+## Portfolio Allocation And Stop Provenance
+
+Each strategy is tested independently from the configured starting capital. Within one strategy test,
+all tickers compete for simultaneous positions. Allocation is controlled by:
 
 ```text
 portfolio.max_concurrent_positions
@@ -282,19 +316,24 @@ portfolio.account_risk_budget_pct
 ```
 
 With `max_concurrent_positions: 5` and `max_position_notional_pct: 20.0`,
-each accepted trade gets at most one fifth of current equity. The shared order
-planner preserves the strategy's structural or ATR stop and reduces quantity
-until estimated stop loss plus costs fit `account_risk_budget_pct` of current
-account equity. A separate notional cap limits capital concentration. The
-planner never tightens a strategy stop merely to make sizing pass.
+each accepted trade gets at most one fifth of current equity. Candidate generation resolves the
+strategy stop before portfolio admission and persists whether that resolved price came from an ATR
+rule or a structural rule. Unified portfolio admission passes both the resolved price and its stop
+kind to `SharedOrderRiskPlanner` so audit codes remain accurate. The planner never tightens a
+strategy stop merely to force admission; it reduces quantity until estimated stop loss plus costs
+fit `account_risk_budget_pct` of current account equity, subject to the separate notional cap.
 
 The result contains per-strategy research portfolios and a unified portfolio.
 The unified portfolio orders candidates by timestamp, explicit strategy ranking
 score, and ticker, then makes all strategies share the same capital and slots.
+Long and short exit simulation loops in `BacktestRunner` are intentionally kept as explicit
+mirror implementations guarded by `BacktestSimulationCharacterizationTests`.
 
-## Data Isolation
+## Data Isolation And Repository Paths
 
-Backtest, paper, and live modes write to separate roots:
+Market-data and result roots are repository-relative, discovered using `TradingFlow.sln` as the
+repository root marker so nested `configs` folders cannot create duplicate caches. Backtest, paper,
+and live modes write to separate roots:
 
 ```text
 data/backtest/raw, data/backtest/normalized, data/backtest/results
@@ -302,52 +341,45 @@ data/paper/raw,    data/paper/normalized,    data/paper/results
 data/live/raw,     data/live/normalized,     data/live/results
 ```
 
-Backtest data can be refreshed and deleted freely. Paper/live data is operational state and must be preserved unless explicitly cleaned.
+Original market data, operational SQLite databases, paper-trading state, and published research
+outcomes are preserved under [Backtesting And Research Retention](backtesting-research-retention.md).
+Full retention keeps trade-level detail, rejection context, diagnostics, and accepted order detail
+so failed strategies can be explained without rerunning.
 
-Runtime artifacts and research artifacts are intentionally separate, but current research/paper operation defaults to full audit retention. Full retention keeps trade-level detail, rejection context, diagnostics, and accepted order detail so failed strategies can be explained without rerunning. Heavy optimization jobs may explicitly opt down to `artifacts.retention_mode: summary` only when trade-level replay is not needed.
+## Storage And Operational State
 
-## Azure Storage Model
-
-AKS uses three storage tiers:
+In single-node and AKS deployments, storage is split across three tiers:
 
 ```text
-/app/data     -> single-writer Azure Disk for SQLite and operational state
-/app/backups  -> separate durable backup mount with Azure Blob archival
-/app/cache    -> pod-local emptyDir for high-churn candle/indicator working files
+/app/data     -> single-writer disk for SQLite and operational state
+/app/backups  -> separate durable backup mount with optional Azure Blob archival
+/app/cache    -> pod-local working files for high-churn candle/indicator state
 ```
 
-SQLite runs in WAL mode with `synchronous=FULL` and must not live on Azure Files or another network filesystem. The pod that owns `/app/data` is the sole SQLite writer. Daily online backups are integrity-checked, SHA-256 manifested, and retained under `/app/backups`; see `docs/database-backup-restore.md`.
+SQLite runs in WAL mode with `synchronous=FULL` and must not live on Azure Files or another network
+filesystem. Online backups are integrity-checked and SHA-256 manifested under `/app/backups`.
+TradingFlow owns its own candle cache and archive; external ML/research tooling reads shared
+analytical datasets without coupling TradingFlow's hot path to Parquet or feature-store writes.
 
-TradingFlow owns its own candle cache and archive. The ML/research project can fetch the same Alpaca candles independently and choose Parquet or feature-store formats without forcing TradingFlow to carry that storage dependency.
-
-## Distributed State
-
-SQLite is used locally for:
+SQLite persists:
 
 - job persistence
 - decision audit records
-- ticker locks
-- active paper order state
+- ticker locks and local/single-node stream-owner leases
+- active paper order projections
 - the versioned production journal, including write-ahead order intents
 
 The production order journal is the source of truth for order lifecycle. An order
 intent and its initial `INTENT` event commit atomically. The shared submission
 service then appends `SUBMITTED` before broker I/O and `ACKED` only from a broker
-receipt. LiveRunner and mobile automation project typed broker updates through the
+receipt. `LiveRunner` and mobile automation project typed broker updates through the
 same `OrderLifecycleService`; cumulative partial fills and cancel requests are
 append-only events. Mutable paper-order rows remain UI projections and must not be
 used to infer terminal broker state. In particular, absence from an open-order
 snapshot is not evidence of fill, cancellation, rejection, or expiry.
 
-The current Phase 5 checkpoint consumes an exact, unexpired `Triggered` candidate and
-creates its order intent, symbol ownership, and account-scoped buying-power,
-gross-exposure, heat, and position-slot reservation in one immediate SQLite
-transaction. The compare-and-swap binds run, candidate version, symbol, strategy,
-semantic decision hash, persisted trigger evidence, and broker account. Exact intent
-replays verify the stored evidence; a different intent cannot reuse the candidate.
-Terminal non-fill outcomes release reserved capacity idempotently, while filled
-position risk remains until the account/symbol ledger becomes flat.
-
+Order intents, symbol ownership, and account-scoped buying-power, gross-exposure,
+heat, and position-slot reservations commit in one immediate SQLite transaction.
 The dispatcher writes `SUBMITTED` before broker I/O, leases each intent across
 processes, and first queries Alpaca by deterministic client order ID. Adoption
 requires an exact symbol, side, quantity, type, time-in-force, order class,
@@ -355,83 +387,40 @@ extended-hours flag, and price/protection match. Ambiguous HTTP failures stay
 `SUBMITTED`; recovery retries broker lookup and only resubmits after the configured
 orphan window. Inactive runs cannot start a fresh broker post. Cancellations write
 `CANCEL_PENDING` before DELETE and are retried by the recovery host. Trailing-stop
-replacement proves account, local owner, broker order, symbol, side, and protective
-type before PATCH, then re-queries the broker and updates caller state only after the
-requested stop is visible. The replacement journal records the successor broker and
-client IDs, so cancellation and restart recovery target the successor rather than the
-superseded order. Verification of that successor and projection into the order
-lifecycle are one SQLite transaction; a later chained replacement resolves the newest
-verified broker order before PATCH.
+replacement verifies successor broker and client IDs atomically before advancing
+caller state.
 
 Position exits and protective stops are serialized by account, symbol, side, and a
-stable position-generation ID. Partial entry fills retain one generation until the
-position becomes flat. An exit is first reserved but cannot be dispatched until all
-owned protection for that generation is terminal and broker/local quantity agrees.
-While an exit owns that generation, new protective dispatch is rejected. A mismatch
-expires the unsubmitted exit reservation. If protection was already canceled and the
-exit then fails, the handoff independently checks broker position and closing-order
-state. A successor GTC stop is written and dispatched immediately only when the exit
-is proven not to own a broker order; an active or filled exit suppresses restoration,
-and ambiguous broker ownership blocks all new entries rather than risking a reversing
-order. Active protective intents use a dedicated repository query and are never
-hidden by the ordinary-entry duplicate filter. Exit expiry is an atomic
-"unattempted and unleased" journal operation, and dispatch attempt recording
-rechecks lifecycle state in its own immediate transaction; concurrent recovery
-cannot expire and dispatch the same exit.
-If the process stops after protection cancellation but before exit preparation, the
-recovery host prepares and dispatches that same reserved intent rather than creating
-a second exit. Recovered protection for a closed or superseded generation expires
-before any broker POST. The recovery host's first completed cycle is a required
-trading-readiness signal.
+stable position-generation ID. Every committed partial fill enters a visible
+protection-pending state and is reconciled to broker-resting coverage before a
+remainder or abort decision. Graceful shutdown closes a shared broker-mutation fence,
+drains producers, and restores protection if flattening does not complete.
+Extended-hours entries remain rejected because Alpaca cannot attach equivalent
+broker-resting protection there; eligible risk-reducing exits may use an explicit
+limit/DAY contract when enabled and a fresh quote is available. Regular-session
+entries are standalone orders followed by an independently owned GTC stop.
 
-The Phase 5 order boundary is complete. Intent/event/position journals are the
-operational authority; the legacy order table is removed. Every committed partial
-fill enters a visible protection-pending state and is reconciled to broker-resting
-coverage before a remainder or abort decision. Graceful shutdown closes a shared
-broker-mutation fence, drains producers, and restores protection if flattening does
-not complete.
-Paper/live short entry remains fail-closed. Extended-hours entries remain rejected
-because Alpaca cannot attach equivalent broker-resting protection there; eligible risk-reducing exits
-may use an explicit limit/DAY contract when the toggle is enabled and a fresh quote is
-available. Regular-session entries are also standalone orders, followed by an
-independently owned GTC stop; the system does not claim broker-native OCO parity.
-
-Every broker position is also subject to the EXE-09 protective-order invariant.
-Startup and periodic account reconciliation, plus an immediate REST cross-check after
-each partial or complete fill, flatten Alpaca's nested order graph and verify that the
-entire position quantity is covered by an opposite-side broker-resting stop. Missing
-coverage is repaired through the same write-ahead submission API used by entries, but
-as a risk-reducing `BACKSTOP` GTC stop that bypasses entry admission blocks. The stop
-uses persisted strategy structure when available, otherwise a point-in-time daily ATR
-fallback computed only from earlier bars. Broker repair never silently clears the
-incident: missing or excess protection is journaled as a reconciliation mismatch and
-requires operator acknowledgement. A temporary backstop is cancelled only after the
-strategy/bracket stop is active and covers the full position; foreign or manual stops
-are never cancelled by this cleanup path.
-
-Position ownership is strategy-tagged in the append-only ledger. Each fill records
-the strategy that executed the order and the strategy that owns the resulting net
-position. Reductions and protective exits preserve the opening owner; ownership can
-change only after the symbol reaches a flat quantity. Before any entry, EXE-10 obtains
-a durable namespaced ticker lease and checks both the latest position and every
-nonterminal entry intent. This serializes concurrent strategy submissions even before
-the broker reports a fill. A cross-strategy conflict or unavailable lease fails before
-intent reservation and broker I/O. Exits and protective stops do not pass through this
-entry-only guard, so risk reduction cannot be delayed by ownership contention.
+Every broker position is subject to the EXE-09 protective-order invariant: startup
+and periodic account reconciliation, plus immediate REST cross-checks after fills,
+verify full opposite-side broker-resting stop coverage and repair deficits with a
+risk-reducing `BACKSTOP` GTC stop while journaling an operator-acknowledged mismatch.
+Position ownership is strategy-tagged in the append-only ledger (EXE-10) using
+durable namespaced ticker leases that serialize concurrent entries without delaying
+exits or protective stops.
 
 `appsettings.local.json` and `launchSettings.json` are developer-machine files and are
 ignored by Git. The local settings file is loaded only in Development. Production
 credentials must be supplied by the deployment configuration and secret provider.
 
-Ticker locks prevent multiple workers from processing the same ticker concurrently. Order state lets paper jobs recover after a web/worker restart.
+## Candle Event Pipeline And Market Evidence
 
-## Candle Event Pipeline
-
-Market data preparation now runs through `CandlePipelineEngine`, a bounded channel pipeline shared by backtest and paper/live runners:
+Market data preparation runs through `CandlePipelineEngine` (batch/research) and
+`StreamingMarketStateProcessor` (paper/live), both using bounded TPL Dataflow,
+ordered per-ticker work, explicit backpressure, and `ICandleStore`:
 
 ```mermaid
 flowchart LR
-    R["Batched Market Data Reader"] --> B["Bounded Candle Channel"]
+    R["Batched Market Data Reader / Leased SIP Stream"] --> B["Bounded Candle Channel"]
     B --> N["Normalize / Validate"]
     N --> T["Timeframe Derivation"]
     T --> I["Indicator Snapshots"]
@@ -441,45 +430,32 @@ flowchart LR
     Risk --> X["Execution Sink"]
 ```
 
-Important rules:
+- A single leased Alpaca SIP owner fans normalized completed bars into per-symbol pipelines.
+- Snapshot publication is fenced to the active stream ownership generation, including startup
+  warming and immediate lease-loss invalidation.
+- The local stream journal is fenced, recovers a torn final append, and applies deterministic
+  `stream > provider > derived > other` precedence.
+- Alpaca-declared no-trade intervals can complete a derived bucket without synthesizing price
+  or volume; providers without declared omission semantics remain fail-closed.
+- `TradingFlow.Web` does not compute indicators or strategy decisions; it resolves config/credentials
+  and calls module APIs.
 
-- Backtest replay, paper polling/websocket, and future live streaming all publish candle events.
-- Processing is parallel across ticker/timeframe keys.
-- Processing remains ordered within one ticker/timeframe key.
-- Buffers are bounded so slow broker/audit sinks apply backpressure.
-- Alpaca batched reads fetch many symbols per timeframe, then fan out into candle events.
-- `TradingFlow.Web` does not compute indicators or strategy decisions; it resolves config/credentials and calls module APIs.
-
-### Market Evidence And RVOL
+### RVOL And Cache Provenance
 
 `IndicatorEngine` applies the immutable `us_equities_same_time_rvol_v1` profile.
 Production participation evidence requires one SIP feed and `adjustment=all`; mixed,
 unknown, or unexpected provenance produces no RVOL. The primary strategy value is
 current cumulative cohort volume through the completed bar divided by the median at
 the same New York exchange clock time over the exact 20 prior exchange sessions.
-Slot-bar RVOL is calculated separately for local acceleration. Overnight, premarket,
-regular, and postmarket cohorts never share samples. The Alpaca calendar is required
-in production so holidays and early closes fail closed instead of being inferred.
-Provider-confirmed missing-trade minutes carry cumulative volume forward but never
-create a synthetic bar or exact-slot sample.
+Overnight, premarket, regular, and postmarket cohorts never share samples. The Alpaca
+calendar is required in production so holidays and early closes fail closed instead
+of being inferred.
 
 Historical cache manifests bind every reusable slice to its exact UTC range, provider,
-feed, adjustment, schema, checksum, and coverage. Candle revisions retain their
-provider-known timestamp; local as-of reads and replay therefore cannot expose a
-correction before it was available to the running strategy.
-
-Cache data files are immutable and versioned. The manifest is the sole commit marker,
-so a process interruption cannot overwrite the data referenced by the last committed
-manifest. Publication and cleanup for each ticker/timeframe or calendar manifest are
-serialized by a cross-process filesystem lock with cancellation and a 30-second upper
-bound; cleanup validates manifest identity, exact filename shape, and path containment.
-
+feed, adjustment, schema, checksum, and coverage. Cache data files are immutable and
+versioned; the manifest is the sole commit marker under a cross-process filesystem lock.
 Adjusted candle snapshots expire under the versioned 24-hour freshness policy or
-immediately when their explicit restatement revision changes. The provider calendar
-uses a separate crash-safe, checksummed cache: `use_cache` can replay a fully covered
-authoritative range offline, while `refresh` must replace it from the provider. Cache
-wrappers preserve the inner provider's calendar, completeness, and provenance
-capabilities, so backtest and direct Alpaca paths run the same evidence contract.
+immediately when their explicit restatement revision changes.
 
 Every strategy selects its measure through the typed `RelativeVolumeMeasure` value.
 The shared `StrategyDecisionBrain` owns readiness and threshold rejection for
@@ -489,12 +465,11 @@ has no reference path into engine/backtest strategy code.
 
 Wishlist observation adds its symbols to the same reference-counted Alpaca stream and
 reads `IMarketStateSnapshotProvider`; it never creates a parallel REST polling loop.
-The observer isolates failures per ticker and fingerprints every field consumed by the
-wishlist evaluator, including prior-bar momentum and same-time RVOL. Unchanged evidence
-is not reevaluated, while an accepted revision to an earlier bar/baseline changes the
-fingerprint and is evaluated once.
 
+## Sentiment Sidecar (FinBERT)
 
-## Shared operator workflow implementation
-
-[Application workflows](application-workflows.md) describes the application-service boundaries used by Web and Android, durable retry semantics, bounded results, exact decision evidence and alert navigation. [Closure evidence](verification/workflow-integration-closure.md) separates automated verification from device and external paper acceptance.
+`sidecars/finbert-sentiment` scores Alpaca news over HTTP (`POST /analyze`) without
+embedding a Python/Hugging Face runtime inside .NET. Startup requires an explicitly
+reviewed 40-character Hugging Face commit in `FINBERT_MODEL_REVISION` and loads only
+from the local cache (`local_files_only`). If the sidecar is unavailable, TradingFlow
+falls back to VADER so paper operations do not halt.

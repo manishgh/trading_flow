@@ -3,12 +3,11 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
 using Microsoft.AspNetCore.Hosting.Server.Features;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 using TradingFlow.Contracts.Transport;
-using TradingFlow.WarmupService.Services;
 using TradingFlow.Web.Services;
 using TradingFlow.Web;
 
@@ -78,76 +77,31 @@ public sealed class ServiceTransportTests
         Assert.Equal(permitted ? 1 : 0, transport.Requests);
     }
 
-    /// <summary>Unconfigured, absent and incorrect service keys cannot read or mutate work; health stays public.</summary>
-    [Theory]
-    [InlineData(null, null, 503)]
-    [InlineData("test-service-key", null, 401)]
-    [InlineData("test-service-key", "wrong-key", 401)]
-    [InlineData("test-service-key", "test-service-key", 200)]
-    public async Task WarmupApi_RequiresConfiguredPrivateServiceKey(string? configured, string? supplied, int expected)
-    {
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
-        builder.Logging.ClearProviders();
-        builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
-        var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
-            [WarmupServiceAuthentication.ConfigurationKey] = configured }).Build();
-        await using var app = builder.Build();
-        app.UseWarmupServiceAccess(configuration);
-        var commands = 0;
-        app.MapPost("/api/warmup/run-now", () => { commands++; return "accepted"; });
-        app.MapGet("/api/warmup/watchlist", () => "private list");
-        app.MapGet("/health", () => "ok");
-        await app.StartAsync();
-        try
-        {
-            using var client = new HttpClient { BaseAddress = new Uri(Address(app)) };
-            if (supplied is not null) client.DefaultRequestHeaders.Add(WarmupServiceAuthentication.HeaderName, supplied);
-            Assert.Equal(expected, (int)(await client.PostAsync("/api/warmup/run-now", null)).StatusCode);
-            Assert.Equal(expected, (int)(await client.GetAsync("/api/warmup/watchlist")).StatusCode);
-            Assert.Equal(HttpStatusCode.OK, (await client.GetAsync("/health")).StatusCode);
-            Assert.Equal(expected == 200 ? 1 : 0, commands);
-        }
-        finally { await app.StopAsync(); }
-    }
-
     /// <summary>The Web proxy supplies its host key; Android never needs the service credential.</summary>
     [Fact]
     public async Task WebWarmupClient_SendsHostServiceKey()
     {
+        string? observedHeader = null;
         var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
         builder.Logging.ClearProviders();
         builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
         var configured = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
             [WarmupServiceAuthentication.ConfigurationKey] = "test-service-key" }).Build();
         await using var app = builder.Build();
-        app.UseWarmupServiceAccess(configured);
-        app.MapPost("/api/warmup/run-now", () => new { runId = "fixture", queued = true });
+        app.MapPost("/api/warmup/run-now", (HttpRequest request) =>
+        {
+            observedHeader = request.Headers[WarmupServiceAuthentication.HeaderName].ToString();
+            return new { runId = "fixture", queued = true };
+        });
         await app.StartAsync();
         try
         {
             configured["WarmupService:BaseUrl"] = Address(app);
             var accepted = await new WarmupServiceClient(configured).RunNowAsync(new(null, "fixture", "fixture-key"), default);
             Assert.Equal("fixture", accepted!.RunId);
+            Assert.Equal("test-service-key", observedHeader);
         }
         finally { await app.StopAsync(); }
-    }
-
-    /// <summary>A deliberately blank environment source disables credentials rather than exposing another host's local file.</summary>
-    [Fact]
-    public void Credentials_UseOnlyExplicitHostSources()
-    {
-        var name = "TRADINGFLOW_TEST_CREDENTIAL_" + Guid.NewGuid().ToString("N");
-        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { ["Provider:Key"] = "fake-config-key" }).Build();
-        var resolver = new WarmupCredentialResolver(config, NullLogger<WarmupCredentialResolver>.Instance);
-        Assert.Equal("fake-config-key", resolver.Resolve("Provider", "Key", name));
-        try
-        {
-            Environment.SetEnvironmentVariable(name, " ");
-            Assert.Equal(" ", resolver.Resolve("Provider", "Key", name));
-            Environment.SetEnvironmentVariable(name, "fake-env-key");
-            Assert.Equal("fake-env-key", resolver.Resolve("Provider", "Key", name));
-        }
-        finally { Environment.SetEnvironmentVariable(name, null); }
     }
 
     /// <summary>Reads the actual ephemeral listener rather than hard-coding a test port.</summary>

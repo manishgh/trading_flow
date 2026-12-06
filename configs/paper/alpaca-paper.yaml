@@ -102,23 +102,5 @@ artifacts:
 strategies:
 
 
-# The rank weights below have no effect: the ranking service that read them was removed on 23 November 2026.
-# They are still accepted so earlier run files stay readable.
 universe:
   mode: unresolved_wishlist
-  rank:
-    weights_version: rank.v1
-    swing:
-      model_edge: 0.34
-      market_structure: 0.28
-      catalyst: 0.16
-      technical_state: 0.14
-      liquidity: 0.08
-    catalyst_weights:
-      er: 1.0
-      news: 0.85
-      sec: 0.5
-      scrn: 0.35
-      none: 0.08
-    veto_penalty: 0.12
-    liquidity_spread_ceiling_bps: 8.0

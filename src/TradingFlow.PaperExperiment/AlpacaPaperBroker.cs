@@ -2,13 +2,17 @@ using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using TradingFlow.Alpaca;
+using TradingFlow.Engine.Configuration;
 
 namespace TradingFlow.PaperExperiment;
 
 /// <summary>Only Alpaca's paper host is reachable; redirects, custom base URLs and automatic write retries are absent.</summary>
 public sealed class AlpacaPaperBroker : IPaperBroker, IDisposable
 {
-    public const string PaperOrigin = "https://paper-api.alpaca.markets";
+    private static readonly Uri PaperTradingRest = AlpacaEndpointResolver.Resolve(ProductionProfile.Paper).TradingRest;
+    // Exposes the centralized paper HTTPS origin without duplicating the broker hostname literal.
+    public static string PaperOrigin => PaperTradingRest.GetLeftPart(UriPartial.Authority);
     private readonly HttpClient client;
     private readonly string keyId;
     private readonly string secretKey;
@@ -117,7 +121,7 @@ public sealed class AlpacaPaperBroker : IPaperBroker, IDisposable
         if (EvidenceDirectory is null) throw new InvalidOperationException("An evidence directory must be bound by the paper runner before HTTP calls.");
         if (!path.StartsWith("/v2/", StringComparison.Ordinal) || path.Contains("..", StringComparison.Ordinal)) throw new InvalidDataException("Unsupported paper request path.");
         var uri = new Uri(PaperOrigin + path, UriKind.Absolute);
-        if (uri.Scheme != "https" || uri.Host != "paper-api.alpaca.markets" || !uri.IsDefaultPort || uri.UserInfo.Length != 0)
+        if (uri.Scheme != Uri.UriSchemeHttps || !string.Equals(uri.Host, PaperTradingRest.Host, StringComparison.OrdinalIgnoreCase) || !uri.IsDefaultPort || uri.UserInfo.Length != 0)
             throw new InvalidOperationException("Only the pinned Alpaca paper HTTPS host is permitted.");
         using var request = new HttpRequestMessage(method, uri);
         request.Headers.Add("APCA-API-KEY-ID", keyId);

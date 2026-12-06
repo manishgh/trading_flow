@@ -29,8 +29,7 @@ public sealed class ProductionCompositionTests
         var productionEntryPoints = new[]
         {
             Path.Combine(root, "src", "TradingFlow.Web", "Program.cs"),
-            Path.Combine(root, "src", "TradingFlow.Cli", "Program.cs"),
-            Path.Combine(root, "src", "TradingFlow.WarmupService", "Program.cs")
+            Path.Combine(root, "src", "TradingFlow.Cli", "Program.cs")
         };
         foreach (var entryPoint in productionEntryPoints)
         {

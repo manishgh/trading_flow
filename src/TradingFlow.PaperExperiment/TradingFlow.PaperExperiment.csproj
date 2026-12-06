@@ -5,6 +5,10 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\TradingFlow.Alpaca\TradingFlow.Alpaca.csproj" />
+    <ProjectReference Include="..\TradingFlow.Engine\TradingFlow.Engine.csproj" />
+  </ItemGroup>
   <ItemGroup Condition="'$(PaperMandateSha256)' != '' and '$(PaperAnchorSha256)' != ''">
     <AssemblyMetadata Include="PaperMandateSha256" Value="$(PaperMandateSha256)" />
     <AssemblyMetadata Include="PaperAnchorSha256" Value="$(PaperAnchorSha256)" />
