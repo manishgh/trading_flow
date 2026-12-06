@@ -160,7 +160,8 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
 
     /// <summary>
     /// The stored bars of one stock and timeframe in [start, end), ordered, with the partitions they came from. Two frozen
-    /// datasets supplying the same bar refuse the request rather than choosing one.
+    /// datasets supplying the same bar refuse the request rather than choosing one. Each bar's verified coverage bound is
+    /// clamped to the slice end (and any active protected holdout boundary) so future coverage metadata cannot leak.
     /// </summary>
     private async Task<(IReadOnlyList<OhlcvBar> Bars, IReadOnlyList<(EvidenceDatasetManifest Dataset, EvidenceDatasetPartitionManifest Partition)> Sources)> ReadSliceAsync(
         string ticker, string timeframe, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken)
@@ -170,6 +171,7 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
         var cutoff = ProtectedCutoff;
         var readEnd = cutoff is not null && cutoff < end ? cutoff.Value : end;
         if (readEnd <= start) return ([], []);
+        var readEndUtc = readEnd.ToUniversalTime();
         var sources = (await PartitionsAsync(frame, cancellationToken))
             .Where(item => item.Partition.Provenance.Symbols.Contains(symbol, StringComparer.Ordinal) &&
                 item.Partition.MinimumSourceTimestampUtc < readEnd && item.Partition.MaximumSourceTimestampUtc >= start)
@@ -180,7 +182,14 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
             RequireBeforeProtected(source.Partition);
             var rows = await cache.GetOrReadAsync(source.Dataset.DatasetId, source.Partition.PartitionId,
                 () => ReadPartitionAsync(source.Dataset, source.Partition, frame, cancellationToken));
-            if (rows.TryGetValue(symbol, out var stored)) bars.AddRange(stored.Where(bar => bar.Timestamp >= start && bar.Timestamp < readEnd));
+            if (rows.TryGetValue(symbol, out var stored))
+            {
+                foreach (var bar in stored)
+                {
+                    if (bar.Timestamp >= start && bar.Timestamp < readEnd)
+                        bars.Add(ClampCoverage(bar, readEndUtc));
+                }
+            }
         }
         var ordered = bars.OrderBy(bar => bar.Timestamp).ToArray();
         for (var index = 1; index < ordered.Length; index++)
@@ -296,23 +305,47 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
         return dataset;
     }
 
-    /// <summary>Reads one verified partition and groups its rows by symbol as time-ordered bars.</summary>
+    /// <summary>
+    /// Reads one verified partition and groups its rows by symbol as time-ordered bars stamped with the partition's
+    /// verified provider query end (<see cref="EvidencePartitionProvenance.RequestedEndUtc"/>). Fails closed when the
+    /// partition provenance lacks a valid query end or any stored bar starts at or after that query end.
+    /// </summary>
     private async Task<IReadOnlyDictionary<string, OhlcvBar[]>> ReadPartitionAsync(EvidenceDatasetManifest dataset,
         EvidenceDatasetPartitionManifest partition, string frame, CancellationToken cancellationToken)
     {
+        var verifiedThroughUtc = partition.Provenance.RequestedEndUtc == default
+            ? throw new InvalidDataException($"Evidence partition '{partition.PartitionId}' is missing provenance RequestedEndUtc.")
+            : partition.Provenance.RequestedEndUtc.ToUniversalTime();
         var single = new EvidenceDatasetManifest(dataset.Kind, dataset.SchemaVersion, dataset.CreatedAtUtc, dataset.CollectionJobId,
             dataset.CollectionPlanHash, dataset.ConfigHash, dataset.CodeVersion, dataset.NormalizerVersion, dataset.DataFeed, [partition],
             dataset.Quality, dataset.Attributes);
         var rows = await reader.ReadMarketBarsAsync(single, cancellationToken);
+        foreach (var row in rows)
+        {
+            if (row.BarStartUtc >= verifiedThroughUtc)
+                throw new InvalidDataException(
+                    $"Evidence partition '{partition.PartitionId}' contains {row.Symbol} {frame} bar at {row.BarStartUtc:O} " +
+                    $"at or after provenance RequestedEndUtc {verifiedThroughUtc:O}.");
+        }
         return rows.GroupBy(row => row.Symbol, StringComparer.Ordinal).ToDictionary(group => group.Key,
-            group => group.OrderBy(row => row.BarStartUtc).Select(row => ToBar(row, frame)).ToArray(), StringComparer.Ordinal);
+            group => group.OrderBy(row => row.BarStartUtc).Select(row => ToBar(row, frame, verifiedThroughUtc)).ToArray(), StringComparer.Ordinal);
     }
 
-    /// <summary>One stored row as a bar: as-traded prices, SIP feed, the provider's interval start.</summary>
-    private static OhlcvBar ToBar(MarketBarEvidenceRow row, string frame) => new(row.Symbol, row.BarStartUtc, frame,
+    /// <summary>One stored row as a bar: as-traded prices, SIP feed, the provider's interval start, and verified query coverage end.</summary>
+    private static OhlcvBar ToBar(MarketBarEvidenceRow row, string frame, DateTimeOffset coverageVerifiedThroughUtc) => new(
+        row.Symbol, row.BarStartUtc, frame,
         EvidenceFixedDecimal.FromPriceUnits(row.OpenPriceUnits), EvidenceFixedDecimal.FromPriceUnits(row.HighPriceUnits),
         EvidenceFixedDecimal.FromPriceUnits(row.LowPriceUnits), EvidenceFixedDecimal.FromPriceUnits(row.ClosePriceUnits), row.Volume,
-        row.DataFeed, row.Adjustment);
+        row.DataFeed, row.Adjustment, CoverageVerifiedThroughUtc: coverageVerifiedThroughUtc);
+
+    /// <summary>
+    /// Clamps a bar's verified coverage timestamp to <paramref name="maxCoverageUtc"/> so cached partition metadata never
+    /// reports coverage past the caller's requested slice end or active protected holdout cutoff.
+    /// </summary>
+    private static OhlcvBar ClampCoverage(OhlcvBar bar, DateTimeOffset maxCoverageUtc) =>
+        bar.CoverageVerifiedThroughUtc is { } coverage && coverage > maxCoverageUtc
+            ? bar with { CoverageVerifiedThroughUtc = maxCoverageUtc }
+            : bar;
 
     /// <summary>
     /// Loads the frozen exchange-session dataset once: XNYS sessions with their New York open and close, and the date range

@@ -48,12 +48,27 @@ public static class HistoricalNewsPresenceEvaluation
 
     // Disabling the optional strict provider must never silently weaken a selected recipe's declared news conditions.
     public static bool HasStrictNewsRequirements(EntryRules rules) =>
-        rules.RequirePositiveNews || rules.MinNewsSentiment is not null || rules.VetoNewsSentimentBelow is not null ||
-        rules.MaxShortNewsSentiment is not null || rules.VetoShortNewsSentimentAtOrAbove is not null ||
+        UsesMaxNewsAge(rules) ||
+        rules.DrawdownQualification?.UsesEventContext == true ||
+        rules.VetoFreshNewsHours is not null;
+
+    /// <summary>
+    /// True when <paramref name="rules"/> actively evaluates <see cref="EntryRules.MaxNewsAgeHours"/> (Tier-1 news,
+    /// positive/sentiment/move catalyst filters, receipt delay, or catalyst-based setup/anchor rules), as opposed to
+    /// leaving the field at its unused record default while only applying <see cref="EntryRules.VetoFreshNewsHours"/>
+    /// or drawdown event context.
+    /// </summary>
+    public static bool UsesMaxNewsAge(EntryRules rules) =>
+        rules.RequirePositiveNews ||
+        rules.MinNewsSentiment is not null ||
+        rules.VetoNewsSentimentBelow is not null ||
+        rules.MaxShortNewsSentiment is not null ||
+        rules.VetoShortNewsSentimentAtOrAbove is not null ||
         rules.MinCatalystPriceMovePct is not null ||
-        rules.MaxCatalystPriceMovePct is not null || rules.MinShortCatalystDropPct is not null ||
-        rules.MaxCatalystConfirmationBars is not null || rules.DrawdownQualification?.UsesEventContext == true ||
-        rules.VetoFreshNewsHours is not null || rules.AllowedCatalystCategories is not null ||
+        rules.MaxCatalystPriceMovePct is not null ||
+        rules.MinShortCatalystDropPct is not null ||
+        rules.MaxCatalystConfirmationBars is not null ||
+        rules.AllowedCatalystCategories is not null ||
         rules.CatalystReceiptDelayMinutes is not null ||
         rules.SetupType.Equals("catalyst_drift", StringComparison.OrdinalIgnoreCase) ||
         rules.SetupType.Equals("news_orb_swing", StringComparison.OrdinalIgnoreCase) ||

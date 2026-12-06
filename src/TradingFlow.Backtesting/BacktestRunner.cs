@@ -784,12 +784,13 @@ public sealed partial class BacktestRunner(
             completedTickerCount,
             totalTickerCount));
 
+        var catalystStart = ResolveCatalystLoadStart(run, strategies, preparedMarket.DataStart, preparedMarket.WindowStart);
         var tickerContexts = await BuildPreparedTickerContextsAsync(
             run,
             preparedMarket.MarketState,
             catalystStreamer,
             newsHistory,
-            preparedMarket.DataStart,
+            catalystStart,
             preparedMarket.WindowStart,
             preparedMarket.WindowEnd,
             cancellationToken,
@@ -1361,12 +1362,71 @@ public sealed partial class BacktestRunner(
         throw new NotSupportedException($"Unsupported time_window.type: {timeWindow.Type}");
     }
 
+    /// <summary>
+    /// Computes the earliest UTC timestamp needed when loading historical catalysts for a backtest run.
+    /// Strategies only evaluate catalysts on completed bars inside the evaluation window (starting at or after
+    /// <paramref name="windowStart"/>, whose first completed daily bar may be anchored up to 24 hours earlier), so
+    /// clamping the candle warmup <paramref name="dataStart"/> to the configured strategy news lookback plus 24-hour
+    /// daily-bar slack and <see cref="HistoricalCatalystView"/>'s 3-day attachment window avoids requiring hundreds of
+    /// days of unused warmup news. Never returns earlier than <paramref name="dataStart"/> (including when
+    /// <paramref name="windowStart"/> is at or before <paramref name="dataStart"/> or when a configured lookback
+    /// exceeds the available warmup span).
+    /// </summary>
+    internal static DateTimeOffset ResolveCatalystLoadStart(
+        BacktestRunConfig run,
+        IReadOnlyCollection<StrategyDefinition> strategies,
+        DateTimeOffset dataStart,
+        DateTimeOffset windowStart)
+    {
+        if (windowStart <= dataStart)
+        {
+            return dataStart;
+        }
+
+        const double DailyBarSlackHours = 24d;
+        const double MinimumAttachmentLookbackHours = 72d + DailyBarSlackHours;
+        var lookbackHours = MinimumAttachmentLookbackHours;
+        if (run.News.VetoTtlMinutes > 0)
+        {
+            lookbackHours = Math.Max(lookbackHours, (run.News.VetoTtlMinutes / 60d) + DailyBarSlackHours);
+        }
+
+        foreach (var strategy in strategies)
+        {
+            var rules = strategy.EntryRules;
+            if (HistoricalNewsPresenceEvaluation.UsesMaxNewsAge(rules) && rules.MaxNewsAgeHours > 0m)
+            {
+                var delayHours = Math.Max(0, rules.CatalystReceiptDelayMinutes ?? 0) / 60d;
+                lookbackHours = Math.Max(lookbackHours, (double)rules.MaxNewsAgeHours + DailyBarSlackHours + delayHours);
+            }
+
+            if (rules.VetoFreshNewsHours is > 0m)
+            {
+                lookbackHours = Math.Max(lookbackHours, (double)rules.VetoFreshNewsHours.Value + DailyBarSlackHours);
+            }
+
+            if (rules.MaxCatalystConfirmationBars is > 0)
+            {
+                lookbackHours = Math.Max(lookbackHours, ((double)rules.MaxCatalystConfirmationBars.Value * 96d) + DailyBarSlackHours);
+            }
+        }
+
+        var availableSpanHours = (windowStart - dataStart).TotalHours;
+        if (double.IsNaN(lookbackHours) || double.IsInfinity(lookbackHours) || lookbackHours >= availableSpanHours)
+        {
+            return dataStart;
+        }
+
+        return windowStart.AddHours(-lookbackHours);
+    }
+
+    /// <summary>Builds per-ticker evaluation contexts, streaming historical catalysts over [<paramref name="catalystStart"/>, <paramref name="windowEnd"/>].</summary>
     private async Task<IReadOnlyDictionary<string, PreparedTickerEvaluationContext>> BuildPreparedTickerContextsAsync(
         BacktestRunConfig run,
         CandlePipelineResult marketState,
         CatalystStreamer catalystStreamer,
         BacktestCatalystHistory? newsHistory,
-        DateTimeOffset dataStart,
+        DateTimeOffset catalystStart,
         DateTimeOffset windowStart,
         DateTimeOffset windowEnd,
         CancellationToken cancellationToken,
@@ -1396,7 +1456,7 @@ public sealed partial class BacktestRunner(
                     catalystStreamer,
                     newsHistory,
                     ticker,
-                    dataStart,
+                    catalystStart,
                     windowStart,
                     windowEnd,
                     token);
@@ -1413,13 +1473,14 @@ public sealed partial class BacktestRunner(
         return contexts;
     }
 
+    /// <summary>Builds one ticker's evaluation context, streaming catalysts from <paramref name="catalystStart"/> through <paramref name="windowEnd"/>.</summary>
     private async Task<PreparedTickerEvaluationContext> BuildPreparedTickerContextAsync(
         BacktestRunConfig run,
         CandlePipelineResult marketState,
         CatalystStreamer catalystStreamer,
         BacktestCatalystHistory? newsHistory,
         string ticker,
-        DateTimeOffset dataStart,
+        DateTimeOffset catalystStart,
         DateTimeOffset windowStart,
         DateTimeOffset windowEnd,
         CancellationToken cancellationToken)
@@ -1435,7 +1496,7 @@ public sealed partial class BacktestRunner(
             }
 
             var history = newsHistory is null ? null : await newsHistory.AddAsync(ticker,
-                catalystStreamer.StreamTickerAsync(ticker, dataStart, windowEnd, cancellationToken), cancellationToken);
+                catalystStreamer.StreamTickerAsync(ticker, catalystStart, windowEnd, cancellationToken), cancellationToken);
             var overlay = history is { Count: > 0 } ? new HistoricalCatalystView(history.LatestAt) : null;
             var snapshotsByTimeframe = overlay?.Attach(tickerState.SnapshotsByTimeframe, cancellationToken) ?? tickerState.SnapshotsByTimeframe;
 

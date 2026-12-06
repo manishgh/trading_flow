@@ -5,6 +5,8 @@ using TradingFlow.Data.Evidence.Parquet;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Research;
+using TradingFlow.Engine.Indicators;
+using TradingFlow.Engine.Research;
 using TradingFlow.Engine.Storage;
 
 namespace TradingFlow.Tests;
@@ -170,6 +172,299 @@ public sealed class EvidenceCatalogMarketDataProviderTests
         Assert.Equal((1m, 0.5m, 0m), (BacktestRunner.RankSelectionScore(ranks, "aaa", day), BacktestRunner.RankSelectionScore(ranks, "BBB", day),
             BacktestRunner.RankSelectionScore(ranks, "CCC", day)));
     }
+
+    // Verified catalog bars carry CoverageVerifiedThroughUtc from partition provenance, clamped to slice end and any
+    // active protected holdout boundary so cached partition metadata never leaks future coverage.
+    [Fact]
+    public async Task StampsAndClampsCoverageVerifiedThroughUtc_ToPartitionEndSliceEndAndProtectedCutoff()
+    {
+        using var catalog = new SyntheticEvidenceCatalog();
+        var (provider, config) = await catalog.ProviderAsync(new string('a', 64));
+        var dailyPartition = Assert.Single(catalog.Datasets[config.DailyDatasetId].Partitions);
+        var partitionEndUtc = dailyPartition.Provenance.RequestedEndUtc.ToUniversalTime(); // 2026-10-01T04:00:00Z
+
+        // Slice end beyond partition end -> stamped with partition's RequestedEndUtc (never exceeds provenance).
+        var fullCapture = await provider.CaptureHistoricalBarsAsync(
+            "ABC", "1d", new DateTimeOffset(2026, 9, 28, 4, 0, 0, TimeSpan.Zero), partitionEndUtc.AddDays(5), 100, default);
+        Assert.Equal(3, fullCapture.Bars.Count);
+        Assert.All(fullCapture.Bars, bar => Assert.Equal(partitionEndUtc, bar.CoverageVerifiedThroughUtc));
+
+        // Earlier slice end on the same cached provider -> clamped to slice end (cached partition does not leak later coverage).
+        var earlierEndUtc = new DateTimeOffset(2026, 9, 30, 12, 0, 0, TimeSpan.Zero);
+        var clampedCapture = await provider.CaptureHistoricalBarsAsync(
+            "ABC", "1d", new DateTimeOffset(2026, 9, 28, 4, 0, 0, TimeSpan.Zero), earlierEndUtc, 100, default);
+        Assert.Equal(3, clampedCapture.Bars.Count);
+        Assert.All(clampedCapture.Bars, bar => Assert.Equal(earlierEndUtc, bar.CoverageVerifiedThroughUtc));
+
+        // Re-reading the full slice on the same provider proves PartitionCache entries were not mutated by the clamped slice.
+        var reReadFullCapture = await provider.CaptureHistoricalBarsAsync(
+            "ABC", "1d", new DateTimeOffset(2026, 9, 28, 4, 0, 0, TimeSpan.Zero), partitionEndUtc.AddDays(5), 100, default);
+        Assert.Equal(3, reReadFullCapture.Bars.Count);
+        Assert.All(reReadFullCapture.Bars, bar => Assert.Equal(partitionEndUtc, bar.CoverageVerifiedThroughUtc));
+
+        // Protected holdout boundary after partition MaximumSourceTimestampUtc (13:45Z) but earlier than partition
+        // RequestedEndUtc (next day 13:40Z) -> passes holdout guard and clamps CoverageVerifiedThroughUtc to ProtectedCutoff.
+        var fiveMinutePartition = Assert.Single(catalog.Datasets[config.FiveMinuteDatasetIds.Single()].Partitions,
+            partition => partition.Provenance.Symbols.Contains("ABC", StringComparer.Ordinal));
+        var protectedCutoffUtc = Open.AddHours(6); // 2026-10-01T19:30:00Z, strictly between 13:45Z and RequestedEndUtc
+        Assert.True(fiveMinutePartition.MaximumSourceTimestampUtc < protectedCutoffUtc);
+        Assert.True(protectedCutoffUtc < fiveMinutePartition.Provenance.RequestedEndUtc);
+        var devProvider = provider.BeforeProtectedObservations(protectedCutoffUtc);
+        var devBars = new List<OhlcvBar>();
+        await foreach (var bar in devProvider.GetBarsAsync(
+            ["ABC"], ["5m"], Open, fiveMinutePartition.Provenance.RequestedEndUtc.AddDays(1), default))
+        {
+            devBars.Add(bar);
+        }
+        Assert.Equal(3, devBars.Count);
+        Assert.All(devBars, bar => Assert.Equal(protectedCutoffUtc, bar.CoverageVerifiedThroughUtc));
+    }
+
+    // Feeding 25+ daily bars read from EvidenceCatalogMarketDataProvider into IncrementalVolumeEvidenceState and
+    // IndicatorEngine yields a valid 20-sample daily RVOL instead of rvol_baseline_not_ready; clamping sliceEnd mid-day
+    // before priorBar.Timestamp + 1d causes both to fail closed (RelativeVolume == null).
+    [Fact]
+    public async Task DailyCatalogBars_YieldValid20SampleDailyRvolInVolumeStateAndIndicatorEngine()
+    {
+        using var catalog = new SyntheticEvidenceCatalog();
+        var ny = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var tradingDays = new List<DateOnly>();
+        for (var day = new DateOnly(2026, 8, 3); tradingDays.Count < 25; day = day.AddDays(1))
+        {
+            if (day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
+                tradingDays.Add(day);
+        }
+
+        var rows = tradingDays.Select((day, index) =>
+        {
+            var startUtc = new DateTimeOffset(TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(TimeOnly.MinValue), ny), TimeSpan.Zero);
+            var volume = index == tradingDays.Count - 1 ? 2_500_000L : 1_000_000L;
+            return SyntheticEvidenceCatalog.Row("ABC", "1d", startUtc, 100m + index, volume: volume);
+        }).ToArray();
+
+        var daily = await catalog.BarsAsync("1d", null, rows);
+        var sessions = await catalog.SessionsAsync(tradingDays[0].AddDays(-5), tradingDays[^1].AddDays(5));
+        var config = new EvidenceCatalogProviderConfig(catalog.CatalogPath, catalog.ObjectRoot, new string('a', 64),
+            daily.DatasetId, sessions.DatasetId, [], []);
+        var provider = catalog.Provider(config);
+
+        var sliceStart = rows[0].BarStartUtc;
+        var sliceEnd = rows[^1].BarStartUtc.AddDays(1);
+        var bars = new List<OhlcvBar>();
+        await foreach (var bar in provider.GetBarsAsync(["ABC"], ["1d"], sliceStart, sliceEnd, default))
+        {
+            bars.Add(bar);
+        }
+
+        Assert.Equal(25, bars.Count);
+        var schedules = await provider.LoadMarketSessionSchedulesAsync(tradingDays[0], tradingDays[^1], default);
+        var profile = new MarketEvidenceProfile(
+            MarketEvidenceProfile.ProductionVersion,
+            MarketEvidenceProfile.DefaultLookbackSessions,
+            MarketEvidenceProfile.DefaultMinimumValidSamples,
+            "America/New_York",
+            schedules,
+            MarketEvidenceOperationalRules.Production with { RequiredAdjustmentPolicy = "raw" },
+            allowStandardWeekdayFallback: false);
+
+        var volumeState = new IncrementalVolumeEvidenceState(profile);
+        VolumeEvidence? lastEvidence = null;
+        foreach (var bar in bars)
+        {
+            lastEvidence = volumeState.Append(bar);
+        }
+
+        Assert.NotNull(lastEvidence);
+        Assert.Equal("verified_same_feed", lastEvidence!.Reliability);
+        Assert.Equal(20, lastEvidence.CumulativeSampleCount);
+        Assert.Equal(2.5m, lastEvidence.CumulativeRelativeVolume);
+
+        var snapshots = new IndicatorEngine(profile).Compute(bars);
+        var lastSnapshot = snapshots[^1];
+        Assert.Equal(20, lastSnapshot.RelativeVolumeSampleCount);
+        Assert.Equal(2.5m, lastSnapshot.RelativeVolume);
+        Assert.Equal("verified_same_feed", lastSnapshot.MarketEvidenceReliability);
+
+        // Clamping sliceEnd mid-day on the prior bar (< priorBar.Timestamp + 1d) withholds verified completion for that
+        // prior session, leaving only 19 verified baseline sessions so both IncrementalVolumeEvidenceState and
+        // IndicatorEngine fail closed with RelativeVolume == null on the final bar.
+        var midDayBeforePriorCompleteUtc = rows[^2].BarStartUtc.AddHours(12);
+        Assert.True(midDayBeforePriorCompleteUtc < rows[^2].BarStartUtc.AddDays(1));
+        var clampedPriorBars = new List<OhlcvBar>();
+        await foreach (var bar in provider.GetBarsAsync(["ABC"], ["1d"], sliceStart, midDayBeforePriorCompleteUtc, default))
+        {
+            clampedPriorBars.Add(bar);
+        }
+        Assert.Equal(24, clampedPriorBars.Count);
+        Assert.All(clampedPriorBars, bar => Assert.Equal(midDayBeforePriorCompleteUtc, bar.CoverageVerifiedThroughUtc));
+        var mixedBars = clampedPriorBars.Append(bars[^1]).ToArray();
+
+        var clampedState = new IncrementalVolumeEvidenceState(profile);
+        VolumeEvidence? clampedEvidence = null;
+        foreach (var bar in mixedBars)
+        {
+            clampedEvidence = clampedState.Append(bar);
+        }
+        Assert.NotNull(clampedEvidence);
+        Assert.Equal(19, clampedEvidence!.CumulativeSampleCount);
+        Assert.Null(clampedEvidence.CumulativeRelativeVolume);
+
+        var clampedSnapshots = new IndicatorEngine(profile).Compute(mixedBars);
+        Assert.Equal(19, clampedSnapshots[^1].RelativeVolumeSampleCount);
+        Assert.Null(clampedSnapshots[^1].RelativeVolume);
+    }
+
+    // Feeding 21 regular sessions of 5m catalog bars whose per-session partition RequestedEndUtc equals the session's
+    // regular close (16:00 NY) yields valid 20-sample intraday 5m RVOL in IncrementalVolumeEvidenceState and IndicatorEngine.
+    [Fact]
+    public async Task FiveMinuteCatalogBars_YieldValid20SampleIntradayRvolInVolumeStateAndIndicatorEngine()
+    {
+        using var catalog = new SyntheticEvidenceCatalog();
+        var ny = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+        var rankedList = new string('a', 64);
+        var tradingDays = new List<DateOnly>();
+        for (var day = new DateOnly(2026, 8, 3); tradingDays.Count < 21; day = day.AddDays(1))
+        {
+            if (day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
+                tradingDays.Add(day);
+        }
+
+        DateTimeOffset AtNy(DateOnly day, int hour, int minute) =>
+            new(TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(new TimeOnly(hour, minute)), ny), TimeSpan.Zero);
+
+        var dailyRows = tradingDays.Select((day, idx) =>
+            SyntheticEvidenceCatalog.Row("ABC", "1d", AtNy(day, 0, 0), 100m + idx, volume: 1_000_000L)).ToArray();
+        var fiveMinuteRows = new List<MarketBarEvidenceRow>();
+        for (var s = 0; s < tradingDays.Count; s++)
+        {
+            var day = tradingDays[s];
+            var barVolume = s == tradingDays.Count - 1 ? 30_000L : 10_000L;
+            for (var slot = 0; slot < 3; slot++)
+            {
+                fiveMinuteRows.Add(SyntheticEvidenceCatalog.Row("ABC", "5m", AtNy(day, 9, 30 + (slot * 5)), 100m + s, volume: barVolume));
+            }
+        }
+
+        var daily = await catalog.BarsAsync("1d", null, dailyRows);
+        var fiveMinute = await catalog.BarsAsync("5m", rankedList, fiveMinuteRows, partitionPerSession: true,
+            requestedEndUtc: day => AtNy(day, 16, 0));
+        var sessions = await catalog.SessionsAsync(tradingDays[0].AddDays(-5), tradingDays[^1].AddDays(5));
+        var config = new EvidenceCatalogProviderConfig(catalog.CatalogPath, catalog.ObjectRoot, rankedList,
+            daily.DatasetId, sessions.DatasetId, [fiveMinute.DatasetId], []);
+        var provider = catalog.Provider(config);
+
+        var bars = new List<OhlcvBar>();
+        await foreach (var bar in provider.GetBarsAsync(["ABC"], ["5m"], AtNy(tradingDays[0], 9, 30), AtNy(tradingDays[^1], 16, 0), default))
+        {
+            bars.Add(bar);
+        }
+
+        Assert.Equal(21 * 3, bars.Count);
+        // Each 5m bar carries its session partition's regular close (16:00 NY) as CoverageVerifiedThroughUtc.
+        for (var i = 0; i < bars.Count; i++)
+        {
+            var expectedClose = AtNy(tradingDays[i / 3], 16, 0);
+            Assert.Equal(expectedClose, bars[i].CoverageVerifiedThroughUtc);
+        }
+
+        var schedules = await provider.LoadMarketSessionSchedulesAsync(tradingDays[0], tradingDays[^1], default);
+        var profile = new MarketEvidenceProfile(
+            MarketEvidenceProfile.ProductionVersion,
+            MarketEvidenceProfile.DefaultLookbackSessions,
+            MarketEvidenceProfile.DefaultMinimumValidSamples,
+            "America/New_York",
+            schedules,
+            MarketEvidenceOperationalRules.Production with { RequiredAdjustmentPolicy = "raw" },
+            allowStandardWeekdayFallback: false);
+
+        var volumeState = new IncrementalVolumeEvidenceState(profile);
+        VolumeEvidence? lastEvidence = null;
+        foreach (var bar in bars)
+        {
+            lastEvidence = volumeState.Append(bar);
+        }
+
+        Assert.NotNull(lastEvidence);
+        Assert.Equal("verified_same_feed", lastEvidence!.Reliability);
+        Assert.Equal(20, lastEvidence.CumulativeSampleCount);
+        Assert.Equal(3.0m, lastEvidence.CumulativeRelativeVolume);
+
+        var snapshots = new IndicatorEngine(profile).Compute(bars);
+        var lastSnapshot = snapshots[^1];
+        Assert.Equal(20, lastSnapshot.RelativeVolumeSampleCount);
+        Assert.Equal(3.0m, lastSnapshot.RelativeVolume);
+        Assert.Equal("verified_same_feed", lastSnapshot.MarketEvidenceReliability);
+    }
+
+    // ReadPartitionAsync fails closed when any stored bar starts at or after its partition's provenance RequestedEndUtc.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public async Task GetBarsAsync_ThrowsInvalidDataWhenPartitionContainsBarAtOrAfterProvenanceRequestedEndUtc(int minutesPastRequestedEnd)
+    {
+        using var catalog = new SyntheticEvidenceCatalog();
+        var (_, config) = await catalog.ProviderAsync(new string('a', 64));
+        var dailyPartition = Assert.Single(catalog.Datasets[config.DailyDatasetId].Partitions);
+        var outOfBoundsBar = SyntheticEvidenceCatalog.Row(
+            "ABC", "1d", dailyPartition.Provenance.RequestedEndUtc.AddMinutes(minutesPastRequestedEnd), 100m);
+        var provider = new EvidenceCatalogMarketDataProvider(
+            config,
+            catalog.GetAsync,
+            new StubMarketBarPartitionReader([outOfBoundsBar]),
+            new FileSystemRawArchiveWriter(new RawArchiveOptions(catalog.RawRoot)));
+
+        var error = await Assert.ThrowsAsync<InvalidDataException>(async () =>
+        {
+            await foreach (var _ in provider.GetBarsAsync(
+                ["ABC"], ["1d"], dailyPartition.MinimumSourceTimestampUtc, dailyPartition.Provenance.RequestedEndUtc.AddDays(1), default))
+            {
+            }
+        });
+        Assert.Contains("at or after provenance RequestedEndUtc", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Minimal <see cref="IEvidencePartitionDataReader"/> stub that returns caller-supplied market bar rows without touching
+    /// Parquet files, used to verify fail-closed provenance bounds inside <see cref="EvidenceCatalogMarketDataProvider"/>.
+    /// </summary>
+    private sealed class StubMarketBarPartitionReader(IReadOnlyList<MarketBarEvidenceRow> rows) : IEvidencePartitionDataReader
+    {
+        /// <summary>Returns the preconfigured synthetic bar rows regardless of partition contents.</summary>
+        public Task<IReadOnlyList<MarketBarEvidenceRow>> ReadMarketBarsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            Task.FromResult(rows);
+
+        /// <summary>Not used by bar-reading tests.</summary>
+        public Task<IReadOnlyList<NewsRevisionEvidenceRow>> ReadNewsRevisionsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <summary>Not used by bar-reading tests.</summary>
+        public Task<IReadOnlyList<SentimentAssessmentEvidenceRow>> ReadSentimentAssessmentsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <summary>Not used by bar-reading tests.</summary>
+        public Task<IReadOnlyList<SecurityMasterSnapshotEvidenceRow>> ReadSecurityMasterSnapshotsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <summary>Not used by bar-reading tests.</summary>
+        public Task<IReadOnlyList<SymbolIntervalEvidenceRow>> ReadSymbolIntervalsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <summary>Not used by bar-reading tests.</summary>
+        public Task<IReadOnlyList<CorporateActionEvidenceRow>> ReadCorporateActionsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <summary>Not used by bar-reading tests.</summary>
+        public Task<IReadOnlyList<UniverseMembershipEvidenceRow>> ReadUniverseMembershipAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <summary>Not used by bar-reading tests.</summary>
+        public Task<IReadOnlyList<SipQuoteEvidenceRow>> ReadSipQuotesAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        /// <summary>Not used by bar-reading tests.</summary>
+        public Task<IReadOnlyList<ExchangeSessionEvidenceRow>> ReadExchangeSessionsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+    }
 }
 
 /// <summary>
@@ -217,18 +512,20 @@ internal sealed class SyntheticEvidenceCatalog : IDisposable
     /// <summary>
     /// Publishes an as-traded bar dataset with one partition per stock, or per stock and UTC date when
     /// <paramref name="partitionPerSession"/> (as the real collections store one partition per session and batch), tagged with
-    /// a ranked list when given.
+    /// a ranked list when given. Optional <paramref name="requestedEndUtc"/> overrides each partition's provenance query end.
     /// </summary>
     public async Task<EvidenceDatasetManifest> BarsAsync(string timeframe, string? rankedListSha256, IReadOnlyList<MarketBarEvidenceRow> rows,
-        bool partitionPerSession = false)
+        bool partitionPerSession = false, Func<DateOnly, DateTimeOffset>? requestedEndUtc = null)
     {
         var publisher = new EvidenceParquetPartitionPublisher(codec, store);
         var partitions = new List<EvidenceDatasetPartitionManifest>();
         foreach (var group in rows.GroupBy(row => (row.Symbol, Day: partitionPerSession ? DateOnly.FromDateTime(row.BarStartUtc.UtcDateTime) : default)))
         {
+            var partitionDay = DateOnly.FromDateTime(group.Min(row => row.BarStartUtc).UtcDateTime);
+            var partitionEnd = requestedEndUtc is not null ? requestedEndUtc(partitionDay) : group.Max(row => row.BarStartUtc).AddDays(1);
             var provenance = new EvidencePartitionProvenance("alpaca", "/v2/stocks/bars", "sip", "raw", "USD",
-                DateOnly.FromDateTime(group.Min(row => row.BarStartUtc).UtcDateTime), [group.First().SecurityId], [], [group.Key.Symbol], timeframe,
-                group.Min(row => row.BarStartUtc), group.Max(row => row.BarStartUtc).AddDays(1));
+                partitionDay, [group.First().SecurityId], [], [group.Key.Symbol], timeframe,
+                group.Min(row => row.BarStartUtc), partitionEnd);
             partitions.Add(await publisher.PublishMarketBarsAsTradedAsync(new EvidenceParquetPartitionRequest($"{timeframe}-{group.Key.Symbol}-{Guid.NewGuid():N}",
                 EvidenceDatasetKind.MarketBarsAsTraded, 1, provenance, [Source], RunId, ConfigHash, Normalizer, CodeVersion,
                 new EvidenceQualityReport(), new EvidenceObjectNamespace("normalized/synthetic")), group.ToArray()));
