@@ -424,6 +424,190 @@ public sealed class EvidenceCatalogMarketDataProviderTests
         Assert.Contains("at or after provenance RequestedEndUtc", error.Message, StringComparison.Ordinal);
     }
 
+    // Scoped batch preparation reads each shared multi-symbol partition once across scoped symbols, produces byte-for-byte
+    // identical bars, coverage bounds and receipts, preserves out-of-scope reads without false misses, and clears the cache on dispose.
+    [Fact]
+    public async Task BeginPreparedSymbolScope_PreservesParityDeduplicatesReadsProtectsOutOfScopeAndClearsOnDispose()
+    {
+        using var catalog = new SyntheticEvidenceCatalog();
+        var rankedList = new string('a', 64);
+        var day1 = new DateTimeOffset(2026, 10, 1, 13, 30, 0, TimeSpan.Zero);
+        var day2 = new DateTimeOffset(2026, 10, 2, 13, 30, 0, TimeSpan.Zero);
+        var rows = new[]
+        {
+            SyntheticEvidenceCatalog.Row("AAA", "5m", day1, 100m, volume: 1100),
+            SyntheticEvidenceCatalog.Row("AAA", "5m", day1.AddMinutes(5), 101m, volume: 1200),
+            SyntheticEvidenceCatalog.Row("BBB", "5m", day1, 200m, volume: 2100),
+            SyntheticEvidenceCatalog.Row("ZZZ", "5m", day1, 300m, volume: 3100),
+            SyntheticEvidenceCatalog.Row("AAA", "5m", day2, 102m, volume: 1300),
+            SyntheticEvidenceCatalog.Row("BBB", "5m", day2, 202m, volume: 2200),
+            SyntheticEvidenceCatalog.Row("BBB", "5m", day2.AddMinutes(5), 203m, volume: 2300),
+            SyntheticEvidenceCatalog.Row("ZZZ", "5m", day2, 302m, volume: 3200)
+        };
+        var daily = await catalog.BarsAsync("1d", null, [SyntheticEvidenceCatalog.Row("AAA", "1d", new DateTimeOffset(2026, 10, 1, 4, 0, 0, TimeSpan.Zero), 100m)]);
+        var five = await catalog.BarsAsync("5m", rankedList, rows, singlePartitionPerSession: true);
+        Assert.Equal(2, five.Partitions.Count);
+        var sessions = await catalog.SessionsAsync(new DateOnly(2026, 9, 28), new DateOnly(2026, 10, 10));
+        var config = new EvidenceCatalogProviderConfig(catalog.CatalogPath, catalog.ObjectRoot, rankedList,
+            daily.DatasetId, sessions.DatasetId, [five.DatasetId], []);
+
+        var baseline = new EvidenceCatalogMarketDataProvider(config, catalog.GetAsync, catalog.Reader,
+            new FileSystemRawArchiveWriter(new RawArchiveOptions(Path.Combine(catalog.RawRoot, "baseline"))));
+        var countingReader = new CountingMarketBarPartitionReader(catalog.Reader);
+        var scoped = new EvidenceCatalogMarketDataProvider(config, catalog.GetAsync, countingReader,
+            new FileSystemRawArchiveWriter(new RawArchiveOptions(Path.Combine(catalog.RawRoot, "scoped"))));
+
+        var start = day1;
+        var end = day2.AddHours(1);
+        var baseAaaCapture = await baseline.CaptureHistoricalBarsAsync("AAA", "5m", start, end, 100, default);
+        var baseBbbCapture = await baseline.CaptureHistoricalBarsAsync("BBB", "5m", start, end, 100, default);
+        var baseZzzCapture = await baseline.CaptureHistoricalBarsAsync("ZZZ", "5m", start, end, 100, default);
+        var baseAaaStream = await ReadAllBarsAsync(baseline, "AAA", "5m", start, end);
+        var baseBbbStream = await ReadAllBarsAsync(baseline, "BBB", "5m", start, end);
+
+        using (var scope = scoped.BeginPreparedSymbolScope(["aaa", "BBB"]))
+        {
+            var scopedAaaCapture = await scoped.CaptureHistoricalBarsAsync("AAA", "5m", start, end, 100, default);
+            var scopedBbbCapture = await scoped.CaptureHistoricalBarsAsync("BBB", "5m", start, end, 100, default);
+            var scopedAaaStream = await ReadAllBarsAsync(scoped, "AAA", "5m", start, end);
+            var scopedBbbStream = await ReadAllBarsAsync(scoped, "BBB", "5m", start, end);
+
+            Assert.Equal(baseAaaCapture.Bars, scopedAaaCapture.Bars);
+            Assert.Equal(baseBbbCapture.Bars, scopedBbbCapture.Bars);
+            Assert.Equal(baseAaaStream, scopedAaaStream);
+            Assert.Equal(baseBbbStream, scopedBbbStream);
+            Assert.Equal(
+                await File.ReadAllBytesAsync(Assert.Single(baseAaaCapture.Evidence.Responses).PayloadPath),
+                await File.ReadAllBytesAsync(Assert.Single(scopedAaaCapture.Evidence.Responses).PayloadPath));
+            Assert.Equal(
+                await File.ReadAllBytesAsync(Assert.Single(baseBbbCapture.Evidence.Responses).PayloadPath),
+                await File.ReadAllBytesAsync(Assert.Single(scopedBbbCapture.Evidence.Responses).PayloadPath));
+
+            // Each shared multi-symbol partition must be decoded only once across both scoped symbols.
+            Assert.Equal(2, countingReader.PartitionReads.Count);
+            Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(1, count));
+
+            // An out-of-scope symbol read while the scope is active bypasses the filtered cache and returns exact bars and receipt.
+            var outOfScopeZzz = await scoped.CaptureHistoricalBarsAsync("ZZZ", "5m", start, end, 100, default);
+            Assert.Equal(baseZzzCapture.Bars, outOfScopeZzz.Bars);
+            Assert.Equal(
+                await File.ReadAllBytesAsync(Assert.Single(baseZzzCapture.Evidence.Responses).PayloadPath),
+                await File.ReadAllBytesAsync(Assert.Single(outOfScopeZzz.Evidence.Responses).PayloadPath));
+            Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(2, count));
+
+            // BeforeProtectedObservations returns an isolated instance with its own unfiltered cache unaffected by the parent's scope.
+            var devProvider = scoped.BeforeProtectedObservations(day2.AddHours(2));
+            var devZzz = await ReadAllBarsAsync(devProvider, "ZZZ", "5m", start, end);
+            Assert.Equal(baseZzzCapture.Bars, devZzz);
+            Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(3, count));
+            var devAaa = await ReadAllBarsAsync(devProvider, "AAA", "5m", start, end);
+            Assert.Equal(baseAaaCapture.Bars, devAaa);
+            Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(3, count));
+        }
+
+        // Disposing the scope clears the scoped cache: the next read decodes each partition once unfiltered, and a subsequent
+        // read for another symbol hits that restored unfiltered cache without decoding again.
+        var afterDisposeAaa = await scoped.CaptureHistoricalBarsAsync("AAA", "5m", start, end, 100, default);
+        Assert.Equal(baseAaaCapture.Bars, afterDisposeAaa.Bars);
+        Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(4, count));
+
+        var afterDisposeZzz = await scoped.CaptureHistoricalBarsAsync("ZZZ", "5m", start, end, 100, default);
+        Assert.Equal(baseZzzCapture.Bars, afterDisposeZzz.Bars);
+        Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(4, count));
+    }
+
+    // Provenance validation still inspects every row in a read partition before symbol-scope filtering, so an out-of-bounds
+    // bar on an out-of-scope symbol still fails closed with InvalidDataException.
+    [Fact]
+    public async Task BeginPreparedSymbolScope_StillThrowsOnOutOfBoundsRowForOutOfScopeSymbol()
+    {
+        using var catalog = new SyntheticEvidenceCatalog();
+        var rankedList = new string('a', 64);
+        var day1 = new DateTimeOffset(2026, 10, 1, 13, 30, 0, TimeSpan.Zero);
+        var daily = await catalog.BarsAsync("1d", null, [SyntheticEvidenceCatalog.Row("AAA", "1d", new DateTimeOffset(2026, 10, 1, 4, 0, 0, TimeSpan.Zero), 100m)]);
+        var five = await catalog.BarsAsync("5m", rankedList,
+            [SyntheticEvidenceCatalog.Row("AAA", "5m", day1, 100m), SyntheticEvidenceCatalog.Row("ZZZ", "5m", day1, 300m)],
+            singlePartitionPerSession: true);
+        var partition = Assert.Single(five.Partitions);
+        var sessions = await catalog.SessionsAsync(new DateOnly(2026, 9, 28), new DateOnly(2026, 10, 10));
+        var config = new EvidenceCatalogProviderConfig(catalog.CatalogPath, catalog.ObjectRoot, rankedList,
+            daily.DatasetId, sessions.DatasetId, [five.DatasetId], []);
+
+        var rowsWithOutOfScopeViolation = new[]
+        {
+            SyntheticEvidenceCatalog.Row("AAA", "5m", day1, 100m),
+            SyntheticEvidenceCatalog.Row("ZZZ", "5m", partition.Provenance.RequestedEndUtc, 300m)
+        };
+        var provider = new EvidenceCatalogMarketDataProvider(
+            config,
+            catalog.GetAsync,
+            new StubMarketBarPartitionReader(rowsWithOutOfScopeViolation),
+            new FileSystemRawArchiveWriter(new RawArchiveOptions(catalog.RawRoot)));
+
+        using var scope = provider.BeginPreparedSymbolScope(["AAA"]);
+        var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+            provider.CaptureHistoricalBarsAsync("AAA", "5m", day1, partition.Provenance.RequestedEndUtc.AddDays(1), 100, default));
+        Assert.Contains("at or after provenance RequestedEndUtc", error.Message, StringComparison.Ordinal);
+        Assert.Contains("ZZZ", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Collects all streamed bars for one symbol and timeframe into a list for parity assertions.</summary>
+    private static async Task<List<OhlcvBar>> ReadAllBarsAsync(EvidenceCatalogMarketDataProvider provider, string symbol,
+        string timeframe, DateTimeOffset start, DateTimeOffset end)
+    {
+        var result = new List<OhlcvBar>();
+        await foreach (var bar in provider.GetBarsAsync([symbol], [timeframe], start, end, default)) result.Add(bar);
+        return result;
+    }
+
+    /// <summary>
+    /// Delegating <see cref="IEvidencePartitionDataReader"/> that counts how many times each market-bar partition is decoded.
+    /// </summary>
+    private sealed class CountingMarketBarPartitionReader(IEvidencePartitionDataReader inner) : IEvidencePartitionDataReader
+    {
+        public Dictionary<string, int> PartitionReads { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Records each requested partition ID before delegating to the real verified Parquet reader.</summary>
+        public Task<IReadOnlyList<MarketBarEvidenceRow>> ReadMarketBarsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default)
+        {
+            foreach (var partition in manifest.Partitions)
+                PartitionReads[partition.PartitionId] = PartitionReads.GetValueOrDefault(partition.PartitionId) + 1;
+            return inner.ReadMarketBarsAsync(manifest, cancellationToken);
+        }
+
+        /// <summary>Delegates exchange session reads directly to the underlying reader.</summary>
+        public Task<IReadOnlyList<ExchangeSessionEvidenceRow>> ReadExchangeSessionsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            inner.ReadExchangeSessionsAsync(manifest, cancellationToken);
+
+        /// <summary>Delegates news reads directly to the underlying reader.</summary>
+        public Task<IReadOnlyList<NewsRevisionEvidenceRow>> ReadNewsRevisionsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            inner.ReadNewsRevisionsAsync(manifest, cancellationToken);
+
+        /// <summary>Delegates sentiment reads directly to the underlying reader.</summary>
+        public Task<IReadOnlyList<SentimentAssessmentEvidenceRow>> ReadSentimentAssessmentsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            inner.ReadSentimentAssessmentsAsync(manifest, cancellationToken);
+
+        /// <summary>Delegates security-master reads directly to the underlying reader.</summary>
+        public Task<IReadOnlyList<SecurityMasterSnapshotEvidenceRow>> ReadSecurityMasterSnapshotsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            inner.ReadSecurityMasterSnapshotsAsync(manifest, cancellationToken);
+
+        /// <summary>Delegates symbol-interval reads directly to the underlying reader.</summary>
+        public Task<IReadOnlyList<SymbolIntervalEvidenceRow>> ReadSymbolIntervalsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            inner.ReadSymbolIntervalsAsync(manifest, cancellationToken);
+
+        /// <summary>Delegates corporate-action reads directly to the underlying reader.</summary>
+        public Task<IReadOnlyList<CorporateActionEvidenceRow>> ReadCorporateActionsAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            inner.ReadCorporateActionsAsync(manifest, cancellationToken);
+
+        /// <summary>Delegates universe-membership reads directly to the underlying reader.</summary>
+        public Task<IReadOnlyList<UniverseMembershipEvidenceRow>> ReadUniverseMembershipAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            inner.ReadUniverseMembershipAsync(manifest, cancellationToken);
+
+        /// <summary>Delegates SIP quote reads directly to the underlying reader.</summary>
+        public Task<IReadOnlyList<SipQuoteEvidenceRow>> ReadSipQuotesAsync(EvidenceDatasetManifest manifest, CancellationToken cancellationToken = default) =>
+            inner.ReadSipQuotesAsync(manifest, cancellationToken);
+    }
+
     /// <summary>
     /// Minimal <see cref="IEvidencePartitionDataReader"/> stub that returns caller-supplied market bar rows without touching
     /// Parquet files, used to verify fail-closed provenance bounds inside <see cref="EvidenceCatalogMarketDataProvider"/>.
@@ -511,21 +695,27 @@ internal sealed class SyntheticEvidenceCatalog : IDisposable
     }
 
     /// <summary>
-    /// Publishes an as-traded bar dataset with one partition per stock, or per stock and UTC date when
-    /// <paramref name="partitionPerSession"/> (as the real collections store one partition per session and batch), tagged with
-    /// a ranked list when given. Optional <paramref name="requestedEndUtc"/> overrides each partition's provenance query end.
+    /// Publishes an as-traded bar dataset with one partition per stock, per stock and UTC date when
+    /// <paramref name="partitionPerSession"/>, or one multi-symbol partition per UTC date when
+    /// <paramref name="singlePartitionPerSession"/>, tagged with a ranked list when given. Optional
+    /// <paramref name="requestedEndUtc"/> overrides each partition's provenance query end.
     /// </summary>
     public async Task<EvidenceDatasetManifest> BarsAsync(string timeframe, string? rankedListSha256, IReadOnlyList<MarketBarEvidenceRow> rows,
-        bool partitionPerSession = false, Func<DateOnly, DateTimeOffset>? requestedEndUtc = null)
+        bool partitionPerSession = false, Func<DateOnly, DateTimeOffset>? requestedEndUtc = null, bool singlePartitionPerSession = false)
     {
         var publisher = new EvidenceParquetPartitionPublisher(codec, store);
         var partitions = new List<EvidenceDatasetPartitionManifest>();
-        foreach (var group in rows.GroupBy(row => (row.Symbol, Day: partitionPerSession ? DateOnly.FromDateTime(row.BarStartUtc.UtcDateTime) : default)))
+        var groups = singlePartitionPerSession
+            ? rows.GroupBy(row => (Symbol: "batch", Day: DateOnly.FromDateTime(row.BarStartUtc.UtcDateTime)))
+            : rows.GroupBy(row => (row.Symbol, Day: partitionPerSession ? DateOnly.FromDateTime(row.BarStartUtc.UtcDateTime) : default));
+        foreach (var group in groups)
         {
             var partitionDay = DateOnly.FromDateTime(group.Min(row => row.BarStartUtc).UtcDateTime);
             var partitionEnd = requestedEndUtc is not null ? requestedEndUtc(partitionDay) : group.Max(row => row.BarStartUtc).AddDays(1);
+            var securityIds = group.Select(row => row.SecurityId).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            var symbols = group.Select(row => row.Symbol).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
             var provenance = new EvidencePartitionProvenance("alpaca", "/v2/stocks/bars", "sip", "raw", "USD",
-                partitionDay, [group.First().SecurityId], [], [group.Key.Symbol], timeframe,
+                partitionDay, securityIds, [], symbols, timeframe,
                 group.Min(row => row.BarStartUtc), partitionEnd);
             partitions.Add(await publisher.PublishMarketBarsAsTradedAsync(new EvidenceParquetPartitionRequest($"{timeframe}-{group.Key.Symbol}-{Guid.NewGuid():N}",
                 EvidenceDatasetKind.MarketBarsAsTraded, 1, provenance, [Source], RunId, ConfigHash, Normalizer, CodeVersion,

@@ -539,6 +539,96 @@ public sealed partial class PreparedMarketDataServiceTests
         Assert.Equal(1, fixture.Provider.Calls);
     }
 
+    /// <summary>
+    /// Preparation groups bar queries by timeframe, scopes each uncached batch through <see cref="IPreparedMarketDataSymbolScope"/>,
+    /// disposes each scope cleanly, and preserves the exact deterministic query-ID order in the published snapshot.
+    /// </summary>
+    [Fact]
+    public async Task SelectParts_GroupsBarsByTimeframeScopesUncachedSymbolsAndPreservesSnapshotPartOrder()
+    {
+        using var fixture = new Fixture();
+        var provider = new ScopedMultiTimeframeSyntheticProvider(Path.Combine(fixture.Root, "raw"));
+        var service = new PreparedMarketDataService(ConfiguredDataProviders.FromEnvironment(), _ => provider);
+        string[] tickers = ["AAA", "BBB", "CCC", "DDD"];
+        var run = fixture.Run("scoped-multi-tf", tickers) with { Intervals = ["1d", "5m"] };
+        var request = fixture.Request("scoped-multi-tf", run);
+
+        string snapshotPath;
+        using (var handle = await service.PrepareAsync(request, null, default))
+        {
+            snapshotPath = Assert.Single(handle.VerifiedFiles, path => Path.GetFileName(path) == "snapshot.json");
+            Assert.Equal(0, provider.ActiveScopeCount);
+
+            // Calendars run before any bar capture, with no symbol scope active.
+            var firstBarIndex = provider.Events.FindIndex(item => item.Kind == "bars");
+            Assert.True(firstBarIndex > 0);
+            Assert.All(provider.Events.Take(firstBarIndex), item =>
+            {
+                Assert.Equal("calendar", item.Kind);
+                Assert.Null(item.ActiveScope);
+            });
+
+            // Bar captures are grouped contiguously by timeframe (exactly 2 contiguous timeframe runs: 1d and 5m).
+            var barEvents = provider.Events.Skip(firstBarIndex).ToArray();
+            Assert.Equal(tickers.Length * 2, barEvents.Length);
+            Assert.All(barEvents, item => Assert.Equal("bars", item.Kind));
+            var timeframeTransitions = 1;
+            for (var index = 1; index < barEvents.Length; index++)
+            {
+                if (barEvents[index].Timeframe != barEvents[index - 1].Timeframe) timeframeTransitions++;
+            }
+            Assert.Equal(2, timeframeTransitions);
+
+            // Each timeframe group opens one symbol scope with the group's distinct uncached symbols and disposes it before the next group.
+            Assert.Equal(2, provider.ScopeInvocations.Count);
+            Assert.All(provider.ScopeInvocations, scope =>
+            {
+                Assert.Equal(tickers.Order(StringComparer.Ordinal), scope.Symbols.Order(StringComparer.Ordinal));
+                Assert.True(scope.Disposed);
+            });
+            Assert.All(barEvents, item =>
+            {
+                Assert.NotNull(item.ActiveScope);
+                Assert.Contains(item.Ticker!, item.ActiveScope!);
+            });
+        }
+
+        // Snapshot parts remain in the exact deterministic BuildQueries order (ascending QueryId ordinal).
+        var selection = JsonSerializer.Deserialize<PreparedMarketDataSelection>(
+            await File.ReadAllBytesAsync(snapshotPath), new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
+        var partIds = selection.Parts.Select(part => part.QueryId).ToArray();
+        Assert.Equal(partIds.Order(StringComparer.Ordinal).ToArray(), partIds);
+        Assert.Equal(tickers.Length * 2, selection.Parts.Count(part => !part.Version.IsCalendar));
+        Assert.True(selection.Parts.Count(part => part.Version.IsCalendar) > 0);
+
+        // Resuming an interrupted refresh scopes only the remaining uncached symbols and skips completed timeframe groups.
+        var resumeProvider = new ScopedMultiTimeframeSyntheticProvider(Path.Combine(fixture.Root, "raw-resume"));
+        var resumeService = new PreparedMarketDataService(ConfiguredDataProviders.FromEnvironment(), _ => resumeProvider);
+        var resumeRun = fixture.Run("scoped-resume", tickers) with
+        {
+            Intervals = ["1d", "5m"],
+            CachePolicy = "refresh",
+            NormalizedRoot = Path.Combine(fixture.Root, "normalized-resume"),
+            ResultsRoot = Path.Combine(fixture.Root, "results-resume")
+        };
+        var resumeRequest = fixture.Request("scoped-resume", resumeRun);
+        var calendarCount = selection.Parts.Count(part => part.Version.IsCalendar);
+        var cancelAt = calendarCount + tickers.Length + 1;
+        using var cts = new CancellationTokenSource();
+        var progress = new InlineProgress(value => { if (value.CompletedTickerCount == cancelAt) cts.Cancel(); });
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => resumeService.PrepareAsync(resumeRequest, progress, cts.Token));
+        Assert.Equal(0, resumeProvider.ActiveScopeCount);
+
+        var resumedProvider = new ScopedMultiTimeframeSyntheticProvider(Path.Combine(fixture.Root, "raw-resume"));
+        var resumedService = new PreparedMarketDataService(ConfiguredDataProviders.FromEnvironment(), _ => resumedProvider);
+        using var resumed = await resumedService.PrepareAsync(resumeRequest, null, default);
+        Assert.Equal(0, resumedProvider.ActiveScopeCount);
+        var resumedScope = Assert.Single(resumedProvider.ScopeInvocations);
+        Assert.Equal(tickers.Length - 1, resumedScope.Symbols.Count);
+        Assert.True(resumedScope.Disposed);
+        Assert.Equal(tickers.Length - 1, resumedProvider.Calls);
+    }
+
     /// <summary>Reads the same exact query as the immutable fixture request.</summary>
     private static async Task<IReadOnlyList<OhlcvBar>> ReadAsync(IMarketDataProvider provider, string ticker)
     {
@@ -606,7 +696,7 @@ public sealed partial class PreparedMarketDataServiceTests
         public string HistoricalParserVersion => "fixture_v1";
         public string HistoricalCalendarIdentity => "none";
         /// <summary>Archives deterministic synthetic query bytes and declares complete fixture coverage explicitly.</summary>
-        public async Task<HistoricalBarsCapture> CaptureHistoricalBarsAsync(string ticker, string timeframe,
+        public virtual async Task<HistoricalBarsCapture> CaptureHistoricalBarsAsync(string ticker, string timeframe,
             DateTimeOffset startUtc, DateTimeOffset endUtc, long maximumBars, CancellationToken cancellationToken)
         {
             Calls++;
@@ -655,6 +745,77 @@ public sealed partial class PreparedMarketDataServiceTests
         {
             var now = DateTimeOffset.UtcNow;
             CalendarCaptures.Add((startDate, endDate));
+            var sessions = await LoadMarketSessionSchedulesAsync(startDate, endDate, cancellationToken);
+            var receipt = await new FileSystemRawArchiveWriter(new(RawRoot)).ArchiveAsync(
+                new("synthetic", "calendar", now, "json", "application/json"), JsonSerializer.SerializeToUtf8Bytes(sessions), cancellationToken);
+            return new(sessions, new(now, DateTimeOffset.UtcNow, true, [receipt]));
+        }
+    }
+
+    /// <summary>
+    /// Synthetic provider that implements <see cref="IPreparedMarketDataSymbolScope"/> and records capture order and scope
+    /// lifecycles for verifying grouped batch preparation in <see cref="PreparedMarketDataService"/>.
+    /// </summary>
+    private sealed class ScopedMultiTimeframeSyntheticProvider(string rawRoot) : SyntheticProvider(rawRoot),
+        IMarketSessionScheduleProvider, IPreparedMarketDataSymbolScope
+    {
+        public sealed class ScopeRecord(IReadOnlyCollection<string> symbols)
+        {
+            public IReadOnlyList<string> Symbols { get; } = symbols.ToArray();
+            public bool Disposed { get; set; }
+        }
+
+        private sealed class Handle(ScopedMultiTimeframeSyntheticProvider owner, ScopeRecord record) : IDisposable
+        {
+            private bool disposed;
+
+            /// <summary>Marks the recorded scope disposed and clears the provider's active scope state.</summary>
+            public void Dispose()
+            {
+                if (disposed) return;
+                disposed = true;
+                record.Disposed = true;
+                owner.ActiveScopeCount--;
+                if (ReferenceEquals(owner.currentScope, record)) owner.currentScope = null;
+            }
+        }
+
+        private ScopeRecord? currentScope;
+        public int ActiveScopeCount { get; private set; }
+        public List<ScopeRecord> ScopeInvocations { get; } = [];
+        public List<(string Kind, string? Timeframe, string? Ticker, IReadOnlyList<string>? ActiveScope)> Events { get; } = [];
+
+        /// <summary>Records one batch symbol scope and asserts that no previous scope leaked open.</summary>
+        public IDisposable BeginPreparedSymbolScope(IReadOnlyCollection<string> symbols)
+        {
+            Assert.Equal(0, ActiveScopeCount);
+            var record = new ScopeRecord(symbols);
+            ScopeInvocations.Add(record);
+            currentScope = record;
+            ActiveScopeCount++;
+            return new Handle(this, record);
+        }
+
+        /// <summary>Records bar capture order together with the active symbol scope snapshot.</summary>
+        public override Task<HistoricalBarsCapture> CaptureHistoricalBarsAsync(string ticker, string timeframe,
+            DateTimeOffset startUtc, DateTimeOffset endUtc, long maximumBars, CancellationToken cancellationToken)
+        {
+            Events.Add(("bars", timeframe, ticker, currentScope?.Symbols));
+            return base.CaptureHistoricalBarsAsync(ticker, timeframe, startUtc, endUtc, maximumBars, cancellationToken);
+        }
+
+        /// <summary>Returns deterministic regular trading sessions across the requested date span.</summary>
+        public Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>> LoadMarketSessionSchedulesAsync(DateOnly startDateInclusive,
+            DateOnly endDateInclusive, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>>(
+                Enumerable.Range(startDateInclusive.DayNumber, endDateInclusive.DayNumber - startDateInclusive.DayNumber + 1)
+                    .Select(DateOnly.FromDayNumber).ToDictionary(date => date, MarketSessionSchedule.RegularDay));
+
+        /// <summary>Records calendar capture order together with the active symbol scope snapshot.</summary>
+        public override async Task<HistoricalCalendarCapture> CaptureHistoricalCalendarAsync(DateOnly startDate, DateOnly endDate, CancellationToken cancellationToken)
+        {
+            Events.Add(("calendar", null, null, currentScope?.Symbols));
+            var now = DateTimeOffset.UtcNow;
             var sessions = await LoadMarketSessionSchedulesAsync(startDate, endDate, cancellationToken);
             var receipt = await new FileSystemRawArchiveWriter(new(RawRoot)).ArchiveAsync(
                 new("synthetic", "calendar", now, "json", "application/json"), JsonSerializer.SerializeToUtf8Bytes(sessions), cancellationToken);

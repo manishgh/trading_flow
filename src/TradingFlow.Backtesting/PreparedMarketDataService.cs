@@ -157,40 +157,77 @@ public sealed partial class PreparedMarketDataService
     private static async Task<IReadOnlyList<PreparedMarketDataPart>> SelectPartsAsync(PreparedMarketDataRequest request,
         string requestHash, IReadOnlyList<Query> queries, string root, IProgress<BacktestProgress>? progress, CancellationToken token)
     {
-        var parts = new List<PreparedMarketDataPart>();
+        var parts = new PreparedMarketDataPart[queries.Count];
         var used = request.Books.ToDictionary(book => book.BookId, _ => 0L, StringComparer.Ordinal);
         var limits = request.Books.ToDictionary(book => book.BookId, book => (long)book.Run.Engine.MaxRetainedReplayBars, StringComparer.Ordinal);
         var readers = new Dictionary<(IMarketDataProvider Provider, string Root, string Policy), CachedMarketDataProvider>();
-        foreach (var query in queries)
+        var completed = 0;
+
+        var indexed = queries.Select((query, index) => (Index: index, Query: query)).ToArray();
+        // Prepare calendars first, then group bar queries by (provider, timeframe) so partition-backed providers can scope
+        // their in-memory partition cache to each group's uncached symbols while preserving exact snapshot part ordering.
+        foreach (var item in indexed.Where(item => item.Query.CalendarStart.HasValue))
         {
-            token.ThrowIfCancellationRequested();
-            var partPath = Path.Combine(root, "part-" + query.Id + ".json");
-            var maximum = query.CalendarStart.HasValue ? Int64.MaxValue : query.Books.Min(book => limits[book] - used[book]);
-            if (maximum <= 0) throw new InvalidOperationException("Prepared source rows exceed engine.max_retained_replay_bars for a referencing book.");
-            PreparedMarketDataPart part;
-            if (File.Exists(partPath)) part = await ReadAsync<PreparedMarketDataPart>(partPath, token);
-            else
-            {
-                var key = (query.Provider, query.Run.NormalizedRoot, query.Run.CachePolicy);
-                if (!readers.TryGetValue(key, out var cache))
-                {
-                    cache = new CachedMarketDataProvider(query.Provider, query.Run.NormalizedRoot, query.Run.CachePolicy);
-                    readers.Add(key, cache);
-                }
-                var version = query.CalendarStart is { } first
-                    ? await cache.SelectPreparedCalendarAsync(first, query.CalendarEnd!.Value, token)
-                    : await cache.SelectPreparedBarsAsync(query.Ticker!, query.Timeframe!, query.Start, query.End, maximum, token);
-                part = new(query.Id, version);
-                await PublishExactAsync(partPath, JsonSerializer.SerializeToUtf8Bytes(part, Json), token);
-            }
-            await VerifyPartAsync(query, part, maximum, token);
-            if (!part.Version.IsCalendar)
-                foreach (var book in query.Books) used[book] = checked(used[book] + part.Version.RowCount);
-            parts.Add(part);
-            progress?.Report(new BacktestProgress("preparing_candles", $"Prepared {parts.Count}/{queries.Count} source requests.", query.Ticker, parts.Count, queries.Count));
+            parts[item.Index] = await SelectPartAsync(item.Query, root, used, limits, readers, token);
+            completed++;
+            progress?.Report(new BacktestProgress("preparing_candles", $"Prepared {completed}/{queries.Count} source requests.", item.Query.Ticker, completed, queries.Count));
         }
+
+        foreach (var group in indexed.Where(item => !item.Query.CalendarStart.HasValue)
+            .GroupBy(item => (item.Query.Provider, Timeframe: item.Query.Timeframe!)))
+        {
+            var uncachedSymbols = group
+                .Where(item => !File.Exists(PartPath(root, item.Query.Id)))
+                .Select(item => item.Query.Ticker!)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            using var symbolScope = uncachedSymbols.Length > 0
+                ? (group.Key.Provider as IPreparedMarketDataSymbolScope)?.BeginPreparedSymbolScope(uncachedSymbols)
+                : null;
+            foreach (var item in group)
+            {
+                parts[item.Index] = await SelectPartAsync(item.Query, root, used, limits, readers, token);
+                completed++;
+                progress?.Report(new BacktestProgress("preparing_candles", $"Prepared {completed}/{queries.Count} source requests.", item.Query.Ticker, completed, queries.Count));
+            }
+        }
+
         return parts;
     }
+
+    /// <summary>Selects or loads one immutable prepared query part, verifies it against the book row allowance, and updates book usage.</summary>
+    private static async Task<PreparedMarketDataPart> SelectPartAsync(Query query, string root,
+        Dictionary<string, long> used, Dictionary<string, long> limits,
+        Dictionary<(IMarketDataProvider Provider, string Root, string Policy), CachedMarketDataProvider> readers, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        var partPath = PartPath(root, query.Id);
+        var maximum = query.CalendarStart.HasValue ? Int64.MaxValue : query.Books.Min(book => limits[book] - used[book]);
+        if (maximum <= 0) throw new InvalidOperationException("Prepared source rows exceed engine.max_retained_replay_bars for a referencing book.");
+        PreparedMarketDataPart part;
+        if (File.Exists(partPath)) part = await ReadAsync<PreparedMarketDataPart>(partPath, token);
+        else
+        {
+            var key = (query.Provider, query.Run.NormalizedRoot, query.Run.CachePolicy);
+            if (!readers.TryGetValue(key, out var cache))
+            {
+                cache = new CachedMarketDataProvider(query.Provider, query.Run.NormalizedRoot, query.Run.CachePolicy);
+                readers.Add(key, cache);
+            }
+            var version = query.CalendarStart is { } first
+                ? await cache.SelectPreparedCalendarAsync(first, query.CalendarEnd!.Value, token)
+                : await cache.SelectPreparedBarsAsync(query.Ticker!, query.Timeframe!, query.Start, query.End, maximum, token);
+            part = new(query.Id, version);
+            await PublishExactAsync(partPath, JsonSerializer.SerializeToUtf8Bytes(part, Json), token);
+        }
+        await VerifyPartAsync(query, part, maximum, token);
+        if (!part.Version.IsCalendar)
+            foreach (var book in query.Books) used[book] = checked(used[book] + part.Version.RowCount);
+        return part;
+    }
+
+    /// <summary>Returns the immutable per-query selection receipt path inside the comparison's prepared directory.</summary>
+    private static string PartPath(string root, string queryId) => Path.Combine(root, "part-" + queryId + ".json");
 
     /// <summary>Checks the exchange session authority before publishing a first snapshot.</summary>
     private static async Task CheckNewSelectionCalendarsAsync(PreparedMarketDataRequest request,

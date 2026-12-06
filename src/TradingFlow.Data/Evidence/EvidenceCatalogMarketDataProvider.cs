@@ -24,15 +24,15 @@ namespace TradingFlow.Data.Evidence;
 /// </summary>
 public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMarketSessionScheduleProvider,
     IMarketDataProvenanceProvider, IMarketDataCacheSourceDescriptorProvider, IHistoricalMarketDataEvidenceProvider, IShareSplitProvider,
-    IListingExchangeSource
+    IListingExchangeSource, IPreparedMarketDataSymbolScope
 {
     public const string ProviderName = "evidence_catalog";
     private const string Exchange = "XNYS";
     private const string DataFeed = "sip";
     private const string Adjustment = "raw";
     private const string ProviderIdentity = "tradingflow_evidence_catalog";
-    // Decoded partitions kept for reuse; prepared runs ask for one stock at a time, so a partition holding many stocks is read again.
-    private const long CachedRowLimit = 2_000_000;
+    // Decoded partitions kept for reuse; prepared runs ask for one stock at a time, and scoped batches retain only target symbols.
+    private const long CachedRowLimit = 5_000_000;
     private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
 
     private readonly EvidenceCatalogProviderConfig config;
@@ -41,7 +41,9 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
     private readonly IRawArchiveWriter archive;
     private readonly ConcurrentDictionary<string, Lazy<Task<IReadOnlyList<(EvidenceDatasetManifest Dataset, EvidenceDatasetPartitionManifest Partition)>>>> partitions = new(StringComparer.Ordinal);
     private readonly Lazy<Task<SessionCalendar>> calendar;
-    private readonly PartitionCache cache = new(CachedRowLimit);
+    private readonly object scopeGate = new();
+    private readonly List<PreparedSymbolScopeHandle> activeScopes = [];
+    private volatile PartitionCacheScope cacheScope = new(new PartitionCache(CachedRowLimit), null);
     private DateTimeOffset? firstProtectedObservation;
     private DateTimeOffset? ProtectedCutoff => firstProtectedObservation ?? ResearchObservationBoundary.Current;
 
@@ -88,6 +90,49 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
     /// <summary>Creates a development reader with a separate cache and a physical holdout boundary.</summary>
     public EvidenceCatalogMarketDataProvider BeforeProtectedObservations(DateTimeOffset firstProtectedObservationUtc) =>
         new(config, getDataset, reader, archive) { firstProtectedObservation = firstProtectedObservationUtc };
+
+    /// <summary>
+    /// Restricts cached partition retention to <paramref name="symbols"/> until the returned handle is disposed, resetting
+    /// the partition cache on entry and exit so batch preparation never retains full-market partitions across unrelated symbols.
+    /// Concurrent out-of-scope reads bypass the scoped cache rather than returning filtered misses.
+    /// </summary>
+    public IDisposable BeginPreparedSymbolScope(IReadOnlyCollection<string> symbols)
+    {
+        ArgumentNullException.ThrowIfNull(symbols);
+        var normalized = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var symbol in symbols)
+        {
+            if (string.IsNullOrWhiteSpace(symbol)) continue;
+            normalized.Add(symbol.Trim().ToUpperInvariant());
+        }
+        var handle = new PreparedSymbolScopeHandle(this, normalized);
+        lock (scopeGate)
+        {
+            activeScopes.Add(handle);
+            cacheScope = new(new PartitionCache(CachedRowLimit), BuildActiveSymbolSetLocked());
+        }
+        return handle;
+    }
+
+    /// <summary>Releases one active symbol scope, restoring either the remaining active scopes' union or an empty unfiltered cache.</summary>
+    private void EndPreparedSymbolScope(PreparedSymbolScopeHandle handle)
+    {
+        lock (scopeGate)
+        {
+            if (!activeScopes.Remove(handle)) return;
+            cacheScope = new(new PartitionCache(CachedRowLimit), BuildActiveSymbolSetLocked());
+        }
+    }
+
+    /// <summary>Computes the immutable uppercase symbol set covering all currently active scopes, or null when no scope is active.</summary>
+    private IReadOnlySet<string>? BuildActiveSymbolSetLocked()
+    {
+        if (activeScopes.Count == 0) return null;
+        if (activeScopes.Count == 1) return activeScopes[0].Symbols;
+        var union = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var scope in activeScopes) union.UnionWith(scope.Symbols);
+        return union;
+    }
 
     /// <summary>Verifies the bound study inputs and reads only manifest metadata about the documented protected price window.</summary>
     public async Task<bool> CanDeclareSignalStudyHoldoutAsync(EvidenceCatalogProviderConfig expected, DateTimeOffset protectedLastDayUtc,
@@ -176,12 +221,16 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
             .Where(item => item.Partition.Provenance.Symbols.Contains(symbol, StringComparer.Ordinal) &&
                 item.Partition.MinimumSourceTimestampUtc < readEnd && item.Partition.MaximumSourceTimestampUtc >= start)
             .ToArray();
+        var activeCache = cacheScope;
+        var useScopedCache = activeCache.Symbols is null || activeCache.Symbols.Contains(symbol);
         var bars = new List<OhlcvBar>();
         foreach (var source in sources)
         {
             RequireBeforeProtected(source.Partition);
-            var rows = await cache.GetOrReadAsync(source.Dataset.DatasetId, source.Partition.PartitionId,
-                () => ReadPartitionAsync(source.Dataset, source.Partition, frame, cancellationToken));
+            var rows = useScopedCache
+                ? await activeCache.Cache.GetOrReadAsync(source.Dataset.DatasetId, source.Partition.PartitionId,
+                    () => ReadPartitionAsync(source.Dataset, source.Partition, frame, activeCache.Symbols, cancellationToken))
+                : await ReadPartitionAsync(source.Dataset, source.Partition, frame, filterSymbols: null, cancellationToken);
             if (rows.TryGetValue(symbol, out var stored))
             {
                 foreach (var bar in stored)
@@ -308,10 +357,11 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
     /// <summary>
     /// Reads one verified partition and groups its rows by symbol as time-ordered bars stamped with the partition's
     /// verified provider query end (<see cref="EvidencePartitionProvenance.RequestedEndUtc"/>). Fails closed when the
-    /// partition provenance lacks a valid query end or any stored bar starts at or after that query end.
+    /// partition provenance lacks a valid query end or any stored bar starts at or after that query end, checking every
+    /// row in the partition before applying any optional <paramref name="filterSymbols"/> cache retention filter.
     /// </summary>
     private async Task<IReadOnlyDictionary<string, OhlcvBar[]>> ReadPartitionAsync(EvidenceDatasetManifest dataset,
-        EvidenceDatasetPartitionManifest partition, string frame, CancellationToken cancellationToken)
+        EvidenceDatasetPartitionManifest partition, string frame, IReadOnlySet<string>? filterSymbols, CancellationToken cancellationToken)
     {
         var verifiedThroughUtc = partition.Provenance.RequestedEndUtc == default
             ? throw new InvalidDataException($"Evidence partition '{partition.PartitionId}' is missing provenance RequestedEndUtc.")
@@ -327,7 +377,10 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
                     $"Evidence partition '{partition.PartitionId}' contains {row.Symbol} {frame} bar at {row.BarStartUtc:O} " +
                     $"at or after provenance RequestedEndUtc {verifiedThroughUtc:O}.");
         }
-        return rows.GroupBy(row => row.Symbol, StringComparer.Ordinal).ToDictionary(group => group.Key,
+        IEnumerable<MarketBarEvidenceRow> retained = filterSymbols is null
+            ? rows
+            : rows.Where(row => filterSymbols.Contains(row.Symbol));
+        return retained.GroupBy(row => row.Symbol, StringComparer.Ordinal).ToDictionary(group => group.Key,
             group => group.OrderBy(row => row.BarStartUtc).Select(row => ToBar(row, frame, verifiedThroughUtc)).ToArray(), StringComparer.Ordinal);
     }
 
@@ -389,6 +442,23 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
 
     /// <summary>The frozen calendar: covered date range (end exclusive) and its trading sessions.</summary>
     private sealed record SessionCalendar(DateOnly From, DateOnly ToExclusive, IReadOnlyDictionary<DateOnly, MarketSessionSchedule> Sessions);
+
+    /// <summary>Pairs one partition cache instance immutably with the symbol filter active for every entry inside it.</summary>
+    private sealed record PartitionCacheScope(PartitionCache Cache, IReadOnlySet<string>? Symbols);
+
+    /// <summary>Idempotent scope handle returned by <see cref="BeginPreparedSymbolScope"/>.</summary>
+    private sealed class PreparedSymbolScopeHandle(EvidenceCatalogMarketDataProvider owner, IReadOnlySet<string> symbols) : IDisposable
+    {
+        private int disposed;
+
+        public IReadOnlySet<string> Symbols { get; } = symbols;
+
+        /// <summary>Ends this symbol scope once and drops its partition cache for garbage collection.</summary>
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0) owner.EndPreparedSymbolScope(this);
+        }
+    }
 
     /// <summary>
     /// Decoded partitions by dataset and partition ID, evicting the least recently used once the stored rows pass the limit.

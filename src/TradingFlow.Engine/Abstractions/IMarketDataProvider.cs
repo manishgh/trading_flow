@@ -27,3 +27,16 @@ public interface IMarketDataRequestBoundsProvider
 {
     DateTimeOffset ResolveRequestStart(string ticker, DateTimeOffset requestedStart);
 }
+
+/// <summary>
+/// Optional batch-preparation scope that narrows an adapter's in-memory partition cache to the named symbols while active.
+/// Disposing the returned handle clears the scoped cache state and restores unfiltered reads.
+/// </summary>
+public interface IPreparedMarketDataSymbolScope
+{
+    /// <summary>
+    /// Restricts cached partition retention to <paramref name="symbols"/> until the returned handle is disposed.
+    /// Out-of-scope symbols and partition-wide provenance validation remain unaffected.
+    /// </summary>
+    IDisposable BeginPreparedSymbolScope(IReadOnlyCollection<string> symbols);
+}
