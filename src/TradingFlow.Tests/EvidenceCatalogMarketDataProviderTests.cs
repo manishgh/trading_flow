@@ -111,7 +111,8 @@ public sealed class EvidenceCatalogMarketDataProviderTests
 
         var provider = providers.CreateMarket(run, new Moq.Mock<IRawArchiveWriter>(Moq.MockBehavior.Strict).Object);
 
-        Assert.IsType<EvidenceCatalogMarketDataProvider>(provider);
+        var evidenceProvider = Assert.IsType<EvidenceCatalogMarketDataProvider>(provider);
+        Assert.Equal("evidence-catalog-market-bars-v2", evidenceProvider.HistoricalParserVersion);
         Assert.Equal(0, created);
         Assert.DoesNotContain(typeof(EvidenceCatalogMarketDataProvider).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic),
             field => typeof(HttpClient).IsAssignableFrom(field.FieldType));

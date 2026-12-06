@@ -400,7 +400,13 @@ public sealed record EntryRules(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxShootingStarCloseLocation = null,
     // How ADR% is measured (AverageRangeMethods). Null is latest_close, the original formula; omitted when unset so every
     // existing strategy keeps its content hash. A new strategy version may choose per_day.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AverageRangeMethod = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AverageRangeMethod = null,
+    // Extends the Tier-1 daily news lookback start backward to the previous trading session's regular close (e.g., Friday
+    // close for Monday or Tuesday after a Monday holiday) when earlier than the fixed hour window. Omitted when false.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool UsePreviousSessionCloseNewsWindow = false,
+    // Vetoes Tier-1 news entries when any eligible catalyst in the window contains an asserted contradictory forward-guidance
+    // cue (negative guidance cue for longs; positive guidance cue for shorts), even when FinBERT scores neutral/aligned. Omitted when false.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool VetoContradictoryGuidance = false);
 
 /// <summary>The supported ways to measure a strategy's 20-session average daily range percentage (ADR%).</summary>
 public static class AverageRangeMethods

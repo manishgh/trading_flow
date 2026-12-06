@@ -82,7 +82,7 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
     public MarketDataCacheSourceDescriptor CacheSourceDescriptor { get; }
     public MarketDataProvenance MarketDataProvenance => new(ProviderIdentity, DataFeed, Adjustment);
     public string HistoricalEndpointIdentity => "tradingflow-evidence-catalog-v1";
-    public string HistoricalParserVersion => "evidence-catalog-market-bars-v1";
+    public string HistoricalParserVersion => "evidence-catalog-market-bars-v2";
     public string HistoricalCalendarIdentity => "evidence-catalog-exchange-sessions:" + config.ExchangeSessionsDatasetId;
 
     /// <summary>Creates a development reader with a separate cache and a physical holdout boundary.</summary>

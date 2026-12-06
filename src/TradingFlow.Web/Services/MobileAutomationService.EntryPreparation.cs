@@ -8,6 +8,7 @@ using TradingFlow.Domain.Persistence;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Execution;
+using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Pipeline;
 using TradingFlow.Engine.Regime;
@@ -234,6 +235,17 @@ public sealed partial class MobileAutomationService
             regimeDecision.Vix is not { } vixReading
                 ? JsonSerializer.Serialize(new { eligible = regimeOn, strategy.Regime, regimeRejection })
                 : JsonSerializer.Serialize(new { eligible = regimeOn, strategy.Regime, regimeRejection, vix = vixReading, regimeDecision.RiskScale }));
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null;
+        if ((strategy.EntryRules.OpeningRangeMinutes > 0 || strategy.EntryRules.UsePreviousSessionCloseNewsWindow) &&
+            provider is IMarketSessionScheduleProvider scheduleProvider)
+        {
+            var earliestBarDate = DateOnly.FromDateTime(state.AllBars.Min(bar => bar.Timestamp).AddDays(-20).UtcDateTime);
+            var decisionDate = DateOnly.FromDateTime(decisionAtUtc.UtcDateTime).AddDays(1);
+            sessionSchedules = await scheduleProvider.LoadMarketSessionSchedulesAsync(
+                earliestBarDate,
+                decisionDate,
+                cancellationToken);
+        }
         var setupKey = $"{strategy.StrategyId}:{latest.Timestamp.ToUniversalTime():O}";
         var request = StrategyDecisionRequestAssembler.Create(
             runtimeStrategy,
@@ -251,7 +263,8 @@ public sealed partial class MobileAutomationService
             setupAvailableAtUtc,
             candidateExpiresAtUtc,
             runConfig.Engine.IndicatorWarmupBars,
-            runContext.RunId);
+            runContext.RunId,
+            sessionSchedules: sessionSchedules);
         var persisted = await candidateDecisions.EvaluateAsync(
             CreateProductionRun(runContext),
             request,

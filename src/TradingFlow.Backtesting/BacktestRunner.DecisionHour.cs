@@ -259,6 +259,7 @@ public sealed partial class BacktestRunner
                 ticker, decisionTime, barsByTimeframe, "backtest", cancellationToken),
             historicalNewsPresence: strategy.EntryRules.HistoricalNewsDiagnostic is not null && _historicalNewsProvider is not null
                 ? await _historicalNewsProvider.ResolveAsync(ticker, decisionTime, cancellationToken) : null,
+            sessionSchedules: candidateSessionSchedules,
             provisionalSetup: new ProvisionalSetupObservation(decision.ProvisionalDailyBar, snapshot));
     }
 

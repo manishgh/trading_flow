@@ -239,7 +239,8 @@ public static class StrategyDecisionRequestAssembler
             historicalNewsPresence,
             runtimeStrategy.SelectionMode,
             previousSessionContext,
-            SessionSchedules: runtimeStrategy.Definition.EntryRules.OpeningRangeMinutes > 0 && sessionSchedules is not null
+            SessionSchedules: (runtimeStrategy.Definition.EntryRules.OpeningRangeMinutes > 0 ||
+                runtimeStrategy.Definition.EntryRules.UsePreviousSessionCloseNewsWindow) && sessionSchedules is not null
                 ? sessionSchedules.ToImmutableDictionary()
                 : null);
     }

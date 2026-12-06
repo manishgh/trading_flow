@@ -64,6 +64,36 @@ public static class DailyOpeningRangeSummary
     }
 
     /// <summary>
+    /// Resolves the regular exchange close UTC timestamp of the latest trading day strictly before
+    /// <paramref name="sessionDate"/> using the authoritative <paramref name="sessionSchedules"/> calendar
+    /// (for example Friday's close for a Monday reaction session, or the prior trading session's close after a holiday
+    /// weekend, honoring early closes). Returns <see langword="null"/> when <paramref name="sessionSchedules"/> is absent
+    /// or contains no prior trading day within 14 calendar days.
+    /// </summary>
+    public static DateTimeOffset? TryResolvePreviousSessionCloseUtc(
+        DateOnly sessionDate,
+        string exchangeTimezone,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules)
+    {
+        if (sessionSchedules is null || sessionSchedules.Count == 0)
+        {
+            return null;
+        }
+
+        var zone = ResolveTimeZone(exchangeTimezone);
+        for (var offset = 1; offset <= 14; offset++)
+        {
+            var candidateDate = sessionDate.AddDays(-offset);
+            if (sessionSchedules.TryGetValue(candidateDate, out var schedule) && schedule.IsTradingDay)
+            {
+                return ToExchangeUtc(candidateDate, schedule.RegularClose, zone);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Summarizes completed regular-session 5-minute bars belonging to <paramref name="dailyBar"/>'s exchange session
     /// date with <c>barEndUtc &lt;= min(decisionTimeUtc, sessionCloseUtc)</c> and <c>KnownAtUtc &lt;= decisionTimeUtc</c>.
     /// Deduplicates exact bar timestamps, fails closed if any opening 5-minute bar is missing, regular-session volume

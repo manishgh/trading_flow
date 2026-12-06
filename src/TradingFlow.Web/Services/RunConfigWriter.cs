@@ -994,6 +994,10 @@ public sealed class RunConfigWriter
             yaml.AppendLine($"  catalyst_receipt_delay_minutes: {catalystReceiptDelayMinutes.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.EntryRules.AllowedCatalystCategories is { } allowedCatalystCategories)
             yaml.AppendLine($"  allowed_catalyst_categories: {allowedCatalystCategories}");
+        if (strategy.EntryRules.UsePreviousSessionCloseNewsWindow)
+            yaml.AppendLine("  use_previous_session_close_news_window: true");
+        if (strategy.EntryRules.VetoContradictoryGuidance)
+            yaml.AppendLine("  veto_contradictory_guidance: true");
         if (strategy.EntryRules.RecentLowLookbackBars != 0)
             yaml.AppendLine($"  recent_low_lookback_bars: {strategy.EntryRules.RecentLowLookbackBars.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.EntryRules.MinGapDownAtr is { } minGapDownAtr)

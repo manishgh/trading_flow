@@ -35,6 +35,50 @@ public static class TierOneCatalystEvaluator
         @"\b(?:misses?|missed|cuts?|cut|lowers?|lowered|withdraws?|withdrew|downgrades?|downgraded|rejects?|rejected|denies|denied|warning|complete response letter|crl|falls?\s+short|below\s+estimates?|below\s+expectations?|weak\s+guidance|lower\s+guidance)\b",
         PatternOptions,
         RegexTimeout);
+    private static readonly Regex PositiveGuidanceVerbPattern = new(
+        @"\b(?:raises?|raised|boosts?|boosted|lifts?|lifted|increases?|increased|hikes?|hiked)\b",
+        PatternOptions,
+        RegexTimeout);
+    private static readonly Regex NegativeGuidanceVerbPattern = new(
+        @"\b(?:cuts?|cut|lowers?|lowered|withdraws?|withdrew|slashes?|slashed|trims?|trimmed|reduces?|reduced)\b",
+        PatternOptions,
+        RegexTimeout);
+    private const string GuidanceModifierToken =
+        @"(?:its|the|their|full[- ]year|fiscal(?:[- ]year)?|annual|quarterly|(?:first|second|third|fourth|1st|2nd|3rd|4th|current|next)[- ]quarter|(?:first|second|1st|2nd)[- ]half|q[1-4]|h[12]|fy\d{0,4}|20\d{2}|adjusted|adj\.?|non[- ]gaap|gaap|diluted|operating|gross|net|core|organic|free|cash|flow|fcf|revenue|sales|eps|earnings|profit|profits|income|margin|margins|ebitda|billings|bookings|arr|growth|volume|deliveries|production|shipments|subscribers?|units?|midpoint|range|forward|near[- ]term|long[- ]term|same[- ]store|comparable|comp)";
+    private const string GuidanceTargetSuffix =
+        @"(?:\s+(?:consensus|estimates?|expectations?|street(?:\s+views?)?|views?|wall\s+street))?";
+    // Kept as separate small DFAs using Kleene */+ on the closed financial/period modifier vocabulary (instead of
+    // unrolled {0,N} copies) so each NonBacktracking automaton stays compact (~2k nodes) and strictly O(n).
+    private static readonly Regex[] NegativeGuidancePhrasePatterns =
+    [
+        new(@"\b(?:cuts?|cut|lowers?|lowered|withdraws?|withdrew|slashes?|slashed|trims?|trimmed|reduces?|reduced)\s+(?:" + GuidanceModifierToken + @"\s+)*(?:guidance|outlook|forecasts?)\b", PatternOptions, RegexTimeout),
+        new(@"\b(?:weak|weaker|lower|lowered|reduced|soft|softer|disappointing|downbeat|muted|cautious|below[- ]consensus|below[- ]expectations?|below[- ]estimates?)\s+(?:" + GuidanceModifierToken + @"\s+)*(?:guidance|outlook|forecasts?)\b", PatternOptions, RegexTimeout),
+        new(@"\b(?:" + GuidanceModifierToken + @"\s+)*(?:guidance|outlook|forecasts?)\s+(?:(?:is|was|has\s+been)\s+)?(?:cut|lowered|slashed|trimmed|reduced|withdrawn|pulled|downgraded)\b", PatternOptions, RegexTimeout),
+        new(@"\b(?:guides?|guided|forecasts?|forecasted|projects?|projected)\s+(?:(?:for|to|its|the)\s+)?(?:" + GuidanceModifierToken + @"\s+)*(?:below|under|short\s+of|lower(?:\s+than)?|downside(?:\s+to)?|weaker(?:\s+than)?|softer(?:\s+than)?)" + GuidanceTargetSuffix + @"\b", PatternOptions, RegexTimeout),
+        new(@"\bsees?\s+(?:(?:its|the)\s+)?(?:" + GuidanceModifierToken + @"\s+)+(?:below|under|short\s+of|lower(?:\s+than)?|downside(?:\s+to)?|weaker(?:\s+than)?|softer(?:\s+than)?)" + GuidanceTargetSuffix + @"\b", PatternOptions, RegexTimeout)
+    ];
+    private static readonly Regex[] PositiveGuidancePhrasePatterns =
+    [
+        new(@"\b(?:raises?|raised|boosts?|boosted|lifts?|lifted|increases?|increased|hikes?|hiked)\s+(?:" + GuidanceModifierToken + @"\s+)*(?:guidance|outlook|forecasts?)\b", PatternOptions, RegexTimeout),
+        new(@"\b(?:strong|stronger|higher|raised|upbeat|above[- ]consensus|above[- ]expectations?|above[- ]estimates?)\s+(?:" + GuidanceModifierToken + @"\s+)*(?:guidance|outlook|forecasts?)\b", PatternOptions, RegexTimeout),
+        new(@"\b(?:" + GuidanceModifierToken + @"\s+)*(?:guidance|outlook|forecasts?)\s+(?:(?:is|was|has\s+been)\s+)?(?:raised|boosted|lifted|increased|hiked|upgraded)\b", PatternOptions, RegexTimeout),
+        new(@"\b(?:guides?|guided|forecasts?|forecasted|projects?|projected)\s+(?:(?:for|to|its|the)\s+)?(?:" + GuidanceModifierToken + @"\s+)*(?:above|higher(?:\s+than)?|upside(?:\s+to)?|ahead\s+of|stronger(?:\s+than)?)" + GuidanceTargetSuffix + @"\b", PatternOptions, RegexTimeout),
+        new(@"\bsees?\s+(?:(?:its|the)\s+)?(?:" + GuidanceModifierToken + @"\s+)+(?:above|higher(?:\s+than)?|upside(?:\s+to)?|ahead\s+of|stronger(?:\s+than)?)" + GuidanceTargetSuffix + @"\b", PatternOptions, RegexTimeout)
+    ];
+    private static readonly Regex GuidanceUncertainPattern = new(
+        @"\b(?:not|never|no plans|rumou?rs?|speculat\w*|may (?:announce|acquire|buy|sell|report|raise|cut|lower|slash|trim|reduce|boost|lift|increase|hike|withdraw|guide|see|forecast|project|face|receive|win)|might|could|considering|reportedly|expected to|expects? to|analysts? expect|will report|to report|preview|estimates? ahead|sources say|denies|denied)\b",
+        PatternOptions,
+        RegexTimeout);
+    private static readonly Regex PriorBeatPrefixPattern = new(
+        @"\b(?:beats?|beat|tops?|topped|exceeds?|exceeded|surpasses?|surpassed|outperforms?|outperformed|above|ahead\s+of)\s+(?:(?:its|the|prior|previous|previously|already|earlier|own|street|wall\s+street)\s+){0,3}$",
+        PatternOptions,
+        RegexTimeout);
+    private static readonly Regex PriorMissPrefixPattern = new(
+        @"\b(?:misses?|missed|falls?\s+short\s+of|fell\s+short\s+of|trails?|trailed|below|under|short\s+of)\s+(?:(?:its|the|prior|previous|previously|already|earlier|own|street|wall\s+street)\s+){0,3}$",
+        PatternOptions,
+        RegexTimeout);
+    private static readonly Regex SentenceSplitPattern = new(@"(?:(?<=[.!?])\s+|[\r\n]+)", RegexOptions.CultureInvariant, RegexTimeout);
+    private static readonly Regex ClauseSplitPattern = new(@"[;,]|\s+[–—-]\s+", RegexOptions.CultureInvariant, RegexTimeout);
 
     public static readonly IReadOnlySet<string> SupportedCategories = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
@@ -113,9 +157,9 @@ public static class TierOneCatalystEvaluator
     /// <summary>
     /// Evaluates every available catalyst for <paramref name="ticker"/> in <c>[windowStartUtc, signalEndTimeUtc]</c>
     /// (defaulting <c>windowStartUtc</c> to <c>signalEndTimeUtc - maxNewsAgeHours</c>) under
-    /// <paramref name="receiptDelayMinutes"/>. Applies sentiment vetoes across the entire eligible window first so a
-    /// later neutral headline cannot mask a vetoing story, then picks the newest story matching
-    /// <paramref name="allowedCategories"/>.
+    /// <paramref name="receiptDelayMinutes"/>. Applies sentiment vetoes and optional contradictory forward-guidance
+    /// vetoes across the entire eligible window first so a later neutral headline cannot mask a vetoing story, then
+    /// picks the newest story matching <paramref name="allowedCategories"/>.
     /// </summary>
     public static TierOneCatalystEvaluation Evaluate(
         string ticker,
@@ -128,7 +172,8 @@ public static class TierOneCatalystEvaluator
         decimal? vetoSentimentAtOrAbove = null,
         DateTimeOffset? windowStartUtc = null,
         bool ignoreObservedReceiptForHistoricalResearch = false,
-        bool requireNegativeBias = false)
+        bool requireNegativeBias = false,
+        bool vetoContradictoryGuidance = false)
     {
         var cutoffUtc = signalEndTimeUtc.ToUniversalTime();
         var earliestPublishedUtc = windowStartUtc?.ToUniversalTime()
@@ -201,10 +246,36 @@ public static class TierOneCatalystEvaluator
             }
         }
 
-        var sawCategoryWithoutNegativeBias = false;
-        foreach (var candidate in eligible)
+        // Cache EconomicNewsRuleClassifier results across the guidance veto pass and category match pass.
+        EconomicNewsRuleResult?[] classifiedResults = new EconomicNewsRuleResult?[eligible.Count];
+        if (vetoContradictoryGuidance)
         {
-            var (matched, hasNegativeDirectionCue) = MatchAllowedCategoryWithBias(candidate.Event, allowedCategories, cutoffUtc);
+            for (var i = 0; i < eligible.Count; i++)
+            {
+                var candidate = eligible[i];
+                var ruleResult = ClassifyCatalyst(candidate.Event, cutoffUtc);
+                classifiedResults[i] = ruleResult;
+                if (TryFindContradictoryGuidanceCue(candidate.Event, ruleResult, requireNegativeBias) is { } contradictoryCue)
+                {
+                    var code = requireNegativeBias
+                        ? "contradictory_positive_guidance_veto"
+                        : "contradictory_negative_guidance_veto";
+                    return new TierOneCatalystEvaluation(
+                        false,
+                        candidate.Event,
+                        null,
+                        candidate.AgeHours,
+                        $"{code} (Cue: {contradictoryCue}, Headline: {candidate.Event.Headline})");
+                }
+            }
+        }
+
+        var sawCategoryWithoutNegativeBias = false;
+        for (var i = 0; i < eligible.Count; i++)
+        {
+            var candidate = eligible[i];
+            var ruleResult = classifiedResults[i] ?? ClassifyCatalyst(candidate.Event, cutoffUtc);
+            var (matched, hasNegativeDirectionCue) = MatchAllowedCategoryWithBias(candidate.Event, allowedCategories, ruleResult);
             if (matched is null)
             {
                 continue;
@@ -240,14 +311,10 @@ public static class TierOneCatalystEvaluator
         CatalystEvent catalyst,
         IReadOnlySet<string> allowedCategories,
         DateTimeOffset classifiedAtUtc) =>
-        MatchAllowedCategoryWithBias(catalyst, allowedCategories, classifiedAtUtc).Category;
+        MatchAllowedCategoryWithBias(catalyst, allowedCategories, ClassifyCatalyst(catalyst, classifiedAtUtc)).Category;
 
-    // Evaluates category membership alongside whether the matched economic cues / headline express a clear negative
-    // catalyst direction (for short news ORB confirmation when FinBERT sentiment is neutral/0).
-    private static (string? Category, bool HasNegativeDirectionCue) MatchAllowedCategoryWithBias(
-        CatalystEvent catalyst,
-        IReadOnlySet<string> allowedCategories,
-        DateTimeOffset classifiedAtUtc)
+    // Runs EconomicNewsRuleClassifier on a single catalyst's headline, summary, ticker, and provider metadata at classifiedAtUtc.
+    private static EconomicNewsRuleResult ClassifyCatalyst(CatalystEvent catalyst, DateTimeOffset classifiedAtUtc)
     {
         var input = new EconomicNewsRuleInput(
             catalyst.Headline ?? string.Empty,
@@ -255,8 +322,106 @@ public static class TierOneCatalystEvaluator
             Body: null,
             Symbols: string.IsNullOrWhiteSpace(catalyst.Ticker) ? null : [catalyst.Ticker],
             Provider: catalyst.Provider ?? string.Empty);
-        var ruleResult = EconomicNewsRuleClassifier.Classify(input, classifiedAtUtc.ToUniversalTime());
+        return EconomicNewsRuleClassifier.Classify(input, classifiedAtUtc.ToUniversalTime());
+    }
 
+    // Scans a catalyst's asserted Guidance cues (from EconomicNewsRuleClassifier plus metric/quarter/passive/guide-vs-consensus
+    // phrases) for a forward-guidance move opposite to the strategy side (negative guidance for longs; positive guidance for shorts),
+    // excluding prior-guidance beat/miss comparisons such as "Beats Lowered Q4 Guidance" or "Misses Raised Guidance".
+    private static string? TryFindContradictoryGuidanceCue(
+        CatalystEvent catalyst,
+        EconomicNewsRuleResult ruleResult,
+        bool requireNegativeBias)
+    {
+        var contradictoryVerb = requireNegativeBias ? PositiveGuidanceVerbPattern : NegativeGuidanceVerbPattern;
+        foreach (var cue in ruleResult.MatchedCues)
+        {
+            if (cue.AssertionUncertain || cue.Category != CatalystNewsCategory.Guidance)
+            {
+                continue;
+            }
+
+            if (contradictoryVerb.IsMatch(cue.MatchedText) &&
+                !IsPriorGuidanceComparison(cue.AssertionPrefix, requireNegativeBias))
+            {
+                return cue.MatchedText;
+            }
+        }
+
+        // Supplement EconomicNewsRuleClassifier's v1 modifier set for common Benzinga/Alpaca metric, passive, and
+        // "guides/sees below/above consensus" phrasing while scoping uncertainty to the local clause prefix.
+        var phrasePatterns = requireNegativeBias ? PositiveGuidancePhrasePatterns : NegativeGuidancePhrasePatterns;
+        return FindAssertedGuidancePhrase(catalyst.Headline, phrasePatterns, requireNegativeBias)
+            ?? FindAssertedGuidancePhrase(catalyst.Summary, phrasePatterns, requireNegativeBias);
+    }
+
+    // Normalizes HTML/entities via EconomicNewsRuleClassifier.NormalizeText, splits sentences and clauses, and returns
+    // the first asserted (non-negated, non-speculative, non-prior-comparison) directional guidance phrase.
+    private static string? FindAssertedGuidancePhrase(
+        string? rawText,
+        Regex[] phrasePatterns,
+        bool requireNegativeBias)
+    {
+        var normalized = EconomicNewsRuleClassifier.NormalizeText(rawText);
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return null;
+        }
+
+        foreach (var sentence in SentenceSplitPattern.Split(normalized))
+        {
+            if (string.IsNullOrWhiteSpace(sentence))
+            {
+                continue;
+            }
+
+            foreach (var clause in ClauseSplitPattern.Split(sentence))
+            {
+                if (string.IsNullOrWhiteSpace(clause))
+                {
+                    continue;
+                }
+
+                foreach (var phrasePattern in phrasePatterns)
+                {
+                    foreach (Match match in phrasePattern.Matches(clause))
+                    {
+                        var prefix = clause[..match.Index];
+                        if (IsPriorGuidanceComparison(prefix, requireNegativeBias))
+                        {
+                            continue;
+                        }
+
+                        // Scope negation/speculation checks to the local clause up through the matched cue so trailing
+                        // commentary ("Cuts Q4 Guidance, Says Demand Not Recovering") cannot suppress an asserted cut.
+                        var localAssertionWindow = clause[..(match.Index + match.Length)];
+                        if (GuidanceUncertainPattern.IsMatch(localAssertionWindow))
+                        {
+                            continue;
+                        }
+
+                        return match.Value;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    // Detects beat/miss comparisons referencing prior guidance (e.g., "Beats Lowered Q4 Guidance", "Tops Reduced Outlook",
+    // "Misses Raised Guidance") so reporting against an earlier guide is not mistaken for a new guidance move.
+    private static bool IsPriorGuidanceComparison(string prefix, bool requireNegativeBias) =>
+        !string.IsNullOrWhiteSpace(prefix) &&
+        (requireNegativeBias ? PriorMissPrefixPattern : PriorBeatPrefixPattern).IsMatch(prefix);
+
+    // Evaluates category membership alongside whether the matched economic cues / headline express a clear negative
+    // catalyst direction (for short news ORB confirmation when FinBERT sentiment is neutral/0).
+    private static (string? Category, bool HasNegativeDirectionCue) MatchAllowedCategoryWithBias(
+        CatalystEvent catalyst,
+        IReadOnlySet<string> allowedCategories,
+        EconomicNewsRuleResult ruleResult)
+    {
         // Inspect non-uncertain economic cues so multi-event headlines (e.g., "beats earnings and raises guidance")
         // match cleanly while rumored/scheduled/negated headlines remain excluded.
         var activeCues = ruleResult.MatchedCues

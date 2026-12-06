@@ -22,8 +22,8 @@ public sealed class ConfigCatalogServiceTests
 
         var strategies = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest);
 
-        // The three original opening-range versions were restored for research on 27 November 2026; the ten swing
-        // artifacts and their temporary gate comparisons remain unchanged. ETF strategies stay retired.
+        // The three original opening-range versions were restored for research on 27 November 2026; the twelve swing
+        // artifacts (including Post-Earnings Swing v2 long/short 2.0.0) and temporary gate comparisons remain active.
         Assert.Equal(
             new[]
             {
@@ -34,7 +34,9 @@ public sealed class ConfigCatalogServiceTests
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
                 "technical.news-orb-breakdown@1.0.0",
+                "technical.news-orb-breakdown@2.0.0",
                 "technical.news-orb-swing@1.0.0",
+                "technical.news-orb-swing@2.0.0",
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",

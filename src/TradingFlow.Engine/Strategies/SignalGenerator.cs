@@ -176,22 +176,39 @@ public sealed partial class SignalGenerator
             var allowed = TierOneCatalystEvaluator.ParseAllowedCategories(allowedCatalystCategories);
             var windowCatalysts = availableCatalysts
                 ?? (snapshot.Catalyst is not null ? [snapshot.Catalyst] : Array.Empty<CatalystEvent>());
-            DateTimeOffset? catalystWindowStartUtc = dailySessionBounds is { IsTradingDay: true } orbBounds &&
-                strategy.EntryRules.OpeningRangeMinutes > 0
-                ? orbBounds.OpeningRangeEndUtc.AddHours(-(double)strategy.EntryRules.MaxNewsAgeHours)
-                : null;
-            tierOneCatalyst = TierOneCatalystEvaluator.Evaluate(
-                snapshot.Ticker,
-                windowCatalysts,
+            if (!TryResolveCatalystWindowStartUtc(
+                strategy.EntryRules,
+                dailySessionBounds,
                 dailyDecisionCutoffUtc,
-                strategy.EntryRules.MaxNewsAgeHours,
-                strategy.EntryRules.CatalystReceiptDelayMinutes ?? 0,
-                allowed,
-                vetoSentimentAtOrBelow: strategy.EntryRules.VetoNewsSentimentBelow,
-                vetoSentimentAtOrAbove: strategy.EntryRules.VetoShortNewsSentimentAtOrAbove,
-                windowStartUtc: catalystWindowStartUtc,
-                ignoreObservedReceiptForHistoricalResearch: ignoreObservedReceiptForHistoricalResearch,
-                requireNegativeBias: UsesShortSetup(strategy, "news_orb_breakdown"));
+                strategy.Session.ExchangeTimezone,
+                sessionSchedules,
+                out var catalystWindowStartUtc))
+            {
+                tierOneCatalyst = new TierOneCatalystEvaluation(
+                    false,
+                    null,
+                    null,
+                    null,
+                    "previous_session_schedule_unavailable");
+            }
+            else
+            {
+                var requireNegativeBias = UsesShortSetup(strategy, "news_orb_breakdown") ||
+                    strategy.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
+                tierOneCatalyst = TierOneCatalystEvaluator.Evaluate(
+                    snapshot.Ticker,
+                    windowCatalysts,
+                    dailyDecisionCutoffUtc,
+                    strategy.EntryRules.MaxNewsAgeHours,
+                    strategy.EntryRules.CatalystReceiptDelayMinutes ?? 0,
+                    allowed,
+                    vetoSentimentAtOrBelow: strategy.EntryRules.VetoNewsSentimentBelow,
+                    vetoSentimentAtOrAbove: strategy.EntryRules.VetoShortNewsSentimentAtOrAbove,
+                    windowStartUtc: catalystWindowStartUtc,
+                    ignoreObservedReceiptForHistoricalResearch: ignoreObservedReceiptForHistoricalResearch,
+                    requireNegativeBias: requireNegativeBias,
+                    vetoContradictoryGuidance: strategy.EntryRules.VetoContradictoryGuidance);
+            }
         }
 
         var effectiveCatalyst = tierOneCatalyst is not null ? tierOneCatalyst.SelectedCatalyst : snapshot.Catalyst;
@@ -540,6 +557,51 @@ public sealed partial class SignalGenerator
         }
 
         return sum / period;
+    }
+
+    // Resolves the earliest catalyst publication UTC timestamp for Tier-1 news evaluation:
+    // for opening-range daily setups, anchors to OpeningRangeEndUtc - MaxNewsAgeHours; for non-ORB daily setups,
+    // anchors to dailyDecisionCutoffUtc - MaxNewsAgeHours. When UsePreviousSessionCloseNewsWindow is enabled,
+    // requires trading-day bounds and an authoritative prior trading session close (returning false so callers fail
+    // closed instead of silently falling back to MaxNewsAgeHours), extending the window start backward to that prior
+    // session close whenever earlier (capturing Friday AMC earnings on Monday or post-holiday Tuesday without narrowing).
+    private static bool TryResolveCatalystWindowStartUtc(
+        EntryRules rules,
+        DailySessionBounds? dailySessionBounds,
+        DateTimeOffset dailyDecisionCutoffUtc,
+        string exchangeTimezone,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules,
+        out DateTimeOffset? windowStartUtc)
+    {
+        windowStartUtc = dailySessionBounds is { IsTradingDay: true } orbBounds && rules.OpeningRangeMinutes > 0
+            ? orbBounds.OpeningRangeEndUtc.AddHours(-(double)rules.MaxNewsAgeHours)
+            : null;
+
+        if (!rules.UsePreviousSessionCloseNewsWindow)
+        {
+            return true;
+        }
+
+        if (dailySessionBounds is not { IsTradingDay: true } bounds)
+        {
+            windowStartUtc = null;
+            return false;
+        }
+
+        var previousSessionCloseUtc = DailyOpeningRangeSummary.TryResolvePreviousSessionCloseUtc(
+            bounds.SessionDate,
+            exchangeTimezone,
+            sessionSchedules);
+        if (previousSessionCloseUtc is not { } priorCloseUtc)
+        {
+            windowStartUtc = null;
+            return false;
+        }
+
+        var baselineWindowStartUtc = windowStartUtc
+            ?? dailyDecisionCutoffUtc.AddHours(-(double)rules.MaxNewsAgeHours);
+        windowStartUtc = priorCloseUtc < baselineWindowStartUtc ? priorCloseUtc : baselineWindowStartUtc;
+        return true;
     }
 
     private static bool UsesLongSetup(StrategyDefinition strategy, string setupType)

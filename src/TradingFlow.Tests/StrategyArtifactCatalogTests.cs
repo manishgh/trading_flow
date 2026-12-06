@@ -16,7 +16,7 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Ten swing artifacts and the three exact opening-range versions restored for research on 27 November 2026.
+                // Twelve swing artifacts (including Post-Earnings Swing v2 2.0.0) and the three exact opening-range versions.
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.ema21-rejection-short@1.0.0",
@@ -24,7 +24,9 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
                 "technical.news-orb-breakdown@1.0.0",
+                "technical.news-orb-breakdown@2.0.0",
                 "technical.news-orb-swing@1.0.0",
+                "technical.news-orb-swing@2.0.0",
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
@@ -68,7 +70,9 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
                 "technical.news-orb-breakdown@1.0.0",
+                "technical.news-orb-breakdown@2.0.0",
                 "technical.news-orb-swing@1.0.0",
+                "technical.news-orb-swing@2.0.0",
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",

@@ -357,7 +357,8 @@ public sealed partial class LiveRunner
                 await StrategyDecisionRequestAssembler.ResolveDrawdownContextAsync(_decisionContextProvider,
                     ticker, now, completedBarsByTimeframe.ToDictionary(pair => pair.Key,
                         pair => (IReadOnlyList<OhlcvBar>)pair.Value, StringComparer.OrdinalIgnoreCase), run.Mode,
-                    cancellationToken));
+                    cancellationToken),
+                sessionSchedules: schedules);
             // Source membership may expire while loading regime or decision context.
             var evaluationTime = _timeProvider.GetUtcNow();
             if (entryWindow is not null && evaluationTime < entryWindow.OpenUtc) continue;

@@ -9,6 +9,7 @@ using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Catalysts;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Indicators;
+using TradingFlow.Engine.Risk;
 using TradingFlow.Engine.Strategies;
 using TradingFlow.Engine.Universe;
 using TradingFlow.Web.Services;
@@ -857,6 +858,638 @@ public sealed class NewsOrbSwingTests
         Assert.Equal(windowStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [newsOrb], windowStart, windowStart));
         var invertedDataStart = windowStart.AddDays(5);
         Assert.Equal(invertedDataStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [newsOrb], invertedDataStart, windowStart));
+
+        // Post-Earnings Swing v2: UsePreviousSessionCloseNewsWindow uses shared 120h lookback + delay in backtests/subscriptions
+        // (keeping May 1 EDT 04:00Z cleanly inside a 2026-04-26T00:00Z catalyst cache) and adds 24h intraday cutoff slack
+        // (= 144h + delay) in StrategyCapabilityInspector for wall-clock-anchored Desk evidence loading.
+        var newsOrbV2 = reader.ReadStrategy(Path.Combine(Root, "configs/backtest/strategies/news-orb-swing.bt-v2.yaml"));
+        var newsOrbShortV2 = reader.ReadStrategy(Path.Combine(Root, "configs/backtest/strategies/news-orb-breakdown.bt-v2.yaml"));
+        var expectedBacktestLookbackHours = StrategySubscriptionPlan.PreviousSessionCloseLookbackHours + (5d / 60d);
+        var expectedDeskLookbackHours =
+            (decimal)(StrategySubscriptionPlan.PreviousSessionCloseLookbackHours +
+                      StrategySubscriptionPlan.PreviousSessionCloseIntradayCutoffSlackHours) + (5m / 60m);
+        var v2LoadStart = BacktestRunner.ResolveCatalystLoadStart(baseRun, [newsOrbV2], dataStart, windowStart);
+        var v2ShortLoadStart = BacktestRunner.ResolveCatalystLoadStart(baseRun, [newsOrbShortV2], dataStart, windowStart);
+        Assert.Equal(windowStart.AddHours(-expectedBacktestLookbackHours), v2LoadStart);
+        Assert.Equal(windowStart.AddHours(-expectedBacktestLookbackHours), v2ShortLoadStart);
+        Assert.True(v2LoadStart >= new DateTimeOffset(2026, 4, 26, 0, 0, 0, TimeSpan.Zero));
+        Assert.Equal(TimeSpan.FromHours(expectedBacktestLookbackHours), StrategySubscriptionPlan.ResolveFeatureSet(newsOrbV2).MaxCatalystLookback);
+        Assert.Equal(TimeSpan.FromHours(expectedBacktestLookbackHours), StrategySubscriptionPlan.ResolveFeatureSet(newsOrbShortV2).MaxCatalystLookback);
+        Assert.Equal(expectedDeskLookbackHours, StrategyCapabilityInspector.RequiredNewsLookbackHours(newsOrbV2));
+        Assert.Equal(expectedDeskLookbackHours, StrategyCapabilityInspector.RequiredNewsLookbackHours(newsOrbShortV2));
+    }
+
+    // Verifies UsePreviousSessionCloseNewsWindow captures Friday 16:05 NY AMC earnings on Monday (and on Tuesday
+    // after a 3-day Monday holiday) when enabled (v2), while remaining rejected under fixed 18h lookback (v1).
+    [Fact]
+    public void PreviousSessionCloseNewsWindow_CapturesFridayAmcOnMondayAndPostHolidayTuesday()
+    {
+        var ny = ResolveNewYork();
+        var reader = new SimpleYamlReader();
+        var v1Strategy = reader.ReadStrategy(Path.Combine(Root, RecipePath));
+        var v2Strategy = reader.ReadStrategy(Path.Combine(Root, "configs/backtest/strategies/news-orb-swing.bt-v2.yaml"));
+        var generator = new SignalGenerator();
+        var evaluator = new BasicStrategyEvaluator();
+
+        // Build 20 weekday sessions ending Friday 2026-06-26, followed by Monday 2026-06-29.
+        var tradingDates = new List<DateOnly>(21);
+        for (var cursor = new DateOnly(2026, 6, 1); tradingDates.Count < 21; cursor = cursor.AddDays(1))
+        {
+            if (cursor.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
+            tradingDates.Add(cursor);
+        }
+
+        var fridayDate = tradingDates[19]; // 2026-06-26 (Friday)
+        var mondayDate = tradingDates[20]; // 2026-06-29 (Monday)
+        Assert.Equal(DayOfWeek.Friday, fridayDate.DayOfWeek);
+        Assert.Equal(DayOfWeek.Monday, mondayDate.DayOfWeek);
+
+        var (dailyBars, snapshots, fiveMinBars, schedules) = BuildNewsOrbFixture(tradingDates, ny, closeLocationHigh: true);
+        var mondayCutoff = ToUtc(mondayDate, new TimeOnly(16, 0), ny);
+        var fridayAmcEarnings = new CatalystEvent(
+            "ACME",
+            ToUtc(fridayDate, new TimeOnly(16, 5), ny),
+            CatalystType.EarningsRelease,
+            "ACME Q2 EPS $1.45 Beats $1.30 Estimate; Raises Full-Year Guidance",
+            SentimentScore: 0.65m);
+
+        // 1) Monday reaction with Friday 16:05 NY AMC release: v1 rejects (outside Sunday 16:00 NY 18h cutoff), v2 accepts!
+        var v1MondaySignal = generator.CreateTradeSignal(
+            v1Strategy, dailyBars, snapshots, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: fiveMinBars, availableCatalysts: [fridayAmcEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Null(v1MondaySignal.MatchedCatalystCategory);
+        Assert.Equal("tier1_catalyst_missing", evaluator.GetLongEntryRejection(v1Strategy, v1MondaySignal, 1.0m));
+
+        var v2MondaySignal = generator.CreateTradeSignal(
+            v2Strategy, dailyBars, snapshots, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: fiveMinBars, availableCatalysts: [fridayAmcEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Equal("earnings", v2MondaySignal.MatchedCatalystCategory);
+        Assert.Null(evaluator.GetLongEntryRejection(v2Strategy, v2MondaySignal, 1.0m));
+
+        // Friday 15:55 NY (before Friday regular close) is strictly prior to previous session close -> still excluded.
+        var fridayPreCloseEarnings = fridayAmcEarnings with { Timestamp = ToUtc(fridayDate, new TimeOnly(15, 55), ny) };
+        var v2PreCloseSignal = generator.CreateTradeSignal(
+            v2Strategy, dailyBars, snapshots, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: fiveMinBars, availableCatalysts: [fridayPreCloseEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Equal("tier1_catalyst_missing", evaluator.GetLongEntryRejection(v2Strategy, v2PreCloseSignal, 1.0m));
+
+        // 2) 3-day holiday weekend: Monday 2026-06-29 is closed (holiday), reaction occurs Tuesday 2026-06-30.
+        var tuesdayDate = mondayDate.AddDays(1); // 2026-06-30 (Tuesday)
+        var holidayTradingDates = tradingDates.Take(20).Append(tuesdayDate).ToList();
+        var (holidayDaily, holidaySnaps, holidayFiveMin, holidaySchedules) = BuildNewsOrbFixture(holidayTradingDates, ny, closeLocationHigh: true);
+        holidaySchedules[mondayDate] = MarketSessionSchedule.Closed(mondayDate);
+        var tuesdayCutoff = ToUtc(tuesdayDate, new TimeOnly(16, 0), ny);
+
+        var v1TuesdaySignal = generator.CreateTradeSignal(
+            v1Strategy, holidayDaily, holidaySnaps, 20,
+            asOfUtc: tuesdayCutoff, fiveMinuteBars: holidayFiveMin, availableCatalysts: [fridayAmcEarnings],
+            sessionSchedules: holidaySchedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Equal("tier1_catalyst_missing", evaluator.GetLongEntryRejection(v1Strategy, v1TuesdaySignal, 1.0m));
+
+        var v2TuesdaySignal = generator.CreateTradeSignal(
+            v2Strategy, holidayDaily, holidaySnaps, 20,
+            asOfUtc: tuesdayCutoff, fiveMinuteBars: holidayFiveMin, availableCatalysts: [fridayAmcEarnings],
+            sessionSchedules: holidaySchedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Equal("earnings", v2TuesdaySignal.MatchedCatalystCategory);
+        Assert.Null(evaluator.GetLongEntryRejection(v2Strategy, v2TuesdaySignal, 1.0m));
+
+        // 3) Early-close prior session (13:00 NY Friday): 13:05 NY release qualifies on Monday, 12:55 NY is excluded.
+        var earlyCloseSchedules = new Dictionary<DateOnly, MarketSessionSchedule>(schedules)
+        {
+            [fridayDate] = new MarketSessionSchedule(fridayDate, true, new TimeOnly(9, 30), new TimeOnly(13, 0))
+        };
+        var fridayEarlyPostClose = fridayAmcEarnings with { Timestamp = ToUtc(fridayDate, new TimeOnly(13, 5), ny) };
+        var fridayEarlyPreClose = fridayAmcEarnings with { Timestamp = ToUtc(fridayDate, new TimeOnly(12, 55), ny) };
+        Assert.Equal("earnings", generator.CreateTradeSignal(
+            v2Strategy, dailyBars, snapshots, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: fiveMinBars, availableCatalysts: [fridayEarlyPostClose],
+            sessionSchedules: earlyCloseSchedules, ignoreObservedReceiptForHistoricalResearch: true)!.MatchedCatalystCategory);
+        Assert.Equal("tier1_catalyst_missing", evaluator.GetLongEntryRejection(
+            v2Strategy,
+            generator.CreateTradeSignal(
+                v2Strategy, dailyBars, snapshots, 20,
+                asOfUtc: mondayCutoff, fiveMinuteBars: fiveMinBars, availableCatalysts: [fridayEarlyPreClose],
+                sessionSchedules: earlyCloseSchedules, ignoreObservedReceiptForHistoricalResearch: true)!,
+            1.0m));
+
+        // 4) Missing or empty sessionSchedules fails closed with previous_session_schedule_unavailable
+        // even when a fresh same-day earnings story is present (never silently falls back to MaxNewsAgeHours).
+        var freshMondayEarnings = fridayAmcEarnings with { Timestamp = ToUtc(mondayDate, new TimeOnly(8, 0), ny) };
+        foreach (var missingSchedules in new IReadOnlyDictionary<DateOnly, MarketSessionSchedule>?[] { null, new Dictionary<DateOnly, MarketSessionSchedule>() })
+        {
+            var failClosedSignal = generator.CreateTradeSignal(
+                v2Strategy, dailyBars, snapshots, 20,
+                asOfUtc: mondayCutoff, fiveMinuteBars: fiveMinBars, availableCatalysts: [freshMondayEarnings],
+                sessionSchedules: missingSchedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+            Assert.Null(failClosedSignal.MatchedCatalystCategory);
+            Assert.Equal("previous_session_schedule_unavailable", failClosedSignal.CatalystCategoryRejectionDetail);
+            Assert.Equal("previous_session_schedule_unavailable", evaluator.GetLongEntryRejection(v2Strategy, failClosedSignal, 1.0m));
+        }
+
+        // 5) Wider MaxNewsAgeHours (72h on a Tuesday after regular Monday close) is NOT narrowed to Monday's 16:00 close.
+        var tuesdayRegularDates = tradingDates.Skip(1).Append(tuesdayDate).ToList();
+        var (tueDaily, tueSnaps, tueFiveMin, tueSchedules) = BuildNewsOrbFixture(tuesdayRegularDates, ny, closeLocationHigh: true);
+        var wideAgeV2 = v2Strategy with { EntryRules = v2Strategy.EntryRules with { MaxNewsAgeHours = 72m } };
+        var sundayEarnings = fridayAmcEarnings with { Timestamp = ToUtc(mondayDate.AddDays(-1), new TimeOnly(12, 0), ny) };
+        var wideAgeSignal = generator.CreateTradeSignal(
+            wideAgeV2, tueDaily, tueSnaps, 20,
+            asOfUtc: tuesdayCutoff, fiveMinuteBars: tueFiveMin, availableCatalysts: [sundayEarnings],
+            sessionSchedules: tueSchedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Equal("earnings", wideAgeSignal.MatchedCatalystCategory);
+
+        // 6) Non-ORB strategy (OpeningRangeMinutes == 0) with UsePreviousSessionCloseNewsWindow anchors its fixed-age
+        // baseline to dailyDecisionCutoffUtc (not bounds.SessionCloseUtc), and StrategyDecisionRequestAssembler preserves
+        // sessionSchedules even when OpeningRangeMinutes == 0.
+        var nonOrbV2 = v2Strategy with
+        {
+            EntryRules = v2Strategy.EntryRules with
+            {
+                SetupType = "momentum",
+                OpeningRangeMinutes = 0,
+                MinOpeningRelativeVolume = null,
+                RequireDailyCloseAboveOpeningRangeHigh = false,
+                RequireDailyCloseAboveSessionVwap = false,
+                MaxNewsAgeHours = 30m
+            }
+        };
+        var tuesdayNoonUtc = ToUtc(tuesdayDate, new TimeOnly(12, 0), ny); // baseline = Monday 06:00 NY (vs 16:00 - 30h = Monday 10:00 NY)
+        var mondayMorningEarnings = fridayAmcEarnings with { Timestamp = ToUtc(mondayDate, new TimeOnly(8, 0), ny) };
+        var mondayTooEarlyEarnings = fridayAmcEarnings with { Timestamp = ToUtc(mondayDate, new TimeOnly(5, 0), ny) };
+        var nonOrbPassSignal = generator.CreateTradeSignal(
+            nonOrbV2, tueDaily, tueSnaps, 20,
+            asOfUtc: tuesdayNoonUtc, availableCatalysts: [mondayMorningEarnings],
+            sessionSchedules: tueSchedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Equal("earnings", nonOrbPassSignal.MatchedCatalystCategory);
+        var nonOrbTooEarlySignal = generator.CreateTradeSignal(
+            nonOrbV2, tueDaily, tueSnaps, 20,
+            asOfUtc: tuesdayNoonUtc, availableCatalysts: [mondayTooEarlyEarnings],
+            sessionSchedules: tueSchedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Null(nonOrbTooEarlySignal.MatchedCatalystCategory);
+
+        var catalog = new StrategyArtifactCatalog(Root, Path.Combine(Root, "configs", "strategy-catalog.json"), reader);
+        var v2Artifact = Assert.Single(catalog.GetSnapshot().ExecutableArtifacts,
+            a => a.Identity.StrategyId == "technical.news-orb-swing" && a.Identity.SemanticVersion == "2.0.0");
+        var nonOrbRuntime = new AuthorizedRuntimeStrategy(v2Artifact.Identity, StrategySelectionMode.Backtest, nonOrbV2, v2Artifact.AdmissionProfile);
+        var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(nonOrbV2.StrategyId, "1d", tueDaily[20].Timestamp);
+        var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery("ACME", setupKey, tuesdayCutoff.AddDays(1), tuesdayCutoff.AddDays(2));
+        var eligible = new StrategyEligibilityEvidence(true, "test", "ok", tuesdayCutoff.AddDays(1), "{}");
+        var assembledRequest = StrategyDecisionRequestAssembler.Create(
+            nonOrbRuntime, "ACME",
+            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = tueDaily },
+            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = tueSnaps },
+            [mondayMorningEarnings], tuesdayCutoff.AddDays(1), discovery, eligible, eligible,
+            StrategyCandidateState.DataWarming, 0, setupKey, tuesdayCutoff.AddDays(1), tuesdayCutoff.AddDays(2),
+            21, Guid.NewGuid(), sessionSchedules: tueSchedules);
+        Assert.NotNull(assembledRequest.SessionSchedules);
+        Assert.Equal(tueSchedules.Count, assembledRequest.SessionSchedules!.Count);
+    }
+
+    // Verifies VetoContradictoryGuidance rejects earnings beats with guidance cuts for longs (even with +0.40 FinBERT)
+    // and earnings misses with guidance raises for shorts (even with -0.40 FinBERT), while v1 (false) remains unchanged.
+    [Fact]
+    public void VetoContradictoryGuidance_RejectsOppositeGuidanceForLongAndShortDespiteAlignedFinbert()
+    {
+        var cutoff = new DateTimeOffset(2026, 6, 22, 20, 0, 0, TimeSpan.Zero); // 16:00 NY
+        var longAllowed = TierOneCatalystEvaluator.ParseAllowedCategories("earnings,guidance,fda,contract,upgrade");
+        var shortAllowed = TierOneCatalystEvaluator.ParseAllowedCategories("earnings,guidance,fda,downgrade");
+
+        // 1) Long: EPS beat + cuts Q4 guidance with positive FinBERT +0.40.
+        var beatWithCutGuidance = new CatalystEvent(
+            "ACME",
+            cutoff.AddHours(-6),
+            CatalystType.EarningsRelease,
+            "ACME Q3 EPS $1.45 Beats $1.30 Estimate, Sales Beat; Cuts Q4 Guidance",
+            SentimentScore: 0.40m);
+
+        var v1LongResult = TierOneCatalystEvaluator.Evaluate(
+            "ACME", [beatWithCutGuidance], cutoff, 18m, 5, longAllowed,
+            vetoSentimentAtOrBelow: -0.15m, requireNegativeBias: false, vetoContradictoryGuidance: false);
+        Assert.True(v1LongResult.Qualified);
+        Assert.Equal("earnings", v1LongResult.MatchedCategory);
+
+        var v2LongResult = TierOneCatalystEvaluator.Evaluate(
+            "ACME", [beatWithCutGuidance], cutoff, 18m, 5, longAllowed,
+            vetoSentimentAtOrBelow: -0.15m, requireNegativeBias: false, vetoContradictoryGuidance: true);
+        Assert.False(v2LongResult.Qualified);
+        Assert.StartsWith("contradictory_negative_guidance_veto", v2LongResult.RejectionReason);
+
+        // Separate follow-up guidance cut story in the same window also vetoes a clean earnings beat.
+        var cleanBeat = new CatalystEvent(
+            "ACME", cutoff.AddHours(-7), CatalystType.EarningsRelease,
+            "ACME Q3 EPS $1.45 Beats $1.30 Estimate", SentimentScore: 0.70m);
+        var separateGuidanceCut = new CatalystEvent(
+            "ACME", cutoff.AddHours(-4), CatalystType.NewsReport,
+            "ACME lowers full-year outlook amid margin pressure", SentimentScore: 0.05m);
+        var v2MultiLongVeto = TierOneCatalystEvaluator.Evaluate(
+            "ACME", [cleanBeat, separateGuidanceCut], cutoff, 18m, 5, longAllowed,
+            vetoSentimentAtOrBelow: -0.15m, requireNegativeBias: false, vetoContradictoryGuidance: true);
+        Assert.False(v2MultiLongVeto.Qualified);
+        Assert.StartsWith("contradictory_negative_guidance_veto", v2MultiLongVeto.RejectionReason);
+
+        // Reaffirmed or raised guidance does NOT falsely veto longs.
+        var beatWithReaffirmed = new CatalystEvent(
+            "ACME", cutoff.AddHours(-6), CatalystType.EarningsRelease,
+            "ACME Q3 EPS $1.45 Beats $1.30 Estimate; Reaffirms FY Guidance", SentimentScore: 0.40m);
+        Assert.True(TierOneCatalystEvaluator.Evaluate(
+            "ACME", [beatWithReaffirmed], cutoff, 18m, 5, longAllowed,
+            vetoSentimentAtOrBelow: -0.15m, requireNegativeBias: false, vetoContradictoryGuidance: true).Qualified);
+
+        // 2) Short mirror: EPS miss + raises FY guidance with negative FinBERT -0.40.
+        var missWithRaisedGuidance = new CatalystEvent(
+            "ACME",
+            cutoff.AddHours(-6),
+            CatalystType.EarningsRelease,
+            "Misses Q3 EPS; Raises FY Guidance",
+            SentimentScore: -0.40m);
+
+        var v1ShortResult = TierOneCatalystEvaluator.Evaluate(
+            "ACME", [missWithRaisedGuidance], cutoff, 18m, 5, shortAllowed,
+            vetoSentimentAtOrAbove: 0.15m, requireNegativeBias: true, vetoContradictoryGuidance: false);
+        Assert.True(v1ShortResult.Qualified);
+        Assert.Equal("earnings", v1ShortResult.MatchedCategory);
+
+        var v2ShortResult = TierOneCatalystEvaluator.Evaluate(
+            "ACME", [missWithRaisedGuidance], cutoff, 18m, 5, shortAllowed,
+            vetoSentimentAtOrAbove: 0.15m, requireNegativeBias: true, vetoContradictoryGuidance: true);
+        Assert.False(v2ShortResult.Qualified);
+        Assert.StartsWith("contradictory_positive_guidance_veto", v2ShortResult.RejectionReason);
+
+        // Short with aligned guidance cut still qualifies.
+        var missWithCutGuidance = new CatalystEvent(
+            "ACME", cutoff.AddHours(-6), CatalystType.EarningsRelease,
+            "ACME Misses Q3 EPS; Cuts FY Guidance", SentimentScore: -0.40m);
+        Assert.True(TierOneCatalystEvaluator.Evaluate(
+            "ACME", [missWithCutGuidance], cutoff, 18m, 5, shortAllowed,
+            vetoSentimentAtOrAbove: 0.15m, requireNegativeBias: true, vetoContradictoryGuidance: true).Qualified);
+
+        // 3) Hardened phrasing: metric/quarter/fiscal modifiers, guides/sees below/above consensus, noun-first passive,
+        // clause-local uncertainty, and HTML-wrapped text with entities/block boundaries.
+        string[] negativeVetoHeadlines =
+        [
+            "ACME Q3 EPS Beats; Guides Q4 Below Consensus",
+            "ACME Beats Estimates; Cuts Q4 Revenue Guidance",
+            "ACME Beats Estimates; Lowers FY26 EPS Outlook",
+            "ACME Beats Estimates; Cuts Adjusted Margin Guidance",
+            "ACME Beats Estimates; Sees FY26 EPS Below Street View",
+            "ACME Beats Estimates; FY26 Guidance Cut",
+            "ACME Beats Estimates; Q4 Outlook Lowered",
+            "ACME Beats Estimates; Guidance Slashed",
+            "ACME Cuts Q4 Guidance, Says Demand Not Recovering"
+        ];
+        foreach (var headline in negativeVetoHeadlines)
+        {
+            var story = new CatalystEvent("ACME", cutoff.AddHours(-5), CatalystType.EarningsRelease, headline, SentimentScore: 0.45m);
+            var eval = TierOneCatalystEvaluator.Evaluate(
+                "ACME", [story], cutoff, 18m, 5, longAllowed,
+                vetoSentimentAtOrBelow: -0.15m, requireNegativeBias: false, vetoContradictoryGuidance: true);
+            Assert.False(eval.Qualified, $"Expected negative guidance veto for headline: {headline}");
+            Assert.StartsWith("contradictory_negative_guidance_veto", eval.RejectionReason);
+        }
+
+        // HTML-wrapped summary with <p>, <b>, &nbsp; (both punctuated and unpunctuated paragraphs) still vetoes.
+        foreach (var htmlSummary in new[]
+        {
+            "<p>May raise Q1.</p><p>Cuts <b>FY26</b>&nbsp;guidance.</p>",
+            "<p>May raise Q1</p><p>Cuts <b>FY26</b>&nbsp;guidance</p>"
+        })
+        {
+            var htmlStory = new CatalystEvent(
+                "ACME", cutoff.AddHours(-5), CatalystType.EarningsRelease,
+                "ACME Q3 EPS $1.45 Beats $1.30 Estimate",
+                SentimentScore: 0.50m,
+                Summary: htmlSummary);
+            var eval = TierOneCatalystEvaluator.Evaluate(
+                "ACME", [htmlStory], cutoff, 18m, 5, longAllowed,
+                vetoSentimentAtOrBelow: -0.15m, requireNegativeBias: false, vetoContradictoryGuidance: true);
+            Assert.False(eval.Qualified, $"Expected HTML guidance veto for summary: {htmlSummary}");
+            Assert.StartsWith("contradictory_negative_guidance_veto", eval.RejectionReason);
+        }
+
+        string[] positiveVetoHeadlines =
+        [
+            "ACME Misses Q3 EPS; Raises Fourth-Quarter Sales Guidance",
+            "ACME Misses Q3 EPS; Guides Above Consensus",
+            "ACME Misses Q3 EPS; Guidance Raised",
+            "ACME Misses Q3 EPS; Outlook Boosted"
+        ];
+        foreach (var headline in positiveVetoHeadlines)
+        {
+            var story = new CatalystEvent("ACME", cutoff.AddHours(-5), CatalystType.EarningsRelease, headline, SentimentScore: -0.45m);
+            var eval = TierOneCatalystEvaluator.Evaluate(
+                "ACME", [story], cutoff, 18m, 5, shortAllowed,
+                vetoSentimentAtOrAbove: 0.15m, requireNegativeBias: true, vetoContradictoryGuidance: true);
+            Assert.False(eval.Qualified, $"Expected positive guidance veto for headline: {headline}");
+            Assert.StartsWith("contradictory_positive_guidance_veto", eval.RejectionReason);
+        }
+
+        // 4) Non-veto precision: prior-guidance beat/miss comparisons, negated/speculative clauses, and neutral guidance.
+        string[] nonVetoLongHeadlines =
+        [
+            "ACME Q3 EPS Beats Lowered Q4 Guidance",
+            "ACME Tops Reduced Outlook",
+            "ACME Beats Weak Guidance",
+            "ACME Q3 EPS Beats; May Cut FY Guidance",
+            "ACME Q3 EPS Beats; Reaffirms Guidance",
+            "ACME Q3 EPS Beats; Guides In Line"
+        ];
+        foreach (var headline in nonVetoLongHeadlines)
+        {
+            var story = new CatalystEvent("ACME", cutoff.AddHours(-5), CatalystType.EarningsRelease, headline, SentimentScore: 0.45m);
+            var eval = TierOneCatalystEvaluator.Evaluate(
+                "ACME", [story], cutoff, 18m, 5, longAllowed,
+                vetoSentimentAtOrBelow: -0.15m, requireNegativeBias: false, vetoContradictoryGuidance: true);
+            Assert.True(eval.Qualified, $"Did not expect long veto for headline: {headline}; got {eval.RejectionReason}");
+        }
+
+        string[] nonVetoShortHeadlines =
+        [
+            "ACME Misses Raised Guidance",
+            "ACME Misses Q3 EPS; Does Not Raise Guidance",
+            "ACME Misses Q3 EPS; Reaffirms Guidance",
+            "ACME Misses Q3 EPS; Guides In Line"
+        ];
+        foreach (var headline in nonVetoShortHeadlines)
+        {
+            var story = new CatalystEvent("ACME", cutoff.AddHours(-5), CatalystType.EarningsRelease, headline, SentimentScore: -0.45m);
+            var eval = TierOneCatalystEvaluator.Evaluate(
+                "ACME", [story], cutoff, 18m, 5, shortAllowed,
+                vetoSentimentAtOrAbove: 0.15m, requireNegativeBias: true, vetoContradictoryGuidance: true);
+            Assert.True(eval.Qualified, $"Did not expect short veto for headline: {headline}; got {eval.RejectionReason}");
+        }
+    }
+
+    // Verifies end-to-end SignalGenerator, BasicStrategyEvaluator, and StrategyInitialStopResolver behavior for both
+    // news-orb-swing.bt-v2.yaml (CLV >= 0.55, MTR-14 stop, guidance veto) and news-orb-breakdown.bt-v2.yaml
+    // (previous-session-close news window, CLV <= 0.40, MTR-14 stop, positive-guidance veto, and direction: short polarity).
+    [Fact]
+    public void NewsOrbV2LongAndShort_EndToEndEnforcesClvMtr14PreviousCloseAndGuidanceVeto()
+    {
+        var ny = ResolveNewYork();
+        var reader = new SimpleYamlReader();
+        var longV2 = reader.ReadStrategy(Path.Combine(Root, "configs/backtest/strategies/news-orb-swing.bt-v2.yaml"));
+        var shortV2 = reader.ReadStrategy(Path.Combine(Root, "configs/backtest/strategies/news-orb-breakdown.bt-v2.yaml"));
+        var generator = new SignalGenerator();
+        var evaluator = new BasicStrategyEvaluator();
+        var stopResolver = new StrategyInitialStopResolver();
+
+        var tradingDates = new List<DateOnly>(21);
+        for (var cursor = new DateOnly(2026, 6, 1); tradingDates.Count < 21; cursor = cursor.AddDays(1))
+        {
+            if (cursor.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
+            tradingDates.Add(cursor);
+        }
+
+        var fridayDate = tradingDates[19];
+        var mondayDate = tradingDates[20];
+        var mondayCutoff = ToUtc(mondayDate, new TimeOnly(16, 0), ny);
+
+        // --- Long v2 E2E ---
+        var (longDaily, longSnaps, longFiveMin, schedules) = BuildNewsOrbFixture(tradingDates, ny, closeLocationHigh: true);
+        // Inflate Day-D ATR to 6.0m while keeping Mtr14 = 2.1m so MTR-14 stop sizing is clearly distinct from ATR-14.
+        longSnaps[20] = longSnaps[20] with { Atr = 6.0m, Mtr14 = 2.1m };
+        var positiveEarnings = new CatalystEvent(
+            "ACME", ToUtc(fridayDate, new TimeOnly(16, 10), ny), CatalystType.EarningsRelease,
+            "ACME Q2 EPS $1.45 Beats $1.30 Estimate; Raises FY26 Revenue Guidance", SentimentScore: 0.65m);
+
+        var longPassSignal = generator.CreateTradeSignal(
+            longV2, longDaily, longSnaps, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: longFiveMin, availableCatalysts: [positiveEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Equal("earnings", longPassSignal.MatchedCatalystCategory);
+        Assert.True(longPassSignal.CloseLocationValue >= 0.55m);
+        Assert.Null(evaluator.GetLongEntryRejection(longV2, longPassSignal, 1.0m));
+
+        // MTR-14 stop sizing uses 1.0 * Mtr14 (2.1), not inflated Atr (6.0), and fails closed when Mtr14 is missing.
+        var longStop = stopResolver.Resolve(new StrategyInitialStopRequest(
+            longV2, longPassSignal, PlannedOrderSide.Long, EntryPrice: 107m, StopContextIndex: 20, longDaily, longSnaps));
+        Assert.True(longStop.IsResolved);
+        Assert.Equal(2.1m, longStop.StopDistance);
+        Assert.Equal(104.9m, longStop.StopPrice);
+        var longMissingMtrStop = stopResolver.Resolve(new StrategyInitialStopRequest(
+            longV2, longPassSignal with { CurrentMtr14 = null }, PlannedOrderSide.Long, EntryPrice: 107m, StopContextIndex: 20, longDaily, longSnaps));
+        Assert.False(longMissingMtrStop.IsResolved);
+        Assert.Equal("mtr14_unavailable_for_initial_stop", longMissingMtrStop.RejectionReason);
+
+        // Long CLV < 0.55 rejects even when close > ORH (105) and close > session VWAP (~104):
+        // High = 110, Low = 101.5, Close = 105.5 -> CLV = 4.0 / 8.5 = 0.4706 < 0.55.
+        var lowClvLongDaily = (OhlcvBar[])longDaily.Clone();
+        var lowClvLongSnaps = (IndicatorSnapshot[])longSnaps.Clone();
+        lowClvLongDaily[20] = DailyBar(mondayDate, ny, 102m, 110m, 101.5m, 105.5m, 500_000m);
+        lowClvLongSnaps[20] = lowClvLongSnaps[20] with { CurrentPrice = 105.5m };
+        var lowClvLongSignal = generator.CreateTradeSignal(
+            longV2, lowClvLongDaily, lowClvLongSnaps, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: longFiveMin, availableCatalysts: [positiveEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.True(lowClvLongSignal.CloseLocationValue < 0.55m);
+        Assert.StartsWith("close_location_below_minimum", evaluator.GetLongEntryRejection(longV2, lowClvLongSignal, 1.0m));
+
+        // Long contradictory guidance veto through SignalGenerator + BasicStrategyEvaluator.
+        var longContradictoryEarnings = positiveEarnings with
+        {
+            Headline = "ACME Q2 EPS $1.45 Beats $1.30 Estimate; Guides Q4 Below Consensus"
+        };
+        var longVetoSignal = generator.CreateTradeSignal(
+            longV2, longDaily, longSnaps, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: longFiveMin, availableCatalysts: [longContradictoryEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.StartsWith("contradictory_negative_guidance_veto", evaluator.GetLongEntryRejection(longV2, longVetoSignal, 1.0m));
+
+        // --- Short v2 E2E (news-orb-breakdown.bt-v2.yaml) ---
+        var shortDaily = new OhlcvBar[21];
+        var shortSnaps = new IndicatorSnapshot[21];
+        var shortFiveMin = new List<OhlcvBar>();
+        for (var i = 0; i < 20; i++)
+        {
+            var date = tradingDates[i];
+            shortDaily[i] = DailyBar(date, ny, 100m, 105m, 100m, 100m, 300_000m);
+            shortSnaps[i] = Snapshot(shortDaily[i].Timestamp, 100m, atr: 2.0m) with { Mtr14 = 2.0m };
+            shortFiveMin.AddRange(BuildOpeningSixBars(date, ny, 100m, 102m, 99m, 101m, 20_000m));
+        }
+
+        // Monday breakdown: open 98.0 (GapDownAtr = (100 - 98) / 2 = 1.0 >= 0.75), ORL = 95.0, opening stays <= VWAP (96.0),
+        // close = 93.0 (< ORL 95.0 and < VWAP ~95.2), CLV = (93 - 92) / (98.5 - 92) = 0.1538 <= 0.40, Atr = 6.0, Mtr14 = 2.1.
+        shortDaily[20] = DailyBar(mondayDate, ny, 98m, 98.5m, 92m, 93m, 500_000m);
+        shortSnaps[20] = Snapshot(shortDaily[20].Timestamp, 93m, atr: 6.0m) with { Mtr14 = 2.1m };
+        shortFiveMin.AddRange(BuildOpeningSixBars(mondayDate, ny, 98m, 98.5m, 95m, 95.5m, 50_000m));
+        shortFiveMin.Add(FiveMinuteBar(ToUtc(mondayDate, new TimeOnly(15, 0), ny), 95m, 95.5m, 92m, 93m, 200_000m));
+
+        var fridayAmcNegativeEarnings = new CatalystEvent(
+            "ACME", ToUtc(fridayDate, new TimeOnly(16, 15), ny), CatalystType.EarningsRelease,
+            "ACME Q2 EPS $0.90 Misses $1.10 Estimate; Cuts FY26 Revenue Guidance", SentimentScore: -0.55m);
+        var shortPassSignal = generator.CreateTradeSignal(
+            shortV2, shortDaily, shortSnaps, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: shortFiveMin, availableCatalysts: [fridayAmcNegativeEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.Equal("earnings", shortPassSignal.MatchedCatalystCategory);
+        Assert.True(shortPassSignal.CloseLocationValue <= 0.40m);
+        Assert.Null(evaluator.GetShortEntryRejection(shortV2, shortPassSignal, 1.0m));
+
+        // Short MTR-14 stop sizing uses 1.0 * Mtr14 (2.1), not inflated Atr (6.0).
+        var shortStop = stopResolver.Resolve(new StrategyInitialStopRequest(
+            shortV2, shortPassSignal, PlannedOrderSide.Short, EntryPrice: 93m, StopContextIndex: 20, shortDaily, shortSnaps));
+        Assert.True(shortStop.IsResolved);
+        Assert.Equal(2.1m, shortStop.StopDistance);
+        Assert.Equal(95.1m, shortStop.StopPrice);
+
+        // Short CLV > 0.40 rejects even when close < ORL (95.0) and close < VWAP (~95.2) without triggering SEC Rule 201:
+        // High = 98.5, Low = 91.0 (-9% > -10% SSR), Close = 94.5 -> CLV = 3.5 / 7.5 = 0.4667 > 0.40.
+        var highClvShortDaily = (OhlcvBar[])shortDaily.Clone();
+        var highClvShortSnaps = (IndicatorSnapshot[])shortSnaps.Clone();
+        highClvShortDaily[20] = DailyBar(mondayDate, ny, 98m, 98.5m, 91m, 94.5m, 500_000m);
+        highClvShortSnaps[20] = highClvShortSnaps[20] with { CurrentPrice = 94.5m };
+        var highClvShortSignal = generator.CreateTradeSignal(
+            shortV2, highClvShortDaily, highClvShortSnaps, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: shortFiveMin, availableCatalysts: [fridayAmcNegativeEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.True(highClvShortSignal.CloseLocationValue > 0.40m);
+        Assert.StartsWith("short_close_location_above_maximum", evaluator.GetShortEntryRejection(shortV2, highClvShortSignal, 1.0m));
+
+        // Short contradictory positive guidance veto through SignalGenerator + BasicStrategyEvaluator.
+        var shortContradictoryEarnings = fridayAmcNegativeEarnings with
+        {
+            Headline = "ACME Q2 EPS $0.90 Misses $1.10 Estimate; Raises Fourth-Quarter Sales Guidance"
+        };
+        var shortVetoSignal = generator.CreateTradeSignal(
+            shortV2, shortDaily, shortSnaps, 20,
+            asOfUtc: mondayCutoff, fiveMinuteBars: shortFiveMin, availableCatalysts: [shortContradictoryEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.StartsWith("contradictory_positive_guidance_veto", evaluator.GetShortEntryRejection(shortV2, shortVetoSignal, 1.0m));
+
+        // Direction: short derives negative bias polarity even when short_setup_type is not news_orb_breakdown.
+        var genericShortWithGuidanceVeto = shortV2 with
+        {
+            EntryRules = shortV2.EntryRules with
+            {
+                ShortSetupType = "momentum",
+                OpeningRangeMinutes = 0,
+                MinOpeningRelativeVolume = null,
+                RequireOpeningStayedAtOrBelowVwap = false,
+                RequireDailyCloseBelowOpeningRangeLow = false,
+                RequireDailyCloseBelowSessionVwap = false
+            }
+        };
+        var genericShortVetoSignal = generator.CreateTradeSignal(
+            genericShortWithGuidanceVeto, shortDaily, shortSnaps, 20,
+            asOfUtc: mondayCutoff, availableCatalysts: [shortContradictoryEarnings],
+            sessionSchedules: schedules, ignoreObservedReceiptForHistoricalResearch: true)!;
+        Assert.StartsWith("contradictory_positive_guidance_veto", genericShortVetoSignal.CatalystCategoryRejectionDetail);
+    }
+
+    // Verifies catalog authorization, round-trip YAML serialization, v2 rule settings, invalid config refusals,
+    // and byte-for-byte preservation of both v1 canonical hashes when v2 research variants are registered.
+    [Fact]
+    public void NewsOrbV2CatalogArtifacts_ValidateRoundTripAndPreserveV1CanonicalHashes()
+    {
+        var reader = new SimpleYamlReader();
+        var catalog = new StrategyArtifactCatalog(Root, Path.Combine(Root, "configs", "strategy-catalog.json"), reader);
+        var artifacts = catalog.GetSnapshot().ExecutableArtifacts;
+
+        var longV1 = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.news-orb-swing" && a.Identity.SemanticVersion == "1.0.0");
+        var longV2 = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.news-orb-swing" && a.Identity.SemanticVersion == "2.0.0");
+        var shortV1 = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.news-orb-breakdown" && a.Identity.SemanticVersion == "1.0.0");
+        var shortV2 = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.news-orb-breakdown" && a.Identity.SemanticVersion == "2.0.0");
+
+        // Both v1 hashes remain completely unchanged.
+        Assert.Equal("15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2", longV1.Identity.ContentSha256);
+        Assert.Equal("140f1027c608f3c3509cd98491a498910bb63ea31da378525d3fc638632ad1a0", shortV1.Identity.ContentSha256);
+        Assert.False(longV1.ResolvedStrategy.EntryRules.UsePreviousSessionCloseNewsWindow);
+        Assert.False(longV1.ResolvedStrategy.EntryRules.VetoContradictoryGuidance);
+        Assert.False(shortV1.ResolvedStrategy.EntryRules.UsePreviousSessionCloseNewsWindow);
+        Assert.False(shortV1.ResolvedStrategy.EntryRules.VetoContradictoryGuidance);
+
+        // Both v2 artifacts bind to swing-daily-v2-as-traded-research-v1, derive from 1.0.0, and stay research-only.
+        foreach (var (v2, v1) in new[] { (longV2, longV1), (shortV2, shortV1) })
+        {
+            Assert.Null(catalog.GetDisabledReason(v2));
+            Assert.Equal(StrategyLifecycleState.Research, v2.EffectiveLifecycle);
+            Assert.Equal("swing-daily-v2-as-traded-research-v1", v2.AdmissionProfile.ProfileId);
+            Assert.Equal(v1.Identity, v2.DerivedFromIdentity);
+            Assert.True(v2.ResolvedStrategy.EntryRules.UsePreviousSessionCloseNewsWindow);
+            Assert.True(v2.ResolvedStrategy.EntryRules.VetoContradictoryGuidance);
+            Assert.True(v2.ResolvedStrategy.ExitRules.UsesMtr14);
+            Assert.Contains(catalog.GetSelectable(StrategySelectionMode.Backtest), a => a.Identity == v2.Identity);
+
+            var tmp = Path.Combine(Path.GetTempPath(), $"tf-newsorb-v2-rt-{Guid.NewGuid():N}.yaml");
+            try
+            {
+                File.WriteAllText(tmp, RunConfigWriter.SerializeStrategyYaml(v2.ResolvedStrategy));
+                Assert.Equivalent(v2.ResolvedStrategy with { CatalogResearch = null }, reader.ReadStrategy(tmp), strict: true);
+            }
+            finally
+            {
+                File.Delete(tmp);
+            }
+        }
+
+        Assert.Equal(0.55m, longV2.ResolvedStrategy.EntryRules.MinCloseLocationValue);
+        Assert.Equal(0.40m, shortV2.ResolvedStrategy.EntryRules.MaxShortCloseLocationValue);
+        Assert.Empty(catalog.GetSelectable(StrategySelectionMode.RunPaperExperiment));
+        Assert.Empty(catalog.GetSelectable(StrategySelectionMode.RunPaperShadow));
+        Assert.Empty(catalog.GetSelectable(StrategySelectionMode.RunLive));
+
+        // Invalid YAML combinations fail closed: missing allowed_catalyst_categories, non-1d timeframe for
+        // use_previous_session_close_news_window, and bidirectional direction (long_short / both) with veto_contradictory_guidance.
+        var v2YamlPath = Path.Combine(Root, "configs/backtest/strategies/news-orb-swing.bt-v2.yaml");
+        var v2Yaml = File.ReadAllText(v2YamlPath);
+        void AssertV2InvalidYaml(string editedYaml)
+        {
+            var tmpPath = Path.Combine(Path.GetTempPath(), $"tf-newsorb-v2-invalid-{Guid.NewGuid():N}.yaml");
+            try
+            {
+                File.WriteAllText(tmpPath, editedYaml);
+                Assert.Throws<InvalidOperationException>(() => reader.ReadStrategy(tmpPath));
+            }
+            finally
+            {
+                File.Delete(tmpPath);
+            }
+        }
+
+        AssertV2InvalidYaml(v2Yaml.Replace("  allowed_catalyst_categories: earnings,guidance,fda,contract,upgrade", "  allowed_catalyst_categories:", StringComparison.Ordinal));
+        AssertV2InvalidYaml(v2Yaml
+            .Replace("  use_previous_session_close_news_window: true", "  use_previous_session_close_news_window: false", StringComparison.Ordinal)
+            .Replace("  allowed_catalyst_categories: earnings,guidance,fda,contract,upgrade", "  allowed_catalyst_categories:", StringComparison.Ordinal));
+        AssertV2InvalidYaml(v2Yaml
+            .Replace("timeframe: 1d", "timeframe: 5m", StringComparison.Ordinal)
+            .Replace("  setup_type: news_orb_swing", "  setup_type: momentum", StringComparison.Ordinal)
+            .Replace("  opening_range_minutes: 30", "  opening_range_minutes: 0", StringComparison.Ordinal)
+            .Replace("  min_opening_relative_volume: 2.0", "  min_opening_relative_volume:", StringComparison.Ordinal)
+            .Replace("  require_daily_close_above_opening_range_high: true", "  require_daily_close_above_opening_range_high: false", StringComparison.Ordinal)
+            .Replace("  require_daily_close_above_session_vwap: true", "  require_daily_close_above_session_vwap: false", StringComparison.Ordinal));
+        AssertV2InvalidYaml(v2Yaml.Replace("direction: long", "direction: long_short", StringComparison.Ordinal));
+        AssertV2InvalidYaml(v2Yaml.Replace("direction: long", "direction: both", StringComparison.Ordinal));
+    }
+
+    // Builds a 21-session News ORB daily/5m/schedule fixture for deterministic v1 vs v2 signal evaluation tests.
+    private static (OhlcvBar[] DailyBars, IndicatorSnapshot[] Snapshots, List<OhlcvBar> FiveMinBars, Dictionary<DateOnly, MarketSessionSchedule> Schedules)
+        BuildNewsOrbFixture(IReadOnlyList<DateOnly> tradingDates, TimeZoneInfo ny, bool closeLocationHigh)
+    {
+        var dailyBars = new OhlcvBar[tradingDates.Count];
+        var snapshots = new IndicatorSnapshot[tradingDates.Count];
+        var fiveMinBars = new List<OhlcvBar>();
+        var schedules = new Dictionary<DateOnly, MarketSessionSchedule>();
+
+        for (var i = 0; i < tradingDates.Count - 1; i++)
+        {
+            var date = tradingDates[i];
+            schedules[date] = new MarketSessionSchedule(date, true, new TimeOnly(9, 30), new TimeOnly(16, 0));
+            dailyBars[i] = DailyBar(date, ny, 100m, 105m, 100m, 100m, 300_000m);
+            snapshots[i] = Snapshot(dailyBars[i].Timestamp, 100m, atr: 2.0m) with { Mtr14 = 2.0m };
+            fiveMinBars.AddRange(BuildOpeningSixBars(date, ny, 100m, 102m, 99m, 101m, 20_000m));
+        }
+
+        var lastIndex = tradingDates.Count - 1;
+        var signalDate = tradingDates[lastIndex];
+        schedules[signalDate] = new MarketSessionSchedule(signalDate, true, new TimeOnly(9, 30), new TimeOnly(16, 0));
+        var close = closeLocationHigh ? 107m : 105.2m;
+        dailyBars[lastIndex] = DailyBar(signalDate, ny, 102m, 108m, 101.5m, close, 500_000m);
+        snapshots[lastIndex] = Snapshot(dailyBars[lastIndex].Timestamp, close, atr: 2.5m) with { Mtr14 = 2.1m };
+        fiveMinBars.AddRange(BuildOpeningSixBars(signalDate, ny, 102m, 105m, 101.5m, 104m, 50_000m));
+        fiveMinBars.Add(FiveMinuteBar(ToUtc(signalDate, new TimeOnly(15, 0), ny), 104m, 107m, 103.5m, 106.5m, 200_000m));
+        return (dailyBars, snapshots, fiveMinBars, schedules);
     }
 
     // Verifies cache_only backtests with a 400-day candle warmup:

@@ -1394,10 +1394,16 @@ public sealed partial class BacktestRunner(
         foreach (var strategy in strategies)
         {
             var rules = strategy.EntryRules;
+            var delayHours = Math.Max(0, rules.CatalystReceiptDelayMinutes ?? 0) / 60d;
             if (HistoricalNewsPresenceEvaluation.UsesMaxNewsAge(rules) && rules.MaxNewsAgeHours > 0m)
             {
-                var delayHours = Math.Max(0, rules.CatalystReceiptDelayMinutes ?? 0) / 60d;
                 lookbackHours = Math.Max(lookbackHours, (double)rules.MaxNewsAgeHours + DailyBarSlackHours + delayHours);
+            }
+
+            if (rules.UsePreviousSessionCloseNewsWindow)
+            {
+                // Include shared 120h lookback (96h 3-day holiday + 24h daily-bar slack) plus receipt delay so Friday AMC news is loaded on Monday/Tuesday windowStart.
+                lookbackHours = Math.Max(lookbackHours, StrategySubscriptionPlan.PreviousSessionCloseLookbackHours + delayHours);
             }
 
             if (rules.VetoFreshNewsHours is > 0m)

@@ -68,9 +68,9 @@ public sealed class StrategySubscriptionPlanTests
             TimeWindow = run.TimeWindow with { WarmupSessions = 20 } }, [strategy], start, start.AddDays(8), calendar));
     }
 
-    // All 13 active catalog variants declare exact indicator masks, parity guards, catalyst windows, and admission profile keys.
+    // All 15 active catalog variants declare exact indicator masks, parity guards, catalyst windows, and admission profile keys.
     [Fact]
-    public void FeatureSets_AllThirteenActiveVariantsEnforceParityGuardsAndProfileKeys()
+    public void FeatureSets_AllFifteenActiveVariantsEnforceParityGuardsAndProfileKeys()
     {
         var root = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
@@ -79,7 +79,7 @@ public sealed class StrategySubscriptionPlanTests
             .Where(artifact => !artifact.Identity.SemanticVersion.Contains("-gate-", StringComparison.Ordinal))
             .ToArray();
 
-        Assert.Equal(13, active.Length);
+        Assert.Equal(15, active.Length);
 
         var runtimes = active.Select(artifact => new AuthorizedRuntimeStrategy(
             artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile)).ToArray();
@@ -105,7 +105,7 @@ public sealed class StrategySubscriptionPlanTests
 
         // Parity Guards 1 & 2: every swing variant keeps Atr14 + DailyRvol and never requires 5m snapshots.
         var swingEntries = byKey.Where(pair => !pair.Key.StartsWith("technical.opening-range-breakout@", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(10, swingEntries.Length);
+        Assert.Equal(12, swingEntries.Length);
         foreach (var (_, sub) in swingEntries)
         {
             Assert.True(sub.Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14));
@@ -127,9 +127,13 @@ public sealed class StrategySubscriptionPlanTests
         Assert.Null(bsb.Strategy.EntryRules.MinAverageDollarVolume);
         Assert.Equal(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.DailyRvol | IndicatorFeatureFlags.Bollinger20, bsb.Features.Flags);
 
-        // News ORB & Rubber Band declare non-zero catalyst windows; non-news swing strategies declare TimeSpan.Zero.
+        // News ORB & Rubber Band declare non-zero catalyst windows; v2 previous-session-close window allocates >= 120h and MTR-14.
         Assert.True(byKey["technical.news-orb-swing@1.0.0"].Features.MaxCatalystLookback > TimeSpan.FromHours(40));
         Assert.True(byKey["technical.news-orb-breakdown@1.0.0"].Features.MaxCatalystLookback > TimeSpan.FromHours(40));
+        Assert.True(byKey["technical.news-orb-swing@2.0.0"].Features.MaxCatalystLookback >= TimeSpan.FromHours(120));
+        Assert.True(byKey["technical.news-orb-breakdown@2.0.0"].Features.MaxCatalystLookback >= TimeSpan.FromHours(120));
+        Assert.True(byKey["technical.news-orb-swing@2.0.0"].Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.Mtr14 | IndicatorFeatureFlags.DailyRvol));
+        Assert.True(byKey["technical.news-orb-breakdown@2.0.0"].Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.Mtr14 | IndicatorFeatureFlags.DailyRvol));
         Assert.True(byKey["technical.rubber-band-reclaim@1.0.0"].Features.MaxCatalystLookback >= TimeSpan.FromHours(72));
         Assert.Equal(TimeSpan.Zero, byKey["technical.parabolic-exhaustion-short@1.0.0"].Features.MaxCatalystLookback);
 

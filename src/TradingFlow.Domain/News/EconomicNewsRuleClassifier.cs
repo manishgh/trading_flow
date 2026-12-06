@@ -73,6 +73,11 @@ public static class EconomicNewsRuleClassifier
     private static readonly Regex Policy = Pattern(@"\b(?:tariffs?|sanctions?|legislation|government|congress|federal reserve|central bank|export controls?|war|invasion|ceasefire)\b");
     private static readonly Regex Positive = Pattern(@"\b(?:raises?|raised|boosts?|boosted|upgrades?|upgraded|beats?|beat)\b");
     private static readonly Regex Negative = Pattern(@"\b(?:cuts?|cut|lowers?|lowered|withdraws?|withdrew|downgrades?|downgraded|misses?|missed)\b");
+    private static readonly Regex RawLineBreaks = new(@"[\r\n]+", RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout);
+    private static readonly Regex BlockBreakTag = new(@"</?(?:p|div|li|br|h[1-6]|tr|blockquote)\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout);
+    private static readonly Regex AnyHtmlTag = new("<[^>]*>", RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout);
+    private static readonly Regex HorizontalWhitespace = new(@"[^\S\r\n]+", RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout);
+    private static readonly Regex BlankLineRuns = new(@"(?:\s*[\r\n]+\s*)+", RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout);
 
     public static EconomicNewsRuleResult Classify(EconomicNewsRuleInput input, DateTimeOffset classifiedAtUtc)
     {
@@ -81,7 +86,7 @@ public static class EconomicNewsRuleClassifier
             throw new ArgumentException("Persist the actual nondefault UTC classification time.", nameof(classifiedAtUtc));
         if (input.Headline is null || input.Headline.Length > 32_000 || (input.Summary?.Length ?? 0) > 100_000 || (input.Body?.Length ?? 0) > 1_000_000)
             throw new ArgumentException("News text exceeds the bounded research input contract.", nameof(input));
-        var headline = Text(input.Headline); var summary = Text(input.Summary); var body = Text(input.Body);
+        var headline = NormalizeText(input.Headline); var summary = NormalizeText(input.Summary); var body = NormalizeText(input.Body);
         // Supplied-text provenance follows the archive contract, independently of
         // whether HTML normalization leaves enough readable evidence to classify.
         var support = !String.IsNullOrWhiteSpace(input.Body) ? EconomicNewsTextSupport.BodySupported : !String.IsNullOrWhiteSpace(input.Summary)
@@ -142,7 +147,7 @@ public static class EconomicNewsRuleClassifier
     {
         // Sentence windows keep unrelated historical/background paragraphs from lending
         // verbs to a bare headline noun. All matches remain visible to the reviewer.
-        foreach (var sentence in Regex.Split(text, @"(?<=[.!?])\s+", RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout)) {
+        foreach (var sentence in Regex.Split(text, @"(?:(?<=[.!?])\s+|[\r\n]+)", RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout)) {
             if (sentence.Length == 0) continue;
             foreach (var rule in Rules) {
                 foreach (Match match in rule.Pattern.Matches(sentence)) cues.Add(new(rule.Id, rule.Category, field, match.Value,
@@ -161,7 +166,23 @@ public static class EconomicNewsRuleClassifier
         (cue.Category != CatalystNewsCategory.AnalystAction ||
             Pattern(@"^(?:upgraded|downgraded)\s+(?:to|from)\b").IsMatch(cue.MatchedText));
 
-    private static string Text(string? raw) => String.IsNullOrWhiteSpace(raw) ? "" :
-        Regex.Replace(WebUtility.HtmlDecode(Regex.Replace(raw, "<[^>]*>", " ", RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout)),
-            @"\s+", " ", RegexOptions.CultureInvariant, NewsPatterns.MatchTimeout).Trim();
+    /// <summary>
+    /// Strips HTML markup, decodes HTML entities (including non-breaking spaces), and normalizes whitespace.
+    /// Preserves HTML block boundaries (<c>&lt;p&gt;</c>, <c>&lt;br&gt;</c>, <c>&lt;div&gt;</c>, <c>&lt;li&gt;</c>, etc.)
+    /// as newline separators so adjacent paragraphs without trailing punctuation do not merge into one sentence.
+    /// </summary>
+    public static string NormalizeText(string? raw)
+    {
+        if (String.IsNullOrWhiteSpace(raw))
+        {
+            return "";
+        }
+
+        var singleLine = RawLineBreaks.Replace(raw, " ");
+        var blockSeparated = BlockBreakTag.Replace(singleLine, "\n");
+        var stripped = AnyHtmlTag.Replace(blockSeparated, " ");
+        var decoded = WebUtility.HtmlDecode(stripped);
+        var compactSpaces = HorizontalWhitespace.Replace(decoded, " ");
+        return BlankLineRuns.Replace(compactSpaces, "\n").Trim();
+    }
 }

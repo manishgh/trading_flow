@@ -175,6 +175,25 @@
       }
     },
     {
+      "sourcePath": "configs/backtest/strategies/news-orb-swing.bt-v2.yaml",
+      "strategyId": "technical.news-orb-swing",
+      "semanticVersion": "2.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 6 December 2026 (parallel-architecture-quant-ui-review.md Section 2, Post-Earnings Swing v2): Derived from technical.news-orb-swing@1.0.0 with previous-session-close news window (captures Friday AMC earnings on Monday and post-holiday Tuesday reactions), contradictory forward-guidance veto (rejects earnings beats paired with guidance cuts across the window), daily close location value >= 0.55, and MTR-14 initial stop volatility unit (1.0 * MTR-14 stop, 2.5R target) so Day-D's earnings bar does not inflate the initial stop. Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.news-orb-swing",
+        "semanticVersion": "1.0.0",
+        "contentSha256": "15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "604e51d64254b1375e63587e6c91e5421fc2dfbce9153af3394436101f0e09d5"
+      }
+    },
+    {
       "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakdown.bt-v1.yaml",
       "strategyId": "technical.bollinger-squeeze-breakdown",
       "semanticVersion": "1.0.0",
@@ -200,6 +219,25 @@
         "horizon": "swing",
         "warmupSessions": 260,
         "legacyContentSha256": "140f1027c608f3c3509cd98491a498910bb63ea31da378525d3fc638632ad1a0"
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/news-orb-breakdown.bt-v2.yaml",
+      "strategyId": "technical.news-orb-breakdown",
+      "semanticVersion": "2.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 6 December 2026 (parallel-architecture-quant-ui-review.md Section 2, Post-Earnings Swing v2): Derived from technical.news-orb-breakdown@1.0.0 with previous-session-close news window (captures Friday AMC earnings on Monday and post-holiday Tuesday reactions), contradictory forward-guidance veto (rejects earnings misses paired with guidance raises across the window), short close location value <= 0.40, and MTR-14 initial stop volatility unit (1.0 * MTR-14 stop, 2.5R target) so Day-D's earnings bar does not inflate the initial stop. Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.news-orb-breakdown",
+        "semanticVersion": "1.0.0",
+        "contentSha256": "140f1027c608f3c3509cd98491a498910bb63ea31da378525d3fc638632ad1a0"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260,
+        "legacyContentSha256": "8734a6ff97f20b20673b78ca0cd9a3a4a9fe786399718044bc662caba290e83e"
       }
     },
     {

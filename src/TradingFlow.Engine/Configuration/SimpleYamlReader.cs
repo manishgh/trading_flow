@@ -209,7 +209,9 @@ public sealed class SimpleYamlReader
                 MinParabolicAtrAboveEma21: OptionalDecimal(map, "entry_rules.min_parabolic_atr_above_ema21"),
                 MinShootingStarWickToBody: OptionalDecimal(map, "entry_rules.min_shooting_star_wick_to_body"),
                 MaxShootingStarCloseLocation: OptionalDecimal(map, "entry_rules.max_shooting_star_close_location"),
-                AverageRangeMethod: OptionalNullableString(map, "entry_rules.average_range_method")),
+                AverageRangeMethod: OptionalNullableString(map, "entry_rules.average_range_method"),
+                UsePreviousSessionCloseNewsWindow: OptionalBool(map, "entry_rules.use_previous_session_close_news_window", false),
+                VetoContradictoryGuidance: OptionalBool(map, "entry_rules.veto_contradictory_guidance", false)),
             new ConfluenceRules(
                 OptionalBool(map, "confluence.enabled", false),
                 OptionalString(map, "confluence.timeframe", RequireString(map, "timeframe")),
@@ -1135,6 +1137,29 @@ public sealed class SimpleYamlReader
             {
                 throw new InvalidOperationException(
                     "entry_rules.veto_short_news_sentiment_at_or_above requires entry_rules.enable_short: true and entry_rules.allowed_catalyst_categories.");
+            }
+        }
+
+        if (rules.UsePreviousSessionCloseNewsWindow &&
+            (!strategy.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase) ||
+             string.IsNullOrWhiteSpace(rules.AllowedCatalystCategories)))
+        {
+            throw new InvalidOperationException(
+                "entry_rules.use_previous_session_close_news_window requires timeframe: 1d and entry_rules.allowed_catalyst_categories.");
+        }
+
+        if (rules.VetoContradictoryGuidance)
+        {
+            if (string.IsNullOrWhiteSpace(rules.AllowedCatalystCategories))
+            {
+                throw new InvalidOperationException(
+                    "entry_rules.veto_contradictory_guidance requires entry_rules.allowed_catalyst_categories.");
+            }
+
+            if (strategy.Direction.Trim().ToLowerInvariant() is not ("long" or "short"))
+            {
+                throw new InvalidOperationException(
+                    "entry_rules.veto_contradictory_guidance requires a directional strategy (direction: long or direction: short).");
             }
         }
     }
