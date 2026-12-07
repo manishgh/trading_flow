@@ -16,47 +16,6 @@ namespace TradingFlow.Tests;
 
 public sealed partial class ChartProjectionTests(ITestOutputHelper output)
 {
-    // The two right-side bars and their receipt clock determine when a pivot can appear.
-    [Fact]
-    public void ConfirmedPivotWaitsForLateSecondRightBarAndRetractsOnRevision()
-    {
-        var date = new DateOnly(2026, 8, 26);
-        var open = ChartBarProjector.At(date, new TimeOnly(9, 30));
-        var bars = Enumerable.Range(0, 120).Select(index => PivotBar(open.AddMinutes(index * 15), date)).ToArray();
-        bars[117] = bars[117] with { Bar = bars[117].Bar with { High = 110m } };
-        var late = bars[^1].EndUtc.AddSeconds(63);
-        bars[^1] = bars[^1] with { AvailableAtUtc = late };
-        var active = new HashSet<DateOnly> { date };
-
-        Assert.Empty(ChartSupportResistance.Calculate("TEST:15m", bars, active, late.AddTicks(-1), 100m));
-        var band = Assert.Single(ChartSupportResistance.Calculate("TEST:15m", bars, active, late, 100m));
-        Assert.Equal("resistance", band.Type);
-        Assert.Equal(bars[117].Bar.Timestamp, band.FirstPivotUtc);
-        Assert.Equal(bars[^1].EndUtc, band.LatestConfirmationUtc);
-        Assert.Equal(late, band.EffectiveAtUtc);
-        Assert.Equal(1, band.PivotCount);
-        Assert.Equal(band.Id, Assert.Single(ChartSupportResistance.Calculate("TEST:15m", bars, active, late.AddMinutes(1), 100m)).Id);
-
-        bars[118] = bars[118] with { Bar = bars[118].Bar with { High = 110m }, AvailableAtUtc = late.AddMinutes(1) };
-        Assert.Empty(ChartSupportResistance.Calculate("TEST:15m", bars, active, late.AddMinutes(1), 100m));
-    }
-
-    // An unresolved gap starts the fixed ATR warm-up again, and inactive dates retire pivots.
-    [Fact]
-    public void AGapOrSessionExpirySuppressesThePreviousPivot()
-    {
-        var date = new DateOnly(2026, 8, 26);
-        var open = ChartBarProjector.At(date, new TimeOnly(9, 30));
-        var bars = Enumerable.Range(0, 120).Select(index => PivotBar(open.AddMinutes(index * 15), date)).ToArray();
-        bars[117] = bars[117] with { Bar = bars[117].Bar with { Low = 90m } };
-        var end = bars[^1].EndUtc;
-        Assert.Empty(ChartSupportResistance.Calculate("TEST:15m", bars, new HashSet<DateOnly> { date.AddDays(1) }, end, 100m));
-
-        bars[^2] = bars[^2] with { Continuity = 1 };
-        bars[^1] = bars[^1] with { Continuity = 1 };
-        Assert.Empty(ChartSupportResistance.Calculate("TEST:15m", bars, new HashSet<DateOnly> { date }, end, 100m));
-    }
-
     // Quiet minutes prove coverage at their observation time and contribute no artificial OHLCV.
     [Fact]
     public void CoveredQuietMinuteCompletesFiveMinuteCandleWithoutSyntheticVolume()
@@ -550,8 +509,7 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         var verified = Assert.Single(rvol.Indicators!);
         Assert.Equal(20, verified.BaselineSampleCount);
         Assert.Equal(1d, Assert.Single(verified.Samples)[^1]);
-        Assert.NotEmpty(rvol.Zones);
-        Assert.All(rvol.Zones, zone => Assert.Equal("1d", zone.SourceTimeframe));
+        Assert.Empty(rvol.Zones);
         var average = await ReadFourAsync(baseKey with { Context = "month", Indicators = "sma50:1d" });
         Assert.Equal("1d", Assert.Single(average.Indicators!).SourceInterval);
         var together = baseKey with { Context = "year", Indicators = "rvol,sma50:1d,vwap" };
@@ -608,53 +566,6 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
             .ReturnsAsync(Array.Empty<EarningsCalendarEvent>());
         return new ChartSeriesService(new Lazy<IMarketDataProvider>(() => provider), candles ?? NullCandleStore.Instance,
             stream!, StreamingMarketStateOptions.Default, news.Object, earnings.Object, clock, NullLogger<ChartSeriesService>.Instance);
-    }
-
-    // Native daily structure has distinct week, month and year windows with the same source evidence.
-    [Theory]
-    [InlineData(3, true, true, true)]
-    [InlineData(10, false, true, true)]
-    [InlineData(90, false, false, true)]
-    [InlineData(260, false, false, false)]
-    public async Task NativeDailyContextSelectsConfirmedPivotByScheduledAge(int age, bool week, bool month, bool year)
-    {
-        var date = new DateOnly(2026, 11, 16);
-        var now = ChartBarProjector.At(date, new TimeOnly(20, 30));
-        var clock = new MutableChartClock(now);
-        var provider = new ChartHistoryFixture { Pivot = PreviousSessions(date, age + 2) };
-        var news = new Mock<INewsFeedRepository>();
-        news.Setup(repo => repo.QueryAsync(It.IsAny<NewsFeedQuery>(), It.IsAny<CancellationToken>())).ReturnsAsync(new NewsFeedPage([], 0));
-        var earnings = new Mock<IEarningsRepository>();
-        earnings.Setup(repo => repo.GetCalendarAsync(It.IsAny<DateOnly>(), It.IsAny<DateOnly>(), It.IsAny<IReadOnlyCollection<string>>(),
-            It.IsAny<CancellationToken>())).ReturnsAsync(Array.Empty<EarningsCalendarEvent>());
-        var series = new ChartSeriesService(new Lazy<IMarketDataProvider>(() => provider), NullCandleStore.Instance,
-            null!, StreamingMarketStateOptions.Default, news.Object, earnings.Object, clock, NullLogger<ChartSeriesService>.Instance);
-
-        foreach (var (context, expected) in new[] { ("week", week), ("month", month), ("year", year) })
-        {
-            var key = new ChartSeriesKey("TEST", "1d", "regular", context);
-            var snapshot = (await series.ReadAsync(key, null, default)).Snapshot;
-            if (expected)
-            {
-                var zone = Assert.Single(snapshot.Zones);
-                Assert.True(zone.CurrentOnly);
-                Assert.Equal("1d", zone.SourceTimeframe);
-                Assert.Equal(now, zone.EffectiveAtUtc);
-            }
-            else
-            {
-                Assert.Empty(snapshot.Zones);
-            }
-        }
-        Assert.Single(provider.Requests);
-
-        clock.Now = now.AddMinutes(3);
-        var reloaded = (await series.ReadAsync(new ChartSeriesKey("TEST", "1d", "regular", "year"), null, default)).Snapshot;
-        if (year)
-        {
-            Assert.Equal(now, Assert.Single(reloaded.Zones).EffectiveAtUtc);
-        }
-        Assert.Single(provider.Requests);
     }
 
     // A history page queries only its own publication window and retains separate receipt clocks.

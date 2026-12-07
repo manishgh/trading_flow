@@ -53,25 +53,6 @@
             <div class="audit-panel audit-stack">
                 <h2>Compare runs</h2>
                 <form method="get" class="audit-compare-form">
-                    <label for="CompareRuns">Compare up to three additional runs</label>
-                    <input id="CompareRuns" name="compareRuns" value="@Model.CompareRuns" maxlength="363" placeholder="run-one, run-two, run-three" />
-                    <button type="submit">Compare summaries and realised equity</button>
-                </form>
-                @if(Model.MultiRuns.Count > 0){
-                    <div class="table-scroll"><table class="data-grid-table"><thead><tr><th>Run</th><th>Evaluated</th><th>Accepted</th><th>Rejected</th><th>Tickers</th></tr></thead><tbody>
-                    @foreach(var run in Model.MultiRuns){<tr><th scope="row">@run.Name</th><td>@(run.Found ? run.Summary.Total.ToString() : "unavailable")</td><td>@(run.Found ? run.Summary.Accepted.ToString() : "—")</td><td>@(run.Found ? run.Summary.Rejected.ToString() : "—")</td><td>@(run.Found ? run.Summary.Tickers.ToString() : "—")</td></tr>}
-                    </tbody></table></div>
-                    <h3>Realised equity overlay</h3>
-                    <p class="muted">Return % against each strategy's starting capital, aligned by UTC exit date. This omits unrealised and within-position drawdown. Completed published artifacts only; no curves inferred from audit counts. Reload to change the selected completed runs.</p>
-                    @if(Model.EquitySeries.Count > 0){
-                        <svg viewBox="0 0 320 200" class="audit-equity-chart" role="img" aria-label="Realised equity overlay; details listed below">
-                            @for(var i=0;i<Model.EquitySeries.Count;i++){<path d="@Model.CurvePath(Model.EquitySeries[i])" class="audit-equity-line series-@(i%4)" />}
-                        </svg>
-                        <ul>@for(var i=0;i<Model.EquitySeries.Count;i++){var curve=Model.EquitySeries[i];<li class="series-@(i%4)">@curve.RunName · @curve.Strategy · @curve.Points.First().Date to @curve.Points.Last().Date · final @curve.Points.Last().ReturnPercent.ToString("0.##")% · @curve.Points.Count points @(curve.Reduced ? "(reduced)" : "")</li>}</ul>
-                    }
-                    @foreach(var detail in Model.EquityDetails){<p class="note">@detail</p>}
-                }
-                <form method="get" class="audit-compare-form">
                     <label for="CompareWith">Compare against run</label>
                     <input id="CompareWith" name="compareWith" value="@Model.CompareWith"
                            placeholder="another run name" autocomplete="off" />

@@ -495,7 +495,7 @@
                 const universe = preparationKey ? await api("preparation/accepted?key="+encodeURIComponent(preparationKey)) :
                     await api("universes/preview", { contractVersion: "1.0", horizon: horizons[0], sources,
                         ...(kind === 'paper' ? { paperMembershipMode: membershipMode } : {}) });
-                if(preparationKey && Date.now()>=Date.parse(universe.expiresAtUtc))throw new Error("Preparation evidence expired. Return to preparation and collect a new review.");
+                if(preparationKey && Date.now()>=Date.parse(universe.expiresAtUtc))throw new Error("Preparation snapshot expired. Select a current stock source and preview again.");
                 const base = {
                     contractVersion: "1.0", runName: get("RunName").trim() || kind + "_" + Date.now(),
                     universeSnapshotId: universe.universeSnapshotId, idempotencyKey: crypto.randomUUID(),

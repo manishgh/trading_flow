@@ -6,9 +6,9 @@ using TradingFlow.Web.Services.Desk;
 namespace TradingFlow.Web.Services;
 
 /// <summary>
-/// Aggregates live "running trades" across sources (wishlist paper runs, Stock Pulse and
+/// Aggregates live open positions across sources (wishlist paper runs, Stock Pulse and
 /// manual automation sessions) into a single per-stock list with unrealized P/L. Shared by
-/// the mobile API and the web Running Trades page so both stay consistent.
+/// the mobile API and the web Trading (/Orders) workspace so both stay consistent.
 /// </summary>
 public static class RunningTradesBuilder
 {
@@ -19,6 +19,15 @@ public static class RunningTradesBuilder
         CancellationToken token)
     {
         var account = await accountReader.ReadAsync(token);
+        return await ProjectAccountWithMetadataAsync(account, readLocalMetadata, protectionReader, configuredPositionLimit, source, token);
+    }
+
+    /// <summary>Enriches an already-read broker account snapshot with optional local labels and broker protection without re-reading the account.</summary>
+    public static async Task<AccountPositionsResponse> ProjectAccountWithMetadataAsync(DeskAccount account,
+        Func<CancellationToken, Task<IReadOnlyList<MobileRunningTrade>>> readLocalMetadata,
+        IPositionProtectionReader protectionReader, int? configuredPositionLimit, string? source,
+        CancellationToken token)
+    {
         if (!account.Available || !account.Holdings.Any(item => item.Quantity != 0))
             return ProjectAccount(account, [], new Dictionary<string, PositionProtection>(), configuredPositionLimit, source);
         // Missing local metadata must not hide actual holdings. Existing local

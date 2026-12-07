@@ -10,16 +10,9 @@
     var experimentMode = Model.PaperExecutionMode == "experiment";
     var startBlockedReason = Model.Strategies.Count == 0
         ? experimentMode
-            ? "No paper experiment is registered yet. Register one under Experiments, then start the run."
+            ? "No paper experiment strategy is authorized yet."
             : "No strategy is authorized for paper shadow runs yet. Choose Paper experiment under Authorization, or authorize a reviewed strategy first."
         : null;
-    var researchParameterDefaultsJson = System.Text.Json.JsonSerializer.Serialize(
-        Model.ResearchStrategies.Select(strategy => new
-        {
-            path = strategy.Path,
-            parameters = TradingFlow.Web.Models.PaperExperimentParameterInput.From(strategy.Definition)
-        }),
-        new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
 }
 
 <div class="paper-page execution-workspace">
@@ -226,70 +219,6 @@
         }
     </section>
 
-    <section class="paper-card" aria-labelledby="paper-experiments-title">
-        <h2 id="paper-experiments-title">Experiments</h2>
-        <p class="muted">Register a research strategy as a labelled paper experiment. The research file itself never changes.</p>
-        <details class="paper-experiment-registration" open="@(experimentMode && (Model.ExperimentParameters.ApplyOverrides || !ViewData.ModelState.IsValid))">
-            <summary>Register an experiment</summary>
-            @if (Model.ResearchStrategies.Count == 0)
-            {
-                <p class="muted">No research strategy is available to register.</p>
-            }
-            else
-            {
-                <form method="post" asp-page-handler="CreateExperiment">
-                    <input type="hidden" name="ConfigPath" value="@Model.ConfigPath" />
-                    <input type="hidden" name="WishlistId" value="@Model.SelectedWishlist?.Id" />
-                    <input type="hidden" name="ExperimentRegistrationOperationId" value="@Model.ExperimentRegistrationOperationId" />
-                    <input type="hidden" name="ExperimentRegistrationRequestedAtUtc" value="@Model.ExperimentRegistrationRequestedAtUtc.ToString("O")" />
-                    <div class="paper-pair">
-                        <div>
-                            <label for="ExperimentSourceStrategyPath">Research strategy</label>
-                            <select id="ExperimentSourceStrategyPath" name="ExperimentSourceStrategyPath" onchange="loadExperimentParameterDefaults(this.value)">
-                                @foreach (var strategy in Model.ResearchStrategies)
-                                {
-                                    <option value="@strategy.Path" selected="@(strategy.Path == Model.ExperimentSourceStrategyPath)">@strategy.Definition.StrategyName · @strategy.Identity.SemanticVersion</option>
-                                }
-                            </select>
-                        </div>
-                        <div>
-                            <label for="ExperimentSemanticVersion">Version</label>
-                            <input id="ExperimentSemanticVersion" name="ExperimentSemanticVersion" value="@Model.ExperimentSemanticVersion" placeholder="Same as research" />
-                        </div>
-                    </div>
-                    <label class="checkbox-field paper-check" for="ExperimentParameters_ApplyOverrides">
-                        <input asp-for="ExperimentParameters.ApplyOverrides" type="checkbox" onchange="toggleExperimentOverrides()" />
-                        <span>Change settings (needs a new version)</span>
-                    </label>
-                    <div id="ExperimentOverrideDetails" class="paper-overrides" hidden="@(!Model.ExperimentParameters.ApplyOverrides)">
-                        <p class="muted paper-note">Values start from the research strategy. The full list of changes is stored with the experiment.</p>
-                        <div class="paper-pair">
-                            <label asp-for="ExperimentParameters.MinVolumeSpike">Minimum volume ratio<input asp-for="ExperimentParameters.MinVolumeSpike" type="number" min="0" step="0.01" /></label>
-                            <label asp-for="ExperimentParameters.MaxVwapExtensionAtr">Most above VWAP (ATR)<input asp-for="ExperimentParameters.MaxVwapExtensionAtr" type="number" min="0.01" step="0.01" /></label>
-                            <label asp-for="ExperimentParameters.MinEntryRsi">Lowest entry RSI<input asp-for="ExperimentParameters.MinEntryRsi" type="number" min="0" max="100" step="0.1" /></label>
-                            <label asp-for="ExperimentParameters.MaxEntryRsi">Highest entry RSI<input asp-for="ExperimentParameters.MaxEntryRsi" type="number" min="0" max="100" step="0.1" /></label>
-                            <label asp-for="ExperimentParameters.ExecutionTimeframe">Execution timeframe<input asp-for="ExperimentParameters.ExecutionTimeframe" placeholder="1m, 5m, 1h" /></label>
-                            <label asp-for="ExperimentParameters.SlippageBps">Slippage (basis points)<input asp-for="ExperimentParameters.SlippageBps" type="number" min="0" step="0.1" /></label>
-                            <label asp-for="ExperimentParameters.ConfluenceTimeframe">Confirmation timeframe<input asp-for="ExperimentParameters.ConfluenceTimeframe" placeholder="15m, 1h, 1d" /></label>
-                            <label asp-for="ExperimentParameters.ConfluenceEmaPeriod">Confirmation EMA period<input asp-for="ExperimentParameters.ConfluenceEmaPeriod" type="number" min="1" step="1" /></label>
-                            <label asp-for="ExperimentParameters.StopAtrMultiple">Initial stop (ATR)<input asp-for="ExperimentParameters.StopAtrMultiple" type="number" min="0.01" step="0.01" /></label>
-                            <label asp-for="ExperimentParameters.TargetRMultiple">Profit target (R)<input asp-for="ExperimentParameters.TargetRMultiple" type="number" min="0.01" step="0.01" /></label>
-                            <label asp-for="ExperimentParameters.MaxHoldHours">Longest hold (hours)<input asp-for="ExperimentParameters.MaxHoldHours" type="number" min="0.25" step="0.25" /></label>
-                            <label asp-for="ExperimentParameters.MinHoldBarsBeforeTechnicalExit">Bars before a technical exit<input asp-for="ExperimentParameters.MinHoldBarsBeforeTechnicalExit" type="number" min="0" step="1" /></label>
-                            <label asp-for="ExperimentParameters.TrailingStopAtrMultiple">Trailing distance (ATR)<input asp-for="ExperimentParameters.TrailingStopAtrMultiple" type="number" min="0.01" step="0.01" /></label>
-                            <label asp-for="ExperimentParameters.TrailingActivationR">Trail starts at (R)<input asp-for="ExperimentParameters.TrailingActivationR" type="number" min="0" step="0.01" /></label>
-                        </div>
-                        <label class="checkbox-field paper-check"><input asp-for="ExperimentParameters.ConfluenceEnabled" type="checkbox" /><span>Require higher-timeframe confirmation</span></label>
-                        <label class="checkbox-field paper-check"><input asp-for="ExperimentParameters.EnableAtrTrailingStop" type="checkbox" /><span>Use an ATR trailing stop</span></label>
-                    </div>
-                    <div class="paper-actions-end">
-                        <button type="submit" class="button secondary">Register experiment</button>
-                    </div>
-                </form>
-            }
-        </details>
-    </section>
-
     <details class="paper-card paper-broker-check" open="@(Model.PaperSnapshot is not null)">
         <summary>Check the paper broker connection</summary>
         @if (Model.PaperSnapshot is null)
@@ -331,46 +260,6 @@
     <script>
         let currentStrategyUsesNews = @Model.SelectedStrategyUsesNews.ToString().ToLowerInvariant();
         const currentConfigNewsEnabled = @((selectedConfig?.Config.News.Enabled ?? true).ToString().ToLowerInvariant());
-        const researchParameterDefaults = @Html.Raw(researchParameterDefaultsJson);
-
-        function toggleExperimentOverrides() {
-            const enabled = document.getElementById('ExperimentParameters_ApplyOverrides')?.checked === true;
-            const details = document.getElementById('ExperimentOverrideDetails');
-            if (!details) return;
-            details.hidden = !enabled;
-            details.querySelectorAll('input, select').forEach(control => control.disabled = !enabled);
-        }
-
-        function loadExperimentParameterDefaults(strategyPath) {
-            const selected = researchParameterDefaults.find(item => item.path.toLowerCase() === strategyPath.toLowerCase());
-            if (!selected) return;
-            const parameters = selected.parameters;
-            const fields = {
-                'ExperimentParameters_MinVolumeSpike': 'minVolumeSpike',
-                'ExperimentParameters_MinEntryRsi': 'minEntryRsi',
-                'ExperimentParameters_MaxEntryRsi': 'maxEntryRsi',
-                'ExperimentParameters_MaxVwapExtensionAtr': 'maxVwapExtensionAtr',
-                'ExperimentParameters_ConfluenceTimeframe': 'confluenceTimeframe',
-                'ExperimentParameters_ConfluenceEmaPeriod': 'confluenceEmaPeriod',
-                'ExperimentParameters_StopAtrMultiple': 'stopAtrMultiple',
-                'ExperimentParameters_TargetRMultiple': 'targetRMultiple',
-                'ExperimentParameters_MaxHoldHours': 'maxHoldHours',
-                'ExperimentParameters_TrailingStopAtrMultiple': 'trailingStopAtrMultiple',
-                'ExperimentParameters_TrailingActivationR': 'trailingActivationR',
-                'ExperimentParameters_MinHoldBarsBeforeTechnicalExit': 'minHoldBarsBeforeTechnicalExit',
-                'ExperimentParameters_ExecutionTimeframe': 'executionTimeframe',
-                'ExperimentParameters_SlippageBps': 'slippageBps'
-            };
-            Object.entries(fields).forEach(([id, property]) => {
-                const input = document.getElementById(id);
-                if (input) input.value = parameters[property] ?? '';
-            });
-            document.getElementById('ExperimentParameters_ConfluenceEnabled').checked = Boolean(parameters.confluenceEnabled);
-            document.getElementById('ExperimentParameters_EnableAtrTrailingStop').checked = Boolean(parameters.enableAtrTrailingStop);
-            document.getElementById('ExperimentParameters_ApplyOverrides').checked = false;
-            document.getElementById('ExperimentSemanticVersion').value = '';
-            toggleExperimentOverrides();
-        }
 
         function updateNewsToggle() {
             const checkbox = document.getElementById('NewsEnabledCheckbox');
@@ -453,7 +342,6 @@
         document.getElementById('AllowExtendedHoursTradingCheckbox')?.addEventListener('change', updateExtendedHoursExecution);
         updateExtendedHoursExecution();
         updateNewsToggle();
-        toggleExperimentOverrides();
         updateSourceParts();
     </script>
 }

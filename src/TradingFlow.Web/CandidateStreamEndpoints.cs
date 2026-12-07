@@ -17,14 +17,6 @@ public static class CandidateStreamEndpoints
     public static RouteGroupBuilder MapCandidateStreamEndpoints(this RouteGroupBuilder group, CandidateStreamOptions? settings = null)
     {
         var options = settings ?? CandidateStreamOptions.Default;
-        group.MapGet("/candidate-runs/{runId:guid}/events/batch", async (Guid runId, long? after,
-            ICandidateQueryService queries, ICandidateEventStreamService stream, CancellationToken cancellationToken) =>
-        {
-            if (after < 0) return Results.BadRequest(Error("event_cursor_invalid", "Cursor must be non-negative."));
-            if (await queries.GetRunAsync(runId, cancellationToken) is null) return Results.NotFound();
-            var batch = await stream.ReadAsync(runId, after ?? 0, 100, cancellationToken);
-            return batch.RequiresResync ? Results.Conflict(Error("event_cursor_expired", "Reload the candidate run snapshot.")) : Results.Ok(batch);
-        });
         group.MapGet("/candidate-runs/{runId:guid}/events", async (Guid runId, long? after, HttpContext context,
             ICandidateQueryService queries, ICandidateEventStreamService stream, CancellationToken cancellationToken) =>
         {

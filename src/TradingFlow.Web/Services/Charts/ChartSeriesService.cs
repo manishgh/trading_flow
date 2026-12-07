@@ -105,8 +105,7 @@ public sealed partial class ChartSeriesService(
 
         var daily = key.Interval == "1d";
         var studies = ChartIndicatorProfile.Read(key);
-        var needsDaily = !daily && (key.Context != "intraday" && beforeUtc is null ||
-            studies.Any(study => study.SourceInterval == "1d"));
+        var needsDaily = !daily && studies.Any(study => study.SourceInterval == "1d");
         var anchor = ChartBarProjector.NewYorkDate(cutoff.AddTicks(-1));
         var historyKey = new ChartHistoryKey(key.Symbol, daily, anchor);
         ChartHistoryBatch history;
@@ -133,7 +132,7 @@ public sealed partial class ChartSeriesService(
         var canonical = daily || beforeUtc is not null ? null : await stream.ReadChartCanonicalAsync(
             key.Symbol, ChartBarProjector.At(history.Sessions[0], TimeOnly.MinValue), cutoff, requestedAt, token);
         var asOf = clock.GetUtcNow().ToUniversalTime();
-        var projection = ReadProjection(key with { Indicators = "" }, history, dailyHistory, canonical, projector,
+        var projection = ReadProjection(key with { Indicators = "" }, history, canonical, projector,
             cutoff, asOf, beforeUtc is not null);
         var visible = projection.Visible;
         if (visible.Count == 0)
@@ -211,20 +210,20 @@ public sealed partial class ChartSeriesService(
     // Reuse exact completed inputs within the same close boundary; status and
     // freshness are evaluated outside this memo. Historical cursor pages do not displace recent views.
     private ProjectedChart ReadProjection(
-        ChartSeriesKey key, ChartHistoryBatch history, ChartHistoryBatch? dailyHistory,
+        ChartSeriesKey key, ChartHistoryBatch history,
         ChartCanonicalSession? canonical, ChartBarProjector projector,
         DateTimeOffset cutoff, DateTimeOffset asOf, bool paged)
     {
         if (paged)
         {
-            return Project(key, history, dailyHistory, canonical, projector, cutoff, asOf, paged);
+            return Project(key, history, canonical, projector, cutoff, asOf);
         }
         var minute = cutoff.UtcTicks / TimeSpan.TicksPerMinute;
         Lazy<ProjectedChart> result;
         lock (projectionGate)
         {
             if (projections.TryGetValue(key, out var previous) && ReferenceEquals(previous.History, history) &&
-                ReferenceEquals(previous.DailyHistory, dailyHistory) && previous.Minute == minute &&
+                previous.Minute == minute &&
                 SameCanonicalInputs(previous.Canonical, canonical))
             {
                 result = previous.Result;
@@ -235,9 +234,9 @@ public sealed partial class ChartSeriesService(
                 {
                     projections.Remove(projections.MinBy(item => item.Value.Used).Key);
                 }
-                result = new Lazy<ProjectedChart>(() => Project(key, history, dailyHistory, canonical, projector, cutoff, asOf, paged));
+                result = new Lazy<ProjectedChart>(() => Project(key, history, canonical, projector, cutoff, asOf));
             }
-            projections[key] = new ProjectionMemo(history, dailyHistory, canonical, minute, asOf, result);
+            projections[key] = new ProjectionMemo(history, canonical, minute, asOf, result);
         }
         return result.Value;
     }
@@ -250,9 +249,9 @@ public sealed partial class ChartSeriesService(
 
     // Derive all interval values from one reconciled input without carrying chart clocks into availability.
     private static ProjectedChart Project(
-        ChartSeriesKey key, ChartHistoryBatch history, ChartHistoryBatch? dailyHistory,
+        ChartSeriesKey key, ChartHistoryBatch history,
         ChartCanonicalSession? canonical, ChartBarProjector projector,
-        DateTimeOffset cutoff, DateTimeOffset asOf, bool paged)
+        DateTimeOffset cutoff, DateTimeOffset asOf)
     {
         if (key.Interval == "1w")
         {
@@ -270,9 +269,7 @@ public sealed partial class ChartSeriesService(
             return new ProjectedChart(merged.BasisBreaks, visible, [], [], false);
         }
 
-        IReadOnlyList<ChartZone> zones = paged ? [] :
-            BuildZones(key, daily, projected, projector, merged, history.Sessions, dailyHistory,
-                cutoff, asOf, visible[^1].Bar.Close);
+        IReadOnlyList<ChartZone> zones = [];
         // Anchor display overlays to the latest shown exchange session. The real cutoff still governs eligibility.
         var session = visible[^1].SessionDate;
         var levels = daily
@@ -281,38 +278,6 @@ public sealed partial class ChartSeriesService(
                 merged.BasisBreaks, visible, cutoff, asOf);
         var covered = HasViewportCoverage(key, history, projector, merged, projected, visible, cutoff, asOf);
         return new ProjectedChart(merged.BasisBreaks, visible, zones, levels, covered);
-    }
-
-    // Return current bands with fixed warm-up independent of display interval, zoom or window size.
-    private static IReadOnlyList<ChartZone> BuildZones(
-        ChartSeriesKey key, bool daily, IReadOnlyList<ChartCompletedBar> projected, ChartBarProjector projector,
-        MergedChartSource merged, IReadOnlyList<DateOnly> sessions, ChartHistoryBatch? dailyHistory,
-        DateTimeOffset cutoff, DateTimeOffset asOf, decimal close)
-    {
-        var dailyContext = key.Context != "intraday";
-        if (!daily && dailyContext && (dailyHistory is null || merged.BasisBreaks.Any(point => point < cutoff)))
-            return [];
-        var zoneBars = daily ? projected : dailyContext
-            ? dailyHistory!.Projector.Daily(dailyHistory.Bars.Values, dailyHistory.BasisBreaks, cutoff, asOf)
-            : projector.Intraday(merged.Bars, merged.Quiet, merged.BasisBreaks, "15m", false, cutoff, asOf);
-        if (!daily && dailyContext) sessions = dailyHistory!.Sessions;
-        var activeCount = key.Context switch
-        {
-            "week" => 5,
-            "month" => 21,
-            "year" => 252,
-            "swing" => 64,
-            _ => 6
-        };
-        var eligibleSessions = dailyContext
-            ? sessions.Where(date => (dailyHistory?.Projector ?? projector).Regular(date)?.EndUtc <= cutoff)
-            : sessions;
-        var active = eligibleSessions.TakeLast(activeCount).ToHashSet();
-        var bars = ChartSupportResistance.Calculate($"{key.Symbol}:{(dailyContext ? "1d" : "15m")}:{key.Context}:sip:all",
-            zoneBars, active, asOf, close);
-        return bars.Select(band => new ChartZone(band.Id, band.Type, band.Lower, band.Upper, band.PivotCount,
-            band.SourceTimeframe, band.FirstPivotUtc, band.LatestConfirmationUtc, band.EffectiveAtUtc,
-            band.SourceDates, band.IsPriceInBand, CurrentOnly: true)).ToArray();
     }
 
     // Join canonical 1m versions only through matching overlap. When the proof
@@ -549,7 +514,6 @@ public sealed partial class ChartSeriesService(
         if (basisBreaks.Count > 0) notes.Add("Price-basis join could not be verified. Overlays stop at the break.");
         if (reconstructed) notes.Add("Reconstructed history uses later acquisitions or revisions. Some original source receipts are unavailable.");
         if (zones > 0) notes.Add("Zones show current structure. Their past geometry is unverified.");
-        if (zones == 0) notes.Add("No eligible confirmed zones. A zone needs 120 covered source bars and two completed right-side bars.");
         if (levels == 0) notes.Add("Reference levels are unavailable without complete compatible inputs.");
         if (projector.Segment(now) is not null)
             notes.Add(key.Interval == "1d" ? "The current daily candle remains pending until the verified exchange close." : "The current interval is pending close.");
@@ -574,7 +538,7 @@ public sealed partial class ChartSeriesService(
             [], [], [], [], Indicators: ChartIndicatorProfile.Read(key).Select(study => study.Unavailable(reason)).ToArray()), null);
 
     private sealed record ProjectionMemo(
-        ChartHistoryBatch History, ChartHistoryBatch? DailyHistory, ChartCanonicalSession? Canonical,
+        ChartHistoryBatch History, ChartCanonicalSession? Canonical,
         long Minute, DateTimeOffset Used, Lazy<ProjectedChart> Result);
 
     private sealed record ProjectedChart(

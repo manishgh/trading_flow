@@ -4,13 +4,8 @@
 @model TradingFlow.Web.Pages.PaperJobModel
 @{
     ViewData["Title"] = "Strategy run";
-    ViewData["PrivatePaperChart"] = Model.CanSelectPrivateChart;
 }
 
-@if (Model.CanSelectPrivateChart && Model.Job is { } chartJob)
-{
-    <partial name="_PrivatePaperChart" model='Url.Page("/PaperJob", "PrivateChart", new { id = chartJob.JobId })!' />
-}
 @if (Model.Job is { } candidateJob)
 {
     <p class="panel"><a href="/Desk?runId=@candidateJob.JobId">Open this run's signals on the Desk</a></p>
@@ -40,11 +35,6 @@
     </section>
 }
 @section Scripts {
-    @if (Model.CanSelectPrivateChart)
-    {
-        <partial name="_StockChartScripts" />
-        <script src="~/js/stock-chart-private.js" asp-append-version="true" defer></script>
-    }
     <script>
         (function () {
             const jobId = window.tradingFlowJobId;
@@ -70,8 +60,6 @@
             const positionsBody = document.getElementById('openPositionsBody');
             const positionsTable = document.getElementById('openPositionsTable');
             const positionsEmpty = document.getElementById('openPositionsEmpty');
-            const profilerTitle = document.getElementById('profilerTitle');
-            const profilerBody = document.getElementById('profilerBody');
             const currencyFormatter = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' });
             const numberFormatter = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
             const antiforgeryToken = document.querySelector('input[name="__RequestVerificationToken"]')?.value ?? '';
@@ -183,10 +171,6 @@
                     updateOpenPositions(data.openPositions ?? []);
                 }
 
-                if (profilerTitle && profilerBody) {
-                    updateProfiler(data.profiler);
-                }
-
                 if (!['queued', 'running', 'cancelling'].includes(data.status)) {
                     window.clearInterval(window.tradingFlowPaperJobRefresh);
                 }
@@ -202,62 +186,6 @@
 
             function formatWholeNumber(value) {
                 return value === null || value === undefined ? 'N/A' : numberFormatter.format(Number(value));
-            }
-
-            function updateProfiler(profile) {
-                if (!profile || Number(profile.totalRequests ?? 0) === 0) {
-                    profilerTitle.textContent = 'Alpaca API Profiler Latency & Performance Profiler';
-                    profilerBody.innerHTML = '<p class="muted">No API requests recorded yet.</p>';
-                    return;
-                }
-
-                profilerTitle.textContent = `${escapeHtml(profile.name)} Latency & Performance Profiler`;
-                const endpointRows = (profile.endpoints ?? []).map(endpoint => `<tr>
-                    <td class="route-cell">${escapeHtml(endpoint.route)}</td>
-                    <td>${formatWholeNumber(endpoint.count)}</td>
-                    <td>${formatDecimal(endpoint.avgDurationMs)} ms</td>
-                    <td>${formatDecimal(endpoint.minDurationMs)} ms</td>
-                    <td>${formatDecimal(endpoint.maxDurationMs)} ms</td>
-                    <td class="${Number(endpoint.successRate) >= 99 ? 'value-good' : 'value-bad'}">${formatDecimal(endpoint.successRate)}%</td>
-                </tr>`).join('');
-
-                profilerBody.innerHTML = `
-                    <div class="muted mb-md">Started at: ${escapeHtml(profile.appStartTime)}</div>
-                    <div class="metric-panel">
-                        <div class="metric-row">
-                            <div class="code-block">
-                                <div class="muted text-sm">Total Requests</div>
-                                <div class="metric-value good">${formatWholeNumber(profile.totalRequests)}</div>
-                            </div>
-                            <div class="code-block">
-                                <div class="muted text-sm">Avg Duration</div>
-                                <div class="metric-value info">${formatDecimal(profile.avgDurationMs)} ms</div>
-                            </div>
-                            <div class="code-block">
-                                <div class="muted text-sm">Max Duration</div>
-                                <div class="metric-value warn">${formatDecimal(profile.maxDurationMs)} ms</div>
-                            </div>
-                            <div class="code-block">
-                                <div class="muted text-sm">Success Rate</div>
-                                <div class="metric-value ${Number(profile.successRate) >= 99 ? 'good' : 'bad'}">${formatDecimal(profile.successRate)}%</div>
-                            </div>
-                        </div>
-                        <div class="scroll-y h-sm">
-                            <table class="table data-grid-table">
-                                <thead class="sticky">
-                                    <tr>
-                                        <th>Endpoint Route</th>
-                                        <th>Count</th>
-                                        <th>Avg Latency</th>
-                                        <th>Min</th>
-                                        <th>Max</th>
-                                        <th>Success %</th>
-                                    </tr>
-                                </thead>
-                                <tbody>${endpointRows}</tbody>
-                            </table>
-                        </div>
-                    </div>`;
             }
 
             function updateOpenOrders(orders) {
@@ -533,66 +461,6 @@ else
                 }
                 </tbody>
             </table>
-
-            <h3 class="mt-xl" id="profilerTitle">@(Model.LatencyProfile?.Name ?? "Alpaca API Profiler") Latency & Performance Profiler</h3>
-            <div id="profilerBody">
-            @if (Model.LatencyProfile == null || Model.LatencyProfile.TotalRequests == 0)
-            {
-                <p class="muted">No API requests recorded yet.</p>
-            }
-            else
-            {
-                <div class="muted mb-md">Started at: @Model.LatencyProfile.AppStartTime.ToString("yyyy-MM-dd HH:mm:ss")</div>
-                <div class="metric-panel">
-                    <div class="metric-row">
-                        <div class="code-block">
-                            <div class="muted text-sm">Total Requests</div>
-                            <div class="metric-value good">@Model.LatencyProfile.TotalRequests</div>
-                        </div>
-                        <div class="code-block">
-                            <div class="muted text-sm">Avg Duration</div>
-                            <div class="metric-value info">@Model.LatencyProfile.AvgDurationMs.ToString("F1") ms</div>
-                        </div>
-                        <div class="code-block">
-                            <div class="muted text-sm">Max Duration</div>
-                            <div class="metric-value warn">@Model.LatencyProfile.MaxDurationMs.ToString("F1") ms</div>
-                        </div>
-                        <div class="code-block">
-                            <div class="muted text-sm">Success Rate</div>
-                            <div class="metric-value @(Model.LatencyProfile.SuccessRate >= 99.0 ? "good" : "bad")">@Model.LatencyProfile.SuccessRate.ToString("F1")%</div>
-                        </div>
-                    </div>
-
-                    <div class="scroll-y h-sm">
-                        <table class="table data-grid-table">
-                            <thead class="sticky">
-                                <tr>
-                                    <th>Endpoint Route</th>
-                                    <th>Count</th>
-                                    <th>Avg Latency</th>
-                                    <th>Min</th>
-                                    <th>Max</th>
-                                    <th>Success %</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                            @foreach (var endpoint in Model.LatencyProfile.Endpoints)
-                            {
-                                <tr>
-                                    <td class="route-cell">@endpoint.Route</td>
-                                    <td>@endpoint.Count</td>
-                                    <td>@endpoint.AvgDurationMs.ToString("F1") ms</td>
-                                    <td>@endpoint.MinDurationMs.ToString("F1") ms</td>
-                                    <td>@endpoint.MaxDurationMs.ToString("F1") ms</td>
-                                    <td class="@(endpoint.SuccessRate >= 99.0 ? "value-good" : "value-bad")">@endpoint.SuccessRate.ToString("F1")%</td>
-                                </tr>
-                            }
-                            </tbody>
-                        </table>
-                    </div>
-                </div>
-            }
-            </div>
         </section>
     </div>
     @if (Model.ExecutionComparison is { } comparison)

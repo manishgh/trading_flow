@@ -54,6 +54,17 @@
         ? "—"
         : (value > 0 ? "+" : value < 0 ? "−" : String.Empty) + Math.Abs(value.Value).ToString("0.00") + "%";
 
+    // Keep source labels consistent with the shared account contract and Android.
+    static string SourceBadge(string source) => source switch
+    {
+        "wishlist" => "Wishlist",
+        "stockpulse" => "Stock Pulse",
+        "manual" => "Manual",
+        "account" => "Account holding",
+        "multiple" => "Multiple runs",
+        _ => source
+    };
+
     // Working states are the ones that still need a decision, so they carry the
     // accent. Terminal states are neutral or outlined - nothing to act on.
     static string StateTagClass(OrderState state) => state switch
@@ -116,11 +127,11 @@
         <span class="metric-value" title="@status.AdmissionDetail">@status.AdmissionStatus</span>
     </div>
     <div data-orders-portfolio>
-        <span class="micro-label">Portfolio · @(Model.Account.Available ? Model.Account.Holdings.Count + " open" : "unavailable")</span>
-        <span class="metric-value">@Money(Model.Account.Available ? portfolio.MarketValue : null)</span>
+        <span class="micro-label">Portfolio · @(Model.Account.Available ? Model.Account.Holdings.Count(x => x.Quantity != 0m) + " open" : "unavailable")</span>
+        <span class="metric-value">@Money(Model.PortfolioAvailable ? portfolio.MarketValue : null)</span>
         <span class="metric-detail">
-            cost @Money(Model.Account.Available ? portfolio.CostBasis : null) ·
-            <span class="@SignedClass(portfolio.UnrealizedPl)">@SignedMoney(Model.Account.Available ? portfolio.UnrealizedPl : null) (@SignedPercent(Model.Account.Available ? portfolio.UnrealizedPlPct : null))</span>
+            cost @Money(Model.PortfolioAvailable ? portfolio.CostBasis : null) ·
+            <span class="@SignedClass(Model.PortfolioAvailable ? portfolio.UnrealizedPl : null)">@SignedMoney(Model.PortfolioAvailable ? portfolio.UnrealizedPl : null) (@SignedPercent(Model.PortfolioAvailable ? portfolio.UnrealizedPlPct : null))</span>
         </span>
     </div>
     <div>
@@ -128,50 +139,132 @@
         <span class="metric-value @(status.BuyingPower is null ? "unknown" : null)" title="@status.AccountDetail">@Money(status.BuyingPower)</span>
     </div>
 </section>
-@if (Model.CanSelectPrivateChart)
-{
-    <partial name="_PrivatePaperChart" model='Url.Page("/Orders", "PrivateChart", new { env = "paper" })!' />
-}
 <div class="orders-shell" data-orders-stream-tickers="@String.Join(",", streamTickers)">
 <div class="orders-body">
     @if (Model.EnvironmentState.IsEnabled && Model.EnvironmentState.Environment == TradingFlow.Web.Services.TradingEnvironment.Paper)
     {
-    <section id="TradingPositions" class="trading-positions" data-trading-positions data-read-at="@(Model.Account.Available ? Model.Account.ReadAtUtc.ToUniversalTime().ToString("O") : null)" data-env="@Model.Env" data-can-review="@mutationsAllowed.ToString().ToLowerInvariant()" data-paper-chart="@Model.CanSelectPrivateChart.ToString().ToLowerInvariant()" aria-labelledby="TradingPositionsTitle">
+    <section id="TradingPositions" class="trading-positions" data-trading-positions data-source="@Model.Source" data-read-at="@(Model.PositionAccountAvailable ? Model.PositionAccountReadAtUtc?.ToUniversalTime().ToString("O") : null)" data-env="@Model.Env" data-can-review="@mutationsAllowed.ToString().ToLowerInvariant()" aria-labelledby="TradingPositionsTitle">
         <div class="execution-section-head">
-            <div><span class="eyebrow">Account holdings</span><h2 id="TradingPositionsTitle">Positions <span class="execution-count" data-position-count>@(Model.Account.Available ? Model.Account.Holdings.Count.ToString() : "Unknown")</span></h2></div>
-            <p class="note" data-position-status role="status" aria-live="polite" data-state="@(Model.Account.Available ? "loading" : "stale")">@Model.Account.Detail · @Model.Account.ReadAtUtc.ToUniversalTime().ToString("dd MMM HH:mm:ss") UTC</p>
+            <div><span class="eyebrow">Account holdings</span><h2 id="TradingPositionsTitle">Positions <span class="execution-count" data-position-count>@(Model.PositionSlotsUsed?.ToString() ?? "Unknown")</span></h2></div>
+            <p class="note" data-position-status role="status" aria-live="polite" data-state="@(Model.PositionAccountAvailable ? "loading" : "stale")">@Model.PositionAccountDetail · @(Model.PositionAccountReadAtUtc?.ToUniversalTime().ToString("dd MMM HH:mm:ss") ?? "Read time unavailable") UTC</p>
         </div>
-        <p class="note" data-position-empty hidden="@(Model.Account.Available && Model.Account.Holdings.Count > 0)">@(Model.Account.Available ? "No open positions in the account." : "Account holdings are unavailable. This does not mean the account has no positions.")</p>
-        <div class="table-scroll" role="region" aria-label="Account positions" tabindex="0" hidden="@(!Model.Account.Available || Model.Account.Holdings.Count == 0)">
-            <table class="grid-table trading-position-table">
-                <thead><tr><th scope="col">Symbol</th><th scope="col" class="num">Quantity</th><th scope="col" class="num">Avg entry</th><th scope="col" class="num">Value</th><th scope="col" class="num">Open P/L</th><th scope="col">Broker protection</th><th scope="col"><span class="visually-hidden">Actions</span></th></tr></thead>
-                <tbody data-position-body>
-                @if (Model.Account.Available)
-                {
-                    @foreach (var holding in Model.Account.Holdings)
+        <section class="metric-strip metric-strip-lg positions-summary" data-positions-summary aria-label="Book risk summary">
+            <div>
+                <span class="micro-label">Account open P/L</span>
+                <strong class="metric-value @(Model.PositionTotalPl is null ? "unknown" : SignedClass(Model.PositionTotalPl))" data-total-pl>@(Model.PositionTotalPl is null ? "Unavailable" : SignedMoney(Model.PositionTotalPl))</strong>
+            </div>
+            <div>
+                <span class="micro-label">Account positions</span>
+                <strong class="metric-value" data-trade-count>@(Model.PositionSlotsUsed?.ToString() ?? "Unknown")</strong>
+            </div>
+            <div>
+                <span class="micro-label">Gross exposure</span>
+                <strong class="metric-value" data-gross-exposure>@(Model.PositionGrossExposure?.ToString("C2") ?? "Unavailable")</strong>
+            </div>
+            <div class="@(Model.PositionUnprotectedCount > 0 ? "is-attention" : null)">
+                <span class="micro-label">Unprotected</span>
+                <strong class="metric-value" data-unprotected-count>@(Model.PositionUnprotectedCount?.ToString() ?? "Unknown")</strong>
+                <span class="metric-detail" data-unknown-protection hidden="@(Model.PositionUnknownProtectionCount is not > 0)">@Model.PositionUnknownProtectionCount unknown</span>
+            </div>
+            <div class="@(Model.PositionSlotsOverCap ? "is-attention" : null)">
+                <span class="micro-label">Slots used</span>
+                <strong class="metric-value" data-slots-used>
+                    @if (Model.PositionSlotsUsed is null)
                     {
-                        <tr data-position-symbol="@holding.Symbol">
+                        <span class="unknown">Unknown</span>
+                    }
+                    else if (Model.PositionMaxConcurrentPositions > 0)
+                    {
+                        @($"{Model.PositionSlotsUsed} of {Model.PositionMaxConcurrentPositions}")
+                    }
+                    else
+                    {
+                        @Model.PositionSlotsUsed<span class="unknown"> of unknown</span>
+                    }
+                </strong>
+                <span class="metric-detail" data-slots-over-cap hidden="@(!Model.PositionSlotsOverCap)">Over the configured cap — entries should be blocked.</span>
+            </div>
+        </section>
+        <p class="note" data-account-detail>@Model.PositionAccountDetail · @(Model.PositionAccountReadAtUtc?.ToString("O") ?? "Read time unavailable"). Source filters change the rows, not account totals.</p>
+        <nav class="tab-strip positions-sources" aria-label="Position source filters">
+            @foreach (var (key, label) in TradingFlow.Web.Pages.OrdersModel.PositionSources)
+            {
+                var active = String.Equals(Model.Source, key, StringComparison.OrdinalIgnoreCase);
+                <a asp-page="/Orders" asp-all-route-data='Model.RouteWith(("source", key == "all" ? null : key))' asp-fragment="TradingPositions"
+                   aria-current="@(active ? "page" : null)">@label</a>
+            }
+        </nav>
+        <p class="note" data-position-empty hidden="@(Model.PositionAccountAvailable && Model.PositionTrades.Count > 0)">@(Model.PositionAccountAvailable ? $"No position is open for this source. {Model.PositionEmptyStateHint}" : "Account holdings are unavailable. This does not mean the account has no positions.")</p>
+        @if (Model.PositionEmptyStateOffersAllSources)
+        {
+            <a class="btn btn-secondary btn-md positions-empty-action" hidden="@(!Model.PositionAccountAvailable || Model.PositionTrades.Count > 0)" asp-page="/Orders" asp-all-route-data='Model.RouteWith(("source", null))' asp-fragment="TradingPositions">Show all sources</a>
+        }
+        <div class="table-scroll" role="region" aria-label="Account positions" tabindex="0" hidden="@(!Model.PositionAccountAvailable || Model.PositionTrades.Count == 0)">
+            <table class="grid-table trading-position-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Symbol</th>
+                        <th scope="col">Source</th>
+                        <th scope="col" class="num">Qty</th>
+                        <th scope="col" class="num">Avg entry</th>
+                        <th scope="col" class="num">Last</th>
+                        <th scope="col" class="num">Value</th>
+                        <th scope="col" class="num">Open P/L</th>
+                        <th scope="col" class="num">P/L %</th>
+                        <th scope="col">Strategy</th>
+                        <th scope="col">Broker protection</th>
+                        <th scope="col">Run</th>
+                        <th scope="col"><span class="visually-hidden">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody data-position-body>
+                @if (Model.PositionAccountAvailable)
+                {
+                    @foreach (var trade in Model.PositionTrades)
+                    {
+                        var guard = Model.ProtectionFor(trade.Ticker);
+                        <tr data-position-symbol="@trade.Ticker">
                             <td>
-                                <a data-position-chart asp-page="/Chart" asp-route-symbol="@holding.Symbol" stock-chart-symbol="@holding.Symbol" asp-route-env="@Model.Env" aria-label="Open chart for @holding.Symbol"><strong>@holding.Symbol</strong></a>
-                                @if (Model.CanSelectPrivateChart)
-                                {
-                                    <button type="button" class="btn btn-secondary btn-sm"
-                                            data-paper-chart-symbol="@holding.Symbol">Paper chart</button>
-                                }
+                                <a data-position-chart asp-page="/Chart" asp-route-symbol="@trade.Ticker" stock-chart-symbol="@trade.Ticker" asp-route-env="@Model.Env" aria-label="Open chart for @trade.Ticker"><strong>@trade.Ticker</strong></a>
+                                <span class="cell-sub">@trade.Status</span>
                             </td>
-                            <td class="num">@holding.Quantity.ToString("0.####")</td>
-                            <td class="num">@Money(holding.AverageEntry)</td>
-                            <td class="num">@Money(holding.MarketValue)</td>
-                            <td class="num @SignedClass(holding.UnrealizedPl)">@SignedMoney(holding.UnrealizedPl)</td>
-                            <td class="unknown">Checking broker protection…</td>
-                            <td>
-                                @if (mutationsAllowed && holding.Quantity > 0)
+                            <td><span class="tag tag-neutral" data-trade-source>@SourceBadge(trade.Source)</span></td>
+                            <td class="num" data-trade-quantity>@trade.Quantity.ToString("0.####")</td>
+                            <td class="num" data-trade-entry>@(trade.EntryPrice?.ToString("C2") ?? "Unavailable")</td>
+                            <td class="num" data-trade-current>@(trade.CurrentPrice?.ToString("C2") ?? "Unavailable")</td>
+                            <td class="num" data-trade-value>@Money(trade.Holding.MarketValue)</td>
+                            <td class="num @SignedClass(trade.UnrealizedPl)" data-trade-pl>@SignedMoney(trade.UnrealizedPl)</td>
+                            <td class="num @SignedClass(trade.UnrealizedPl)" data-trade-pl-pct>@SignedPercent(trade.UnrealizedPlPct)</td>
+                            <td data-trade-strategy>@(String.IsNullOrEmpty(trade.StrategyName) ? "Not linked to a strategy" : trade.StrategyName)</td>
+                            <td data-trade-protection class="@(guard.IsKnown && !guard.HasBrokerStop ? "accent-note" : guard.IsKnown ? "protection-known" : "unknown")" title="@trade.ProtectionSummary">@guard.Detail</td>
+                            <td class="cell-sub" data-trade-reference>@trade.Reference</td>
+                            <td data-trade-actions>
+                                @if (mutationsAllowed && trade.CanReviewExit)
                                 {
-                                    <a class="btn btn-secondary btn-sm" aria-haspopup="dialog" data-position-review asp-page="/Orders" asp-all-route-data='Model.RouteWith(("ticker", holding.Symbol), ("side", "sell"), ("limitPrice", null))'>Review</a>
+                                    <button type="button"
+                                            class="btn btn-danger btn-sm"
+                                            data-review-exit
+                                            data-ticker="@trade.Ticker"
+                                            data-close-kind="@trade.CloseKind"
+                                            data-job-id="@(trade.JobId?.ToString())"
+                                            data-session-id="@(trade.SessionId?.ToString())"
+                                            data-quantity="@trade.Quantity.ToString("0.####")"
+                                            data-current-price="@trade.CurrentPrice?.ToString("0.####")"
+                                            data-protection="@guard.Detail">
+                                        Review exit
+                                    </button>
                                 }
-                                else if (holding.Quantity < 0)
+                                else if (mutationsAllowed && trade.Quantity > 0)
+                                {
+                                    <a class="btn btn-secondary btn-sm" aria-haspopup="dialog" data-position-review asp-page="/Orders" asp-all-route-data='Model.RouteWith(("ticker", trade.Ticker), ("side", "sell"), ("limitPrice", null))'>Review</a>
+                                }
+                                else if (trade.Quantity < 0)
                                 {
                                     <span class="note">Short position · close review unavailable</span>
+                                }
+                                else
+                                {
+                                    <span class="note">Review unavailable</span>
                                 }
                             </td>
                         </tr>
@@ -180,13 +273,12 @@
                 </tbody>
             </table>
         </div>
-        <p class="note" data-position-protection-summary>Broker protection has not been read.</p>
+        <p class="note" data-position-protection-summary>@(Model.PositionUnprotectedCount?.ToString() ?? "Unknown") without a broker stop · @(Model.PositionUnknownProtectionCount?.ToString() ?? "Unknown") protection unknown</p>
     </section>
     }
 
     <div class="execution-section-head orders-journal-head"><div><span class="eyebrow">Broker lifecycle</span><h2>Orders</h2></div></div>
 <section class="metric-strip metric-strip-lg orders-summary" data-orders-page data-filter="@Model.Filter"
-         data-paper-chart="@Model.CanSelectPrivateChart.ToString().ToLowerInvariant()"
          aria-label="Order summary">
     <div>
         <span class="micro-label">Working</span>
@@ -307,11 +399,6 @@
                                    aria-haspopup="dialog" aria-label="Open ticket for @item.Symbol"><strong>@item.Symbol</strong></a>
                                 <span class="cell-sub">@item.Side.ToUpperInvariant()</span>
                                 <a class="cell-sub" asp-page="/Chart" asp-route-symbol="@item.Symbol" stock-chart-symbol="@item.Symbol" asp-route-env="@Model.Env" aria-label="Open chart for @item.Symbol">Chart</a>
-                                @if (Model.CanSelectPrivateChart)
-                                {
-                                    <button type="button" class="btn btn-secondary btn-sm"
-                                            data-paper-chart-symbol="@item.Symbol" data-paper-chart-order="@item.ClientOrderId">Paper chart</button>
-                                }
                             </td>
                             <td class="num"><span data-quote-field="mid">—</span></td>
                             <td><span class="@StateTagClass(item.State)" data-order-state>@StateLabel(item.State)</span></td>
@@ -383,11 +470,6 @@ else if (mutationsAllowed)
 <link rel="stylesheet" href="~/css/execution-workspace.css" asp-append-version="true" />
 
 @section Scripts {
-    @if (Model.CanSelectPrivateChart)
-    {
-        <partial name="_StockChartScripts" />
-        <script src="~/js/stock-chart-private.js" asp-append-version="true" defer></script>
-    }
     <script src="~/js/trading-positions.js" asp-append-version="true" defer></script>
     <script src="~/js/order-replacement.js" asp-append-version="true" defer></script>
     <script src="~/js/orders.js" asp-append-version="true"></script>
@@ -398,6 +480,40 @@ else if (mutationsAllowed)
 
 @if (mutationsAllowed)
 {
+    <dialog id="ExitReviewDialog" class="dialog" aria-labelledby="ExitReviewHeading">
+        <form method="post" asp-page-handler="ClosePosition">
+            <input type="hidden" name="Source" value="@Model.Source" />
+            <input type="hidden" name="Filter" value="@Model.Filter" />
+            <input type="hidden" name="Sort" value="@Model.Sort" />
+            <input type="hidden" name="Dir" value="@Model.Dir" />
+            <input type="hidden" name="Env" value="@Model.Env" />
+            <input type="hidden" name="closeKind" data-exit-close-kind />
+            <input type="hidden" name="jobId" data-exit-job-id />
+            <input type="hidden" name="sessionId" data-exit-session-id />
+            <input type="hidden" name="exitTicker" data-exit-ticker />
+            <h2 id="ExitReviewHeading" class="dialog-title">Review paper exit</h2>
+            <div class="dialog-body">
+                <p data-exit-summary></p>
+                <dl class="fact-list">
+                    <dt>Environment</dt>
+                    <dd>@Model.EnvironmentState.Label</dd>
+                    <dt>Action</dt>
+                    <dd>Close the complete position</dd>
+                    <dt>Protection</dt>
+                    <dd data-exit-protection></dd>
+                </dl>
+                <p class="note">
+                    An exit carries no stop or target. The server checks the exit quantity against the
+                    open position, and re-reads the selected run or automation session before
+                    requesting the broker exit.
+                </p>
+            </div>
+            <div class="dialog-actions">
+                <button type="submit" class="btn btn-primary">Confirm paper exit</button>
+                <button type="button" class="btn btn-secondary" data-exit-cancel>Keep as is</button>
+            </div>
+        </form>
+    </dialog>
     <button id="ReplacementResume" class="btn btn-secondary" type="button" hidden>Resume replacement review</button>
     <dialog id="ReplacementDialog" aria-labelledby="ReplacementTitle" data-operator-id="@User.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value">
         <h2 id="ReplacementTitle">Cancel before replacement review</h2>

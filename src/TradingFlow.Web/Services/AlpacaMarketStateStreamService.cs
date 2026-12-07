@@ -90,8 +90,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         Lazy<TradingFlow.Engine.Abstractions.IMarketDataProvider> marketDataProvider,
         AlpacaMarketStateStreamOptions options,
         TimeProvider timeProvider,
-        LiveQuoteBook? quotes = null,
-        ChartAcceptanceOptions? chartAcceptanceOptions = null)
+        LiveQuoteBook? quotes = null)
     {
         this.quotes = quotes ?? new LiveQuoteBook();
         this.credentials = credentials;
@@ -102,7 +101,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         this.marketDataProvider = marketDataProvider;
         this.options = options;
         this.timeProvider = timeProvider;
-        chartAcceptanceEnabled = chartAcceptanceOptions is { Enabled: true, RuntimeEnabled: true };
         options.Validate();
     }
 
@@ -254,7 +252,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
             {
                 subscriptionChanges.Writer.TryWrite(true);
             }
-            RecordDiagnosticScopeRemoval(scopeId);
         }
         finally
         {
@@ -389,8 +386,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
             await stream.ConnectAsync(connectionCts.Token);
             await RevalidateLeaseOwnershipAsync(leaseState, connectionCts.Token);
             marketState.ActivateOwnership(leaseState.Current.FencingToken);
-            var supportsChartReceipts = chartAcceptanceEnabled && stream.TryInstallReceiptObserver(
-                new DiagnosticReceiptObserver(this, lease.FencingToken));
             Volatile.Write(ref chartPreview, preview);
             receive = ReceiveMessagesAsync(
                 stream,
@@ -432,7 +427,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
 
             marketState.MarkSnapshotsReady(leaseState.Current.FencingToken);
             Volatile.Write(ref chartMembership, activeSubscriptions);
-            if (supportsChartReceipts) Volatile.Write(ref diagnosticReadyLease, leaseState);
 
             subscriptions = ForwardSubscriptionChangesAsync(
                 stream,
@@ -447,7 +441,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         }
         finally
         {
-            RetireChartDiagnostic(lease.FencingToken);
             Volatile.Write(ref chartPreview, null);
             preview.Retire();
             Volatile.Write(ref chartMembership, null);
@@ -523,8 +516,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         while (await timer.WaitForNextTickAsync(cancellationToken))
         {
             var calendar = await RefreshMarketCalendarAsync(cancellationToken);
-            if (preview.UpdateCalendar(calendar, timeProvider.GetUtcNow()))
-                Volatile.Read(ref chartDiagnostic)?.Session.Fail("The verified exchange schedule changed during the observation.");
+            preview.UpdateCalendar(calendar, timeProvider.GetUtcNow());
         }
     }
 
@@ -633,92 +625,39 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
             var additions = desired.Except(subscribed, StringComparer.OrdinalIgnoreCase).ToArray();
             var removals = subscribed.Except(desired, StringComparer.OrdinalIgnoreCase).ToArray();
-            var diagnostic = Volatile.Read(ref chartDiagnostic);
-            var diagnosticAddition = diagnostic is not null && !diagnostic.HasNormalOwner &&
-                additions.Contains(ChartAcceptanceSession.Symbol, StringComparer.Ordinal);
-            var normalAdditions = diagnosticAddition
-                ? additions.Where(symbol => symbol != ChartAcceptanceSession.Symbol).ToArray()
-                : additions;
-            var diagnosticRemoval = diagnostic is { SubscriptionStarted: true, HasNormalOwner: false } &&
-                removals.Contains(ChartAcceptanceSession.Symbol, StringComparer.Ordinal);
-            Func<Task>? removeDiagnostic = diagnosticRemoval
-                ? ReleaseDiagnosticAsync
-                : null;
-            if (normalAdditions.Length > 0)
+            if (additions.Length > 0)
             {
                 await SubscribeAndWarmAsync(
                     stream,
-                    normalAdditions,
+                    additions,
                     receive,
                     activeSubscriptions,
                     preview,
-                    cancellationToken,
-                    removeDiagnostic);
+                    cancellationToken);
             }
-            else if (removeDiagnostic is not null)
-                await removeDiagnostic();
 
-            if (diagnosticAddition && !await SubscribeDiagnosticAsync(diagnostic!, stream, receive, activeSubscriptions,
-                    preview, workTracker, cancellationToken))
-                desired.Remove(ChartAcceptanceSession.Symbol);
-
-            if (diagnostic is { HasNormalOwner: true, SubscriptionStarted: true } &&
-                desired.Contains(ChartAcceptanceSession.Symbol) && subscribed.Contains(ChartAcceptanceSession.Symbol) &&
-                diagnostic.TryFinishHandoff())
+            if (removals.Length > 0)
             {
-                await diagnostic.WarmTask.WaitAsync(cancellationToken);
-                if (diagnostic.SubscriptionConfirmed)
-                    await WarmSubscribedSymbolsAsync([ChartAcceptanceSession.Symbol], activeSubscriptions, preview, cancellationToken);
-                else
-                    await SubscribeAndWarmAsync(stream, [ChartAcceptanceSession.Symbol], receive, activeSubscriptions,
-                        preview, cancellationToken);
-                stream.ExitDiagnosticAcknowledgementIsolation();
+                await RemoveMarketSubscriptionsAsync(removals, stream, receive, activeSubscriptions, preview,
+                    workTracker, cancellationToken);
             }
-
-            var normalRemovals = diagnosticRemoval
-                ? removals.Where(symbol => symbol != ChartAcceptanceSession.Symbol).ToArray()
-                : removals;
-            if (normalRemovals.Length > 0)
-                await RemoveMarketSubscriptionsAsync(normalRemovals, stream, receive, activeSubscriptions, preview,
-                    workTracker, null, cancellationToken);
 
             subscribed = desired;
-
-            // Recheck scope ownership before committing the diagnostic unsubscribe command.
-            async Task ReleaseDiagnosticAsync()
-            {
-                if (await TryScheduleDiagnosticRemovalAsync(diagnostic!, cancellationToken))
-                    await RemoveMarketSubscriptionsAsync([ChartAcceptanceSession.Symbol], stream, receive, activeSubscriptions,
-                        preview, workTracker, diagnostic, cancellationToken);
-                else
-                    desired.Add(ChartAcceptanceSession.Symbol);
-            }
         }
     }
 
     // Retire market coverage, validate the acknowledgement, then drain and evict only the removed symbols.
     private async Task RemoveMarketSubscriptionsAsync(IReadOnlyCollection<string> symbols,
         IAlpacaMarketStateStreamClient stream, Task receive, ConcurrentDictionary<string, long> activeSubscriptions,
-        SipFormingBook preview, ConnectionWorkTracker tracker, ChartDiagnosticReservation? diagnostic, CancellationToken cancellationToken)
+        SipFormingBook preview, ConnectionWorkTracker tracker, CancellationToken cancellationToken)
     {
         foreach (var symbol in symbols)
         {
             activeSubscriptions.TryRemove(symbol, out _);
             preview.Untrack(AlpacaSymbolMapper.ToCanonicalSymbol(symbol));
         }
-        var afterOrdinal = stream.CurrentArrivalOrdinal;
         await stream.UnsubscribeMarketStateAsync(symbols, cancellationToken);
-        if (diagnostic is null)
-        {
-            await AwaitSubscriptionAcknowledgementAsync(stream, ExpectedNormalAcknowledgement(activeSubscriptions), receive, cancellationToken);
-        }
-        else
-        {
-            var acknowledged = await TryAwaitDiagnosticAcknowledgementAsync(diagnostic, stream, receive,
-                activeSubscriptions.Keys.ToArray(), afterOrdinal, cancellationToken);
-            diagnostic.ConfirmRemoval(acknowledged);
-            if (acknowledged is { MutationChannelsConfirmed: true }) stream.ExitDiagnosticAcknowledgementIsolation();
-        }
+        await AwaitSubscriptionAcknowledgementAsync(stream, activeSubscriptions.Keys.ToArray(), receive, cancellationToken);
         foreach (var symbol in symbols)
         {
             await tracker.DrainSymbolAsync(symbol, options.LeaseDuration, cancellationToken);
@@ -734,8 +673,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         Task receive,
         ConcurrentDictionary<string, long> activeSubscriptions,
         SipFormingBook preview,
-        CancellationToken cancellationToken,
-        Func<Task>? beforeWarm = null)
+        CancellationToken cancellationToken)
     {
         foreach (var symbol in symbols)
             TrackMarketSubscription(symbol, activeSubscriptions, preview);
@@ -745,10 +683,9 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
             await stream.SubscribeMarketStateAsync(symbols, cancellationToken);
             await AwaitSubscriptionAcknowledgementAsync(
                 stream,
-                ExpectedNormalAcknowledgement(activeSubscriptions),
+                activeSubscriptions.Keys.ToArray(),
                 receive,
                 cancellationToken);
-            if (beforeWarm is not null) await beforeWarm();
             await WarmSubscribedSymbolsAsync(symbols, activeSubscriptions, preview, cancellationToken);
         }
         catch
@@ -836,9 +773,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
                 var symbol = marketEvent!.Bar.Ticker;
                 if (activeSubscriptions.TryGetValue(symbol, out var generation))
                 {
-                    var diagnostic = FindDiagnosticSession(fencingToken, symbol);
-                    var raw = diagnostic?.ClaimRawBar(fencingToken, generation, stream.CurrentArrivalOrdinal);
-                    if (!workTracker.TryRun(
+                    workTracker.TryRun(
                         symbol,
                         "market-bar",
                         () => ObserveMarketBarAsync(
@@ -846,13 +781,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
                             generation,
                             activeSubscriptions,
                             workTracker,
-                            cancellationToken,
-                            diagnostic,
-                            raw)) && diagnostic is not null && raw is { } receipt)
-                    {
-                        diagnostic.ObserveCanonical(receipt, marketEvent, "not-queued", observedAt);
-                        diagnostic.Fail("The normal canonical pipeline could not queue an AAPL provider bar.");
-                    }
+                            cancellationToken));
                 }
 
                 continue;
@@ -860,13 +789,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
 
             if (parseFailure is not null)
             {
-                var diagnostic = FindDiagnosticSession(fencingToken, parseFailure.Symbol);
-                if (diagnostic is not null && activeSubscriptions.TryGetValue(ChartAcceptanceSession.Symbol, out var generation))
-                {
-                    if (diagnostic.ClaimRawBar(fencingToken, generation, stream.CurrentArrivalOrdinal) is { } raw)
-                        diagnostic.ObserveCanonical(raw, null, "malformed", observedAt);
-                    diagnostic.Fail("A provider bar could not be parsed for canonical reconciliation.");
-                }
                 LogMalformedBar(parseFailure);
                 continue;
             }
@@ -874,9 +796,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
             ApplyTradingStatusMessage(message, observedAt);
             var receivedAt = stream.CurrentBatchReceivedAtUtc ?? observedAt;
             ObservePreviewMessage(preview, message, activeSubscriptions, receivedAt, observedAt);
-            if (FindDiagnosticSession(fencingToken, ChartAcceptanceSession.Symbol) is { } activeDiagnostic &&
-                preview.HasUnreconciledObservation(ChartAcceptanceSession.Symbol))
-                activeDiagnostic.Fail("The normal forming preview detected a late or unresolved AAPL event.");
         }
     }
 
@@ -902,15 +821,13 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
             failure.Symbol ?? "UNKNOWN",
             failure.Detail);
 
-    // Preserve the processor's disposition from the actual canonical path for the optional observer.
+    // Process a completed canonical market bar and schedule REST repair if a gap is detected.
     private async Task ObserveMarketBarAsync(
         MarketBarEvent marketEvent,
         long subscriptionGeneration,
         ConcurrentDictionary<string, long> activeSubscriptions,
         ConnectionWorkTracker workTracker,
-        CancellationToken cancellationToken,
-        ChartAcceptanceSession? diagnostic = null,
-        ChartAcceptanceRawBarReceipt? raw = null)
+        CancellationToken cancellationToken)
     {
         try
         {
@@ -919,14 +836,10 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
                     subscriptionGeneration,
                     activeSubscriptions))
             {
-                if (raw is { } ignored)
-                    diagnostic?.ObserveCanonical(ignored, marketEvent, "subscription-changed", timeProvider.GetUtcNow());
                 return;
             }
 
             var result = await marketState.ProcessAsync(marketEvent, cancellationToken);
-            if (raw is { } receipt)
-                diagnostic?.ObserveCanonical(receipt, marketEvent, result.Disposition.ToString(), timeProvider.GetUtcNow());
             if (result.Disposition is not (
                     MarketBarDisposition.Accepted or
                     MarketBarDisposition.Duplicate or
@@ -956,9 +869,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         }
         catch (Exception exception)
         {
-            if (raw is { } receipt)
-                diagnostic?.ObserveCanonical(receipt, marketEvent, "processing-error", timeProvider.GetUtcNow());
-            diagnostic?.Fail("An AAPL provider bar could not be reconciled by the normal processor.");
             logger.LogError(exception, "Market-state bar processing failed for {Symbol}.", marketEvent.Bar.Ticker);
             if (IsActiveSubscription(
                     marketEvent.Bar.Ticker,
@@ -984,8 +894,6 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         CancellationToken cancellationToken)
     {
         var normalized = Normalize(symbol);
-        if (StopDiagnosticRepair(normalized))
-            return;
         if (!repairsInProgress.TryAdd(normalized, 0))
         {
             return;
@@ -1061,30 +969,14 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         ConcurrentDictionary<string, long> activeSubscriptions) =>
         activeSubscriptions.TryGetValue(Normalize(symbol), out var current) && current == generation;
 
-    // Let a normal discovery or trading-status owner take priority over an exclusive diagnostic.
+    // Updates one owner's symbol scope and signals the subscription loop if the union changed.
     private IReadOnlyList<string> ApplyScope(
         Guid scopeId,
         HashSet<string> symbols)
     {
         var before = UnionSymbols();
-        var diagnostic = Volatile.Read(ref chartDiagnostic);
-        if (diagnostic is not null && diagnostic.Session.Id == scopeId && !diagnostic.Session.IsCapturing)
-            return [];
-        if (diagnostic is not null && diagnostic.Session.Id != scopeId && symbols.Contains(ChartAcceptanceSession.Symbol))
-        {
-            diagnostic.YieldToNormalOwner();
-            symbolsByScope.Remove(diagnostic.Session.Id);
-            subscriptionChanges.Writer.TryWrite(true);
-        }
-        else if (diagnostic is not null && diagnostic.Session.Id != scopeId && diagnostic.Session.IsCapturing &&
-            symbols.Except(symbolsByScope.GetValueOrDefault(scopeId) ?? [], StringComparer.OrdinalIgnoreCase).Any())
-        {
-            diagnostic.Session.Fail("Another market-data owner started work during the chart check.");
-            symbolsByScope.Remove(diagnostic.Session.Id);
-            subscriptionChanges.Writer.TryWrite(true);
-        }
         var after = symbolsByScope
-            .Where(pair => pair.Key != scopeId && !IsRetiredChartScope(pair.Key))
+            .Where(pair => pair.Key != scopeId)
             .SelectMany(pair => pair.Value)
             .Concat(symbols)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1148,9 +1040,8 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         }
     }
 
-    // Keep a retired diagnostic out of all future connection subscriptions.
+    // Computes the active union of symbols across all active owners.
     private HashSet<string> UnionSymbols() => symbolsByScope
-        .Where(pair => !IsRetiredChartScope(pair.Key))
         .SelectMany(pair => pair.Value)
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
 

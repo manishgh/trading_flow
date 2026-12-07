@@ -10,11 +10,6 @@ public sealed class AuditEquityReaderTests : IDisposable
 {
     private readonly string root=Path.Combine(Path.GetTempPath(),"tf-equity-"+Guid.NewGuid().ToString("N"));
     public AuditEquityReaderTests() => Directory.CreateDirectory(root);
-    [Fact] public void ComparisonRejectsTooManyNamesAndFilePaths() {
-        Assert.Equal(4,AuditModel.ComparisonNames("one","two,three,four,one").Length);
-        Assert.Throws<InvalidOperationException>(()=>AuditModel.ComparisonNames("one","two,three,four,five"));
-        Assert.Throws<InvalidOperationException>(()=>AuditModel.ComparisonNames("one","../secret"));
-    }
     [Theory] [InlineData(0)] [InlineData(2)] [InlineData(1201)]
     public async Task PublishedTradeCurvesAreExplicitlyMissingOrBounded(int days) {
         var path=await WriteAsync(days);

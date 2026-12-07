@@ -36,13 +36,11 @@ public sealed class PaperJobModel : PageModel
     public List<ChartDataPoint> ChartDataList { get; private set; } = new();
     public System.Collections.Generic.IReadOnlyList<OrderDisplayViewModel> OpenOrders { get; private set; } = Array.Empty<OrderDisplayViewModel>();
     public System.Collections.Generic.IReadOnlyList<TradingFlow.Domain.Orders.BrokerPosition> OpenPositions { get; private set; } = Array.Empty<TradingFlow.Domain.Orders.BrokerPosition>();
-    public TradingFlow.Domain.Logging.ProfilerSummary? LatencyProfile { get; private set; }
     public List<DecisionAuditRecord> RecentAudits { get; private set; } = new();
     public string LocalTimeZoneLabel => UiDisplayFormatter.LocalTradingTimeZoneLabel;
     public string MarketDataFeedLabel { get; private set; } = "Market data feed: unknown";
     public PaperExecutionComparisonResult? ExecutionComparison { get; private set; }
     public PaperMembershipReview? MembershipReview { get; private set; }
-    public bool CanSelectPrivateChart { get; private set; }
 
     // Load the durable comparison once on the full detail page alongside the existing run views.
     public async Task OnGetAsync(Guid id)
@@ -50,11 +48,9 @@ public sealed class PaperJobModel : PageModel
         Job = jobs.Get(id);
         var brokerOrders = await jobs.GetOpenOrdersAsync(id);
         OpenPositions = await jobs.GetOpenPositionsAsync(id);
-        LatencyProfile = TradingFlow.Domain.Logging.ApiProfiler.GetSummary("Alpaca", Job?.RunName);
 
         if (Job != null)
         {
-            CanSelectPrivateChart = await PrivatePaperChartEndpoints.ShowSelectorsAsync(HttpContext, id, HttpContext.RequestAborted);
             MembershipReview = await jobs.GetMembershipReviewAsync(Job.JobId, HttpContext.RequestAborted);
             ExecutionComparison = await executionComparison.ReadAsync(Job.JobId, HttpContext.RequestAborted);
             try
@@ -80,10 +76,6 @@ public sealed class PaperJobModel : PageModel
             return new OrderDisplayViewModel(o, currentPx);
         }).ToList();
     }
-
-    // Resolve the selected durable order on this paper job without entering the regular page's broker reads.
-    public Task<IActionResult> OnGetPrivateChartAsync(Guid id, string? clientOrderId, string? symbol, CancellationToken token) =>
-        PrivatePaperChartEndpoints.IssueAsync(HttpContext, id, clientOrderId, symbol, paper: true, token);
 
     // Project durable worker status and pipeline health for the auto-refreshing run page.
     public async Task<IActionResult> OnGetSnapshotAsync(Guid id)
@@ -182,8 +174,7 @@ public sealed class PaperJobModel : PageModel
                 reason = FormatRejectionReason(a.RejectionReason),
                 rawReason = a.RejectionReason ?? "",
                 accepted = a.Decision.Equals("Accepted", StringComparison.OrdinalIgnoreCase)
-            }).ToArray(),
-            profiler = FormatProfiler(TradingFlow.Domain.Logging.ApiProfiler.GetSummary("Alpaca", job.RunName))
+            }).ToArray()
         });
     }
 
@@ -288,28 +279,5 @@ public sealed class PaperJobModel : PageModel
         return config.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase)
             ? $"Market data feed: Alpaca {config.Providers.Alpaca.DataFeed.ToUpperInvariant()}"
             : $"Market data feed: {config.Provider.ToUpperInvariant()}";
-    }
-
-    private object FormatProfiler(TradingFlow.Domain.Logging.ProfilerSummary profile)
-    {
-        return new
-        {
-            name = profile.Name,
-            appStartTime = FormatLocal(profile.AppStartTime),
-            totalRequests = profile.TotalRequests,
-            avgDurationMs = profile.AvgDurationMs,
-            minDurationMs = profile.MinDurationMs,
-            maxDurationMs = profile.MaxDurationMs,
-            successRate = profile.SuccessRate,
-            endpoints = profile.Endpoints.Select(endpoint => new
-            {
-                route = endpoint.Route,
-                count = endpoint.Count,
-                avgDurationMs = endpoint.AvgDurationMs,
-                minDurationMs = endpoint.MinDurationMs,
-                maxDurationMs = endpoint.MaxDurationMs,
-                successRate = endpoint.SuccessRate
-            }).ToArray()
-        };
     }
 }

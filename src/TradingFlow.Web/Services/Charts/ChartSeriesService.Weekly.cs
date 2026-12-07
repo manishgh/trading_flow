@@ -28,7 +28,7 @@ public sealed partial class ChartSeriesService
             return Unavailable(key, requestedAt, history.Limitation ?? "No scheduled exchange sessions were returned for this window.");
 
         var asOf = clock.GetUtcNow().ToUniversalTime();
-        var projection = ReadProjection(key, history, null, null, history.Projector, cutoff, asOf, paged);
+        var projection = ReadProjection(key, history, null, history.Projector, cutoff, asOf, paged);
         var weekly = projection.Weekly!;
         var first = weekly.Evaluated.FirstOrDefault();
         var next = first is null ? (DateTimeOffset?)null : ChartBarProjector.At(first.FirstSession, TimeOnly.MinValue);

@@ -23,98 +23,6 @@ public sealed class MarketStreamLifecycleCollection;
 [Collection("Market stream lifecycle")]
 public sealed class AlpacaMarketStateStreamLifecycleTests
 {
-    // The coordinator expires or stops its own REST acquisition, then removes only that market subscription.
-    [Theory]
-    [InlineData("stop")]
-    [InlineData("takeover")]
-    [InlineData("expire")]
-    public async Task ChartAcceptanceStopsExclusiveWarmAndKeepsExistingScope(string ending)
-    {
-        var clock = new PreviewClock();
-        var socket = new DispatchStream(clock);
-        var provider = new BlockingDiagnosticProvider();
-        using var service = CreateDiagnosticService(clock, socket, provider);
-        using var lifetime = new DiagnosticHostLifetime();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var token = timeout.Token;
-        var coordinator = new ChartAcceptanceCoordinator(new(true, true), new AllowDiagnosticStart(clock), service,
-            service, new ChartAcceptanceSessionTests.MemoryArchive(), clock, lifetime, NullLogger<ChartAcceptanceCoordinator>.Instance);
-        var otherScope = Guid.NewGuid();
-        await service.ReplaceScopeAsync(otherScope, ["MSFT"], token);
-        await service.ReplaceDisplayQuotesAsync(otherScope, ["NVDA"], token);
-        await service.StartAsync(token);
-        try
-        {
-            await WaitForInitialSubscriptionsAsync(service, socket, token);
-            var start = Assert.IsType<ChartAcceptanceStart>((await coordinator.StartAsync("admin", token)).Start);
-            Assert.Equal(clock.GetUtcNow().AddMinutes(5), start.DeadlineUtc);
-            Assert.Null((await coordinator.StartAsync("admin", token)).Start);
-            await provider.DiagnosticStarted.Task.WaitAsync(token);
-            Assert.Equal("idle", coordinator.Stop("other-admin").State);
-            Assert.Equal("observing", coordinator.GetStatus("admin").State);
-
-            if (ending == "takeover")
-            {
-                await service.ReplaceScopeAsync(otherScope, ["AAPL", "MSFT"], token);
-                await provider.NormalWarmStarted.Task.WaitAsync(token);
-                Assert.DoesNotContain("market:unsubscribe:AAPL", socket.Commands);
-                Assert.Equal(new[] { "AAPL", "MSFT" }, await service.GetDesiredSymbolsAsync(token));
-            }
-            else
-            {
-                if (ending == "expire")
-                    clock.Set(start.DeadlineUtc.ToString("O"));
-                else
-                    Assert.Contains(coordinator.Stop("admin").State, new[] { "finalizing", "incomplete" });
-                await socket.AaplRemovalSent.Task.WaitAsync(token);
-                Assert.Equal(new[] { "MSFT" }, await service.GetDesiredSymbolsAsync(token));
-            }
-            await provider.DiagnosticCancelled.Task.WaitAsync(token);
-            await coordinator.StopAsync(token);
-            var result = coordinator.GetStatus("admin");
-            Assert.Equal("incomplete", result.State);
-            Assert.True(result.ScopeRemovalRequested);
-            Assert.Equal(ending == "takeover" ? (bool?)null : true, result.RemovalAcknowledged);
-            Assert.NotNull(result.ResultPath);
-            Assert.Equal(1, socket.Connections);
-            Assert.Null((await coordinator.StartAsync("admin", token)).Start);
-        }
-        finally { await service.StopAsync(token); }
-    }
-
-    // Failing the optional AAPL acknowledgement never tears down the ordinary MSFT market-state connection.
-    [Fact]
-    public async Task ChartAcceptanceAcknowledgementFailureDoesNotRecycleSharedSocket()
-    {
-        var clock = new PreviewClock();
-        var socket = new DispatchStream(clock) { RejectDiagnosticSubscribe = true };
-        using var service = CreateDiagnosticService(clock, socket, new EmptyMarketDataProvider());
-        using var lifetime = new DiagnosticHostLifetime();
-        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var token = timeout.Token;
-        var coordinator = new ChartAcceptanceCoordinator(new(true, true), new AllowDiagnosticStart(clock), service,
-            service, new ChartAcceptanceSessionTests.MemoryArchive(), clock, lifetime, NullLogger<ChartAcceptanceCoordinator>.Instance);
-        var normalScope = Guid.NewGuid();
-        await service.ReplaceScopeAsync(normalScope, ["MSFT"], token);
-        await service.ReplaceDisplayQuotesAsync(normalScope, ["NVDA"], token);
-        await service.StartAsync(token);
-        try
-        {
-            await WaitForInitialSubscriptionsAsync(service, socket, token);
-            Assert.NotNull((await coordinator.StartAsync("admin", token)).Start);
-            await socket.AaplRemovalSent.Task.WaitAsync(token);
-            await coordinator.StopAsync(token);
-            Assert.Equal("incomplete", coordinator.GetStatus("admin").State);
-            Assert.Equal(true, coordinator.GetStatus("admin").RemovalAcknowledged);
-            Assert.Equal(new[] { "MSFT" }, await service.GetDesiredSymbolsAsync(token));
-            Assert.Equal(1, socket.Connections);
-            Assert.False(service.RuntimeCompletion.IsCompleted);
-            Assert.Contains("market:subscribe:MSFT", socket.Commands);
-            Assert.DoesNotContain("market:unsubscribe:MSFT", socket.Commands);
-        }
-        finally { await service.StopAsync(token); }
-    }
-
     // Display quotes start on the leased socket while execution history is still warming, and only quotes under an
     // acknowledged subscription on this connection, with a plausible provider clock, reach the display path.
     [Fact]
@@ -242,26 +150,7 @@ public sealed class AlpacaMarketStateStreamLifecycleTests
             NullLogger<StreamingMarketStateProcessor>.Instance);
         return new(credentials, socket, NullLogger<AlpacaMarketStateStreamService>.Instance,
             new LosingLeaseRepository(clock, keepLease: true), processor, new(() => provider),
-            new("test:chart:acceptance", 600, 300), clock, chartAcceptanceOptions: new(true, true));
-    }
-
-    private sealed class AllowDiagnosticStart(TimeProvider clock) : IChartAcceptanceAdmission
-    {
-        // Use an already-verified synthetic close for stream and lifecycle fixtures.
-        public Task<(DateTimeOffset? RegularCloseUtc, string? Denial)> VerifyAsync(CancellationToken token) =>
-            Task.FromResult<(DateTimeOffset?, string?)>((clock.GetUtcNow().AddHours(1), null));
-    }
-
-    private sealed class DiagnosticHostLifetime : IHostApplicationLifetime, IDisposable
-    {
-        private readonly CancellationTokenSource stopping = new();
-        public CancellationToken ApplicationStarted => default;
-        public CancellationToken ApplicationStopping => stopping.Token;
-        public CancellationToken ApplicationStopped => default;
-        // Drive the same stopping registration as an application host.
-        public void StopApplication() => stopping.Cancel();
-        // Dispose only the synthetic lifetime.
-        public void Dispose() => stopping.Dispose();
+            new("test:chart:acceptance", 600, 300), clock);
     }
 
     // Exercise the real dispatch loop while the fake socket records commands and releases each received frame.
@@ -571,52 +460,16 @@ public sealed class AlpacaMarketStateStreamLifecycleTests
     private sealed class PreviewClock : TimeProvider
     {
         private long ticks = DateTimeOffset.Parse("2026-11-13T14:30:10Z").UtcTicks;
-        private ManualExpiryTimer? diagnosticExpiry;
 
         // Advance the synthetic exchange minute without changing the wall clock or triggering lease expiry.
         public void Set(string iso)
         {
             var now = DateTimeOffset.Parse(iso);
             Interlocked.Exchange(ref ticks, now.UtcTicks);
-            Volatile.Read(ref diagnosticExpiry)?.Advance(now);
         }
 
         // Share the same UTC instant across the stream, processor and test lease.
         public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref ticks), TimeSpan.Zero);
-
-        // Run the acceptance one-shot timer on synthetic UTC while preserving the ordinary lease timer.
-        public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
-        {
-            if (dueTime != ChartAcceptanceSession.Lifetime || period != Timeout.InfiniteTimeSpan)
-                return base.CreateTimer(callback, state, dueTime, period);
-            var expiry = new ManualExpiryTimer(callback, state, GetUtcNow() + dueTime);
-            Volatile.Write(ref diagnosticExpiry, expiry);
-            return expiry;
-        }
-
-        private sealed class ManualExpiryTimer(TimerCallback callback, object? state, DateTimeOffset due) : ITimer
-        {
-            private int completed;
-
-            // Fire the fixed deadline once even when a test advances past it twice.
-            public void Advance(DateTimeOffset now)
-            {
-                if (now >= due && Interlocked.Exchange(ref completed, 1) == 0) callback(state);
-            }
-
-            // The coordinator creates a fixed one-shot and never reschedules it.
-            public bool Change(TimeSpan dueTime, TimeSpan period) => throw new NotSupportedException();
-
-            // Retire the synthetic deadline on a normal stop.
-            public void Dispose() => Interlocked.Exchange(ref completed, 1);
-
-            // Support both timer disposal forms.
-            public ValueTask DisposeAsync()
-            {
-                Dispose();
-                return ValueTask.CompletedTask;
-            }
-        }
     }
 
     private sealed class DispatchStream(TimeProvider? receiptClock = null) : IAlpacaMarketStateStreamClient, IAlpacaMarketStateStreamClientFactory

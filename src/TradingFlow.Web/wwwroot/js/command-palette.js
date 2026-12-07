@@ -15,18 +15,15 @@
   // Match the persistent workspace destinations; detailed screens remain searchable.
   var SCREENS = [
     { label: "Desk", hint: "Live quotes, signals, holdings and news", path: "/Desk" },
-    { label: "Portfolio & Audit", hint: "Positions, working and completed orders", path: "/RunningTrades" },
+    { label: "Trading · Positions & Orders", hint: "Open positions, risk KPIs, working and completed orders", path: "/Orders#TradingPositions" },
     { label: "Orders", hint: "Working and completed orders", path: "/Orders" },
     { label: "Strategy Lab", hint: "Backtests, saved plans and monthly results", path: "/Backtests" },
     { label: "Strategy runs", hint: "Paper strategy run setup and monitoring", path: "/Paper" },
     { label: "Earnings", hint: "Reporting calendar and surprises", path: "/Earnings" },
-    { label: "Catalysts & Options", hint: "News feed with sentiment and options context", path: "/News" },
+    { label: "News", hint: "News feed with sentiment and evidence", path: "/News" },
     { label: "Stock groups", hint: "Followed stocks and saved screens", path: "/Wishlists" },
-    { label: "Research ledger", hint: "Published research outcomes", path: "/ResearchLedger" },
-    { label: "Audit trail", hint: "Immutable decision and order audit", path: "/Audit" },
     { label: "System health", hint: "Connections and entry restrictions", path: "/Operations" },
-    { label: "Morning preparation", hint: "Ready list collected before the open", path: "/Preparation" },
-    { label: "Warmup", hint: "Indicator warm-up service", path: "/Warmup" }
+    { label: "Account loss review", hint: "Paper account loss limit review", path: "/AccountLossReview" }
   ];
 
   // Desk query parameters that survive a symbol jump. Anything outside this list

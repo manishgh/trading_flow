@@ -18,53 +18,13 @@ namespace TradingFlow.Web.Pages
     public class AuditModel : PageModel
     {
         private readonly IDecisionAuditRepository _auditRepo;
-        private readonly IAuditEquityReader? _equity;
         private readonly IAuditWorkflowReader? _workflow;
         public AuditWorkflowEvidence Workflow { get; private set; } = AuditWorkflowReader.Missing("Workflow reader unavailable.");
 
-        public AuditModel(IDecisionAuditRepository auditRepo, IAuditEquityReader? equity = null, IAuditWorkflowReader? workflow = null)
+        public AuditModel(IDecisionAuditRepository auditRepo, IAuditWorkflowReader? workflow = null)
         {
             _auditRepo = auditRepo;
-            _equity = equity;
             _workflow = workflow;
-        }
-        [BindProperty(SupportsGet = true)] public string? CompareRuns { get; set; }
-        public IReadOnlyList<AuditMultiRun> MultiRuns { get; private set; } = [];
-        public IReadOnlyList<AuditEquitySeries> EquitySeries { get; private set; } = [];
-        public IReadOnlyList<string> EquityDetails { get; private set; } = [];
-        public sealed record AuditMultiRun(string Name, DecisionAuditSummary Summary, bool Found);
-        public static string[] ComparisonNames(string runName,string? compareRuns) {
-            var names=new[]{runName}.Concat((compareRuns ?? "").Split(',',StringSplitOptions.RemoveEmptyEntries|StringSplitOptions.TrimEntries)).Distinct(StringComparer.Ordinal).ToArray();
-            if(names.Length > 4 || names.Any(x=>x.Length is < 1 or > 120 || x.Any(c=>!(Char.IsAsciiLetterOrDigit(c)||c is '-' or '_' or '.' or ' '))))
-                throw new InvalidOperationException("Compare at most four run names, using letters, digits, spaces, periods, hyphens or underscores.");
-            return names;
-        }
-        private async Task BuildEquityAsync(CancellationToken token) {
-            if(String.IsNullOrWhiteSpace(CompareRuns)) return;
-            var summaries=new List<AuditMultiRun>(); var series=new List<AuditEquitySeries>(); var details=new List<string>();
-            foreach(var name in ComparisonNames(RunName,CompareRuns)) {
-                var summary=name==RunName ? Summary : await _auditRepo.SummarizeAsync(name,token);
-                summaries.Add(new(name,summary,summary.Total > 0));
-                if(summary.Total == 0) { details.Add($"{name}: no persisted audit decisions found; no curve inferred."); continue; }
-                var result=_equity is null ? new AuditEquityResult([],"Published equity reader is unavailable.") : await _equity.ReadAsync(name,token);
-                series.AddRange(result.Series); details.Add($"{name}: {result.Detail}");
-            }
-            MultiRuns=summaries; EquitySeries=series; EquityDetails=details;
-        }
-        public string CurvePath(AuditEquitySeries series) {
-            var all=EquitySeries.SelectMany(x=>x.Points).ToArray();
-            if(all.Length==0) return "";
-            var first=all.Min(x=>x.Date.DayNumber); var last=all.Max(x=>x.Date.DayNumber);
-            var min=Math.Min(0,all.Min(x=>x.ReturnPercent)); var max=Math.Max(1,all.Max(x=>x.ReturnPercent));
-            var path=new StringBuilder(); decimal? previous=null;
-            foreach(var point in series.Points) {
-                var x=10+300m*(point.Date.DayNumber-first)/Math.Max(1,last-first);
-                var y=190-180m*(point.ReturnPercent-min)/(max-min);
-                if(previous is null) path.Append($"M{x.ToString("0.##",CultureInfo.InvariantCulture)},{y.ToString("0.##",CultureInfo.InvariantCulture)}");
-                else path.Append($" H{x.ToString("0.##",CultureInfo.InvariantCulture)} V{y.ToString("0.##",CultureInfo.InvariantCulture)}");
-                previous=y;
-            }
-            return path.ToString();
         }
 
         public string RunName { get; set; } = string.Empty;
@@ -111,14 +71,9 @@ namespace TradingFlow.Web.Pages
         public async Task<IActionResult> OnGetAsync(string runName, string? returnUrl)
         {
             RunName = runName;
-            if(!String.IsNullOrWhiteSpace(CompareRuns)) {
-                try { ComparisonNames(RunName,CompareRuns); }
-                catch(InvalidOperationException ex) { return BadRequest(ex.Message); }
-            }
             BackUrl = IsSafeLocalUrl(returnUrl) ? returnUrl! : "/Paper";
             await LoadPageAsync(HttpContext?.RequestAborted ?? default);
             await BuildComparisonAsync(HttpContext?.RequestAborted ?? default);
-            await BuildEquityAsync(HttpContext?.RequestAborted ?? default);
             return Page();
         }
 

@@ -12,27 +12,26 @@
     var envSlug = Context.Request.Query["env"].ToString();
     var environment = Environments.GetState(Environments.Parse(envSlug));
     var signedIn = User.Identity?.IsAuthenticated == true;
-    // Four workspaces; every existing route stays reachable as a local sub-tab.
-    var destination = IsCurrent("/Desk", "/Wishlists", "/Preparation") ? "Desk"
-        : IsCurrent("/Backtests", "/Job", "/OptimizationJob", "/ResearchLedger") ? "Strategy Lab"
-        : IsCurrent("/News", "/Earnings") ? "Catalysts & Options"
-        : IsCurrent("/RunningTrades", "/Orders", "/OrderTicket", "/Paper", "/PaperJob", "/Audit", "/CandidateAudit") ? "Portfolio & Audit"
-        : IsCurrent("/Operations", "/Warmup", "/Users", "/AccountLossReview") ? "System" : "Desk";
-    var destinations = new[] { ("Desk", "/Desk", "columns-3"), ("Strategy Lab", "/Backtests", "layers"),
-        ("Catalysts & Options", "/News", "newspaper"), ("Portfolio & Audit", "/RunningTrades", "briefcase") };
+    // Lean production workspaces: Desk, Trading, Strategy Lab, and Catalysts, with System in Settings.
+    var destination = IsCurrent("/Desk", "/Wishlists", "/Chart") ? "Desk"
+        : IsCurrent("/Orders", "/OrderTicket", "/Paper", "/PaperJob", "/Audit") ? "Trading"
+        : IsCurrent("/Backtests") ? "Strategy Lab"
+        : IsCurrent("/Earnings", "/News") ? "Catalysts"
+        : IsCurrent("/Operations", "/AccountLossReview") ? "System" : "Desk";
+    var destinations = new[] { ("Desk", "/Desk", "columns-3"), ("Trading", "/Orders", "briefcase"),
+        ("Strategy Lab", "/Backtests", "layers"), ("Catalysts", "/Earnings", "newspaper") };
     // Local sub-tabs per workspace: (label, page, pages that mark the tab current).
     var subTabs = destination switch
     {
-        "Desk" => new[] { ("Desk", "/Desk", new[] { "/Desk" }), ("Preparation", "/Preparation", new[] { "/Preparation" }), ("Stock groups", "/Wishlists", new[] { "/Wishlists" }) },
-        "Strategy Lab" => new[] { ("Backtests", "/Backtests", new[] { "/Backtests", "/Job", "/OptimizationJob" }), ("Research ledger", "/ResearchLedger", new[] { "/ResearchLedger" }) },
-        "Catalysts & Options" => new[] { ("News", "/News", new[] { "/News" }), ("Earnings", "/Earnings", new[] { "/Earnings" }) },
-        "Portfolio & Audit" => new[] { ("Positions", "/RunningTrades", new[] { "/RunningTrades" }), ("Orders", "/Orders", new[] { "/Orders", "/OrderTicket" }),
-            ("Strategy runs", "/Paper", new[] { "/Paper", "/PaperJob" }), ("Audit", "/Audit", new[] { "/Audit", "/CandidateAudit" }) },
+        "Desk" => new[] { ("Desk", "/Desk", new[] { "/Desk", "/Chart" }), ("Stock groups", "/Wishlists", new[] { "/Wishlists" }) },
+        "Trading" => new[] { ("Positions & Orders", "/Orders", new[] { "/Orders", "/OrderTicket" }),
+            ("Strategy runs", "/Paper", new[] { "/Paper", "/PaperJob", "/Audit" }) },
+        "Catalysts" => new[] { ("Earnings", "/Earnings", new[] { "/Earnings" }), ("News", "/News", new[] { "/News" }) },
         _ => Array.Empty<(string, string, string[])>()
     };
     var systemPages = User.IsInRole(TradingFlow.Data.Identity.TradingFlowRoles.Administrator)
-        ? new[] { ("Health", "/Operations"), ("Warm-up", "/Warmup"), ("Users", "/Users") }
-        : new[] { ("Health", "/Operations"), ("Warm-up", "/Warmup") };
+        ? new[] { ("Health", "/Operations"), ("Account loss review", "/AccountLossReview") }
+        : new[] { ("Health", "/Operations") };
     // Preserve the current screen and filters when changing the account environment.
     string EnvironmentUrl(string slug) {
         var query = Context.Request.Query.ToDictionary(x => x.Key, x => (string?)x.Value.ToString(), StringComparer.OrdinalIgnoreCase);
@@ -192,8 +191,6 @@
             <div class="regime-pulse-chips" data-regime-pulse role="status" aria-label="Market regime">
                 <span class="regime-chip" data-tone="muted"><span class="regime-chip__label">Market regime</span><strong class="regime-chip__value">loading&hellip;</strong></span>
             </div>
-            <span class="regime-chip" id="desk-options-stress-chip" data-tone="muted" hidden></span>
-            <a class="regime-chip regime-chip--link" id="desk-preparation-chip" asp-page="/Preparation" data-tone="muted" hidden></a>
         </div>
     }
     <main id="main-content" class="shell @ViewData["MainClass"]" tabindex="-1">
@@ -218,7 +215,6 @@
     <script src="~/js/workspace.js" asp-append-version="true"></script>
     <script src="~/js/site.js" asp-append-version="true"></script>
     <script src="~/js/command-palette.js" asp-append-version="true" defer></script>
-    <script src="~/js/desk-presets.js" asp-append-version="true" defer></script>
     @if (signedIn)
     {
         <script src="~/js/account-strip.js" asp-append-version="true" defer></script>

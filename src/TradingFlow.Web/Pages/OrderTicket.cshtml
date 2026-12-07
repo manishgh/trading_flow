@@ -21,7 +21,7 @@
     <section class="panel" data-order-review-unavailable>
         <h1>Order review unavailable</h1>
         <p role="status">@restrictions.Exit</p>
-        <a asp-page="/RunningTrades" target="@(embedded ? "_top" : null)">View positions and protection</a>
+        <a asp-page="/Orders" asp-fragment="TradingPositions" target="@(embedded ? "_top" : null)">View positions and protection</a>
     </section>
     return;
 }

@@ -1,15 +1,16 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
+using TradingFlow.Application.Jobs;
+using TradingFlow.Contracts.Operator;
+using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
-using TradingFlow.Web.Pages.Shared;
 using TradingFlow.Web.Services;
-using TradingFlow.Contracts.V1;
 using TradingFlow.Web.Services.Wishlists;
 
 namespace TradingFlow.Web.Pages;
 
-/// <summary>The Trading journal and account view; order tickets load separately on demand.</summary>
+/// <summary>The unified Trading workspace: live positions, risk KPIs, reviewed exits, and the order lifecycle journal.</summary>
 public sealed class OrdersModel(
     IOrderActivityQuery orders,
     IOrderWorkflowService workflow,
@@ -18,7 +19,12 @@ public sealed class OrdersModel(
     TradingFlow.Web.Services.Desk.DeskSources sources,
     TradingFlow.Web.Services.Desk.IDeskAccountReader accountReader,
     OperationalStatusService operationalStatus,
-    ConfigCatalogService catalog) : PageModel
+    ConfigCatalogService catalog,
+    PaperJobService paperJobs,
+    MobileAutomationService automation,
+    IPositionProtectionReader protectionReader,
+    TradingLimitsService limits,
+    RuntimeHostedServiceOptions runtime) : PageModel
 {
     public static IReadOnlyList<(string Key, string Label)> Filters { get; } =
     [
@@ -27,6 +33,16 @@ public sealed class OrdersModel(
         ("filled", "Filled"),
         ("rejected", "Rejected"),
         ("closed", "Cancelled / Expired")
+    ];
+
+    /// <summary>Source filters for open account positions; filtering rows never reduces account totals.</summary>
+    public static IReadOnlyList<(string Key, string Label)> PositionSources { get; } =
+    [
+        ("all", "All"),
+        ("wishlist", "Wishlist"),
+        ("stockpulse", "Stock Pulse"),
+        ("manual", "Manual"),
+        ("account", "Account holdings without local runs")
     ];
 
     /// <summary>Columns the journal table can be ordered by.</summary>
@@ -41,6 +57,10 @@ public sealed class OrdersModel(
 
     [BindProperty(SupportsGet = true)]
     public string Filter { get; set; } = "all";
+
+    /// <summary>Selected position source filter; defaults to all holdings in the bound account.</summary>
+    [BindProperty(SupportsGet = true)]
+    public string Source { get; set; } = "all";
 
     [BindProperty(SupportsGet = true)]
     public string? Sort { get; set; }
@@ -70,6 +90,37 @@ public sealed class OrdersModel(
     /// <summary>Totals over every open position, as on the desk.</summary>
     public TradingFlow.Web.Services.Desk.DeskAccount Account { get; private set; } = new(false, "Account not read", DateTimeOffset.UtcNow, []);
     public DeskPortfolioSummary Portfolio { get; private set; } = DeskPortfolioSummary.Empty;
+    /// <summary>True only when the broker account was read and every open holding reported cost basis, market value, and unrealized P/L.</summary>
+    public bool PortfolioAvailable { get; private set; }
+
+    /// <summary>Filtered broker positions projected alongside optional local run metadata and broker protection.</summary>
+    public IReadOnlyList<AccountPosition> PositionTrades { get; private set; } = [];
+    public decimal? PositionTotalPl { get; private set; }
+    public decimal? PositionGrossExposure { get; private set; }
+    public int? PositionUnprotectedCount { get; private set; }
+    public int? PositionUnknownProtectionCount { get; private set; }
+    public int? PositionSlotsUsed { get; private set; }
+    public int? PositionMaxConcurrentPositions { get; private set; }
+    public bool PositionAccountAvailable { get; private set; }
+    public string PositionAccountDetail { get; private set; } = "Account holdings have not been read.";
+    public DateTimeOffset? PositionAccountReadAtUtc { get; private set; }
+    public IReadOnlyDictionary<string, PositionProtection> PositionProtection { get; private set; } =
+        new Dictionary<string, PositionProtection>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>True when open positions exceed the saved paper account's concurrent-position cap.</summary>
+    public bool PositionSlotsOverCap =>
+        PositionMaxConcurrentPositions is > 0 && PositionSlotsUsed is { } used && used > PositionMaxConcurrentPositions.Value;
+
+    /// <summary>Whether the position empty state should offer a link back to all sources.</summary>
+    public bool PositionEmptyStateOffersAllSources =>
+        !String.IsNullOrWhiteSpace(Source) && !String.Equals(Source, "all", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Guidance shown when no open positions match the active source filter.</summary>
+    public string PositionEmptyStateHint => Source?.ToLowerInvariant() switch
+    {
+        "all" or null or "" => "The broker reported no open holdings in the bound paper account.",
+        _ => "Switch the source filter to All to see every broker holding."
+    };
 
     public OperationalStatusSnapshot OperationalStatus { get; private set; } = new(
         "UNKNOWN", "unknown", "Status has not loaded.", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
@@ -92,18 +143,21 @@ public sealed class OrdersModel(
     public bool HasBanner => !String.IsNullOrWhiteSpace(StatusMessage) || !String.IsNullOrWhiteSpace(ErrorMessage);
 
     public IReadOnlyList<OrderActivitySnapshot> Items { get; private set; } = [];
-    public bool CanSelectPrivateChart { get; private set; }
     public int WorkingCount { get; private set; }
     public int FilledCount { get; private set; }
     public int RejectedCount { get; private set; }
     public int ClosedCount { get; private set; }
 
-    /// <summary>Load the journal and account facts without fetching an unopened order ticket.</summary>
+    /// <summary>Loads the order journal, full-account risk KPIs, and source-filtered positions without fetching an unopened ticket.</summary>
     public async Task OnGetAsync(CancellationToken cancellationToken)
     {
+        if (TempData is not null)
+        {
+            StatusMessage ??= TempData["Orders.StatusMessage"] as string;
+            ErrorMessage ??= TempData["Orders.ErrorMessage"] as string;
+        }
         Filter = NormalizeFilter(Filter);
-        CanSelectPrivateChart = IsPaperChartEnvironment(Env) &&
-            await PrivatePaperChartEndpoints.ShowSelectorsAsync(HttpContext, null, cancellationToken);
+        Source = NormalizePositionSource(Source);
         var all = await orders.ListRecentAsync(limit: 500, cancellationToken: cancellationToken);
         WorkingCount = all.Count(item => IsWorking(item.State));
         FilledCount = all.Count(item => item.State == OrderState.Filled);
@@ -126,17 +180,9 @@ public sealed class OrdersModel(
         await LoadAccountAsync(all, cancellationToken);
     }
 
-    // The selected order or position resolves exclusively from durable local paper evidence.
-    public Task<IActionResult> OnGetPrivateChartAsync(string? clientOrderId, string? symbol, CancellationToken token) =>
-        PrivatePaperChartEndpoints.IssueAsync(HttpContext, null, clientOrderId, symbol, IsPaperChartEnvironment(Env), token);
-
-    // A named unsupported or live environment cannot issue a paper context.
-    private static bool IsPaperChartEnvironment(string? environment) =>
-        String.IsNullOrEmpty(environment) || String.Equals(environment, "paper", StringComparison.OrdinalIgnoreCase);
-
     /// <summary>
-    /// Read only the account/status and symbol suggestions shown in the journal.
-    /// Strategy catalog, selected-stock technicals and ticket context load on demand.
+    /// Reads the broker account once, summarizes portfolio totals, and projects risk KPIs and position rows
+    /// with optional local run labels and broker stop protection.
     /// </summary>
     private async Task LoadAccountAsync(IReadOnlyList<OrderActivitySnapshot> all, CancellationToken cancellationToken)
     {
@@ -151,8 +197,32 @@ public sealed class OrdersModel(
         var feed = catalog.DefaultQuoteFeed();
         Account = await accountReader.ReadAsync(cancellationToken);
         var summary = TradingFlow.Web.Services.Desk.DeskAccountSummary.Summarize(Account);
-        if (summary is not null) Portfolio = summary;
-        else Account = Account with { Available = false };
+        PortfolioAvailable = summary is not null;
+        Portfolio = summary ?? DeskPortfolioSummary.Empty;
+
+        var maxPositions = (await limits.GetAsync("paper", cancellationToken)).MaxOpenPositions;
+        var positions = await RunningTradesBuilder.ProjectAccountWithMetadataAsync(
+            Account,
+            _ => RunningTradesBuilder.BuildAsync(paperJobs, automation),
+            protectionReader,
+            maxPositions,
+            Source,
+            cancellationToken);
+        PositionTrades = positions.Trades;
+        PositionTotalPl = positions.TotalUnrealizedPl;
+        PositionGrossExposure = positions.GrossExposure;
+        PositionSlotsUsed = positions.SlotsUsed;
+        PositionMaxConcurrentPositions = positions.MaxConcurrentPositions;
+        PositionUnprotectedCount = positions.UnprotectedCount;
+        PositionUnknownProtectionCount = positions.UnknownProtectionCount;
+        PositionAccountAvailable = positions.Available;
+        PositionAccountDetail = positions.Detail;
+        PositionAccountReadAtUtc = positions.ReadAtUtc;
+        PositionProtection = positions.Trades.ToDictionary(
+            item => item.Ticker,
+            item => new PositionProtection(item.Ticker, item.HasBrokerStop, item.ProtectionKnown, item.ProtectionSummary),
+            StringComparer.OrdinalIgnoreCase);
+
         OperationalStatus = await operationalStatus.GetAsync(
             feed,
             Array.Empty<DateTimeOffset?>(),
@@ -168,6 +238,87 @@ public sealed class OrdersModel(
             .ToArray();
     }
 
+    /// <summary>Returns broker protection state for a ticker, or unknown when the broker has not been read.</summary>
+    public PositionProtection ProtectionFor(string ticker) =>
+        PositionProtection.TryGetValue(ticker, out var found)
+            ? found
+            : new PositionProtection(ticker, false, false, "Protection has not been read.");
+
+    /// <summary>
+    /// Closes a tracked paper position after the operator confirms the reviewed exit dialog.
+    /// Re-checks the environment lock and trading-mutation pause server-side so a direct POST cannot bypass either guard.
+    /// Uses <paramref name="exitTicker"/> instead of <c>ticker</c> so closing a position never binds to <see cref="Ticker"/>.
+    /// </summary>
+    public async Task<IActionResult> OnPostClosePositionAsync(
+        string? closeKind,
+        Guid? jobId,
+        Guid? sessionId,
+        string? exitTicker,
+        CancellationToken cancellationToken)
+    {
+        if (!EnvironmentState.IsEnabled)
+        {
+            ErrorMessage = EnvironmentState.LockReason;
+            await OnGetAsync(cancellationToken);
+            return Page();
+        }
+        if (runtime.TradingMutationsPaused)
+        {
+            ErrorMessage = "Trading is paused. This host rejects exits and order cancellations.";
+            await OnGetAsync(cancellationToken);
+            return Page();
+        }
+
+        var symbol = exitTicker?.Trim().ToUpperInvariant();
+        try
+        {
+            if (String.Equals(closeKind, "paper_job", StringComparison.Ordinal) && jobId is { } job && !String.IsNullOrWhiteSpace(symbol))
+            {
+                var closed = await paperJobs.ClosePositionAsync(job, symbol);
+                SetRedirectFeedback(
+                    closed,
+                    closed
+                        ? $"Paper exit submitted for {symbol}. Positions update once the broker confirms."
+                        : $"Could not close {symbol} from the selected paper run. Confirm the run still owns the open position and try again.");
+            }
+            else if (String.Equals(closeKind, "automation", StringComparison.Ordinal) && sessionId is { } session)
+            {
+                var closed = await automation.CloseAsync(session, cancellationToken);
+                var label = String.IsNullOrWhiteSpace(symbol) ? "the selected automation position" : symbol;
+                SetRedirectFeedback(
+                    closed,
+                    closed
+                        ? $"Automation exit submitted for {label}. Positions update once the broker confirms."
+                        : $"Could not close {label} from the selected automation session. Confirm the session is still open and try again.");
+            }
+            else
+            {
+                SetRedirectFeedback(false, "Exit request did not identify a supported paper run or automation session. Refresh positions and try again.");
+            }
+        }
+        catch (InvalidOperationException exception)
+        {
+            SetRedirectFeedback(false, exception.Message);
+        }
+
+        return RedirectToPage("/Orders", pageHandler: null, RouteWith(("ticker", null)), fragment: "TradingPositions");
+    }
+
+    // Records operator feedback on the page model and in TempData so it survives the Post-Redirect-Get round-trip once.
+    private void SetRedirectFeedback(bool succeeded, string message)
+    {
+        if (succeeded)
+        {
+            StatusMessage = message;
+            if (TempData is not null) TempData["Orders.StatusMessage"] = message;
+        }
+        else
+        {
+            ErrorMessage = message;
+            if (TempData is not null) TempData["Orders.ErrorMessage"] = message;
+        }
+    }
+
     /// <summary>
     /// The current view as route values with <paramref name="overrides"/> applied,
     /// so selecting a symbol, sorting or filtering never drops the others.
@@ -178,6 +329,7 @@ public sealed class OrdersModel(
         {
             ["env"] = Env,
             ["filter"] = Filter == "all" ? null : Filter,
+            ["source"] = Source == "all" ? null : Source,
             ["sort"] = Sort,
             ["dir"] = Dir,
             ["ticker"] = Ticker,
@@ -283,6 +435,12 @@ public sealed class OrdersModel(
             await OnGetAsync(cancellationToken);
             return Page();
         }
+        if (runtime.TradingMutationsPaused)
+        {
+            ErrorMessage = "Trading is paused. This host rejects exits and order cancellations.";
+            await OnGetAsync(cancellationToken);
+            return Page();
+        }
 
         try
         {
@@ -332,5 +490,12 @@ public sealed class OrdersModel(
     {
         var normalized = filter?.Trim().ToLowerInvariant() ?? "all";
         return Filters.Any(item => item.Key == normalized) ? normalized : "all";
+    }
+
+    // Normalizes the position source query parameter against the supported source chips.
+    private static string NormalizePositionSource(string? source)
+    {
+        var normalized = source?.Trim().ToLowerInvariant() ?? "all";
+        return PositionSources.Any(item => item.Key == normalized) ? normalized : "all";
     }
 }

@@ -4,7 +4,6 @@ using TradingFlow.Alpaca;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Web.Services;
 using TradingFlow.Web.Services.Desk;
-using TestClock = TradingFlow.Tests.ChartAcceptanceSessionTests.TestClock;
 
 namespace TradingFlow.Tests;
 
@@ -330,5 +329,12 @@ public sealed class DeskLiveQuoteTests
         }
 
         public DisplayQuoteReading ReadDisplayQuote(string symbol) => new(DisplayQuoteState.UpstreamUnavailable, null);
+    }
+
+    /// <summary>Controllable UTC clock for deterministic lease and capability expiry checks.</summary>
+    private sealed class TestClock(DateTimeOffset initial) : TimeProvider
+    {
+        public DateTimeOffset UtcNow { get; set; } = initial;
+        public override DateTimeOffset GetUtcNow() => UtcNow;
     }
 }

@@ -1,14 +1,41 @@
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.AspNetCore.Mvc.ViewFeatures;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using Moq;
+using System.Net;
+using System.Text.Encodings.Web;
+using TradingFlow.Application.Jobs;
 using TradingFlow.Contracts.V1;
 using TradingFlow.Data.Context;
 using TradingFlow.Data.Jobs;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Domain.Execution;
 using TradingFlow.Domain.Jobs;
 using TradingFlow.Domain.Market;
+using TradingFlow.Domain.Orders;
+using TradingFlow.Domain.Persistence;
+using TradingFlow.Domain.Wishlists;
 using TradingFlow.Engine.Abstractions;
+using TradingFlow.Engine.Configuration;
+using TradingFlow.Engine.Execution;
+using TradingFlow.Engine.Storage;
+using TradingFlow.Web;
 using TradingFlow.Web.Models;
+using TradingFlow.Web.Pages;
 using TradingFlow.Web.Services;
+using TradingFlow.Web.Services.Desk;
 using TradingFlow.Web.Services.Wishlists;
 
 namespace TradingFlow.Tests;
@@ -334,18 +361,10 @@ public sealed class WorkspacePagesTests
         // The group & catalyst tools and the strategy-runs panel left the Desk (operator feedback, 22 Nov 2026).
         Assert.DoesNotContain("watch-evidence", desk);
         Assert.DoesNotContain("_CandidateWorkflow", desk);
+        Assert.DoesNotContain("_PreparationSummary", desk);
+        Assert.DoesNotContain("desk-options-selected", desk);
+        Assert.DoesNotContain("watch-today-support", desk);
         Assert.Contains("@section Styles", desk);
-
-        var prepJs = WebFile("wwwroot/js/preparation-summary.js");
-        foreach (var token in new[]
-                 {
-                     "dataset.compact", "Saved preparation (paused)", "Previous preparation",
-                     "Preparation not configured", "hasActiveOrFailedStep", "in progress", "failed",
-                     "cancelled", "unavailable", "worker?.state !== 'available'", "12 * 60 * 60 * 1000", "data-preparation-"
-                 })
-        {
-            Assert.Contains(token, prepJs);
-        }
 
         var deskJs = DeskScripts();
         foreach (var token in new[]
@@ -362,7 +381,6 @@ public sealed class WorkspacePagesTests
         var css = CssBundle();
         foreach (var token in new[]
                  {
-                     ".preparation-steps li", "white-space: normal", "[data-preparation-summary][data-compact=\"true\"]",
                      "@media (min-width: 1440px)", "html body.workspace-app .watch-desk .watch-grid",
                      "minmax(480px, 36fr) minmax(430px, 42fr) minmax(240px, 22fr)", ".watch-strategy-check-item"
                  })
@@ -421,86 +439,6 @@ public sealed class WorkspacePagesTests
         Assert.DoesNotContain("class=\"eyebrow\"", earnings);
         Assert.Contains("asp-page=\"/Desk\">Open Desk ↗</a>", earnings);
         Assert.Contains("@section Styles", earnings);
-    }
-
-    [Fact]
-    public async Task CatalystOptionsAdrComputesCompleted20SessionAdrAndFailsClosedOnMissingStaleOrFailedSchedule()
-    {
-        var session = new DateOnly(2026, 11, 19);
-        var now = new DateTimeOffset(2026, 11, 20, 15, 0, 0, TimeSpan.Zero);
-        var schedules = BuildWeekdaySchedules(session.AddDays(-65), session.AddDays(2));
-
-        // 22 completed trading-day 1d bars with trending closes (100 -> 121) and constant $4 range.
-        // Canonical SignalGenerator formula: mean(High - Low over latest 20 sessions) / latestClose * 100 = 4 / 121 * 100 = 3.31%.
-        var trendingBars = BuildTrendingDailyBars("NVDA", 22, session, startClose: 100m, step: 1m, range: 4m);
-        var expectedCanonical = TradingFlow.Engine.Strategies.SignalGenerator.ComputeAverageRangeAndDollarVolume(trendingBars, trendingBars.Length - 1, 20).AverageRangePct;
-        var computed = CatalystOptionsAdrService.ComputeAdr20Pct(trendingBars, schedules, now, scheduleSucceeded: true);
-        Assert.Equal(Math.Round(expectedCanonical!.Value, 2), computed.Adr20Pct);
-        Assert.Equal(3.31m, computed.Adr20Pct);
-        Assert.Equal(session, computed.AsOfSessionDate);
-        Assert.Null(computed.UnavailableReason);
-        // A ±7.00% move over 5 trading days is a one-day move of 7.00 / √5 = 3.13%; against a 3.31% ADR that is 0.95x,
-        // not the 2.11x an unscaled 5-day / 1-day comparison would report.
-        var fiveDayMove = TradingFlow.Domain.Market.OptionsSentimentSnapshot.Unavailable("NVDA", now, "test")
-            with { FrontImpliedMovePct = 7.00m, TradingDaysToFrontExpiry = 5 };
-        Assert.Equal(0.95m, CatalystOptionsAdrService.ComputeDailyImpliedMoveToAdrRatio(fiveDayMove, computed.Adr20Pct));
-        Assert.Null(CatalystOptionsAdrService.ComputeDailyImpliedMoveToAdrRatio(fiveDayMove with { FrontImpliedMovePct = null }, computed.Adr20Pct));
-        Assert.Null(CatalystOptionsAdrService.ComputeDailyImpliedMoveToAdrRatio(fiveDayMove with { TradingDaysToFrontExpiry = null }, computed.Adr20Pct));
-        Assert.Null(CatalystOptionsAdrService.ComputeDailyImpliedMoveToAdrRatio(fiveDayMove, null));
-
-        // Corrupt D-1 bar (Close <= 0) must fail closed rather than dropping D-1 and computing from stale D-21..D-2.
-        var badLatestClose = trendingBars.ToArray();
-        badLatestClose[^1] = badLatestClose[^1] with { Close = 0m };
-        var badCloseResult = CatalystOptionsAdrService.ComputeAdr20Pct(badLatestClose, schedules, now, scheduleSucceeded: true);
-        Assert.Null(badCloseResult.Adr20Pct);
-        Assert.NotNull(badCloseResult.UnavailableReason);
-
-        // Missing intermediate session inside the 20-session schedule window must fail closed rather than bridging with D-21.
-        var withGap = trendingBars.Where((_, idx) => idx != trendingBars.Length - 5).ToArray();
-        var gapResult = CatalystOptionsAdrService.ComputeAdr20Pct(withGap, schedules, now, scheduleSucceeded: true);
-        Assert.Null(gapResult.Adr20Pct);
-        Assert.NotNull(gapResult.UnavailableReason);
-
-        // Fewer than 20 completed bars must fail closed.
-        var nineteenBars = BuildConstantRangeDailyBars("NVDA", 19, session, close: 100m, range: 4m);
-        var tooFew = CatalystOptionsAdrService.ComputeAdr20Pct(nineteenBars, schedules, now, scheduleSucceeded: true);
-        Assert.Null(tooFew.Adr20Pct);
-        Assert.NotNull(tooFew.UnavailableReason);
-
-        // 19 completed bars + 1 uncompleted bar (today's 1d bar not yet closed at 15:00 UTC) must still fail closed.
-        var withUncompleted = nineteenBars.Concat([
-            new OhlcvBar("NVDA", new DateTimeOffset(2026, 11, 20, 0, 0, 0, TimeSpan.Zero), "1d", 100m, 110m, 95m, 105m, 1_000_000m)
-        ]).ToArray();
-        var uncompletedResult = CatalystOptionsAdrService.ComputeAdr20Pct(withUncompleted, schedules, now, scheduleSucceeded: true);
-        Assert.Null(uncompletedResult.Adr20Pct);
-
-        // 19 completed bars + 1 future-known bar (KnownAtUtc > now) must also fail closed.
-        var withFutureKnown = nineteenBars.Concat([
-            new OhlcvBar("NVDA", new DateTimeOffset(2026, 10, 1, 0, 0, 0, TimeSpan.Zero), "1d", 100m, 110m, 95m, 105m, 1_000_000m, KnownAtUtc: now.AddMinutes(5))
-        ]).ToArray();
-        Assert.Null(CatalystOptionsAdrService.ComputeAdr20Pct(withFutureKnown, schedules, now, scheduleSucceeded: true).Adr20Pct);
-
-        // Failed schedule lookup must fail closed even when 22 valid bars are present.
-        var failedSchedule = CatalystOptionsAdrService.ComputeAdr20Pct(trendingBars, schedules: null, now, scheduleSucceeded: false);
-        Assert.Null(failedSchedule.Adr20Pct);
-        Assert.Equal("Exchange schedule unavailable", failedSchedule.UnavailableReason);
-
-        // Stale history ending D-2 against authoritative schedule expecting D-1 must fail closed.
-        var staleBars = BuildConstantRangeDailyBars("NVDA", 22, session.AddDays(-1), close: 100m, range: 4m);
-        var stale = CatalystOptionsAdrService.ComputeAdr20Pct(staleBars, schedules, now, scheduleSucceeded: true);
-        Assert.Null(stale.Adr20Pct);
-
-        // Schedule loader fails closed on empty or throwing IMarketSessionScheduleProvider.
-        Assert.False((await DeskMarketData.TryLoadSchedulesAsync(new FakeAdrScheduleProvider(returnEmpty: true), now, 65, CancellationToken.None)).Succeeded);
-        Assert.False((await DeskMarketData.TryLoadSchedulesAsync(new FakeAdrScheduleProvider(throwOnLoad: true), now, 65, CancellationToken.None)).Succeeded);
-
-        // Symbol parser defaults to SPY,QQQ and enforces 1-6 valid US equity tokens.
-        Assert.True(CatalystOptionsAdrService.TryParseSymbols(null, out var defaults, out _));
-        Assert.Equal(["SPY", "QQQ"], defaults);
-        Assert.True(CatalystOptionsAdrService.TryParseSymbols("nvda, spy, NVDA, aapl", out var deduped, out _));
-        Assert.Equal(["NVDA", "SPY", "AAPL"], deduped);
-        Assert.False(CatalystOptionsAdrService.TryParseSymbols("A,B,C,D,E,F,G", out _, out _));
-        Assert.False(CatalystOptionsAdrService.TryParseSymbols("BAD$SYM", out _, out _));
     }
 
     [Fact]
@@ -698,13 +636,11 @@ public sealed class WorkspacePagesTests
         Assert.DoesNotContain("data-chart-inline-studies", chartPartial);
         Assert.Contains("class=\"stock-chart-more\"", chartPartial);
         var chartIdx = desk.IndexOf("<partial name=\"_StockChart\"", StringComparison.Ordinal);
-        var selectedOpraIdx = desk.IndexOf("id=\"desk-options-selected\"", StringComparison.Ordinal);
         var orderHelpIdx = desk.IndexOf("id=\"watch-order-help\"", StringComparison.Ordinal);
-        Assert.True(chartIdx >= 0 && chartIdx < selectedOpraIdx && selectedOpraIdx < orderHelpIdx,
-            "#desk-options-selected must sit directly below _StockChart inside #watch-focus-content.");
-
-        var deskOptionsJs = WebFile("wwwroot/js/desk-options.js");
-        Assert.Contains("document.querySelector('[data-options-slot=\"' + slotName + '\"]')", deskOptionsJs);
+        Assert.True(chartIdx >= 0 && chartIdx < orderHelpIdx,
+            "_StockChart must sit inside #watch-focus-content before the inspector order help.");
+        Assert.DoesNotContain("id=\"desk-options-selected\"", desk);
+        Assert.DoesNotContain("desk-options.js", desk);
 
         // 2. Chart Entry / Stop / Target reference lines + Desk defaultStudies
         var plotJs = WebFile("wwwroot/js/stock-chart-plot.js");
@@ -749,31 +685,20 @@ public sealed class WorkspacePagesTests
             Assert.Contains(token, workflowJs);
         }
 
-        // 5. Catalysts OPRA Implied Move vs 20d ADR%
-        var endpoints = WebFile("DeskOptionsEndpoints.cs");
-        Assert.Contains("/catalysts/options-adr", endpoints);
-
+        // 5. Catalysts pages keep News and Earnings clean without out-of-scope OPRA strips
         var news = WebFile("Pages/News.cshtml");
         var earnings = WebFile("Pages/Earnings.cshtml");
-        Assert.Contains("data-catalysts-opra", news);
-        Assert.Contains("catalysts-opra.js", news);
-        Assert.Contains("data-catalysts-opra", earnings);
-        Assert.Contains("catalysts-opra.js", earnings);
+        Assert.DoesNotContain("data-catalysts-opra", news);
+        Assert.DoesNotContain("catalysts-opra.js", news);
+        Assert.DoesNotContain("data-catalysts-opra", earnings);
+        Assert.DoesNotContain("catalysts-opra.js", earnings);
 
         var earningsJs = WebFile("wwwroot/js/earnings.js");
         Assert.Contains("tradingflow:earnings-symbols-changed", earningsJs);
 
-        var catalystsJs = WebFile("wwwroot/js/catalysts-opra.js");
-        foreach (var token in new[] { "/api/v1/catalysts/options-adr?symbols=", "AbortController", "pagehide", "'✓ '", "'◐ '", "'▲ '", "textContent" })
-        {
-            Assert.Contains(token, catalystsJs);
-        }
-        Assert.DoesNotContain("innerHTML", catalystsJs);
-        Assert.DoesNotContain("setTimeout(", catalystsJs);
-
-        // CSS rules for the Desk, Lab and Catalysts features (3-column Desk; compact scanner must NEVER hide News col 6)
+        // CSS rules for the Desk and Lab features (3-column Desk; compact scanner must NEVER hide News col 6)
         var css = CssBundle();
-        foreach (var token in new[] { "minmax(480px, 36fr) minmax(430px, 42fr) minmax(240px, 22fr)", ".watch-col-trend", ".watch-chart-window", ".stock-chart-bar", ".order-risk-strip", ".lab-provenance-popover", ".lab-matrix-drawer", ".catalysts-opra-strip", ".catalysts-opra-ratio-pill" })
+        foreach (var token in new[] { "minmax(480px, 36fr) minmax(430px, 42fr) minmax(240px, 22fr)", ".watch-col-trend", ".watch-chart-window", ".stock-chart-bar", ".order-risk-strip", ".lab-provenance-popover", ".lab-matrix-drawer" })
         {
             Assert.Contains(token, css);
         }
@@ -862,11 +787,11 @@ public sealed class WorkspacePagesTests
         var desk = WebFile("Pages/Desk.cshtml");
         var stripStart = desk.IndexOf("class=\"watch-chart-indicators-strip\"", StringComparison.Ordinal);
         var studyIdx = desk.IndexOf("id=\"watch-study-pills\"", StringComparison.Ordinal);
-        var todaySupportIdx = desk.IndexOf("id=\"watch-today-support\"", StringComparison.Ordinal);
         var atrIdx = desk.IndexOf("id=\"watch-atr\"", StringComparison.Ordinal);
         var volIdx = desk.IndexOf("id=\"watch-volatility\"", StringComparison.Ordinal);
-        Assert.True(stripStart >= 0 && stripStart < studyIdx && studyIdx < todaySupportIdx && todaySupportIdx < atrIdx && atrIdx < volIdx,
-            "Desk chart strip must present the selected indicators, Today support, ATR, and Vol 1D/1W/1M on one unified line.");
+        Assert.True(stripStart >= 0 && stripStart < studyIdx && studyIdx < atrIdx && atrIdx < volIdx,
+            "Desk chart strip must present the selected indicators, ATR, and Vol 1D/1W/1M on one unified line.");
+        Assert.DoesNotContain("id=\"watch-today-support\"", desk);
         Assert.DoesNotContain("watch-chart-ind-more", desk);
         Assert.DoesNotContain("watch-tech-more", desk);
 
@@ -875,23 +800,19 @@ public sealed class WorkspacePagesTests
                  {
                      "const deskDefaultChartStudies = ['ema21:1d', 'sma50:1d', 'sma200:1d'];",
                      "defaultInterval: '1d'",
-                     "onZones: handleDeskChartZones",
                      "function deskReferencePrice(",
                      "function renderStudyPills(",
                      "onStudies: handleDeskStudies",
                      "function openRowOrder(",
                      "function renderTrendCell(",
-                     "function selectTodaySupportZone(",
-                     "function renderTodaySupportPill(",
                      "function renderAtrPill(",
                      "function renderVolatilityPill(",
-                     "row?.observation?.volatility",
-                     "function handleDeskChartZones(",
-                     "renderTodaySupportPill(null);"
+                     "row?.observation?.volatility"
                  })
         {
             Assert.Contains(token, watchDeskJs);
         }
+        Assert.DoesNotContain("renderTodaySupportPill", watchDeskJs);
 
         var css = CssBundle();
         foreach (var token in new[]
@@ -926,11 +847,13 @@ public sealed class WorkspacePagesTests
         foreach (var token in new[]
                  {
                      "data-workspace-status", "data-workspace-runtime-chip", "workspace-freshness-popover",
-                     "data-regime-pulse", "id=\"desk-options-stress-chip\"", "id=\"desk-preparation-chip\""
+                     "data-regime-pulse"
                  })
         {
             Assert.Contains(token, layout);
         }
+        Assert.DoesNotContain("id=\"desk-options-stress-chip\"", layout);
+        Assert.DoesNotContain("id=\"desk-preparation-chip\"", layout);
 
         var regimeJs = WebFile("wwwroot/js/regime-pulse.js");
         // Short chip words keep the whole strip on one line; the rule name (for example "50-day") comes from the server,
@@ -940,17 +863,6 @@ public sealed class WorkspacePagesTests
         Assert.Contains("b.ruleLabel", regimeJs);
         Assert.DoesNotContain("50-day", regimeJs);
         Assert.Contains("Each strategy applies its own regime settings.", regimeJs);
-
-        var prepJs = WebFile("wwwroot/js/preparation-summary.js");
-        Assert.Contains("function syncPreparationChip(", prepJs);
-        Assert.Contains("Preparation paused", prepJs);
-        Assert.Contains("Preparation expired", prepJs);
-
-        var optionsJs = WebFile("wwwroot/js/desk-options.js");
-        Assert.Contains("function renderStressChip(", optionsJs);
-        Assert.Contains("desk-options-stress-chip", optionsJs);
-        Assert.Contains("Options stress:", optionsJs);
-        Assert.Contains("liquid OPRA contracts", optionsJs);
 
         var desk = WebFile("Pages/Desk.cshtml");
         Assert.Contains("<h1 class=\"visually-hidden\">Desk</h1>", desk);
@@ -1047,78 +959,9 @@ public sealed class WorkspacePagesTests
         Assert.DoesNotContain("nth-child(6)", css);
     }
 
-    // Verifies the plain-English OPRA labels, regime badges, explanatory tooltips (including missing 25-delta skew),
-    // and help-cursor dotted underlines across Desk and Catalysts without altering data-options-field hooks.
-    [Fact]
-    public void OpraPlainEnglishLabelsAndTooltipsCoverDeskAndCatalystsWithoutBreakingFields()
-    {
-        var desk = WebFile("Pages/Desk.cshtml");
-        foreach (var html in new[] { desk })
-        {
-            foreach (var token in new[]
-                     {
-                         "Expected move</dt><dd data-options-field=\"move\">",
-                         "Put vs Call fear</dt><dd data-options-field=\"skew\">",
-                         "Near vs 30d IV</dt><dd data-options-field=\"term\">",
-                         "Call/Put vol</dt><dd data-options-field=\"cpvol\">",
-                         "Compare against your stop-loss distance.",
-                         "Downside Put IV minus upside Call IV (~25 delta).",
-                         "Near-term implied volatility minus ~30-day implied volatility (vol points).",
-                         "Today's traded Call volume divided by Put volume across liquid strikes"
-                     })
-            {
-                Assert.Contains(token, html);
-            }
-            Assert.DoesNotContain("<dt>Implied move</dt>", html);
-            Assert.DoesNotContain("<dt>25Δ skew</dt>", html);
-            Assert.DoesNotContain("<dt>Term spread</dt>", html);
-            Assert.DoesNotContain("<dt>C/P vol</dt>", html);
-        }
-
-        var deskOptionsJs = WebFile("wwwroot/js/desk-options.js");
-        foreach (var token in new[]
-                 {
-                     "'Near-term event risk'",
-                     "'Upside call chasing'",
-                     "'Downside hedging'",
-                     "'Balanced options'",
-                     "'Thin options'",
-                     "function formatMetricTooltips(",
-                     "badgeEl.title = regime.title;",
-                     "moveEl.title = tips.move;",
-                     "skewEl.title = tips.skew;",
-                     "termEl.title = tips.term;",
-                     "cpEl.title = tips.cpvol;",
-                     "No liquid ~25-delta Call/Put pair met liquidity filters (<=35% bid-ask spread, 2–60 DTE, 80%–120% moneyness) on this expiry."
-                 })
-        {
-            Assert.Contains(token, deskOptionsJs);
-        }
-
-        var catalystsJs = WebFile("wwwroot/js/catalysts-opra.js");
-        foreach (var token in new[]
-                 {
-                     "'Expected move'",
-                     "'Put vs Call fear'",
-                     "function formatSkewTooltip(",
-                     "dt.title = labelTitle;",
-                     "dd.title = valueTitle;",
-                     "No liquid ~25-delta Call/Put pair met liquidity filters (<=35% bid-ask spread, 2–60 DTE, 80%–120% moneyness) on this expiry."
-                 })
-        {
-            Assert.Contains(token, catalystsJs);
-        }
-        Assert.DoesNotContain("'25Δ Skew'", catalystsJs);
-
-        var css = CssBundle();
-        Assert.Contains(".watch-options-metrics dt[title]", css);
-        Assert.Contains(".watch-options-badge[title]", css);
-        Assert.Contains("cursor: help;", css);
-    }
-
     // Verifies the active catalog cleanup, G10-G13, D9, 3-file CSS consolidation,
     // scoped button heights, repo-relative mockup links, toolbar widths, header Buy/Sell placement, no Next action column,
-    // distinct study color swatches + click-to-highlight, and readable Options strip with instant [data-tooltip] hover tooltips.
+    // and distinct study color swatches + click-to-highlight.
     [Fact]
     public void PagesCoverCatalogPickersLabColumnsCompactNewsEarningsTooltipsHighlightsAndStylesheets()
     {
@@ -1166,8 +1009,8 @@ public sealed class WorkspacePagesTests
         Assert.Contains("feed.dataset.empty =", earningsJs);
         Assert.Contains("Next scheduled reporting day:", earningsJs);
 
-        // 5. #266 & #267: Distinct study color swatches, interactive click-to-highlight, and instant [data-tooltip] on Options + pills.
-        foreach (var key in new[] { "id=\"watch-study-pills\"", "data-highlight-key=\"support\"", "data-tooltip=\"Price range, not volatility" })
+        // 5. #266 & #267: Distinct study color swatches, interactive click-to-highlight, and instant [data-tooltip] on pills.
+        foreach (var key in new[] { "id=\"watch-study-pills\"", "data-tooltip=\"Price range, not volatility" })
         {
             Assert.Contains(key, desk);
         }
@@ -1181,9 +1024,6 @@ public sealed class WorkspacePagesTests
         {
             Assert.Contains(token, chartJs);
         }
-        var optionsJs = WebFile("wwwroot/js/desk-options.js");
-        Assert.Contains("badgeEl.dataset.tooltip = regime.title;", optionsJs);
-        Assert.Contains("skewBox.dataset.tooltip = tips.skew;", optionsJs);
 
         // 6. 3-file CSS consolidation, scoped 40px height, and repo-relative mockup links.
         Assert.False(File.Exists(Path.Combine(root, "src", "TradingFlow.Web", "wwwroot", "css", "ui2-foundation.css")));
@@ -1222,72 +1062,491 @@ public sealed class WorkspacePagesTests
         }
     }
 
-    // Builds consecutive weekday 1d bars ending on lastDate with deterministic High-Low range for ADR% unit tests.
-    private static OhlcvBar[] BuildConstantRangeDailyBars(string symbol, int count, DateOnly lastDate, decimal close, decimal range) =>
-        BuildTrendingDailyBars(symbol, count, lastDate, startClose: close, step: 0m, range: range);
-
-    // Builds consecutive weekday 1d bars with trending closes so ADR% parity against SignalGenerator is distinguishable from per-bar averages.
-    private static OhlcvBar[] BuildTrendingDailyBars(string symbol, int count, DateOnly lastDate, decimal startClose, decimal step, decimal range)
+    // Verifies lean production navigation, stripped out-of-scope panels, merged /Orders#TradingPositions KPIs/exit dialog,
+    // deleted dead pages/partials/JS bundles, and preservation of TradingView Lightweight Charts 5.0.9.
+    [Fact]
+    public void SimplifiedWorkspaceKeepsLeanNavigationMergedOrdersPositionsAndCleanKeptPages()
     {
-        var dates = new List<DateOnly>(count);
-        for (var cursor = lastDate; dates.Count < count; cursor = cursor.AddDays(-1))
+        var root = TestRepository.FindRoot();
+        var webRoot = Path.Combine(root, "src", "TradingFlow.Web");
+
+        // 1. Removed Razor pages, partials, charting helpers, and dead JS bundles must not exist.
+        var removedFiles = new[]
         {
-            if (cursor.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
-            dates.Add(cursor);
+            "Pages/Preparation.cshtml", "Pages/ResearchLedger.cshtml", "Pages/ResearchLedger.cshtml.cs",
+            "Pages/OptimizationJob.cshtml", "Pages/OptimizationJob.cshtml.cs", "Pages/CandidateAudit.cshtml",
+            "Pages/Job.cshtml", "Pages/Job.cshtml.cs", "Pages/Warmup.cshtml", "Pages/Warmup.cshtml.cs",
+            "Pages/Users.cshtml", "Pages/Users.cshtml.cs", "Pages/RunningTrades.cshtml", "Pages/RunningTrades.cshtml.cs",
+            "Pages/_JobsTable.cshtml", "Pages/Shared/_CandidateWorkflow.cshtml", "Pages/Shared/_PreparationSummary.cshtml",
+            "Pages/Shared/_PreparationWorkspace.cshtml", "Pages/Shared/_PrivatePaperChart.cshtml",
+            "Pages/Shared/_ResearchScreensPanel.cshtml", "ChartAcceptanceEndpoints.cs", "PrivatePaperChartEndpoints.cs",
+            "DeskOptionsEndpoints.cs", "ResearchScreenEndpoints.cs",
+            "wwwroot/js/candidate-workflow.js", "wwwroot/js/desk-presets.js", "wwwroot/js/preparation.js",
+            "wwwroot/js/preparation-summary.js", "wwwroot/js/desk-options.js", "wwwroot/js/catalysts-opra.js",
+            "wwwroot/js/research-screens.js", "wwwroot/js/stock-chart-private.js", "wwwroot/js/chart-acceptance.js",
+            "wwwroot/js/warmup-form.js", "wwwroot/js/running-trades.js"
+        };
+        foreach (var relative in removedFiles)
+        {
+            Assert.False(File.Exists(Path.Combine(webRoot, relative)), $"Expected removed file to be absent: {relative}");
+        }
+        Assert.False(File.Exists(Path.Combine(root, "src", "TradingFlow.Engine", "Indicators", "ChartSupportResistance.cs")));
+        Assert.True(File.Exists(Path.Combine(webRoot, "wwwroot", "lib", "lightweight-charts-5.0.9", "lightweight-charts.standalone.production.js")));
+
+        // 2. Lean layout & command palette navigation.
+        var layout = WebFile("Pages/Shared/_Layout.cshtml");
+        foreach (var keptRoute in new[] { "/Desk", "/Wishlists", "/Chart", "/Orders", "/Paper", "/PaperJob", "/Audit", "/OrderTicket", "/Backtests", "/Earnings", "/News", "/Operations", "/AccountLossReview" })
+        {
+            Assert.Contains(keptRoute, layout);
+        }
+        foreach (var removedRoute in new[] { "/Preparation", "/ResearchLedger", "/CandidateAudit", "/Warmup", "/Users", "/RunningTrades", "desk-presets.js", "desk-options-stress-chip", "desk-preparation-chip" })
+        {
+            Assert.DoesNotContain(removedRoute, layout);
+        }
+        var palette = WebFile("wwwroot/js/command-palette.js");
+        Assert.Contains("/Orders#TradingPositions", palette);
+        foreach (var removedRoute in new[] { "/RunningTrades", "/ResearchLedger", "/Preparation", "/Warmup" })
+        {
+            Assert.DoesNotContain(removedRoute, palette);
         }
 
-        dates.Reverse();
-        return dates.Select((date, idx) =>
+        // 3. /Orders merges RunningTrades 5 risk KPIs, source filter chips, strategy/reference columns, and ExitReviewDialog.
+        var orders = WebFile("Pages/Orders.cshtml");
+        foreach (var token in new[]
+                 {
+                     "id=\"TradingPositions\"", "data-positions-summary", "data-total-pl", "data-trade-count",
+                     "data-gross-exposure", "data-unprotected-count", "data-slots-used", "class=\"tab-strip positions-sources\"",
+                     "data-trade-source", "data-trade-strategy", "data-trade-reference", "id=\"ExitReviewDialog\"",
+                     "asp-page-handler=\"ClosePosition\"", "data-review-exit"
+                 })
         {
-            var close = startClose + (idx * step);
-            return new OhlcvBar(
-                symbol,
-                new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero),
-                "1d",
-                Open: close,
-                High: close + range,
-                Low: close,
-                Close: close,
-                Volume: 1_000_000m);
-        }).ToArray();
+            Assert.Contains(token, orders);
+        }
+        Assert.DoesNotContain("_PrivatePaperChart", orders);
+        Assert.DoesNotContain("stock-chart-private.js", orders);
+
+        var positionsJs = WebFile("wwwroot/js/trading-positions.js");
+        foreach (var token in new[] { "/api/v1/running-trades?source=", "ExitReviewDialog", "function openExitReview(", "function updateRiskSummary(", "data-review-exit" })
+        {
+            Assert.Contains(token, positionsJs);
+        }
+
+        // 4. Out-of-scope panels stripped from kept pages.
+        Assert.DoesNotContain("Predictor score", WebFile("Pages/Wishlists.cshtml"));
+        var backtests = WebFile("Pages/Backtests.cshtml");
+        Assert.DoesNotContain("_ResearchScreensPanel", backtests);
+        Assert.DoesNotContain("Research snapshots", backtests);
+        Assert.DoesNotContain("research-screens.js", backtests);
+        Assert.DoesNotContain("OptimizationJobs", WebFile("Pages/Backtests.cshtml.cs"));
+
+        var paper = WebFile("Pages/Paper.cshtml");
+        Assert.DoesNotContain("paper-experiments-title", paper);
+        Assert.DoesNotContain("ExperimentOverrideDetails", paper);
+        Assert.DoesNotContain("OnGetConfigDetails", WebFile("Pages/Paper.cshtml.cs"));
+
+        var paperJob = WebFile("Pages/PaperJob.cshtml");
+        Assert.DoesNotContain("_PrivatePaperChart", paperJob);
+        Assert.DoesNotContain("profilerTitle", paperJob);
+        Assert.DoesNotContain("stock-chart-private.js", paperJob);
+
+        var audit = WebFile("Pages/Audit.cshtml");
+        Assert.DoesNotContain("Realised equity overlay", audit);
+        Assert.DoesNotContain("audit-equity-chart", audit);
+
+        var operations = WebFile("Pages/Operations.cshtml");
+        Assert.DoesNotContain("data-chart-acceptance", operations);
+        Assert.DoesNotContain("chart-acceptance.js", operations);
+        Assert.DoesNotContain("asp-page=\"/Warmup\"", operations);
     }
 
-    // Builds a weekday-only authoritative exchange schedule map across the requested date range.
-    private static IReadOnlyDictionary<DateOnly, MarketSessionSchedule> BuildWeekdaySchedules(DateOnly start, DateOnly end)
+    // Verifies that every preserved TradingFlow.Mobile API endpoint remains mapped in the Web host source.
+    [Fact]
+    public void PreservedMobileApiEndpointsRemainMapped()
     {
-        var map = new Dictionary<DateOnly, MarketSessionSchedule>();
-        for (var d = start; d <= end; d = d.AddDays(1))
-        {
-            map[d] = d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday
-                ? MarketSessionSchedule.Closed(d)
-                : MarketSessionSchedule.RegularDay(d);
-        }
+        var apiV1 = WebFile("TradingApiV1Endpoints.cs");
+        var program = WebFile("Program.cs");
+        var auth = WebFile("AuthApiEndpoints.cs");
+        var backtestPlans = WebFile("BacktestPlanEndpoints.cs");
+        var orders = WebFile("OrderWorkflowEndpoints.cs");
+        var warmupQueue = WebFile("WarmupQueueEndpoints.cs");
+        var preparation = WebFile("PreparationEndpoints.cs");
+        var candidates = WebFile("CandidateWorkflowEndpoints.cs");
 
-        return map;
+        foreach (var route in new[]
+                 {
+                     "/news/company-assessments", "/warmup/watchlist", "/warmup/run-now", "/warmup/runs",
+                     "/running-trades", "/automation/sessions", "/automation/entry", "/notifications",
+                     "/news/latest", "/news/refresh", "/news/feed",
+                     "/wishlists/{wishlistId:guid}/desk", "/symbols/{ticker}/intelligence",
+                     "/backtests/jobs", "/orders", "/catalog"
+                 })
+        {
+            Assert.Contains(route, apiV1);
+        }
+        Assert.Contains("/api/v1/wishlists/{wishlistId:guid}/quotes/stream", program);
+        Assert.Contains("/api/v1/wishlists/{wishlistId:guid}/activity/stream", program);
+        Assert.Contains("/health", program);
+        Assert.Contains("/api/operations/reconciliations/{reconciliationId:guid}/ack", program);
+        Assert.Contains("/login", auth);
+        Assert.Contains("/me", auth);
+        Assert.Contains("/logout", auth);
+        Assert.Contains("/backtests/plans", backtestPlans);
+        Assert.Contains("/orders/journal", orders);
+        Assert.Contains("/warmup/jobs", warmupQueue);
+        Assert.Contains("/preparation", preparation);
+        Assert.Contains("/candidate-runs", candidates);
+
+        // Dead Web-only endpoints removed from Program.cs and TradingApiV1Endpoints.cs.
+        Assert.DoesNotContain("/api/profiler/alpaca", program);
+        Assert.DoesNotContain("/api/finviz-screen-capture/status", program);
+        Assert.DoesNotContain("/api/v1/desk/activity/stream", program);
+        Assert.DoesNotContain("MapChartAcceptance", program);
+        Assert.DoesNotContain("MapPrivatePaperChart", program);
+        Assert.DoesNotContain("MapDeskOptionsEndpoints", apiV1);
+        Assert.DoesNotContain("MapResearchScreenEndpoints", apiV1);
+        Assert.DoesNotContain("\"/pulse\"", apiV1);
+        Assert.DoesNotContain("/events/batch", WebFile("CandidateStreamEndpoints.cs"));
     }
 
-    private sealed class FakeAdrScheduleProvider(bool returnEmpty = false, bool throwOnLoad = false)
-        : IMarketDataProvider, IMarketSessionScheduleProvider
+    // Boots an isolated Razor Pages router against the compiled TradingFlow.Web assembly to verify removed pages return 404 (not 500).
+    [Fact]
+    public async Task RemovedRazorRoutesReturnNotFound()
     {
-        public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(
-            IReadOnlyCollection<string> tickers,
-            IReadOnlyCollection<string> timeframes,
-            DateTimeOffset start,
-            DateTimeOffset end,
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        var webRoot = Path.Combine(TestRepository.FindRoot(), "src", "TradingFlow.Web");
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
         {
-            await Task.CompletedTask;
-            yield break;
-        }
+            EnvironmentName = "Development",
+            ContentRootPath = webRoot
+        });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddRazorPages()
+            .AddApplicationPart(typeof(OrdersModel).Assembly);
 
-        public Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>> LoadMarketSessionSchedulesAsync(
-            DateOnly startDateInclusive, DateOnly endDateInclusive, CancellationToken cancellationToken)
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.MapRazorPages();
+        await app.StartAsync();
+
+        try
         {
-            if (throwOnLoad) throw new InvalidOperationException("Simulated schedule outage.");
-            IReadOnlyDictionary<DateOnly, MarketSessionSchedule> result = returnEmpty
-                ? new Dictionary<DateOnly, MarketSessionSchedule>()
-                : BuildWeekdaySchedules(startDateInclusive, endDateInclusive);
-            return Task.FromResult(result);
+            using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            var removedRazorRoutes = new[]
+            {
+                "/Preparation",
+                "/ResearchLedger",
+                "/OptimizationJob/" + Guid.NewGuid(),
+                "/CandidateAudit",
+                "/Job/" + Guid.NewGuid(),
+                "/Warmup",
+                "/Users",
+                "/RunningTrades"
+            };
+            foreach (var route in removedRazorRoutes)
+            {
+                using var response = await client.GetAsync(route);
+                Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            }
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    // Boots a real API-mapped host using the production endpoint builders to prove removed /api/* routes 404 while preserved Mobile/core endpoints match routing.
+    [Fact]
+    public async Task MappedApiHostReturnsNotFoundForRemovedEndpointsAndMatchesPreservedMobileRoutes()
+    {
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Development" });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+        builder.Services.AddAuthentication("probe")
+            .AddScheme<AuthenticationSchemeOptions, UnauthenticatedProbeAuth>("probe", _ => { });
+        builder.Services.AddAuthorization();
+        builder.Services.AddAntiforgery();
+        builder.Services.AddSignalR();
+        builder.Host.UseServiceProviderFactory(new RouteProbeServiceProviderFactory());
+
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.UseAuthentication();
+        app.UseAuthorization();
+        app.MapTradingFlowAuthApi();
+        app.MapTradingFlowApiV1();
+        app.MapDeskEndpoints();
+        app.MapChartEndpoints();
+        app.MapAccountLossReviewEndpoints();
+        app.MapTradingFlowEarningsApi();
+        await app.StartAsync();
+
+        try
+        {
+            using var client = new HttpClient { BaseAddress = new Uri(app.Urls.Single()) };
+            var removedApiRoutes = new[]
+            {
+                "/api/profiler/alpaca",
+                "/api/finviz-screen-capture/status",
+                "/api/v1/desk/options-sentiment",
+                "/api/v1/catalysts/options-adr",
+                "/api/v1/backtests/research-screens/options",
+                "/api/operations/chart-acceptance",
+                "/api/v1/pulse",
+                "/api/v1/desk/activity/stream"
+            };
+            foreach (var route in removedApiRoutes)
+            {
+                using var response = await client.GetAsync(route);
+                Assert.Equal(HttpStatusCode.NotFound, response.StatusCode);
+            }
+
+            // Preserved /api/v1 endpoints require auth, so matching routing returns 401 (never 404).
+            var preservedApiRoutes = new[]
+            {
+                "/api/v1/orders",
+                "/api/v1/running-trades",
+                "/api/v1/news/company-assessments"
+            };
+            foreach (var route in preservedApiRoutes)
+            {
+                using var response = await client.GetAsync(route);
+                Assert.NotEqual(HttpStatusCode.NotFound, response.StatusCode);
+                Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
+            }
+        }
+        finally
+        {
+            await app.StopAsync();
+        }
+    }
+
+    // Verifies OrdersModel preserves partial broker holdings on SSR, strips ?ticker= on position close redirects, reports close failures, and enforces TradingMutationsPaused.
+    [Fact]
+    public async Task OrdersModelClosePositionStripsTickerAndPreservesPartialBrokerHoldings()
+    {
+        var repoRoot = TestRepository.FindRoot();
+        var tempRoot = Path.Combine(Path.GetTempPath(), "trading-flow-orders-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            using var dbConnection = new SqliteConnection("Data Source=:memory:");
+            await dbConnection.OpenAsync();
+            var dbOptions = new DbContextOptionsBuilder<TradingFlowDbContext>().UseSqlite(dbConnection).Options;
+            await using (var db = new TradingFlowDbContext(dbOptions)) await db.Database.EnsureCreatedAsync();
+
+            var dbFactory = new InlineContextFactory(dbOptions);
+            var configuration = new ConfigurationBuilder().Build();
+            var credentials = new AlpacaCredentialProvider(configuration);
+            var yaml = new SimpleYamlReader();
+            var paths = new ProjectPaths(repoRoot, tempRoot, Path.Combine(tempRoot, "cache"));
+            var strategyCatalog = new StrategyArtifactCatalog(
+                repoRoot,
+                Path.Combine(repoRoot, "configs", "strategy-catalog.json"),
+                yaml);
+            var experiments = new StrategyExperimentArtifactStore(
+                Path.Combine(tempRoot, "experiments"),
+                strategyCatalog,
+                yaml,
+                AtomicFileArtifactWriter.Instance);
+            var catalog = new ConfigCatalogService(paths, yaml, strategyCatalog, experiments, new StrategyAuthorizationTestRegistry());
+            var environments = new TradingEnvironmentService();
+
+            var orderActivity = new Mock<IOrderActivityQuery>();
+            orderActivity.Setup(x => x.ListRecentAsync(It.IsAny<OrderState?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<OrderActivitySnapshot>());
+
+            var wishlists = new Mock<IWishlistRepository>();
+            wishlists.Setup(x => x.ListAsync(It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<Wishlist>());
+            using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+            var sources = new DeskSources(
+                dbFactory,
+                wishlists.Object,
+                new ScreenerPresetService(dbFactory, TimeProvider.System),
+                Mock.Of<IScreenerSnapshotSource>(),
+                memoryCache);
+
+            var readAt = Now;
+            var partialAccount = new DeskAccount(
+                Available: true,
+                Detail: "Paper account read with one partial holding.",
+                ReadAtUtc: readAt,
+                Holdings:
+                [
+                    new DeskHolding("AAPL", 10m, 150m, 1500m, 1550m, 50m),
+                    new DeskHolding("MSFT", 5m, 300m, null, null, null)
+                ]);
+            var accountReader = new Mock<IDeskAccountReader>();
+            accountReader.Setup(x => x.ReadAsync(It.IsAny<CancellationToken>()))
+                .ReturnsAsync(partialAccount);
+
+            var synchronization = new Mock<IOrderSynchronizationCoordinator>();
+            synchronization.Setup(x => x.GetHealth())
+                .Returns(new OrderSynchronizationHealth(true, readAt, readAt, new Dictionary<string, int>()));
+            var reconciliation = new Mock<IAccountReconciliationService>();
+            reconciliation.Setup(x => x.GetHealth())
+                .Returns(new AccountReconciliationHealth(true, readAt, "healthy", null, 0));
+            var admission = new Mock<IEntryAdmissionControl>();
+            admission.Setup(x => x.GetSnapshot())
+                .Returns(new EntryAdmissionSnapshot(true, []));
+            using var predictorHttp = new HttpClient();
+            using var operationalStatus = new OperationalStatusService(
+                credentials,
+                Mock.Of<IRawArchiveWriter>(),
+                synchronization.Object,
+                reconciliation.Object,
+                admission.Object,
+                new MarketPredictorHttpClient(
+                    predictorHttp,
+                    new MarketPredictorOptions(null, TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(5)),
+                    TimeProvider.System,
+                    NullLogger<MarketPredictorHttpClient>.Instance),
+                environments,
+                TimeProvider.System,
+                NullLogger<OperationalStatusService>.Instance);
+
+            var paperJobs = new PaperJobService(
+                yaml,
+                Mock.Of<IServiceScopeFactory>(),
+                credentials,
+                paths,
+                configCatalog: catalog,
+                durableJobs: Mock.Of<IDurableJobRepository>());
+            var automation = new MobileAutomationService(
+                yaml,
+                new PaperRuntimeFactory(credentials, paths, rawArchiveWriter: Mock.Of<IRawArchiveWriter>()),
+                paths,
+                new MobileAutomationSessionStore(paths, AtomicFileArtifactWriter.Instance),
+                catalog);
+
+            var protectionReader = new Mock<IPositionProtectionReader>();
+            protectionReader.Setup(x => x.GetAsync(It.IsAny<IReadOnlyList<DeskHolding>>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new Dictionary<string, PositionProtection>(StringComparer.OrdinalIgnoreCase)
+                {
+                    ["AAPL"] = new PositionProtection("AAPL", true, true, "Broker stop active"),
+                    ["MSFT"] = new PositionProtection("MSFT", false, true, "No broker stop")
+                });
+
+            var limitStore = new Mock<IOperationalTradingLimitStore>();
+            limitStore.Setup(x => x.GetAsync("paper", It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new OperationalTradingLimits("paper", 5, 10, 1, readAt));
+            var limits = new TradingLimitsService(limitStore.Object, TimeProvider.System);
+
+            OrdersModel CreateModel(RuntimeHostedServiceOptions runtime)
+            {
+                return new OrdersModel(
+                    orderActivity.Object,
+                    Mock.Of<IOrderWorkflowService>(),
+                    Mock.Of<IOrderIntentRepository>(),
+                    environments,
+                    sources,
+                    accountReader.Object,
+                    operationalStatus,
+                    catalog,
+                    paperJobs,
+                    automation,
+                    protectionReader.Object,
+                    limits,
+                    runtime)
+                {
+                    PageContext = new PageContext { HttpContext = new DefaultHttpContext() },
+                    TempData = new TempDataDictionary(new DefaultHttpContext(), Mock.Of<ITempDataProvider>())
+                };
+            }
+
+            // 1. SSR preserves both broker holdings even when DeskAccountSummary.Summarize returns null.
+            var activeModel = CreateModel(new RuntimeHostedServiceOptions(Enabled: true, EnableEarningsMonitor: false));
+            await activeModel.OnGetAsync(CancellationToken.None);
+
+            Assert.True(activeModel.Account.Available);
+            Assert.False(activeModel.PortfolioAvailable);
+            Assert.True(activeModel.PositionAccountAvailable);
+            Assert.Equal(2, activeModel.PositionTrades.Count);
+            Assert.Contains(activeModel.PositionTrades, trade => trade.Ticker == "AAPL");
+            Assert.Contains(activeModel.PositionTrades, trade => trade.Ticker == "MSFT");
+
+            // 2. Closing a position strips ?ticker= from the redirect and surfaces failure when close returns false.
+            activeModel.Ticker = "NVDA";
+            var closeResult = await activeModel.OnPostClosePositionAsync(
+                closeKind: "paper_job",
+                jobId: Guid.NewGuid(),
+                sessionId: null,
+                exitTicker: "AAPL",
+                CancellationToken.None);
+
+            var redirect = Assert.IsType<RedirectToPageResult>(closeResult);
+            Assert.Equal("/Orders", redirect.PageName);
+            Assert.Equal("TradingPositions", redirect.Fragment);
+            Assert.False(redirect.RouteValues?.ContainsKey("ticker") ?? false);
+            Assert.Contains("Could not close AAPL", activeModel.ErrorMessage, StringComparison.Ordinal);
+            Assert.Equal(activeModel.ErrorMessage, activeModel.TempData["Orders.ErrorMessage"]);
+
+            // 3. Paused host rejects close requests server-side without redirecting.
+            var pausedModel = CreateModel(new RuntimeHostedServiceOptions(Enabled: false, EnableEarningsMonitor: false, MutationPause: true));
+            var pausedResult = await pausedModel.OnPostClosePositionAsync(
+                closeKind: "paper_job",
+                jobId: Guid.NewGuid(),
+                sessionId: null,
+                exitTicker: "AAPL",
+                CancellationToken.None);
+
+            Assert.IsType<PageResult>(pausedResult);
+            Assert.Contains("Trading is paused", pausedModel.ErrorMessage, StringComparison.Ordinal);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    // Minimal authentication handler returning NoResult so Authorize endpoints challenge with 401 while unmatched routes return 404.
+    private sealed class UnauthenticatedProbeAuth(
+        IOptionsMonitor<AuthenticationSchemeOptions> options,
+        ILoggerFactory logger,
+        UrlEncoder encoder) : AuthenticationHandler<AuthenticationSchemeOptions>(options, logger, encoder)
+    {
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync() =>
+            Task.FromResult(AuthenticateResult.NoResult());
+    }
+
+    // Supplies a custom IServiceProviderIsService so Minimal API route compilation recognizes DI service parameters without executing handlers.
+    private sealed class RouteProbeServiceProviderFactory : IServiceProviderFactory<IServiceCollection>
+    {
+        public IServiceCollection CreateBuilder(IServiceCollection services) => services;
+        public IServiceProvider CreateServiceProvider(IServiceCollection containerBuilder) =>
+            new RouteProbeServiceProvider(containerBuilder.BuildServiceProvider());
+    }
+
+    private sealed class RouteProbeServiceProvider(ServiceProvider inner) : IServiceProvider, IDisposable, IAsyncDisposable
+    {
+        private readonly RouteProbeServiceProviderIsService probe = new();
+        public object? GetService(Type serviceType) =>
+            serviceType == typeof(IServiceProviderIsService) ? probe : inner.GetService(serviceType);
+        public void Dispose() => inner.Dispose();
+        public ValueTask DisposeAsync() => inner.DisposeAsync();
+    }
+
+    // Tells Minimal API endpoint compilation which handler parameters are DI services so the real route builders map without executing handlers.
+    private sealed class RouteProbeServiceProviderIsService : IServiceProviderIsService
+    {
+        public bool IsService(Type serviceType)
+        {
+            if (serviceType.IsPrimitive || serviceType.IsEnum || serviceType == typeof(string) ||
+                serviceType == typeof(Guid) || serviceType == typeof(decimal) ||
+                serviceType == typeof(DateTimeOffset) || serviceType == typeof(DateOnly) ||
+                Nullable.GetUnderlyingType(serviceType) is not null)
+            {
+                return false;
+            }
+            if (serviceType.IsInterface) return true;
+            var ns = serviceType.Namespace ?? String.Empty;
+            if (ns.StartsWith("TradingFlow.Contracts", StringComparison.Ordinal)) return false;
+            if (serviceType.Name.EndsWith("Request", StringComparison.Ordinal) ||
+                serviceType.DeclaringType?.Name.EndsWith("Endpoints", StringComparison.Ordinal) == true)
+            {
+                return false;
+            }
+            return true;
         }
     }
 

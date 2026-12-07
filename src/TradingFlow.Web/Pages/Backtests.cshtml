@@ -395,7 +395,6 @@
        Main column - one of three phases
        ======================================================================= *@
     <div class="lab-main">
-        <partial name="_ResearchScreensPanel" />
         <section class="lab-panel lab-plan-matrix" id="saved-plan-matrix-panel" data-current-plan-id="@(job?.Cohort?.PlanId)" hidden aria-live="polite">
             <div class="lab-plan-matrix-head">
                 <div>
@@ -463,52 +462,6 @@
         @if (Model.Phase == "configure")
         {
             <section class="lab-panel">
-                <h2 class="section-heading">Research snapshots</h2>
-                @if (Model.ResearchSnapshots.Count == 0)
-                {
-                    <p class="empty-state">No research snapshot has been written yet.</p>
-                }
-                else
-                {
-                    <div class="table-scroll">
-                        <table class="grid-table">
-                            <thead>
-                                <tr>
-                                    <th scope="col">Run</th>
-                                    <th scope="col">Strategy</th>
-                                    <th scope="col">Universe</th>
-                                    <th scope="col">Monthly evidence</th>
-                                    <th scope="col">Evidence scope</th>
-                                    <th scope="col" class="num">Trades</th>
-                                    <th scope="col">Decision</th>
-                                </tr>
-                            </thead>
-                            <tbody>
-                                @foreach (var snapshot in Model.ResearchSnapshots)
-                                {
-                                    <tr>
-                                        <td class="mono">@snapshot.RunId</td>
-                                        <td>@snapshot.StrategyName</td>
-                                        <td>@snapshot.UniverseSource</td>
-                                        <td>Open the dated monthly strategy report</td>
-                                        <td>Legacy snapshot; monthly valuation required</td>
-                                        <td class="num">@snapshot.AcceptedTradeCount</td>
-                                        <td>
-                                            <span class="tag @(snapshot.Decision == "PROMOTED" ? "tag-promoted" : "tag-research")">@snapshot.Decision</span>
-                                        </td>
-                                    </tr>
-                                }
-                            </tbody>
-                        </table>
-                    </div>
-                }
-                <p class="note">
-                    These older summaries report completed trades. Current native daily
-                    results retain actual partial fills and positions still open at the test end.
-                </p>
-            </section>
-
-            <section class="lab-panel">
                 <h2 class="section-heading">Recent runs</h2>
                 @if (Model.BacktestJobs.Count == 0)
                 {
@@ -557,7 +510,6 @@
     <script src="~/js/lab-matrix.js" asp-append-version="true" defer></script>
     <script src="~/js/lab-setup.js" asp-append-version="true" defer></script>
     <script src="~/js/run-workflow.js" asp-append-version="true" defer></script>
-    <script src="~/js/research-screens.js" asp-append-version="true" defer></script>
     @if (Model.Phase == "running" && job is not null)
     {
         <script src="~/js/lab-progress.js" asp-append-version="true" data-job-id="@job.JobId" defer></script>

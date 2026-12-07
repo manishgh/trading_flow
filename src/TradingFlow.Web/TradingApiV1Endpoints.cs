@@ -83,23 +83,12 @@ public static class TradingApiV1Endpoints
         group.MapWishlistBulkEndpoints();
         group.MapRunWorkflowEndpoints();
         group.MapBacktestPlanEndpoints();
-        group.MapResearchScreenEndpoints();
-        group.MapDeskOptionsEndpoints();
         group.MapWorkspacePulseEndpoints();
         group.MapWarmupQueueEndpoints();
         group.MapTradingLimitEndpoints();
         group.MapPreparationEndpoints();
 
         group.MapCandidateStreamEndpoints();
-
-        group.MapPost("/pulse", (MobileStockPulseRequest request, StockPulseReceiverService pulseReceiver) =>
-        {
-            if (!string.IsNullOrWhiteSpace(request.Ticker))
-            {
-                pulseReceiver.RegisterPulse(request.Ticker, request.PulseType, request.Message);
-            }
-            return Results.Ok();
-        });
 
         group.MapGet("/catalog", async (
             ConfigCatalogService catalog,

@@ -33,47 +33,6 @@ public sealed partial class ChartEndpointTests(ITestOutputHelper output)
 {
     private readonly ITestOutputHelper measurements = output;
 
-    // Exercise the actual protected routes and antiforgery middleware without starting the paper runtime.
-    [Fact]
-    public async Task ChartAcceptanceEndpointsRequireEnablementAdministratorLoopbackOriginAndCsrf()
-    {
-        const string endpoint = "/api/operations/chart-acceptance";
-        await using (var disabled = await Fixture.StartAsync())
-        using (var client = new HttpClient { BaseAddress = disabled.Address })
-        {
-            client.DefaultRequestHeaders.Add("X-Test-User", "admin");
-            Assert.Equal(HttpStatusCode.NotFound, (await client.GetAsync(endpoint)).StatusCode);
-        }
-        await using var fixture = await Fixture.StartAsync(enableChartAcceptance: true);
-        using var signedIn = new HttpClient { BaseAddress = fixture.Address };
-        Assert.Equal(HttpStatusCode.Unauthorized, (await signedIn.GetAsync(endpoint)).StatusCode);
-        signedIn.DefaultRequestHeaders.Add("X-Test-User", "reader");
-        Assert.Equal(HttpStatusCode.Forbidden, (await signedIn.GetAsync(endpoint)).StatusCode);
-        signedIn.DefaultRequestHeaders.Remove("X-Test-User");
-        signedIn.DefaultRequestHeaders.Add("X-Test-User", "admin");
-        var status = await signedIn.GetAsync(endpoint);
-        Assert.Equal(HttpStatusCode.OK, status.StatusCode);
-        Assert.True(status.Headers.CacheControl?.NoStore);
-        Assert.DoesNotContain("correlation", await status.Content.ReadAsStringAsync());
-
-        Assert.Equal(HttpStatusCode.BadRequest, (await signedIn.PostAsync(endpoint + "/start", null)).StatusCode);
-        Assert.Equal(HttpStatusCode.BadRequest, (await signedIn.PostAsync(endpoint + "/stop", null)).StatusCode);
-        using var security = JsonDocument.Parse(await signedIn.GetStringAsync("/fixture-csrf"));
-        signedIn.DefaultRequestHeaders.Add(ApiMutationSecurity.HeaderName, security.RootElement.GetProperty("token").GetString());
-        signedIn.DefaultRequestHeaders.Add("Origin", fixture.Address.GetLeftPart(UriPartial.Authority) + "/wrong");
-        Assert.Equal(HttpStatusCode.NotFound, (await signedIn.PostAsync(endpoint + "/start", null)).StatusCode);
-        signedIn.DefaultRequestHeaders.Remove("Origin");
-        signedIn.DefaultRequestHeaders.Add("Origin", fixture.Address.GetLeftPart(UriPartial.Authority));
-        signedIn.DefaultRequestHeaders.Add("X-Forwarded-For", "127.0.0.1");
-        Assert.Equal(HttpStatusCode.NotFound, (await signedIn.GetAsync(endpoint)).StatusCode);
-        signedIn.DefaultRequestHeaders.Remove("X-Forwarded-For");
-        var start = await signedIn.PostAsync(endpoint + "/start", null);
-        Assert.Equal(HttpStatusCode.Conflict, start.StatusCode);
-        Assert.True(start.Headers.CacheControl?.NoStore);
-        var stop = await signedIn.PostAsync(endpoint + "/stop", null);
-        Assert.Equal(HttpStatusCode.OK, stop.StatusCode);
-        Assert.True(stop.Headers.CacheControl?.NoStore);
-    }
     // Exercise the actual HTTP routes and WebSocket hub against synthetic evidence, with no operator host or provider.
     [Fact]
     public async Task HostedChartRequiresAuthOriginAndMembershipAndStreamsKnownStock()
@@ -169,7 +128,7 @@ public sealed partial class ChartEndpointTests(ITestOutputHelper output)
         public Reader Reader => reader;
         // Own one ephemeral in-memory SQLite instance and one random loopback listener.
         public static async Task<Fixture> StartAsync(TimeProvider? clock = null, IReadOnlyList<string>? users = null,
-            ChartSeriesSnapshot? snapshot = null, bool enableChartAcceptance = false)
+            ChartSeriesSnapshot? snapshot = null)
         {
             var database = new SqliteConnection("Data Source=:memory:");
             await database.OpenAsync();
@@ -190,16 +149,6 @@ public sealed partial class ChartEndpointTests(ITestOutputHelper output)
             builder.Services.AddSingleton<ChartTransportLimits>();
             var reader = new Reader(snapshot);
             builder.Services.AddSingleton<IChartSeriesReader>(reader);
-            var chartAcceptance = new ChartAcceptanceOptions(enableChartAcceptance, RuntimeEnabled: false);
-            builder.Services.AddSingleton(chartAcceptance);
-            if (enableChartAcceptance)
-            {
-                // The disabled paper runtime guard must keep either live dependency unreachable in this HTTP fixture.
-                builder.Services.AddSingleton(sp => new ChartAcceptanceCoordinator(chartAcceptance,
-                    Mock.Of<IChartAcceptanceAdmission>(MockBehavior.Strict), Mock.Of<IDiscoverySubscriptionSink>(MockBehavior.Strict),
-                    null!, new ChartAcceptanceSessionTests.MemoryArchive(), sp.GetRequiredService<TimeProvider>(),
-                    sp.GetRequiredService<IHostApplicationLifetime>(), NullLogger<ChartAcceptanceCoordinator>.Instance));
-            }
             var app = builder.Build();
             app.UseRouting();
             app.UseAuthentication();
@@ -207,7 +156,6 @@ public sealed partial class ChartEndpointTests(ITestOutputHelper output)
             app.UseApiMutationSecurity();
             app.UseChartOriginGuard();
             app.MapChartEndpoints();
-            app.MapChartAcceptance();
             app.MapGet("/fixture-csrf", (HttpContext context, IAntiforgery security) =>
                 Results.Json(new { token = security.GetAndStoreTokens(context).RequestToken }));
             var access = app.Services.GetRequiredService<ChartAccessPolicy>();

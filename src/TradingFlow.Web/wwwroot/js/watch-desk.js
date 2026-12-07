@@ -22,7 +22,7 @@
     });
     const { dailyTechnical, dailyTechnicalDetail, showSessionVolume, renderDailyCells, renderTrendCell, formatRowDayChange, renderChangeHeader } =
         window.createDeskMarketView({ el, getSnapshot: () => snapshot, isConnected: () => connected });
-    const { renderStudyPills, renderTodaySupportPill, renderAtrPill, renderVolatilityPill, toggleDeskHighlight,
+    const { renderStudyPills, renderAtrPill, renderVolatilityPill, toggleDeskHighlight,
         updateFocusInfoTooltip, syncChart, clearChartTradePlan, syncChartTradePlan, disposeChart } = window.createDeskChartPanel({
         el, getSelectedRow: () => snapshot?.rows.find(x => x.membership.symbol === selected) || null,
         selectedStrategyChoice: () => selectedStrategyChoice(), spreadDetail: row => spreadDetail(row)
@@ -289,7 +289,7 @@
         const prepared=el('source').value==='prepared';
         const current=choice&&!choice.candidateRunId&&!prepared;
         if(prepared&&choice&&!choice.candidateRunId)
-            text('strategy-status','Use Research these stocks on Preparation to evaluate this frozen list, or select a recorded run.');
+            text('strategy-status','Select a recorded run to review strategy checks for this frozen list.');
         el('strategy-refresh').hidden=!current;el('strategy-cancel').hidden=!current||!currentJob||!['queued','running'].includes(currentJob.status);
         if(!current||restoredView||!snapshot?.rows.length||currentSubmitting)return;
         const symbols=snapshot.rows.map(row=>row.membership.symbol).sort();
@@ -607,7 +607,6 @@
         el('holding-block').title=(accountStale?'Stale: last observed values. ':'')+snapshot.account.detail+' · cost basis '+money(row.holding?.costBasis)+' · '+when(snapshot.account.readAtUtc);
         const technical=dailyTechnical(row), techDetail=dailyTechnicalDetail(row);
         renderStudyPills(row);
-        renderTodaySupportPill(row);
         renderAtrPill(technical?.atr,techDetail);
         renderVolatilityPill(row);
         text('sma10',money(technical?.sma10));text('tech-time',techDetail);

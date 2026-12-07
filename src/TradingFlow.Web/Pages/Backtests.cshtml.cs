@@ -13,7 +13,6 @@ namespace TradingFlow.Web.Pages;
 public sealed class BacktestsModel : PageModel
 {
     private readonly ConfigCatalogService catalog;
-    private readonly OptimizationJobService optJobs;
     private readonly BacktestJobService backtestJobs;
     private readonly IWishlistRepository wishlists;
     private readonly TradingFlow.Web.Services.Desk.DeskSources stockSources;
@@ -34,14 +33,12 @@ public sealed class BacktestsModel : PageModel
 
     public BacktestsModel(
         ConfigCatalogService catalog,
-        OptimizationJobService optJobs,
         BacktestJobService backtestJobs,
         IWishlistRepository wishlists, TradingFlow.Web.Services.Desk.DeskSources stockSources,
         TradingFlow.Web.Services.ProjectPaths paths,
         TradingFlow.Domain.Research.IResearchStartRegistry registry, ILogger<BacktestsModel> logger)
     {
         this.catalog = catalog;
-        this.optJobs = optJobs;
         this.backtestJobs = backtestJobs;
         this.wishlists = wishlists;
         this.stockSources = stockSources;
@@ -129,9 +126,7 @@ public sealed class BacktestsModel : PageModel
     public IReadOnlyList<Wishlist> Wishlists { get; private set; } = [];
     public Wishlist? SelectedWishlist { get; private set; }
     public IReadOnlyList<StrategyOption> Strategies { get; private set; } = [];
-    public IReadOnlyList<OptimizationJobSnapshot> OptimizationJobs { get; private set; } = [];
     public IReadOnlyList<BacktestJobSnapshot> BacktestJobs { get; private set; } = [];
-    public IReadOnlyList<ResearchSnapshot> ResearchSnapshots { get; private set; } = [];
 
     /// <summary>Loads configuration and the exact persisted execution, including jobs waiting for a worker.</summary>
     public async Task OnGetAsync(string? configPath, string? strategyPath, Guid? wishlistId, CancellationToken cancellationToken)
@@ -211,10 +206,8 @@ public sealed class BacktestsModel : PageModel
         Strategies = await catalog.GetStrategiesAsync(
             StrategySelectionMode.Backtest,
             cancellationToken);
-        OptimizationJobs = optJobs.List().Take(5).ToArray();
         BacktestJobs = await backtestJobs.RecentSnapshotsAsync(5, cancellationToken);
         RecentResultAvailability = BacktestJobs.ToDictionary(job => job.JobId, job => BacktestResultAvailability.Observe(job, paths));
-        ResearchSnapshots = LoadResearchSnapshots();
         await LoadHeldBackPeriodsAsync(cancellationToken);
 
         SelectedConfigPath = configPath ?? (Configs.FirstOrDefault()?.Path ?? String.Empty);
@@ -238,122 +231,4 @@ public sealed class BacktestsModel : PageModel
             HeldBackError = "The research trial registry could not be read, so held-back test periods are unknown.";
         }
     }
-
-    private static IReadOnlyList<ResearchSnapshot> LoadResearchSnapshots()
-    {
-        var repoRoot = FindRepositoryRoot();
-        var root = Path.Combine(repoRoot, "data", "research", "backtests");
-        if (!Directory.Exists(root)) return [];
-
-        return Directory.EnumerateFiles(root, "leaderboard.csv", SearchOption.AllDirectories)
-            .SelectMany(path =>
-            {
-                var directory = Path.GetDirectoryName(path)!;
-                var runId = Path.GetFileName(directory);
-                var strategies = System.IO.File.ReadLines(path)
-                    .Skip(1)
-                    .Select(ParseLeaderboardLine)
-                    .Where(x => x is not null)
-                    .Cast<ResearchStrategyRow>()
-                    .OrderBy(x => x.StrategyName, StringComparer.Ordinal)
-                    .ToArray();
-
-                if (strategies.Length == 0) return Array.Empty<ResearchSnapshot>();
-
-                var universeSource = "unknown";
-                var runConfigPath = Path.Combine(directory, "run_config.yaml");
-                if (System.IO.File.Exists(runConfigPath))
-                {
-                    var configLine = System.IO.File.ReadLines(runConfigPath)
-                        .FirstOrDefault(line => line.TrimStart().StartsWith("universe_source:", StringComparison.OrdinalIgnoreCase));
-                    if (configLine != null)
-                    {
-                        var parts = configLine.Split(':', 2);
-                        if (parts.Length == 2)
-                        {
-                            universeSource = parts[1].Trim();
-                        }
-                    }
-                }
-
-                var decision = "RETAIN_RESEARCH";
-                var manifestPath = Path.Combine(directory, "manifest.json");
-                if (System.IO.File.Exists(manifestPath))
-                {
-                    var manifestContent = System.IO.File.ReadAllText(manifestPath);
-                    if (manifestContent.Contains("\"decision\"", StringComparison.OrdinalIgnoreCase))
-                    {
-                        var match = System.Text.RegularExpressions.Regex.Match(manifestContent, @"""decision""\s*:\s*""([^""]+)""");
-                        if (match.Success)
-                        {
-                            decision = match.Groups[1].Value;
-                        }
-                    }
-                    else if (manifestContent.Contains("\"promoted_strategies\"", StringComparison.OrdinalIgnoreCase))
-                    {
-                        decision = "Legacy label; exact-identity authorization required";
-                    }
-                }
-
-                return strategies.Select(strategy => new ResearchSnapshot(runId, directory, strategy.StrategyName, strategy.AcceptedTradeCount, universeSource, decision)).ToArray();
-            })
-            .Where(x => x is not null)
-            .Cast<ResearchSnapshot>()
-            .OrderByDescending(x => x.RunId)
-            .Take(5)
-            .ToArray();
-    }
-
-    private static ResearchStrategyRow? ParseLeaderboardLine(string line)
-    {
-        var columns = line.Split(',');
-        if (columns.Length < 5) return null;
-
-        return Decimal.TryParse(columns[1].Trim('"'), out var totalReturn) &&
-            Decimal.TryParse(columns[3].Trim('"'), out var maxDrawdown) &&
-            Int32.TryParse(columns[4].Trim('"'), out var trades)
-            ? new ResearchStrategyRow(columns[0].Trim('"'), totalReturn, maxDrawdown, trades)
-            : null;
-    }
-
-    private static string FindRepositoryRoot()
-    {
-        var directory = new DirectoryInfo(Environment.CurrentDirectory);
-        while (directory != null)
-        {
-            if (Directory.Exists(Path.Combine(directory.FullName, "configs")) &&
-                System.IO.File.Exists(Path.Combine(directory.FullName, "TradingFlow.sln")))
-            {
-                return directory.FullName;
-            }
-
-            directory = directory.Parent;
-        }
-
-        return Environment.CurrentDirectory;
-    }
-
-    private static decimal ParseDecimal(string value, decimal fallback)
-    {
-        return Decimal.TryParse(value, out var parsed) ? parsed : fallback;
-    }
-
-    private static int ParseInt(string value, int fallback)
-    {
-        return Int32.TryParse(value, out var parsed) ? parsed : fallback;
-    }
-
-    public sealed record ResearchSnapshot(
-        string RunId,
-        string Directory,
-        string StrategyName,
-        int AcceptedTradeCount,
-        string UniverseSource,
-        string Decision);
-
-    private sealed record ResearchStrategyRow(
-        string StrategyName,
-        decimal TotalReturnPct,
-        decimal MaxDrawdownPct,
-        int AcceptedTradeCount);
 }

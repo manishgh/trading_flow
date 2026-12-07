@@ -2,7 +2,7 @@
 'use strict';
 window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spreadDetail }) => {
     const { money, fixedMoney, when, normalizeChartSymbol } = window.TradingFlowDeskFormat;
-    let deskChart, chartSymbol, deskChartZones = [], deskChartZonesSymbol = null, deskChartSeriesInfo = '', deskHighlightedOverlay = null;
+    let deskChart, chartSymbol, deskChartSeriesInfo = '', deskHighlightedOverlay = null;
     let deskStudies = [], deskStudyInterval = '1d';
     let tradePlanController = null, tradePlanSeq = 0, tradePlanKey = '', tradePlanPrice = null, tradePlanRequestedAt = 0;
     // The chart's plan is requested again when the quote has moved this far from its price, at most this often.
@@ -70,49 +70,6 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
         pill.title = tip;
         pill.dataset.tooltip = tip;
     }
-    // Selects the nearest confirmed server support zone (preferring currentOnly and zones at or below the reference price).
-    function selectTodaySupportZone(zones, refPrice) {
-        const supports = (zones || []).filter(zone =>
-            zone && zone.type === 'support' && Number.isFinite(zone.lower) && Number.isFinite(zone.upper) &&
-            zone.lower > 0 && zone.upper >= zone.lower);
-        if (!supports.length) return null;
-        const pool = supports.some(zone => zone.currentOnly) ? supports.filter(zone => zone.currentOnly) : supports;
-        if (refPrice == null) return pool.reduce((best, zone) => zone.upper > best.upper ? zone : best, pool[0]);
-        const inBand = pool.filter(zone => zone.isPriceInBand || (zone.lower <= refPrice && refPrice <= zone.upper));
-        if (inBand.length) return inBand.reduce((best, zone) => zone.upper > best.upper ? zone : best, inBand[0]);
-        const below = pool.filter(zone => zone.upper <= refPrice);
-        if (below.length) return below.reduce((best, zone) => zone.upper > best.upper ? zone : best, below[0]);
-        return pool.reduce((best, zone) =>
-            Math.abs(zone.lower - refPrice) < Math.abs(best.lower - refPrice) ? zone : best, pool[0]);
-    }
-    // Renders the minimal-word Today support pill from confirmed server chart zones with instant hover tooltip.
-    function renderTodaySupportPill(row) {
-        const node = el('today-support');
-        if (!node) return;
-        const symbolKey = normalizeChartSymbol(row?.membership?.symbol);
-        const zone = symbolKey && deskChartZonesSymbol === symbolKey
-            ? selectTodaySupportZone(deskChartZones, deskReferencePrice(row))
-            : null;
-        if (!zone) {
-            node.textContent = 'Today support —';
-            delete node.dataset.role;
-            const emptyTip = 'No confirmed support zone for this view · Click to highlight support bands on chart';
-            node.title = emptyTip;
-            node.dataset.tooltip = emptyTip;
-            return;
-        }
-        const band = zone.upper - zone.lower >= 0.05
-            ? fixedMoney(zone.lower) + '–' + fixedMoney(zone.upper)
-            : fixedMoney(zone.upper);
-        node.dataset.role = 'support';
-        node.textContent = 'Today support ' + band;
-        const tip = [zone.currentOnly ? 'Current zone' : 'Historical zone',
-            zone.sourceTimeframe ? zone.sourceTimeframe + ' pivots' : '',
-            zone.effectiveAtUtc ? 'Inputs available ' + when(zone.effectiveAtUtc) : '',
-            'Click to highlight on chart'].filter(Boolean).join(' · ');
-        node.title = tip;
-        node.dataset.tooltip = tip;
-    }
     // Formats the completed daily ATR pill to 2 decimals using server values only with instant hover tooltip.
     function renderAtrPill(value, detail) {
         const node = el('atr');
@@ -149,22 +106,12 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
             pill.setAttribute('aria-pressed', String(active));
         }
     }
-    // Toggles interactive chart highlighting for a clicked SMA or support pill and forwards it to the mounted chart.
+    // Toggles interactive chart highlighting for a clicked study pill and forwards it to the mounted chart.
     function toggleDeskHighlight(key) {
         const normalized = key ? String(key).toLowerCase() : null;
         const next = deskHighlightedOverlay === normalized ? null : normalized;
         syncDeskHighlightUi(next);
         deskChart?.setHighlightedOverlay?.(next);
-    }
-    // Receives visible server-computed zones from the mounted chart and updates Today support only for the active symbol.
-    function handleDeskChartZones(zones, symbol) {
-        const normalized = normalizeChartSymbol(symbol);
-        const activeSymbol = normalizeChartSymbol(chartSymbol);
-        if (normalized && activeSymbol && normalized !== activeSymbol) return;
-        deskChartZones = Array.isArray(zones) ? zones : [];
-        deskChartZonesSymbol = normalized || null;
-        const row = getSelectedRow();
-        renderTodaySupportPill(row);
     }
     // Combines bid/ask/spread quote details with the chart's completed-series note on the compact focus ⓘ info badge.
     function updateFocusInfoTooltip(row) {
@@ -186,20 +133,16 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
     function syncChart(symbol) {
         if (chartSymbol === symbol) return;
         chartSymbol = symbol;
-        deskChartZones = [];
-        deskChartZonesSymbol = null;
         deskChartSeriesInfo = '';
         syncDeskHighlightUi(null);
         deskStudies = [];
         renderStudyPills(null);
-        renderTodaySupportPill(null);
         if (symbol && !deskChart) {
             const root = el('focus-content').querySelector('[data-stock-chart]');
             if (root) deskChart = window.TradingFlowStockChart?.mount(root, {
                 summaryHost: el('chart-summary'),
                 defaultInterval: '1d',
                 defaultStudies: deskDefaultChartStudies,
-                onZones: handleDeskChartZones,
                 compactDesk: true,
                 controlsHost: el('chart-controls-slot'),
                 quickIntervalHost: el('interval-quick'),
@@ -326,12 +269,10 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
         void deskChart?.dispose();
         deskChart = null;
         chartSymbol = null;
-        deskChartZones = [];
-        deskChartZonesSymbol = null;
         const root = el('focus-content').querySelector('[data-stock-chart]');
         if (root) root.dataset.symbol = '';
     }
 
-    return { renderStudyPills, renderTodaySupportPill, renderAtrPill, renderVolatilityPill, toggleDeskHighlight,
+    return { renderStudyPills, renderAtrPill, renderVolatilityPill, toggleDeskHighlight,
         updateFocusInfoTooltip, syncChart, clearChartTradePlan, syncChartTradePlan, disposeChart };
 };

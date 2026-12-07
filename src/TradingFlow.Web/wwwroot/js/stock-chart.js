@@ -526,7 +526,7 @@
         // Label visible bands concisely with 2-decimal bounds, keeping pivot/timestamp evidence in tooltips and notifying hosts.
         function renderZoneKey(zones) {
             const keyList = get('zone-key');
-            const visible = (zones || []).filter(zone => layers[zone.type] && !hiddenZones.has(zone.id));
+            const visible = (zones || []).filter(zone => (layers[zone.type] ?? true) && !hiddenZones.has(zone.id));
             keyList.replaceChildren(...visible.map(zone => {
                 const item = element('li');
                 item.dataset.zoneType = zone.type;
@@ -564,8 +564,10 @@
                     ].filter(Boolean).join(' · ')));
                 return row;
             });
-            get('zones').replaceChildren(...(entries.length ? entries : [element('li', 'No confirmed zones for this view.')]));
-            if (focused) [...get('zones').querySelectorAll('input')].find(input => input.dataset.chartZone === focused)?.focus({ preventScroll: true });
+            const list = get('zones');
+            list.replaceChildren(...entries);
+            list.hidden = key?.interval === '1w' || entries.length === 0;
+            if (focused) [...list.querySelectorAll('input')].find(input => input.dataset.chartZone === focused)?.focus({ preventScroll: true });
         }
 
         // Keep event evidence visible and preserve the focused source link across chart snapshots.
@@ -732,18 +734,18 @@
             get('preset').disabled = acceptance || weekly;
             get('library').inert = acceptance || weekly;
             get('weekly-availability').hidden = !weekly;
-            get('zones').hidden = weekly;
+            get('zones').hidden = weekly || !(snapshot?.zones?.length);
             get('levels').hidden = weekly;
             for (const input of layerFields) {
-                if (['sessions', 'support', 'resistance'].includes(input.dataset.chartLayer)) input.disabled = weekly;
+                if (input.dataset.chartLayer === 'sessions') input.disabled = weekly;
                 if (input.dataset.chartLayer === 'forming') input.disabled = acceptance || daily || weekly;
             }
             const showDaily = !weekly && (daily || structure.value === 'daily');
             get('lookback-control').hidden = !showDaily;
             const context = weekly ? 'weekly' : showDaily ? get('lookback').value : structure.value;
             get('context-label').textContent = weekly ? '' : showDaily
-                ? '1d structure · ' + horizonLabels[context] + ' · Current confirmed zones'
-                : '15m structure · Current confirmed zones';
+                ? '1d context · ' + horizonLabels[context]
+                : 'Intraday context';
             get('context-label').hidden = weekly;
             if (quickIntervalHost) {
                 for (const btn of quickIntervalHost.querySelectorAll('[data-quick-interval]')) {

@@ -5,7 +5,6 @@ using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using TradingFlow.Contracts.V1;
-using TradingFlow.Data.Identity;
 using TradingFlow.Web.Services.Charts;
 
 namespace TradingFlow.Web;
@@ -16,8 +15,7 @@ public sealed record ChartFrame(string Kind, ChartSeriesKey Key, string Epoch, l
 /// <summary>Read-only, backpressured chart snapshots over the existing server-owned market source.</summary>
 [Authorize]
 public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy access, ChartTransportLimits limits,
-    ChartHistoryCursor cursors, TimeProvider clock, ILogger<StockChartHub> logger,
-    ChartAcceptanceCoordinator? acceptance = null) : Hub
+    ChartHistoryCursor cursors, TimeProvider clock, ILogger<StockChartHub> logger) : Hub
 {
     public const int MaximumSnapshotBytes = 256 * 1024;
     internal const int MaximumPreviewBytes = 2 * 1024;
@@ -81,12 +79,9 @@ public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy a
             Context.Items[Active] = linked;
         }
         var epoch = Guid.NewGuid().ToString("N");
-        ChartAcceptanceSession? diagnostic = null;
         try
         {
             await RequireAccessAsync(key, linked.Token);
-            diagnostic = AttachDiagnostic(user, key, options, epoch);
-            if (diagnostic is not null) options = options with { AcceptanceCorrelation = null };
             long sequence = 0;
             long previewSequence = 0;
             string? fingerprint = null;
@@ -112,9 +107,7 @@ public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy a
                     for (var part = 0; part < chunks.Count; part++)
                     {
                         linked.Token.ThrowIfCancellationRequested();
-                        var frame = new ChartFrame("snapshot", key, epoch, sequence, part, chunks.Count, chunks[part]);
-                        diagnostic?.ObserveChart(Context.ConnectionId, frame, snapshot);
-                        yield return frame;
+                        yield return new ChartFrame("snapshot", key, epoch, sequence, part, chunks.Count, chunks[part]);
                     }
                     fingerprint = current;
                 }
@@ -131,7 +124,6 @@ public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy a
                         {
                             previousPreview = preview;
                             previewSequence++;
-                            diagnostic?.ObserveChart(Context.ConnectionId, frame, forming: forming);
                             yield return frame;
                         }
                     }
@@ -141,21 +133,9 @@ public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy a
         }
         finally
         {
-            diagnostic?.DetachWatch(Context.ConnectionId, epoch);
             lock (Context.Items)
                 if (Context.Items.TryGetValue(Active, out var active) && ReferenceEquals(active, linked)) Context.Items.Remove(Active);
         }
-    }
-
-    // An explicit correlation is accepted on the local administrator's chart only.
-    private ChartAcceptanceSession? AttachDiagnostic(string user, ChartSeriesKey key, ChartWatchOptions options, string epoch)
-    {
-        if (options.AcceptanceCorrelation is not { } correlation) return null;
-        if (options.FormingPreview && Context.User?.IsInRole(TradingFlowRoles.Administrator) == true &&
-            Context.GetHttpContext() is { } http && ChartAcceptanceEndpoints.IsLocalRequest(http) &&
-            acceptance?.AttachWatch(user, key, correlation, Context.ConnectionId, epoch) is { } diagnostic)
-            return diagnostic;
-        throw new HubException("This chart watch did not match the one-use diagnostic correlation.");
     }
 
     // Recheck transient membership around each potentially slow read, rather than extending its lifetime by a new watch.

@@ -69,8 +69,6 @@ var uiTestMode = String.Equals(
     StringComparison.OrdinalIgnoreCase);
 var runtimePaused = String.Equals(Environment.GetEnvironmentVariable("TRADINGFLOW_DISABLE_RUNTIME"), "true", StringComparison.OrdinalIgnoreCase);
 var runtimeEnabled = !uiTestMode && !runtimePaused;
-var chartAcceptanceEnabled =
-    Boolean.TryParse(builder.Configuration["ChartAcceptance:Enabled"], out var enableChartAcceptance) && enableChartAcceptance;
 var marketFeedsEnabled = !uiTestMode &&
     String.Equals(Environment.GetEnvironmentVariable("TRADINGFLOW_ENABLE_MARKET_FEEDS"), "true", StringComparison.OrdinalIgnoreCase);
 var finvizCaptureRequested = String.Equals(
@@ -280,7 +278,6 @@ builder.Services.AddSingleton<TradingFlow.Application.Jobs.IDurableJobHandler>(s
 builder.Services.AddSingleton<AlpacaCredentialProvider>();
 builder.Services.AddSingleton<PaperRuntimeFactory>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.WorkspacePulseService>();
-builder.Services.AddSingleton<TradingFlow.Web.Services.CatalystOptionsAdrService>();
 builder.Services.AddSingleton<MobileAutomationSessionStore>();
 builder.Services.AddSingleton<PaperEnvironmentService>();
 builder.Services.AddSingleton(new PaperJobServiceOptions(
@@ -392,7 +389,6 @@ builder.Services.AddOptions<TradingFlow.Web.Services.Charts.ChartTransportOption
         "ChartTransport:MaximumConnectionsPerUser must be between 1 and 8.").ValidateOnStart();
 builder.Services.AddSingleton<TradingFlow.Web.Services.Charts.ChartTransportLimits>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.Charts.ChartHistoryCursor>();
-builder.Services.AddPrivatePaperChart(builder.Configuration);
 builder.Services.AddSingleton<TradingFlow.Web.Services.Charts.ChartSeriesService>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.Charts.IChartSeriesReader>(services =>
     services.GetRequiredService<TradingFlow.Web.Services.Charts.ChartSeriesService>());
@@ -756,8 +752,7 @@ builder.Services.AddTradingFlowRuntimeHostedServices(new RuntimeHostedServiceOpt
     EnableEarningsMonitor: !String.IsNullOrWhiteSpace(finvizApiKey),
     EnableMarketFeeds: marketFeedsEnabled,
     EnableStrategyAssessments: !uiTestMode,
-    MutationPause: runtimePaused,
-    EnableChartAcceptance: chartAcceptanceEnabled));
+    MutationPause: runtimePaused));
 builder.Services.AddFinvizScreenCapture(new TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions(
     finvizCaptureRequested, marketFeedsEnabled, !String.IsNullOrWhiteSpace(finvizApiKey), uiTestMode));
 // Sealed daily options readings (vix-and-options-plan.md step 4): off unless the host asks for them.
@@ -790,7 +785,6 @@ builder.Services.AddSingleton<TradingFlow.Application.Candidates.IUniverseDiscov
 builder.Services.AddSingleton<TradingFlow.Application.Candidates.ICandidateWorkflow, TradingFlow.Application.Candidates.CandidateWorkflowService>();
 builder.Services.AddSingleton<IOrderWorkflowService, OrderWorkflowService>();
 builder.Services.AddSingleton<OrderReplacementReviewService>();
-builder.Services.AddSingleton<IAuditEquityReader, AuditEquityReader>();
 builder.Services.AddSingleton<IAuditWorkflowReader, AuditWorkflowReader>();
 builder.Services.AddSingleton<TradingFlow.Data.Jobs.SqliteJobRepository>();
 builder.Services.AddSingleton<TradingFlow.Domain.Jobs.IJobRepository>(services =>
@@ -975,7 +969,6 @@ app.UseRouting();
 // Order matters: routing selects the endpoint, authentication establishes who is
 // asking, authorization then reads that endpoint's requirements. Placed before
 // UseRouting these two run without an endpoint and enforce nothing.
-app.UsePrivatePaperChartNoStore();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseApiMutationSecurity();
@@ -985,7 +978,7 @@ app.Use(async (context, next) => {
         (context.Request.Path.StartsWithSegments("/api/v1/orders") || context.Request.Path.StartsWithSegments("/api/v1/positions") ||
          context.Request.Path.StartsWithSegments("/api/v1/paper") || context.Request.Path.StartsWithSegments("/api/v1/paper-runs") ||
          context.Request.Path.StartsWithSegments("/api/v1/automation") || context.Request.Path.StartsWithSegments("/api/v1/runs") ||
-         context.Request.Path.StartsWithSegments("/Orders") || context.Request.Path.StartsWithSegments("/RunningTrades") ||
+         context.Request.Path.StartsWithSegments("/Orders") ||
          context.Request.Path.StartsWithSegments("/Paper") || context.Request.Path.StartsWithSegments("/PaperJob") ||
          context.Request.Path.StartsWithSegments("/api/operations/account-loss") || context.Request.Path.StartsWithSegments("/AccountLossReview"))) {
         context.Response.StatusCode = StatusCodes.Status403Forbidden;
@@ -995,15 +988,10 @@ app.Use(async (context, next) => {
     await next(context);
 });
 app.MapRazorPages();
-app.MapGet("/api/finviz-screen-capture/status", (
-    TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureStatusReader reader,
-    CancellationToken token) => reader.ReadAsync(token)).RequireAuthorization();
 app.MapTradingFlowAuthApi();
 app.MapTradingFlowApiV1();
 app.MapDeskEndpoints();
 app.MapChartEndpoints();
-app.MapChartAcceptance();
-app.MapPrivatePaperChart();
 app.MapAccountLossReviewEndpoints();
 app.MapTradingFlowEarningsApi();
 // Health probes stay open: a readiness check that needs a session cannot tell a
@@ -1036,7 +1024,6 @@ app.MapGet("/health/trading-readiness", (
         ? Results.Ok(response)
         : Results.Json(response, statusCode: StatusCodes.Status503ServiceUnavailable);
 }).AllowAnonymous();
-app.MapGet("/api/profiler/alpaca", () => Results.Ok(TradingFlow.Domain.Logging.ApiProfiler.GetSummary("Alpaca")));
 app.MapPost("/api/operations/reconciliations/{reconciliationId:guid}/ack", async (
     Guid reconciliationId,
     ReconciliationAcknowledgementRequest request,
@@ -1113,22 +1100,6 @@ app.MapGet("/api/v1/desk/quotes/stream", async (
     }
 
     await WriteQuoteStreamAsync(tickerSet.ToArray(), quoteService, ResolveDefaultQuoteFeed(catalog), httpContext, cancellationToken);
-}).RequireAuthorization();
-app.MapGet("/api/v1/desk/activity/stream", async (
-    string? tickers,
-    IWishlistRepository wishlists,
-    NewsFeedService newsFeed,
-    HttpContext httpContext,
-    CancellationToken cancellationToken) =>
-{
-    var tickerSet = DeskStreamTickers.Parse(tickers);
-    if (tickerSet.Count == 0)
-    {
-        httpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
-        return;
-    }
-
-    await WriteActivityStreamAsync(null, tickerSet, wishlists, newsFeed, httpContext, cancellationToken);
 }).RequireAuthorization();
 app.Run();
 

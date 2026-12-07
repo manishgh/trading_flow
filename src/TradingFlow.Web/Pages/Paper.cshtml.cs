@@ -50,11 +50,6 @@ public sealed class PaperModel : PageModel
     [BindProperty(SupportsGet = true)] public bool AllowExtendedHoursTrading { get; set; }
     [BindProperty(SupportsGet = true)] public bool NewsEnabled { get; set; } = true;
     [BindProperty(SupportsGet = true)] public string? ScreenerFilter { get; set; }
-    [BindProperty(SupportsGet = true)] public string? ExperimentSourceStrategyPath { get; set; }
-    [BindProperty] public string? ExperimentSemanticVersion { get; set; }
-    [BindProperty] public Guid ExperimentRegistrationOperationId { get; set; }
-    [BindProperty] public DateTimeOffset ExperimentRegistrationRequestedAtUtc { get; set; }
-    [BindProperty] public PaperExperimentParameterInput ExperimentParameters { get; set; } = new();
 
     /// <summary>
     /// Where the candidate universe comes from: <c>wishlist</c>, <c>screener</c>
@@ -75,7 +70,6 @@ public sealed class PaperModel : PageModel
     public IReadOnlyList<TradingFlow.Domain.Wishlists.ScreenerPreset> ScreenerPresets { get; private set; } = [];
     public IReadOnlyList<RunConfigSummary> Configs { get; private set; } = [];
     public IReadOnlyList<StrategyOption> Strategies { get; private set; } = [];
-    public IReadOnlyList<StrategyOption> ResearchStrategies { get; private set; } = [];
     public IReadOnlyList<Wishlist> Wishlists { get; private set; } = [];
     public IReadOnlyList<BacktestJobSnapshot> LiveJobs { get; private set; } = [];
     public RunConfigSummary Selected { get; private set; } = null!;
@@ -91,8 +85,6 @@ public sealed class PaperModel : PageModel
     public async Task OnGetAsync(string? configPath, string? strategyPath, Guid? wishlistId, CancellationToken cancellationToken)
     {
         SuggestedRunName = $"paper_{DateTimeOffset.UtcNow:yyyyMMdd_HHmmss}";
-        ExperimentRegistrationOperationId = Guid.NewGuid();
-        ExperimentRegistrationRequestedAtUtc = DateTimeOffset.UtcNow;
         if (!string.IsNullOrEmpty(configPath)) ConfigPath = configPath;
         if (!string.IsNullOrEmpty(strategyPath)) SelectedStrategyPath = strategyPath;
         WishlistId = wishlistId ?? WishlistId;
@@ -101,7 +93,6 @@ public sealed class PaperModel : PageModel
         await LoadAsync(ConfigPath, SelectedStrategyPath, cancellationToken);
         await LoadWishlistsAsync(WishlistId, cancellationToken);
 
-        PopulateExperimentParameterDefaults();
         if (string.IsNullOrEmpty(OrderExpiration))
         {
             var selectedConfig = Configs.FirstOrDefault(c => c.Path == ConfigPath);
@@ -199,86 +190,6 @@ public sealed class PaperModel : PageModel
         ModelState.AddModelError(String.Empty, "reviewed_run_required: Use the reviewed run workflow.");
         return Page();
     }
-    public async Task<IActionResult> OnPostCreateExperimentAsync(CancellationToken cancellationToken)
-    {
-        PaperExecutionMode = "experiment";
-        await LoadAsync(ConfigPath, SelectedStrategyPath, cancellationToken);
-        await LoadWishlistsAsync(WishlistId, cancellationToken);
-        // Registering creates the first paper strategy, so the run form's strategy choice cannot be required here.
-        ModelState.Remove(nameof(SelectedStrategyPath));
-        if (!ModelState.IsValid)
-        {
-            ResetExperimentRegistrationCommandIfMissing();
-            return Page();
-        }
-
-        var source = ResearchStrategies.SingleOrDefault(strategy =>
-            !String.IsNullOrWhiteSpace(ExperimentSourceStrategyPath) &&
-            Path.GetFullPath(strategy.Path).Equals(
-                Path.GetFullPath(ExperimentSourceStrategyPath),
-                StringComparison.OrdinalIgnoreCase));
-        if (source is null)
-        {
-            ModelState.AddModelError(String.Empty, "paper_experiment_source_invalid");
-            ResetExperimentRegistrationCommandIfMissing();
-            return Page();
-        }
-
-        if (ExperimentRegistrationOperationId == Guid.Empty ||
-            ExperimentRegistrationRequestedAtUtc == default ||
-            ExperimentRegistrationRequestedAtUtc.Offset != TimeSpan.Zero)
-        {
-            ModelState.AddModelError(String.Empty, "paper_experiment_operation_invalid");
-            ResetExperimentRegistrationCommandIfMissing();
-            return Page();
-        }
-
-        var actor = User.Identity?.Name ?? "local-operator";
-        var semanticVersion = String.IsNullOrWhiteSpace(ExperimentSemanticVersion)
-            ? source.Identity.SemanticVersion
-            : ExperimentSemanticVersion.Trim();
-        StrategyParameterOverride? parameterOverride = null;
-        if (ExperimentParameters.ApplyOverrides)
-        {
-            if (String.IsNullOrWhiteSpace(ExperimentSemanticVersion) ||
-                semanticVersion.Equals(source.Identity.SemanticVersion, StringComparison.Ordinal))
-            {
-                ModelState.AddModelError(
-                    nameof(ExperimentSemanticVersion),
-                    "Changed experiment parameters require a new semantic version.");
-                return Page();
-            }
-
-            parameterOverride = ExperimentParameters.ToOverride(source.Path, semanticVersion, actor);
-        }
-
-        try
-        {
-            var artifact = configWriter.RegisterPaperExperiment(
-                source.Path,
-                semanticVersion,
-                actor,
-                ExperimentRegistrationOperationId,
-                ExperimentRegistrationRequestedAtUtc,
-                parameterOverride);
-            return RedirectToPage("/Paper", new
-            {
-                paperExecutionMode = "experiment",
-                strategyPath = artifact.SourcePath,
-                wishlistId = WishlistId
-            });
-        }
-        catch (Exception exception) when (
-            exception is ArgumentException or InvalidOperationException or InvalidDataException or NotSupportedException)
-        {
-            logger.LogInformation(
-                "Paper experiment registration {OperationId} rejected: {Reason}",
-                ExperimentRegistrationOperationId,
-                exception.Message);
-            ModelState.AddModelError(String.Empty, exception.Message);
-            return Page();
-        }
-    }
 
     private void PopulateSelectedStrategyState()
     {
@@ -292,9 +203,6 @@ public sealed class PaperModel : PageModel
         CancellationToken cancellationToken)
     {
         Configs = catalog.GetPaperConfigs();
-        ResearchStrategies = await catalog.GetStrategiesAsync(
-            StrategySelectionMode.CreatePaperExperiment,
-            cancellationToken);
         Strategies = await catalog.GetStrategiesAsync(
             ResolvePaperSelectionMode(),
             cancellationToken);
@@ -361,31 +269,6 @@ public sealed class PaperModel : PageModel
         });
     }
 
-    public IActionResult OnGetConfigDetails(string configPath)
-    {
-        if (string.IsNullOrEmpty(configPath))
-            return new JsonResult(new { success = false });
-
-        try
-        {
-            var config = catalog.GetConfig(configPath);
-            return new JsonResult(new {
-                success = true,
-                tickers = String.Join(", ", config.Config.Tickers),
-                orderExpiration = config.Config.Execution.OrderExpiration,
-                entryOrderType = config.Config.Execution.EntryOrderType,
-                allowExtendedHoursTrading = config.Config.Execution.AllowExtendedHoursTrading,
-                newsEnabled = config.Config.News.Enabled,
-                screenerFilter = config.Config.Screener?.Filters?.FirstOrDefault() ?? "",
-                broker = config.Config.Execution.Broker
-            });
-        }
-        catch
-        {
-            return new JsonResult(new { success = false });
-        }
-    }
-
     private bool EffectiveNewsEnabled(string strategyPath, bool requestedNewsEnabled)
     {
         if (!requestedNewsEnabled)
@@ -417,36 +300,5 @@ public sealed class PaperModel : PageModel
     {
         normalized = value?.Trim().ToLowerInvariant() ?? String.Empty;
         return normalized is "experiment" or "shadow";
-    }
-
-    private void PopulateExperimentParameterDefaults()
-    {
-        var source = ResearchStrategies.FirstOrDefault(strategy =>
-                !String.IsNullOrWhiteSpace(ExperimentSourceStrategyPath) &&
-                Path.GetFullPath(strategy.Path).Equals(
-                    Path.GetFullPath(ExperimentSourceStrategyPath),
-                    StringComparison.OrdinalIgnoreCase))
-            ?? ResearchStrategies.FirstOrDefault();
-        if (source is null)
-        {
-            return;
-        }
-
-        ExperimentSourceStrategyPath = source.Path;
-        ExperimentParameters = PaperExperimentParameterInput.From(source.Definition);
-    }
-
-    private void ResetExperimentRegistrationCommandIfMissing()
-    {
-        if (ExperimentRegistrationOperationId == Guid.Empty)
-        {
-            ExperimentRegistrationOperationId = Guid.NewGuid();
-        }
-
-        if (ExperimentRegistrationRequestedAtUtc == default ||
-            ExperimentRegistrationRequestedAtUtc.Offset != TimeSpan.Zero)
-        {
-            ExperimentRegistrationRequestedAtUtc = DateTimeOffset.UtcNow;
-        }
     }
 }

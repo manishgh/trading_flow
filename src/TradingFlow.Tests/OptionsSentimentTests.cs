@@ -456,18 +456,6 @@ public sealed class OptionsSentimentTests
     }
 
     [Fact]
-    public void DeskOptionsEndpoints_ValidatesEquitySymbolsStrictly()
-    {
-        Assert.True(DeskOptionsEndpoints.IsValidEquitySymbol("SPY"));
-        Assert.True(DeskOptionsEndpoints.IsValidEquitySymbol("BRK.B"));
-        Assert.True(DeskOptionsEndpoints.IsValidEquitySymbol("BF-B"));
-        Assert.False(DeskOptionsEndpoints.IsValidEquitySymbol(""));
-        Assert.False(DeskOptionsEndpoints.IsValidEquitySymbol("TOO_LONG_TICKER_NAME"));
-        Assert.False(DeskOptionsEndpoints.IsValidEquitySymbol("../SPY"));
-        Assert.False(DeskOptionsEndpoints.IsValidEquitySymbol("SPY QQQ"));
-    }
-
-    [Fact]
     public void ExpectedMoveRemovesIntrinsicValueWhenTheNearestStrikeIsNotAtThePrice()
     {
         // Cheap stock at $6.27 with $1 strikes: the nearest strike is 6, so the 6-strike call is $0.27 in the money.

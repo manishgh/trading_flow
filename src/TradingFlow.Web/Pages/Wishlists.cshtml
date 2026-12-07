@@ -217,7 +217,6 @@
                                 <tr>
                                     <th scope="col">Name</th>
                                     <th scope="col">Filter</th>
-                                    <th scope="col">Predictor score</th>
                                     <th scope="col"><span class="visually-hidden">Delete</span></th>
                                 </tr>
                             </thead>
@@ -227,8 +226,6 @@
                                     <tr>
                                         <td><strong>@preset.Name</strong></td>
                                         <td class="mono wl-filter">@preset.FilterQuery</td>
-                                        @* Advisory only: it cannot qualify, prioritise or veto a strategy candidate. *@
-                                        <td>@(preset.IsVerified ? $"average {preset.AverageMlScore:P1} (advisory)" : "not scored yet")</td>
                                         <td class="wl-row-action">
                                             <form method="post" asp-page-handler="DeletePreset">
                                                 <input type="hidden" name="presetId" value="@preset.Id" />
