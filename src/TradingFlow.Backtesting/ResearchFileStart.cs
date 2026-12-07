@@ -83,7 +83,7 @@ public static class ResearchFileStart
             ? [new("development", run.TimeWindow.Start!.Value.ToUniversalTime(), run.TimeWindow.End!.Value.ToUniversalTime(), TimeSpan.Zero)]
             : [];
         var portfolio = run.Portfolio;
-        return new(variantKey, identity.StrategyId, $"Evaluate {identity.StrategyId}@{identity.SemanticVersion} using its frozen execution rules.",
+        var variant = new FrozenResearchVariant(variantKey, identity.StrategyId, $"Evaluate {identity.StrategyId}@{identity.SemanticVersion} using its frozen execution rules.",
             identity.ContentSha256, datasets,
             new Dictionary<string, string> { ["market_clock"] = "America/New_York", ["stored_clock"] = "UTC" },
             new Dictionary<string, string>
@@ -111,6 +111,30 @@ public static class ResearchFileStart
             partitions, objective ?? "completed_executions",
             ["Any missing required evidence or incomplete execution", "Investment success policy awaits explicit approval."],
             catalog is not null && partitionFrozen && run.Engine.ExecutionSourceManifestPath is null && run.Engine.EvidenceManifestPath is null);
+        return ApplyRetrospectiveSubset(variant, run.Universe?.RetrospectiveSubset);
+    }
+
+    /// <summary>Propagates retrospective cohort formulas and dataset IDs so CLI and standing policies cannot bypass subset restrictions.</summary>
+    private static FrozenResearchVariant ApplyRetrospectiveSubset(FrozenResearchVariant variant, RetrospectiveSubsetReference? subset)
+    {
+        if (subset is null) return variant;
+        var formulas = new Dictionary<string, string>(variant.Formulas, StringComparer.Ordinal)
+        {
+            ["retrospective_subset"] = "true",
+            ["retrospective_subset_sha256"] = subset.SymbolsSha256,
+            ["retrospective_subset_original_plan_sha256"] = subset.OriginalPlanSha256
+                ?? throw new InvalidDataException("The original saved plan hash is required."),
+            ["retrospective_subset_source_sha256"] = subset.SourceSha256,
+            ["retrospective_subset_observed_at_utc"] = subset.ObservedAtUtc.ToString("O", CultureInfo.InvariantCulture),
+            ["retrospective_subset_selection_rule"] = subset.SelectionRule,
+            ["universe_selection"] = "original dated screen intersect later-observed cohort; diagnostic only; historical capitalization unproved"
+        };
+        var datasets = variant.DatasetIds
+            .Concat(["retrospective-subset:" + subset.SymbolsSha256, "retrospective-subset-source:" + subset.SourceSha256])
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToArray();
+        return variant with { Formulas = formulas, DatasetIds = datasets };
     }
 
     /// <summary>

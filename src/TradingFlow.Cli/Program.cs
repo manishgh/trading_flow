@@ -946,9 +946,7 @@ if (args.Length > 0 &&
 
 if (args.Length > 0 && args[0].Equals("optimize", StringComparison.OrdinalIgnoreCase))
 {
-    var optConfigPath = args.Length > 1
-        ? args[1]
-        : throw new ArgumentException("Optimization config path required.");
+    var optimizeArgs = TradingFlow.Cli.ResearchBacktestCommand.ParseOptimizeArgs(args);
 
     var reader = new SimpleYamlReader();
 
@@ -967,7 +965,7 @@ if (args.Length > 0 && args[0].Equals("optimize", StringComparison.OrdinalIgnore
         }
     });
 
-    var optResult = await TradingFlow.Cli.ResearchBacktestCommand.OptimizeAsync(optConfigPath, ParseStringOption(args, "--retry-key"),
+    var optResult = await TradingFlow.Cli.ResearchBacktestCommand.OptimizeAsync(optimizeArgs.ConfigPath, optimizeArgs.RetryKey,
         reader, CreateStrategyArtifactCatalog(reader), TradingFlow.Cli.ResearchCliRegistry.Open(), progress, optimizationProgress, CancellationToken.None);
     Console.WriteLine(JsonSerializer.Serialize(new
     {
@@ -1174,19 +1172,25 @@ if (args.Length > 0 && args[0].Equals("evaluate-entry", StringComparison.Ordinal
     return;
 }
 
-var configPath = ResolveRunConfigPath(args);
+var backtestArgs = TradingFlow.Cli.ResearchBacktestCommand.ParseBacktestArgs(args);
 
 var readerInstance = new SimpleYamlReader();
-var runConfig = readerInstance.ReadBacktestRun(configPath);
+var runConfig = readerInstance.ReadBacktestRun(backtestArgs.ConfigPath);
 if (runConfig.Mode.Equals("paper", StringComparison.OrdinalIgnoreCase) ||
     runConfig.Mode.Equals("live", StringComparison.OrdinalIgnoreCase))
 {
     throw new InvalidOperationException(
         "Generic CLI paper/live execution is disabled because it cannot establish the authoritative strategy authorization context. Use the Web/API paper workflow.");
 }
+else if (backtestArgs.PreviewRequest)
+{
+    var preview = await TradingFlow.Cli.ResearchBacktestCommand.PreviewRequestAsync(backtestArgs.ConfigPath, backtestArgs.RetryKey,
+        readerInstance, CreateStrategyArtifactCatalog(readerInstance), CancellationToken.None);
+    Console.WriteLine(TradingFlow.Cli.ResearchBacktestCommand.SerializePreview(preview));
+}
 else
 {
-    var result = await TradingFlow.Cli.ResearchBacktestCommand.BacktestAsync(configPath, ParseStringOption(args, "--retry-key"),
+    var result = await TradingFlow.Cli.ResearchBacktestCommand.BacktestAsync(backtestArgs.ConfigPath, backtestArgs.RetryKey,
         readerInstance, CreateStrategyArtifactCatalog(readerInstance), TradingFlow.Cli.ResearchCliRegistry.Open(), CancellationToken.None);
     Console.WriteLine(JsonSerializer.Serialize(new
     {
@@ -1231,26 +1235,6 @@ else
             Failed = result.TickerResults.Count(ticker => !ticker.Succeeded)
         }
     }, serializerOptions));
-}
-
-static string ResolveRunConfigPath(string[] args)
-{
-    if (args.Length == 0)
-    {
-        throw new ArgumentException(
-            "A run config path is required. Usage: TradingFlow.Cli backtest <config-path>.");
-    }
-
-    if (args[0].Equals("backtest", StringComparison.OrdinalIgnoreCase) ||
-        args[0].Equals("run", StringComparison.OrdinalIgnoreCase))
-    {
-        return args.Length > 1
-            ? args[1]
-            : throw new ArgumentException(
-                $"A run config path is required after '{args[0]}'.");
-    }
-
-    return args[0];
 }
 
 static string RequireRunConfigArgument(string[] args, string commandName)

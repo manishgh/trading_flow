@@ -28,11 +28,9 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
             return prior;
         }
 
-        var diagnostic = reviews.SavedPlanDiagnostics?.SingleOrDefault(entry => entry.PlanSha256 == request.RequestSha256);
-        var (review, replay, refusal, observationCutoff) = diagnostic is null
-            ? await ReviewStartAsync(connection, transaction, request, token)
-            : await ReviewSavedPlanDiagnosticAsync(connection, transaction, request, diagnostic, token);
         var now = clock.GetUtcNow();
+        var (review, replay, refusal, observationCutoff, diagnostic) =
+            await ResolveStartAdmissionAsync(connection, transaction, request, now, token);
         var trials = new List<ResearchStartTrial>();
         if (refusal is null && !replay)
         {
@@ -80,7 +78,12 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
             return (null, false, "A retrospective subset requires an exact saved-plan diagnostic review; ordinary study or replay admission cannot authorize it.", null);
         if (request.Kind is ResearchStartKind.SignalStudy or ResearchStartKind.CatalogStudy)
             return (null, false, null, null);
-        var replay = reviews.DiagnosticReplays.SingleOrDefault(entry => entry.RequestSha256 == request.RequestSha256);
+        var matchingReplays = reviews.DiagnosticReplays
+            .Where(entry => ResearchStartIdentity.Sha256Equals(entry.RequestSha256, request.RequestSha256))
+            .ToArray();
+        if (matchingReplays.Length > 1)
+            return (null, false, $"Deployment admission reviews contain {matchingReplays.Length} duplicate DiagnosticReplays entries for request SHA-256 '{request.RequestSha256}'. Remove duplicates so exactly one entry matches.", null);
+        var replay = matchingReplays.Length == 1 ? matchingReplays[0] : null;
         if (replay is not null)
         {
             _ = ResearchStartIdentity.RequireSha256(replay.OriginalArtifactSha256);
@@ -102,8 +105,14 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
             if (!variant.DatasetEvidenceFrozen)
                 return (null, false, $"Research for '{variant.FamilyId}' needs exact frozen datasets, price basis and costs, " +
                     $"or a reviewed diagnostic replay for request {request.RequestSha256}.", null);
-            var review = reviews.SignalStudies.SingleOrDefault(entry => entry.PortfolioRequestSha256 == request.RequestSha256 &&
-                entry.FamilyId == variant.FamilyId && entry.RuleSha256 == variant.RuleSha256);
+            var matchingStudies = reviews.SignalStudies
+                .Where(entry => ResearchStartIdentity.Sha256Equals(entry.PortfolioRequestSha256, request.RequestSha256) &&
+                    entry.FamilyId == variant.FamilyId &&
+                    ResearchStartIdentity.Sha256Equals(entry.RuleSha256, variant.RuleSha256))
+                .ToArray();
+            if (matchingStudies.Length > 1)
+                return (null, false, $"Deployment admission reviews contain {matchingStudies.Length} duplicate SignalStudies entries for family '{variant.FamilyId}' and request SHA-256 '{request.RequestSha256}'. Remove duplicates so exactly one entry matches.", null);
+            var review = matchingStudies.Length == 1 ? matchingStudies[0] : null;
             DateTimeOffset? cutoff = null;
             if (review is not null)
             {
@@ -188,7 +197,7 @@ public sealed partial class SqliteResearchTrialRegistry : IResearchStartRegistry
     /// <summary>Allocates the next real family attempt and records any research-only diagnostic authority in its immutable formulas.</summary>
     private static async Task<ResearchStartTrial> RegisterVariantAsync(SqliteConnection connection, SqliteTransaction transaction,
         FrozenResearchStart request, FrozenResearchVariant variant, DateTimeOffset now, CancellationToken token,
-        ReviewedSavedPlanDiagnostic? diagnostic = null)
+        DiagnosticAuthority? diagnostic = null)
     {
         var ordinal = await ReadCountAsync(connection, transaction,
             "SELECT COUNT(*) FROM research_trials WHERE family_id=$family;", token, ("$family", variant.FamilyId)) + 1;

@@ -98,6 +98,16 @@ public sealed record ReviewedSavedPlanDiagnostic(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowRetrospectiveWishlist = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool AllowRetrospectiveSubset = false);
 
+/// <summary>Deployment-owned authorization for an exact CLI portfolio backtest diagnostic request, without a study-pass claim.</summary>
+public sealed record ReviewedCliDiagnostic(string RequestSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc);
+
+/// <summary>Deployment-owned standing policy permitting research-only diagnostic portfolio backtests on frozen historical datasets.</summary>
+public sealed record CliDiagnosticStandingPolicy(
+    bool AllowCliBacktests,
+    bool AllowSavedPlans,
+    string ReviewReference,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] DateOnly? MaxDevelopmentDate = null);
+
 public sealed record RetrospectiveWishlistAdmission(string PlanSha256, string ReviewReference, DateTimeOffset ObservationCutoffUtc,
     Guid UniverseSnapshotId, IReadOnlyList<string> ExecutionIds);
 public sealed record ResearchWorkerAdmission(DateTimeOffset? ObservationCutoffUtc, RetrospectiveWishlistAdmission? RetrospectiveWishlist = null);
@@ -105,7 +115,9 @@ public sealed record ResearchWorkerAdmission(DateTimeOffset? ObservationCutoffUt
 public sealed record ResearchAdmissionReviews(
     IReadOnlyList<ReviewedSignalStudy> SignalStudies,
     IReadOnlyList<ReviewedResearchReplay> DiagnosticReplays,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ReviewedSavedPlanDiagnostic>? SavedPlanDiagnostics = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ReviewedSavedPlanDiagnostic>? SavedPlanDiagnostics = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<ReviewedCliDiagnostic>? CliDiagnostics = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CliDiagnosticStandingPolicy? StandingDiagnosticPolicy = null)
 {
     public static ResearchAdmissionReviews Empty { get; } = new([], []);
 }
@@ -126,6 +138,11 @@ public static class ResearchStartIdentity
 {
     /// <summary>Validates a SHA-256 from a frozen request, external review, or artifact receipt.</summary>
     public static string RequireSha256(string value) => EvidenceValue.NormalizeSha256(value);
+
+    /// <summary>Compares two non-empty SHA-256 hex strings after trimming whitespace and ignoring hex case.</summary>
+    public static bool Sha256Equals(string? left, string? right) =>
+        !String.IsNullOrWhiteSpace(left) && !String.IsNullOrWhiteSpace(right) &&
+        left.Trim().Equals(right.Trim(), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Computes the stable request namespace without storing an operator's raw retry key.</summary>
     public static string StartId(string route, string requestKey) => route + "-" + HashText(requestKey.Trim());

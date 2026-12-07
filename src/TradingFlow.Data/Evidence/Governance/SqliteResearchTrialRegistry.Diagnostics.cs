@@ -9,13 +9,139 @@ namespace TradingFlow.Data.Evidence.Governance;
 
 public sealed partial class SqliteResearchTrialRegistry
 {
+    /// <summary>Carries the resolved deployment diagnostic authority written into immutable trial formulas and start bindings.</summary>
+    private sealed record DiagnosticAuthority(string ReviewReference, DateTimeOffset ObservationCutoffUtc, bool AllowRetrospectiveWishlist = false);
+
+    /// <summary>Holds case-insensitive SHA-256 matches across all deployment review collections for one request.</summary>
+    private sealed record ReviewCollectionMatches(
+        ReviewedSavedPlanDiagnostic[] SavedPlans,
+        ReviewedCliDiagnostic[] CliDiagnostics,
+        ReviewedResearchReplay[] Replays,
+        ReviewedSignalStudy[] SignalStudies);
+
+    /// <summary>
+    /// Resolves deployment-owned start admission in strict precedence: exact saved-plan diagnostic, exact CLI diagnostic,
+    /// standing diagnostic policy (when no exact review matched), then ordinary study/replay review. Refuses duplicate
+    /// entries and cross-collection hash conflicts before admitting or falling through.
+    /// </summary>
+    private async Task<(string? Review, bool Replay, string? Refusal, DateTimeOffset? ObservationCutoff, DiagnosticAuthority? Diagnostic)>
+        ResolveStartAdmissionAsync(SqliteConnection connection, SqliteTransaction transaction, FrozenResearchStart request,
+            DateTimeOffset now, CancellationToken token)
+    {
+        var matches = MatchReviewCollections(request, reviews);
+        if (FindReviewCollectionConflict(request.RequestSha256, matches) is { } conflictRefusal)
+            return (null, false, conflictRefusal, null, null);
+
+        if (matches.SavedPlans.Length == 1)
+        {
+            var savedPlan = matches.SavedPlans[0];
+            var (review, replay, refusal, cutoff) = await ReviewSavedPlanDiagnosticAsync(connection, transaction, request, savedPlan, now, token);
+            var authority = refusal is null ? new DiagnosticAuthority(savedPlan.ReviewReference, savedPlan.ObservationCutoffUtc, savedPlan.AllowRetrospectiveWishlist) : null;
+            return (review, replay, refusal, cutoff, authority);
+        }
+
+        if (matches.CliDiagnostics.Length == 1)
+        {
+            var cliDiagnostic = matches.CliDiagnostics[0];
+            var (review, refusal, cutoff) = ReviewCliDiagnostic(request, cliDiagnostic, now);
+            var authority = refusal is null ? new DiagnosticAuthority(cliDiagnostic.ReviewReference, cliDiagnostic.ObservationCutoffUtc) : null;
+            return (review, false, refusal, cutoff, authority);
+        }
+
+        if (matches.Replays.Length == 0 && matches.SignalStudies.Length == 0 &&
+            ShouldApplyStandingDiagnosticPolicy(request, reviews))
+        {
+            var standing = reviews.StandingDiagnosticPolicy!;
+            var (review, refusal, cutoff) = ReviewStandingDiagnostic(request, standing, now);
+            var authority = refusal is null ? new DiagnosticAuthority(standing.ReviewReference, cutoff!.Value) : null;
+            return (review, false, refusal, cutoff, authority);
+        }
+
+        var ordinary = await ReviewStartAsync(connection, transaction, request, token);
+        return (ordinary.Review, ordinary.Replay, ordinary.Refusal, ordinary.ObservationCutoff, null);
+    }
+
+    /// <summary>Collects all deployment review entries whose SHA-256 matches the request hash case-insensitively.</summary>
+    private static ReviewCollectionMatches MatchReviewCollections(FrozenResearchStart request, ResearchAdmissionReviews reviews) =>
+        new(
+            (reviews.SavedPlanDiagnostics ?? []).Where(entry => ResearchStartIdentity.Sha256Equals(entry.PlanSha256, request.RequestSha256)).ToArray(),
+            (reviews.CliDiagnostics ?? []).Where(entry => ResearchStartIdentity.Sha256Equals(entry.RequestSha256, request.RequestSha256)).ToArray(),
+            reviews.DiagnosticReplays.Where(entry => ResearchStartIdentity.Sha256Equals(entry.RequestSha256, request.RequestSha256)).ToArray(),
+            reviews.SignalStudies.Where(entry => ResearchStartIdentity.Sha256Equals(entry.PortfolioRequestSha256, request.RequestSha256)).ToArray());
+
+    /// <summary>Returns a concrete refusal when one request hash appears in multiple review collections or duplicates a single-entry collection.</summary>
+    private static string? FindReviewCollectionConflict(string requestSha256, ReviewCollectionMatches matches)
+    {
+        var collections = new List<string>(4);
+        if (matches.SavedPlans.Length > 0) collections.Add("SavedPlanDiagnostics");
+        if (matches.CliDiagnostics.Length > 0) collections.Add("CliDiagnostics");
+        if (matches.Replays.Length > 0) collections.Add("DiagnosticReplays");
+        if (matches.SignalStudies.Length > 0) collections.Add("SignalStudies");
+        if (collections.Count > 1)
+        {
+            return $"Deployment admission reviews contain conflicting grants for request SHA-256 '{requestSha256}' across multiple review collections ({String.Join(", ", collections)}). Keep this hash in only one review collection.";
+        }
+
+        if (matches.SavedPlans.Length > 1)
+        {
+            return $"Deployment admission reviews contain {matches.SavedPlans.Length} duplicate SavedPlanDiagnostics entries for request SHA-256 '{requestSha256}'. Remove duplicates so exactly one entry matches.";
+        }
+
+        if (matches.CliDiagnostics.Length > 1)
+        {
+            return $"Deployment admission reviews contain {matches.CliDiagnostics.Length} duplicate CliDiagnostics entries for request SHA-256 '{requestSha256}'. Remove duplicates so exactly one entry matches.";
+        }
+
+        if (matches.Replays.Length > 1)
+        {
+            return $"Deployment admission reviews contain {matches.Replays.Length} duplicate DiagnosticReplays entries for request SHA-256 '{requestSha256}'. Remove duplicates so exactly one entry matches.";
+        }
+
+        return null;
+    }
+
+    /// <summary>Checks whether a portfolio start is eligible for standing diagnostic policy evaluation without overriding exact reviews or retrospective/unfrozen opt-ins.</summary>
+    private static bool ShouldApplyStandingDiagnosticPolicy(FrozenResearchStart request, ResearchAdmissionReviews reviews)
+    {
+        if (reviews.StandingDiagnosticPolicy is not { } standing || request.Kind != ResearchStartKind.Portfolio)
+            return false;
+        if (reviews.DiagnosticReplays.Any(entry => ResearchStartIdentity.Sha256Equals(entry.RequestSha256, request.RequestSha256)) ||
+            reviews.SignalStudies.Any(entry => ResearchStartIdentity.Sha256Equals(entry.PortfolioRequestSha256, request.RequestSha256)))
+            return false;
+        var routeAllowed = (standing.AllowCliBacktests && CliDiagnosticPolicy.IsCliBacktestStartId(request.StartId)) ||
+            (standing.AllowSavedPlans && CliDiagnosticPolicy.IsSavedPlanStartId(request.StartId));
+        if (!routeAllowed)
+            return false;
+        return request.Variants.All(variant =>
+            variant.DatasetEvidenceFrozen && variant.Formulas.GetValueOrDefault("retrospective_subset") != "true");
+    }
+
+    /// <summary>Validates an exact-hash CLI diagnostic approval against frozen dataset and historical cutoff boundaries.</summary>
+    private static (string? Review, string? Refusal, DateTimeOffset? ObservationCutoff) ReviewCliDiagnostic(
+        FrozenResearchStart request, ReviewedCliDiagnostic diagnostic, DateTimeOffset now)
+    {
+        _ = ResearchStartIdentity.RequireSha256(diagnostic.RequestSha256);
+        if (CliDiagnosticPolicy.Refusal(request, diagnostic, now) is { } refusal)
+            return (null, refusal, null);
+        return ($"Research-only CLI diagnostic · {diagnostic.ReviewReference}", null, diagnostic.ObservationCutoffUtc);
+    }
+
+    /// <summary>Validates a deployment standing diagnostic policy and bounds observation strictly to the request's historical development window.</summary>
+    private static (string? Review, string? Refusal, DateTimeOffset? ObservationCutoff) ReviewStandingDiagnostic(
+        FrozenResearchStart request, CliDiagnosticStandingPolicy policy, DateTimeOffset now)
+    {
+        if (CliDiagnosticPolicy.Refusal(request, policy, now, out var cutoff) is { } refusal)
+            return (null, refusal, null);
+        return ($"Research-only standing diagnostic · {policy.ReviewReference}", null, cutoff);
+    }
+
     /// <summary>Admits one deployment-approved saved plan for bounded research only; the caller cannot claim a passing study.</summary>
     private async Task<(string? Review, bool Replay, string? Refusal, DateTimeOffset? ObservationCutoff)> ReviewSavedPlanDiagnosticAsync(
         SqliteConnection connection, SqliteTransaction transaction, FrozenResearchStart request,
-        ReviewedSavedPlanDiagnostic diagnostic, CancellationToken token)
+        ReviewedSavedPlanDiagnostic diagnostic, DateTimeOffset now, CancellationToken token)
     {
         _ = ResearchStartIdentity.RequireSha256(diagnostic.PlanSha256);
-        if (SavedPlanDiagnosticPolicy.Refusal(request, diagnostic, clock.GetUtcNow()) is { } refusal)
+        if (SavedPlanDiagnosticPolicy.Refusal(request, diagnostic, now) is { } refusal)
             return (null, false, refusal, null);
 
         // The immediate reservation transaction serializes different keys. Refused attempts never consume permission.

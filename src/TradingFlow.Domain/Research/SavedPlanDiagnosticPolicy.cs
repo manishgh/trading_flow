@@ -6,7 +6,7 @@ public static class SavedPlanDiagnosticPolicy
     /// <summary>Checks the unchanged frozen-input path or the separately reviewed retrospective path without rewriting any variant facts.</summary>
     public static string? Refusal(FrozenResearchStart request, ReviewedSavedPlanDiagnostic review, DateTimeOffset now)
     {
-        if (review.PlanSha256 != request.RequestSha256 || request.Kind != ResearchStartKind.Portfolio ||
+        if (!ResearchStartIdentity.Sha256Equals(review.PlanSha256, request.RequestSha256) || request.Kind != ResearchStartKind.Portfolio ||
             !request.StartId.StartsWith("saved-plan-", StringComparison.Ordinal) || request.StartId.Length != "saved-plan-".Length + 64 ||
             !request.StartId["saved-plan-".Length..].All(Uri.IsHexDigit))
             return "A diagnostic approval applies only to its exact saved portfolio plan hash.";

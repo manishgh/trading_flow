@@ -80,6 +80,9 @@ public sealed partial class SqliteResearchTrialRegistry
                 manifest.ResearchRunId != start.Binding.Request.StartId || manifest.CodeVersion != start.Binding.Request.CodeSha256 ||
                 !manifest.OutputArtifactSha256.Contains(completion.ArtifactSha256, StringComparer.Ordinal))
                 throw new InvalidDataException("The canonical result differs from its exact admitted execution.");
+            if (start.Binding.SavedPlanDiagnostic &&
+                (manifest.Metrics.GetValueOrDefault("research_only_diagnostic") != 1m || manifest.Metrics.ContainsKey("passed")))
+                throw new InvalidDataException("A diagnostic research result must record research_only_diagnostic and cannot claim passed.");
             var trial = await ReadAndValidateTrialForResultAsync(connection, transaction, manifest, token);
             if (IsHoldoutPartition(trial.Trial, manifest.Partition))
                 throw new InvalidDataException("The holdout requires its separate one-use reservation.");

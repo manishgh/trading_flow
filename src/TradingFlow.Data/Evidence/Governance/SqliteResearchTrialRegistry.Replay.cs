@@ -32,10 +32,19 @@ public sealed partial class SqliteResearchTrialRegistry
     public ReviewedResearchReplay RequireReviewedReplay(FrozenResearchStart request)
     {
         RequireFrozenRequest(request);
-        if (reviews.SavedPlanDiagnostics?.Any(entry => entry.PlanSha256 == request.RequestSha256) == true)
-            throw new InvalidDataException("A prepared replay cannot use a first-run saved-plan diagnostic grant.");
-        var replay = reviews.DiagnosticReplays.SingleOrDefault(entry => entry.RequestSha256 == request.RequestSha256)
-            ?? throw new InvalidDataException($"No deployed diagnostic replay review authorizes exact request {request.RequestSha256}.");
+        if (reviews.SavedPlanDiagnostics?.Any(entry => ResearchStartIdentity.Sha256Equals(entry.PlanSha256, request.RequestSha256)) == true ||
+            reviews.CliDiagnostics?.Any(entry => ResearchStartIdentity.Sha256Equals(entry.RequestSha256, request.RequestSha256)) == true)
+            throw new InvalidDataException("A prepared replay cannot use a diagnostic-only backtest grant.");
+        if (reviews.SignalStudies.Any(entry => ResearchStartIdentity.Sha256Equals(entry.PortfolioRequestSha256, request.RequestSha256)))
+            throw new InvalidDataException($"Deployment admission reviews contain conflicting SignalStudies and DiagnosticReplays grants for request SHA-256 '{request.RequestSha256}'.");
+        var matchingReplays = reviews.DiagnosticReplays
+            .Where(entry => ResearchStartIdentity.Sha256Equals(entry.RequestSha256, request.RequestSha256))
+            .ToArray();
+        if (matchingReplays.Length > 1)
+            throw new InvalidDataException($"Deployment admission reviews contain {matchingReplays.Length} duplicate DiagnosticReplays entries for request SHA-256 '{request.RequestSha256}'.");
+        var replay = matchingReplays.Length == 1
+            ? matchingReplays[0]
+            : throw new InvalidDataException($"No deployed diagnostic replay review authorizes exact request {request.RequestSha256}.");
         _ = ResearchStartIdentity.RequireSha256(replay.OriginalArtifactSha256);
         if (String.IsNullOrWhiteSpace(replay.ReviewReference) || replay.ObservationCutoffUtc.Offset != TimeSpan.Zero ||
             request.Variants.Any(variant => variant.Partitions.Count == 0 || variant.Partitions.Any(partition => partition.EndUtc > replay.ObservationCutoffUtc)) ||
