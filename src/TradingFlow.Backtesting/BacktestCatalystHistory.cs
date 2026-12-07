@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
 using TradingFlow.Engine.Strategies;
 
@@ -11,6 +12,7 @@ internal sealed class BacktestCatalystHistory : IDisposable
 {
     private readonly SqliteConnection db;
     private readonly object gate = new();
+    private StrategyDecisionRequestAssembler.CatalystFilterTally filterTally;
 
     // The database belongs to this execution and retains no source or operator ownership.
     public BacktestCatalystHistory(string path)
@@ -53,16 +55,16 @@ internal sealed class BacktestCatalystHistory : IDisposable
         var available = command.Parameters.Add("$a", SqliteType.Integer);
         var payload = command.Parameters.Add("$v", SqliteType.Blob);
         command.Prepare();
-        var count = 0;
+        var localTally = new StrategyDecisionRequestAssembler.CatalystFilterTally();
         await foreach (var article in articles.WithCancellation(token))
         {
             token.ThrowIfCancellationRequested();
+            localTally.Record(article);
             published.Value = article.Timestamp.UtcTicks;
             updated.Value = (article.UpdatedAt ?? article.Timestamp).UtcTicks;
             available.Value = (article.DecisionAvailableAt ?? article.Timestamp).UtcTicks;
             payload.Value = JsonSerializer.SerializeToUtf8Bytes(article);
             command.ExecuteNonQuery();
-            count = checked(count + 1);
         }
         using var seal = writer.CreateCommand();
         seal.Transaction = tx;
@@ -73,7 +75,22 @@ internal sealed class BacktestCatalystHistory : IDisposable
         seal.ExecuteNonQuery();
         token.ThrowIfCancellationRequested();
         tx.Commit();
-        return new(this, ticker, count);
+        lock (gate)
+        {
+            filterTally.Merge(localTally);
+        }
+        return new(this, ticker, localTally.TotalLoaded);
+    }
+
+    // Returns the accumulated catalyst admissibility counts across all tickers loaded into this run's history, or null if none loaded.
+    public CatalystFilterDiagnostics? GetFilterDiagnostics()
+    {
+        lock (gate)
+        {
+            return filterTally.TotalLoaded == 0
+                ? null
+                : filterTally.ToDiagnostics();
+        }
     }
 
     // Find the last visible article and cache its interval of validity for sequential and random-access consumers.

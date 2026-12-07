@@ -471,25 +471,7 @@ public sealed class SimpleYamlReader
                 new AlpacaProviderConfig(
                     OptionalString(runMap, "providers.alpaca.data_feed", "sip")),
                 ReadEvidenceCatalogProvider(runMap)),
-            new PortfolioConfig(
-                RequireDecimal(runMap, "portfolio.starting_capital"),
-                RequireDecimal(runMap, "portfolio.account_risk_budget_pct"),
-                RequireDecimal(runMap, "portfolio.max_position_notional_pct"),
-                OptionalInt(runMap, "portfolio.max_concurrent_positions", 5),
-                RequireDecimal(runMap, "portfolio.fixed_buy_fee"),
-                RequireDecimal(runMap, "portfolio.fixed_sell_fee"),
-                OptionalInt(runMap, "portfolio.max_open_trades_per_ticker", 1),
-                RequireBool(runMap, "portfolio.prevent_overlapping_ticker_positions"),
-                OptionalDecimal(runMap, "portfolio.max_bar_participation_pct") ?? 0m,
-                OptionalDecimal(runMap, "portfolio.sec_fee_rate") ?? 0m,
-                OptionalDecimal(runMap, "portfolio.finra_taf_per_share") ?? 0m,
-                OptionalDecimal(runMap, "portfolio.finra_taf_cap") ?? 0m,
-                OptionalDecimal(runMap, "portfolio.impact_bps_at_max_participation") ?? 0m,
-                OptionalInt(runMap, "portfolio.max_execution_order_history", 1_000_000),
-                OptionalDecimal(runMap, "portfolio.commission_per_share") ?? 0m,
-                OptionalDecimal(runMap, "portfolio.max_gross_exposure_pct"),
-                OptionalBool(runMap, "portfolio.same_open_exits_release_capacity", false),
-                OptionalBool(runMap, "portfolio.size_from_marked_equity", false)),
+            ReadPortfolioConfig(runMap),
             new SignalSourceConfig(
                 OptionalString(runMap, "signal_source.type", "internal_candles"),
                 OptionalBool(runMap, "signal_source.require_signature", false),
@@ -524,6 +506,37 @@ public sealed class SimpleYamlReader
             ReadUniverseConfig(runMap),
             ReadUniverseRankConfig(runMap),
             ReadDiscoveryRuntimeConfig(runMap));
+    }
+
+    /// <summary>
+    /// Reads and validates the <c>portfolio:</c> block, enforcing bounds on optional cash reserve and session entry caps
+    /// while leaving unset optional fields at their exact backward-compatible defaults.
+    /// </summary>
+    private static PortfolioConfig ReadPortfolioConfig(IReadOnlyDictionary<string, List<string>> runMap)
+    {
+        var portfolio = new PortfolioConfig(
+            RequireDecimal(runMap, "portfolio.starting_capital"),
+            RequireDecimal(runMap, "portfolio.account_risk_budget_pct"),
+            RequireDecimal(runMap, "portfolio.max_position_notional_pct"),
+            OptionalInt(runMap, "portfolio.max_concurrent_positions", 5),
+            RequireDecimal(runMap, "portfolio.fixed_buy_fee"),
+            RequireDecimal(runMap, "portfolio.fixed_sell_fee"),
+            OptionalInt(runMap, "portfolio.max_open_trades_per_ticker", 1),
+            RequireBool(runMap, "portfolio.prevent_overlapping_ticker_positions"),
+            OptionalDecimal(runMap, "portfolio.max_bar_participation_pct") ?? 0m,
+            OptionalDecimal(runMap, "portfolio.sec_fee_rate") ?? 0m,
+            OptionalDecimal(runMap, "portfolio.finra_taf_per_share") ?? 0m,
+            OptionalDecimal(runMap, "portfolio.finra_taf_cap") ?? 0m,
+            OptionalDecimal(runMap, "portfolio.impact_bps_at_max_participation") ?? 0m,
+            OptionalInt(runMap, "portfolio.max_execution_order_history", 1_000_000),
+            OptionalDecimal(runMap, "portfolio.commission_per_share") ?? 0m,
+            OptionalDecimal(runMap, "portfolio.max_gross_exposure_pct"),
+            OptionalBool(runMap, "portfolio.same_open_exits_release_capacity", false),
+            OptionalBool(runMap, "portfolio.size_from_marked_equity", false),
+            OptionalDecimal(runMap, "portfolio.cash_reserve_pct") ?? 0m,
+            OptionalNullableInt(runMap, "portfolio.max_new_entries_per_session"));
+        portfolio.ValidateControls();
+        return portfolio;
     }
 
     /// <summary>

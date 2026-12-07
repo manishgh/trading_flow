@@ -160,6 +160,7 @@ public static partial class IntradayPortfolioExecution
         private readonly List<BacktestSessionPositionMark> marks = [];
         private readonly Dictionary<string, DateTimeOffset> resolved = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(string Symbol, DateOnly Session), int> filledParents = [];
+        private readonly Dictionary<DateOnly, int> sessionAdmittedEntries = [];
         private readonly Dictionary<string, DateTimeOffset> rangeReturns = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, IntradayExecutionEvidence> rearmEvidence = new(StringComparer.OrdinalIgnoreCase);
         private readonly DeterministicExecutionSimulator simulator = new();
@@ -220,6 +221,7 @@ public static partial class IntradayPortfolioExecution
         /// <summary>Check policy boundaries once; unsupported session or cost settings must never silently change the experiment.</summary>
         private static void ValidateRequest(IntradayPortfolioReplayRequest request)
         {
+            request.Portfolio.ValidateControls();
             if (request.Strategies.Count == 0 || request.Portfolio.StartingCapital <= 0 ||
                 request.Portfolio.MaxConcurrentPositions <= 0 || request.StartUtc >= request.EndUtc ||
                 !request.Portfolio.PreventOverlappingTickerPositions || request.Portfolio.MaxBarParticipationPct is < 0 or > 100 ||
@@ -261,6 +263,9 @@ public static partial class IntradayPortfolioExecution
             if (!TryConsumeMarketSignal(candidate, clock)) return;
             if (live.Count >= request.Portfolio.MaxConcurrentPositions)
             { Reject(candidate, "max_concurrent_positions_reached"); return; }
+            if (request.Portfolio.MaxNewEntriesPerSession is { } maxEntriesPerSession &&
+                sessionAdmittedEntries.GetValueOrDefault(Date(candidate.EntryTimestamp)) >= maxEntriesPerSession)
+            { Reject(candidate, "max_new_entries_per_session_reached"); return; }
             if (unavailableDate is not null)
             { Reject(candidate, "portfolio_economics_unavailable_after_missing_execution"); return; }
             var intent = PlanIntent(candidate);
@@ -290,7 +295,10 @@ public static partial class IntradayPortfolioExecution
             if (strategy.ExitRules.HasProfitTarget && evidence.LimitPrice + (candidate.Direction == "long" ? 1 : -1) * 3 * plannedRisk <= 0)
             { Reject(candidate, "initial_three_r_target_not_positive"); return null; }
             var equity = Equity();
-            var available = Math.Max(0, equity - live.Sum(Reserved));
+            var cashReserve = !GrossLimited && request.Portfolio.CashReservePct > 0m
+                ? equity * request.Portfolio.CashReservePct / 100m
+                : 0m;
+            var available = Math.Max(0, equity - live.Sum(Reserved) - cashReserve);
             var notional = GrossLimited ? GrossCapacity(equity) : Math.Min(equity / request.Portfolio.MaxConcurrentPositions,
                 Math.Max(0, available - request.Portfolio.FixedBuyFee - request.Portfolio.FixedSellFee));
             var side = candidate.Direction == "long" ? PlannedOrderSide.Long : PlannedOrderSide.Short;
@@ -318,6 +326,11 @@ public static partial class IntradayPortfolioExecution
             var evidence = intent.Evidence;
             intents.Add(intent);
             live.Add(intent);
+            if (request.Portfolio.MaxNewEntriesPerSession is not null)
+            {
+                var sessionDate = Date(candidate.EntryTimestamp);
+                sessionAdmittedEntries[sessionDate] = sessionAdmittedEntries.GetValueOrDefault(sessionDate) + 1;
+            }
             var pendingReason = evidence.EntryOrderMode == IntradayEntryOrderMode.NextBarMarket ? "pending_next_open_market_reserved"
                 : intent.MarketEntry ? "pending_stop_market_reserved" : "pending_limit_reserved";
             dispositions.Add(new(candidate.CandidateId, true, pendingReason, intent.Requested));
@@ -865,11 +878,15 @@ public static partial class IntradayPortfolioExecution
             if (intent.Entered == 0) { Emit(intent, at, "resolved", "expired_without_fill"); return; }
             var entryPrice = Decimal.Round(intent.Entry, 6);
             var exitPrice = Decimal.Round(intent.ExitNotional / intent.Exited, 6);
-            var gross = Decimal.Round((intent.Long ? 1 : -1) * (exitPrice - entryPrice) * intent.Entered, 4);
+            var exactGross = intent.Long
+                ? intent.ExitNotional - intent.EntryNotional
+                : intent.EntryNotional - intent.ExitNotional;
+            var gross = Decimal.Round(exactGross, 4);
             var fees = Decimal.Round(intent.Fees, 4);
+            var net = Decimal.Round(exactGross - intent.Fees, 4);
             var trade = new BacktestTrade(intent.Candidate.Ticker, intent.Candidate.StrategyName, intent.Candidate.Direction,
                 intent.EntryAt!.Value, intent.ExitAt!.Value, intent.Entered, entryPrice, exitPrice,
-                intent.InitialStop, intent.InitialTarget, intent.ExitReason!, gross, fees, Decimal.Round(gross - fees, 4),
+                intent.InitialStop, intent.InitialTarget, intent.ExitReason!, gross, fees, net,
                 intent.Requested, intent.Entered < intent.Requested ? "partial_fill_remainder_canceled" : "filled",
                 StrategyId: intent.Candidate.StrategyId, CandidateId: intent.Candidate.CandidateId)
             {

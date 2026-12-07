@@ -88,6 +88,7 @@ public static partial class EventPortfolioExecution
         private readonly HashSet<string> unavailable = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<ExecutionEventOrderCommand>> pending = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, long> engineSequences = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<DateOnly, int> sessionAdmittedEntries = [];
         private ExecutionEventBookState state = ExecutionEventBookState.Empty;
         private decimal cash;
         private decimal realizedEquity;
@@ -107,6 +108,7 @@ public static partial class EventPortfolioExecution
         {
             this.request = request;
             this.policy = policy;
+            request.Portfolio.ValidateControls();
             if (request.Strategies.Count != 1 ||
                 request.Candidates.Any(x => x.Direction != "long" ||
                     x.ExecutionReplay?.PolicyId != ExecutionReplayPolicy.DailyRthSipPortfolioV1 ||
@@ -228,8 +230,20 @@ public static partial class EventPortfolioExecution
                 dispositions.Add(new(candidate.CandidateId, false, "max_concurrent_positions_reached"));
                 return;
             }
+            if (request.Portfolio.MaxNewEntriesPerSession is { } maxEntriesPerSession)
+            {
+                var sessionDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(candidate.EntryTimestamp, NewYork).DateTime);
+                if (sessionAdmittedEntries.GetValueOrDefault(sessionDate) >= maxEntriesPerSession)
+                {
+                    dispositions.Add(new(candidate.CandidateId, false, "max_new_entries_per_session_reached"));
+                    return;
+                }
+            }
             var reserved = live.Values.Sum(x => Math.Max(0, x.Quantity - x.EntryQuantity) * x.Candidate.EntryPrice);
-            var available = Math.Max(0m, cash - reserved);
+            var cashReserve = request.Portfolio.MaxGrossExposurePct is null && request.Portfolio.CashReservePct > 0m
+                ? realizedEquity * request.Portfolio.CashReservePct / 100m
+                : 0m;
+            var available = Math.Max(0m, cash - reserved - cashReserve);
             var requested = Math.Min(realizedEquity / request.Portfolio.MaxConcurrentPositions, available);
             var plan = new SharedOrderRiskPlanner().Plan(new(candidate.Ticker,
                 candidate.Direction == "long" ? PlannedOrderSide.Long : PlannedOrderSide.Short, realizedEquity,
@@ -254,6 +268,11 @@ public static partial class EventPortfolioExecution
             var intent = new PositionIntent(candidate, quantity);
             admitted.Add(intent);
             live.Add(candidate.CandidateId, intent);
+            if (request.Portfolio.MaxNewEntriesPerSession is not null)
+            {
+                var sessionDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(candidate.EntryTimestamp, NewYork).DateTime);
+                sessionAdmittedEntries[sessionDate] = sessionAdmittedEntries.GetValueOrDefault(sessionDate) + 1;
+            }
             foreach (var id in new[] { intent.EntryId, intent.StopId, intent.TargetId, intent.ExitId })
                 orderOwners.Add(id, intent);
             dispositions.Add(new(candidate.CandidateId, true, "native_parent_and_children_committed", quantity));

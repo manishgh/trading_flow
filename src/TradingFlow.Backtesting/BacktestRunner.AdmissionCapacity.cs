@@ -13,7 +13,8 @@ public sealed partial class BacktestRunner
     /// <paramref name="realizedEquity"/> is starting capital plus closed-trade profit; each held position reserves its
     /// planned cost. Marks use each position's last processed close, which is known before the open. With same-open swaps
     /// on, the share of sizing equity the slots leave unused (100% minus slots x position cap, 2.5% for 3 x 32.5%) stays
-    /// in cash: a sale fills at the open, not at the last close its value was counted at, and slippage applies.
+    /// in cash; when <see cref="PortfolioConfig.CashReservePct"/> is set, at least that percentage of sizing equity also
+    /// stays in cash so new entries preserve the configured cash reserve headroom.
     /// </summary>
     internal static AdmissionCapacity MeasureAdmissionCapacity(PortfolioConfig portfolio, decimal realizedEquity,
         IReadOnlyList<ActiveBacktestExecution> held, DateTimeOffset entryOpen)
@@ -26,9 +27,13 @@ public sealed partial class BacktestRunner
         var sizingEquity = portfolio.SizeFromMarkedEquity
             ? realizedEquity + held.Sum(position => MarkedValue(position) - position.ReservedNotional)
             : realizedEquity;
-        var cashKept = portfolio.SameOpenExitsReleaseCapacity
+        var swapCashKept = portfolio.SameOpenExitsReleaseCapacity
             ? sizingEquity * Math.Max(0m, 1m - portfolio.MaxConcurrentPositions * portfolio.MaxPositionNotionalPct / 100m)
             : 0m;
+        var reserveCashKept = portfolio.CashReservePct > 0m
+            ? sizingEquity * portfolio.CashReservePct / 100m
+            : 0m;
+        var cashKept = Math.Max(swapCashKept, reserveCashKept);
         return new AdmissionCapacity(
             held.Count - releasing.Length,
             sizingEquity / portfolio.MaxConcurrentPositions,

@@ -285,6 +285,12 @@ public sealed class BasicStrategyEvaluator
             return DescribeShortSetupRejection(strategy, signal);
         }
 
+        var shortNewsRejection = GetShortNewsSentimentRejection(strategy, signal);
+        if (shortNewsRejection is not null)
+        {
+            return shortNewsRejection;
+        }
+
         if (rules.MinShortEntryRsi is { } minShortRsi && signal.CurrentRsi < minShortRsi)
         {
             return $"short_rsi_below_range (Actual: {signal.CurrentRsi:F2}, RequiredMin: {minShortRsi:F2})";
@@ -658,35 +664,79 @@ public sealed class BasicStrategyEvaluator
         return signal.Timeframe.EndsWith("d", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static string? GetNewsSentimentRejection(StrategyDefinition strategy, TradeSignal signal)
+    // Applies shared Tier-1 category presence, fresh-news veto, and MaxNewsAgeHours staleness resolution for both long and short entries.
+    private static string? ResolveActiveCatalystOrRejection(
+        EntryRules rules,
+        TradeSignal signal,
+        out TradingFlow.Domain.Market.CatalystEvent? activeCatalyst)
     {
-        if (strategy.EntryRules.AllowedCatalystCategories is not null &&
+        activeCatalyst = null;
+        if (rules.AllowedCatalystCategories is not null &&
             (signal.MatchedCatalystCategory is null || signal.CatalystCategoryRejectionDetail is not null))
         {
             return signal.CatalystCategoryRejectionDetail ?? "tier1_catalyst_missing";
         }
 
         var catalyst = signal.Catalyst;
-
-        // Archetype C no-news veto (Chan 2003): a fresh catalyst of ANY sentiment disqualifies a
-        // mean-reversion entry — reversion pays on no-news drops, while news-driven drops are falling
-        // knives. Independent of MaxNewsAgeHours so it applies even outside the positive-news window.
-        if (catalyst is not null && strategy.EntryRules.VetoFreshNewsHours is { } vetoFreshHours)
+        var freshVeto = GetFreshNewsVetoRejection(rules, signal, catalyst);
+        if (freshVeto is not null)
         {
-            var freshAgeHours = signal.CatalystAgeHours ?? (decimal)Math.Abs((signal.Timestamp - catalyst.Timestamp).TotalHours);
-            if (freshAgeHours <= vetoFreshHours)
-            {
-                return $"fresh_news_veto (AgeHours: {freshAgeHours:F1}, VetoWithin: {vetoFreshHours:F1}, Headline: {catalyst.Headline})";
-            }
+            return freshVeto;
         }
 
         if (catalyst is not null)
         {
             var ageHours = signal.CatalystAgeHours ?? (decimal)Math.Abs((signal.Timestamp - catalyst.Timestamp).TotalHours);
-            if (ageHours > strategy.EntryRules.MaxNewsAgeHours)
+            if (ageHours > rules.MaxNewsAgeHours)
             {
                 catalyst = null;
             }
+        }
+
+        activeCatalyst = catalyst;
+        return null;
+    }
+
+    // Enforces Tier-1 catalyst requirement, fresh-news veto, and positive-sentiment veto symmetrically for all short setups.
+    private static string? GetShortNewsSentimentRejection(StrategyDefinition strategy, TradeSignal signal)
+    {
+        var preambleRejection = ResolveActiveCatalystOrRejection(strategy.EntryRules, signal, out var catalyst);
+        if (preambleRejection is not null)
+        {
+            return preambleRejection;
+        }
+
+        if (catalyst is not null &&
+            strategy.EntryRules.VetoShortNewsSentimentAtOrAbove is { } vetoThreshold &&
+            catalyst.SentimentScore >= vetoThreshold)
+        {
+            return $"positive_news_sentiment_short_veto (Actual: {catalyst.SentimentScore:F2}, VetoAtOrAbove: {vetoThreshold:F2}, Headline: {catalyst.Headline})";
+        }
+
+        return null;
+    }
+
+    // Shared fresh-news veto (Chan 2003): any catalyst within VetoFreshNewsHours disqualifies the entry regardless of sentiment or MaxNewsAgeHours.
+    private static string? GetFreshNewsVetoRejection(EntryRules rules, TradeSignal signal, TradingFlow.Domain.Market.CatalystEvent? catalyst)
+    {
+        if (catalyst is null || rules.VetoFreshNewsHours is not { } vetoFreshHours)
+        {
+            return null;
+        }
+
+        var freshAgeHours = signal.CatalystAgeHours ?? (decimal)Math.Abs((signal.Timestamp - catalyst.Timestamp).TotalHours);
+        return freshAgeHours <= vetoFreshHours
+            ? $"fresh_news_veto (AgeHours: {freshAgeHours:F1}, VetoWithin: {vetoFreshHours:F1}, Headline: {catalyst.Headline})"
+            : null;
+    }
+
+    // Enforces Tier-1 catalyst requirement, fresh-news veto, negative-sentiment veto, and positive-catalyst rules for long entries.
+    private static string? GetNewsSentimentRejection(StrategyDefinition strategy, TradeSignal signal)
+    {
+        var preambleRejection = ResolveActiveCatalystOrRejection(strategy.EntryRules, signal, out var catalyst);
+        if (preambleRejection is not null)
+        {
+            return preambleRejection;
         }
 
         if (catalyst is not null &&

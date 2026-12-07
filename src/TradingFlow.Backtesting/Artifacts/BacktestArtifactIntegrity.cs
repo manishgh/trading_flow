@@ -699,14 +699,16 @@ public static class BacktestArtifactIntegrity
                 $"Completed trade candidate '{candidateId}' prices or fees do not reconcile with portfolio fills.");
         }
 
-        var grossProfit = direction.Equals("short", StringComparison.OrdinalIgnoreCase)
-            ? (entryPrice - exitPrice) * expectedQuantity
+        // Reconcile gross and net profit directly from exact unrounded fill notionals and unrounded fees so
+        // fractional SEC/FINRA fees or slippage do not fail verification due to double-rounding intermediate values.
+        var exactGrossProfit = direction.Equals("short", StringComparison.OrdinalIgnoreCase)
+            ? fills.EntryNotional - fills.ExitNotional
             : direction.Equals("long", StringComparison.OrdinalIgnoreCase)
-                ? (exitPrice - entryPrice) * expectedQuantity
+                ? fills.ExitNotional - fills.EntryNotional
                 : throw new InvalidDataException(
                     $"Completed trade candidate '{candidateId}' has unsupported direction '{direction}'.");
-        grossProfit = Decimal.Round(grossProfit, 4);
-        var netProfit = Decimal.Round(grossProfit - expectedFees, 4);
+        var grossProfit = Decimal.Round(exactGrossProfit, 4);
+        var netProfit = Decimal.Round(exactGrossProfit - fills.Fees, 4);
         if (expectedGrossProfit != grossProfit || expectedNetProfit != netProfit)
             throw new InvalidDataException(
                 $"Completed trade candidate '{candidateId}' profit does not reconcile with fills and fees.");

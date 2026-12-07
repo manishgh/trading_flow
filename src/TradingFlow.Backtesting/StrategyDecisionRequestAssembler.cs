@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
+using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Discovery;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Research;
@@ -925,18 +926,131 @@ public static class StrategyDecisionRequestAssembler
     private static StrategyCatalystSnapshot? ToCatalystSnapshot(CatalystEvent catalyst) =>
         CatalystSnapshotMemo.GetValue(catalyst, static item => new MemoizedCatalystSnapshot(ComputeCatalystSnapshotUncached(item))).Snapshot;
 
+    /// <summary>Reason why a loaded catalyst cannot be converted into a causal <see cref="StrategyCatalystSnapshot"/>.</summary>
+    internal enum CatalystDropReason
+    {
+        None = 0,
+        MissingReceivedAt = 1,
+        MissingDecisionAvailableAt = 2,
+        MissingClassificationVersion = 3,
+        MissingAvailabilityEvidence = 4,
+        DecisionBeforeReceived = 5
+    }
+
+    // Classifies why a catalyst fails causal snapshot admissibility (single source of truth for filtering and diagnostics).
+    internal static CatalystDropReason ClassifyCatalystDropReason(CatalystEvent catalyst)
+    {
+        if (catalyst.ReceivedAt is not { } receivedAt)
+        {
+            return CatalystDropReason.MissingReceivedAt;
+        }
+
+        if (catalyst.DecisionAvailableAt is not { } decisionKnownAt)
+        {
+            return CatalystDropReason.MissingDecisionAvailableAt;
+        }
+
+        if (String.IsNullOrWhiteSpace(catalyst.ClassificationVersion))
+        {
+            return CatalystDropReason.MissingClassificationVersion;
+        }
+
+        if (String.IsNullOrWhiteSpace(catalyst.DecisionAvailabilityEvidence ?? catalyst.AvailabilityEvidence))
+        {
+            return CatalystDropReason.MissingAvailabilityEvidence;
+        }
+
+        if (decisionKnownAt < receivedAt)
+        {
+            return CatalystDropReason.DecisionBeforeReceived;
+        }
+
+        return CatalystDropReason.None;
+    }
+
+    // Accumulates causal catalyst admissibility and per-reason drop counts so batch and streaming paths share one tally rule.
+    internal struct CatalystFilterTally
+    {
+        public int TotalLoaded { get; private set; }
+        public int UsableCount { get; private set; }
+        public int DroppedMissingReceivedAt { get; private set; }
+        public int DroppedMissingDecisionAvailableAt { get; private set; }
+        public int DroppedMissingClassificationVersion { get; private set; }
+        public int DroppedMissingAvailabilityEvidence { get; private set; }
+        public int DroppedDecisionBeforeReceived { get; private set; }
+
+        // Classifies one catalyst article and increments the matching admissibility counter using checked arithmetic.
+        public void Record(CatalystEvent catalyst)
+        {
+            TotalLoaded = checked(TotalLoaded + 1);
+            switch (ClassifyCatalystDropReason(catalyst))
+            {
+                case CatalystDropReason.None:
+                    UsableCount = checked(UsableCount + 1);
+                    break;
+                case CatalystDropReason.MissingReceivedAt:
+                    DroppedMissingReceivedAt = checked(DroppedMissingReceivedAt + 1);
+                    break;
+                case CatalystDropReason.MissingDecisionAvailableAt:
+                    DroppedMissingDecisionAvailableAt = checked(DroppedMissingDecisionAvailableAt + 1);
+                    break;
+                case CatalystDropReason.MissingClassificationVersion:
+                    DroppedMissingClassificationVersion = checked(DroppedMissingClassificationVersion + 1);
+                    break;
+                case CatalystDropReason.MissingAvailabilityEvidence:
+                    DroppedMissingAvailabilityEvidence = checked(DroppedMissingAvailabilityEvidence + 1);
+                    break;
+                case CatalystDropReason.DecisionBeforeReceived:
+                    DroppedDecisionBeforeReceived = checked(DroppedDecisionBeforeReceived + 1);
+                    break;
+            }
+        }
+
+        // Merges a per-ticker tally into a run-wide accumulator using checked integer addition.
+        public void Merge(CatalystFilterTally other)
+        {
+            TotalLoaded = checked(TotalLoaded + other.TotalLoaded);
+            UsableCount = checked(UsableCount + other.UsableCount);
+            DroppedMissingReceivedAt = checked(DroppedMissingReceivedAt + other.DroppedMissingReceivedAt);
+            DroppedMissingDecisionAvailableAt = checked(DroppedMissingDecisionAvailableAt + other.DroppedMissingDecisionAvailableAt);
+            DroppedMissingClassificationVersion = checked(DroppedMissingClassificationVersion + other.DroppedMissingClassificationVersion);
+            DroppedMissingAvailabilityEvidence = checked(DroppedMissingAvailabilityEvidence + other.DroppedMissingAvailabilityEvidence);
+            DroppedDecisionBeforeReceived = checked(DroppedDecisionBeforeReceived + other.DroppedDecisionBeforeReceived);
+        }
+
+        // Projects accumulated counters to the immutable diagnostics contract.
+        public readonly CatalystFilterDiagnostics ToDiagnostics() => new(
+            TotalLoaded,
+            UsableCount,
+            DroppedMissingReceivedAt,
+            DroppedMissingDecisionAvailableAt,
+            DroppedMissingClassificationVersion,
+            DroppedMissingAvailabilityEvidence,
+            DroppedDecisionBeforeReceived);
+    }
+
+    // Summarizes loaded vs causally usable catalysts and per-reason drop counts for a collection of CatalystEvents.
+    internal static CatalystFilterDiagnostics SummarizeCatalystFiltering(IEnumerable<CatalystEvent> catalysts)
+    {
+        var tally = new CatalystFilterTally();
+        foreach (var catalyst in catalysts)
+        {
+            tally.Record(catalyst);
+        }
+
+        return tally.ToDiagnostics();
+    }
+
     // Computes canonical provider/revision/dedup SHA-256 digests for a single catalyst article.
     private static StrategyCatalystSnapshot? ComputeCatalystSnapshotUncached(CatalystEvent catalyst)
     {
-        if (catalyst.ReceivedAt is not { } receivedAt ||
-            catalyst.DecisionAvailableAt is not { } decisionKnownAt ||
-            String.IsNullOrWhiteSpace(catalyst.ClassificationVersion) ||
-            String.IsNullOrWhiteSpace(
-                catalyst.DecisionAvailabilityEvidence ?? catalyst.AvailabilityEvidence) ||
-            decisionKnownAt < receivedAt)
+        if (ClassifyCatalystDropReason(catalyst) != CatalystDropReason.None)
         {
             return null;
         }
+
+        var receivedAt = catalyst.ReceivedAt!.Value;
+        var decisionKnownAt = catalyst.DecisionAvailableAt!.Value;
 
         Interlocked.Increment(ref catalystHashComputations);
         var provider = catalyst.Provider?.Trim().ToLowerInvariant() ?? "unknown";
@@ -966,7 +1080,7 @@ public static class StrategyDecisionRequestAssembler
             catalyst.UpdatedAt?.ToUniversalTime(),
             receivedAt.ToUniversalTime(),
             decisionKnownAt.ToUniversalTime(),
-            catalyst.ClassificationVersion,
+            catalyst.ClassificationVersion!,
             catalyst.DecisionAvailabilityEvidence ?? catalyst.AvailabilityEvidence!,
             deduplicationKey,
             catalyst);

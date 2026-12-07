@@ -1,5 +1,6 @@
 using System.Text.Json;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Domain.Execution;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
@@ -121,6 +122,7 @@ public sealed partial class LiveRunner(
             TechnicalExecutionEngine.RequireSupportedExitPolicy(strategy);
             TechnicalExecutionEngine.RequireNoBacktestOnlyRules(strategy);
         }
+        ValidateLivePortfolioControls(run.Portfolio);
         RunUniverseValidator.RequireResolved(run);
         _decisionContextProvider = _configuredDecisionContextProvider ?? FrozenManifestDecisionContextProvider.FromConfig(run.Engine);
         RequireSwingStrategies(strategies);
@@ -143,6 +145,7 @@ public sealed partial class LiveRunner(
         var decisionCalendar = new PaperDecisionCalendar(provider, ResolveExchangeTimezone(strategies));
         var entrySkipAudit = new EntrySkipAudit(
             _auditRepo, logger, run.RunName, _executionRunContext?.RunId, authorizations, _discoverySession is not null);
+        var sessionEntryQuota = new LiveSessionEntryQuota();
 
         var configuredTickers = new HashSet<string>(run.Tickers ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
         var lastDiscoveryTickers = new HashSet<string>(configuredTickers, StringComparer.OrdinalIgnoreCase);
@@ -407,6 +410,10 @@ public sealed partial class LiveRunner(
                     source => (source.SourceKind, source.SourceKey)) ?? new();
                 var calendar = decisionCalendar.ForPoll(end, cancellationToken);
                 var activeTickerSnapshot = activeExposureTickers.ToArray();
+                var latestPricesByTicker = ExtractLatestPricesByTicker(preparation.States);
+                var pendingOpenBuyNotional = ComputePendingOpenBuyNotional(openOrdersSnapshot, latestPricesByTicker);
+                var cashReserveTracker = new LiveCashReserveTracker();
+                await SyncLiveSessionEntryQuotaAsync(run, sessionEntryQuota, openOrdersSnapshot, end, cancellationToken);
                 var processed = 0;
                 try
                 {
@@ -450,7 +457,8 @@ public sealed partial class LiveRunner(
                                     activeTickerSnapshot, openOrdersSnapshot, openPositionsSnapshot,
                                     brokerStateConfirmedForOrderDecisions,
                                     exitOnly || pipelineHealth.EntriesStopped || preparation.SharedFailure is not null ||
-                                    marketFailure is not null, calendar, token, progress);
+                                    marketFailure is not null, calendar, sessionEntryQuota, cashReserveTracker,
+                                    pendingOpenBuyNotional, token, progress);
 
                                 if (marketFailure is not null)
                                 {
@@ -547,6 +555,79 @@ public sealed partial class LiveRunner(
             }
             pipelineHealth = updated;
         }
+    }
+
+    // Syncs broker-observed open and filled opening entries for the current New York session into the per-session entry quota.
+    // Fails closed when a fill-history-capable broker throws or returns incomplete history, without clearing previously observed keys.
+    private async Task SyncLiveSessionEntryQuotaAsync(
+        BacktestRunConfig run,
+        LiveSessionEntryQuota quota,
+        IReadOnlyList<ActiveBrokerOrder> openOrders,
+        DateTimeOffset asOfUtc,
+        CancellationToken cancellationToken)
+    {
+        if (run.Portfolio.MaxNewEntriesPerSession is null)
+        {
+            return;
+        }
+
+        var sessionDate = TradingLimitDay.At(asOfUtc);
+        var observedOrderIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var order in openOrders)
+        {
+            if (IsSessionEntryBrokerOrder(order) && TradingLimitDay.At(order.CreatedAt) == sessionDate)
+            {
+                observedOrderIds.Add(String.IsNullOrWhiteSpace(order.OrderId) ? order.ClientOrderId : order.OrderId);
+            }
+        }
+
+        if (_brokerClient is IBrokerFillHistoryProvider fillProvider)
+        {
+            if (_brokerClient is not IBrokerAccountProvider accountProvider)
+            {
+                const string reason = "broker account snapshot provider is unavailable for session fill-history sync";
+                logger.LogWarning("Session entry quota sync degraded for {RunName}: {Reason}.", run.RunName, reason);
+                quota.MarkSyncUnavailable(sessionDate, reason);
+                return;
+            }
+
+            try
+            {
+                var account = await accountProvider.GetAccountSnapshotAsync(cancellationToken);
+                var fillHistory = await fillProvider.GetFillHistoryAsync(account.AccountId, sessionDate, cancellationToken);
+                if (fillHistory is not { Complete: true })
+                {
+                    const string reason = "broker fill history is incomplete";
+                    logger.LogWarning(
+                        "Broker fill history for {RunName} on {SessionDate} was incomplete; blocking new entries for this poll without clearing observed quota keys.",
+                        run.RunName,
+                        sessionDate);
+                    quota.MarkSyncUnavailable(sessionDate, reason);
+                    return;
+                }
+
+                foreach (var activity in fillHistory.Activities)
+                {
+                    if (IsOpeningEntryIntent(activity.Side, activity.PositionIntent) &&
+                        !String.IsNullOrWhiteSpace(activity.BrokerOrderId))
+                    {
+                        observedOrderIds.Add(activity.BrokerOrderId);
+                    }
+                }
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                var reason = LivePipelineHealth.DescribeFailure(exception);
+                logger.LogWarning(
+                    exception,
+                    "Could not read broker fill history while syncing session entry cap for {RunName}; failing closed for new entries on this poll.",
+                    run.RunName);
+                quota.MarkSyncUnavailable(sessionDate, reason);
+                return;
+            }
+        }
+
+        quota.SyncBrokerEntries(sessionDate, observedOrderIds);
     }
 
     private static void RequireSwingStrategies(IEnumerable<StrategyDefinition> strategies)

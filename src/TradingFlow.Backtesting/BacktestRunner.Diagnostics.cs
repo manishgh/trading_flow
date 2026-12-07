@@ -417,7 +417,8 @@ public sealed partial class BacktestRunner
         IReadOnlyDictionary<string, RegimeCalendar>? regimeCalendars = null,
         PortfolioBuildOutcome? eventOutcome = null,
         NativeDailyAccountingContext? accounting = null,
-        BacktestAccountLossInputs? accountLoss = null)
+        BacktestAccountLossInputs? accountLoss = null,
+        IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? confirmedQuietIntervals = null)
     {
         return strategies
             .Select(strategy =>
@@ -440,7 +441,7 @@ public sealed partial class BacktestRunner
                     strategyCandidates,
                     universeMembership,
                     regimeCalendar,
-                    allBars, accounting, accountLoss);
+                    allBars, accounting, accountLoss, confirmedQuietIntervals);
                 var diagnosticsTarget = candidateDiagnostics.FirstOrDefault(diagnostic =>
                     diagnostic.StrategyId.Equals(strategy.StrategyId, StringComparison.OrdinalIgnoreCase));
                 diagnosticsTarget?.MergeRejections(portfolioOutcome.AdmissionAudit);
@@ -493,7 +494,8 @@ public sealed partial class BacktestRunner
         UniverseMembership? universeMembership,
         IReadOnlyDictionary<string, RegimeCalendar>? regimeCalendars,
         IExecutionEventSink? executionEvidence = null,
-        PortfolioBuildOutcome? eventOutcome = null)
+        PortfolioBuildOutcome? eventOutcome = null,
+        IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? confirmedQuietIntervals = null)
     {
         var portfolioOutcome = eventOutcome ?? BuildUnifiedPortfolioTradesWithAudit(
             portfolio,
@@ -502,7 +504,8 @@ public sealed partial class BacktestRunner
             universeMembership,
             regimeCalendars,
             allBars,
-            executionEvidence);
+            executionEvidence,
+            confirmedQuietIntervals: confirmedQuietIntervals);
         var trades = portfolioOutcome.Trades;
         var economicResultsComplete = portfolioOutcome.ExecutionFailures.Count == 0;
         var state = portfolioOutcome.State;
@@ -768,7 +771,8 @@ public sealed partial class BacktestRunner
         RegimeCalendar? regimeCalendar = null,
         IReadOnlyCollection<OhlcvBar>? marketBars = null,
         NativeDailyAccountingContext? accounting = null,
-        BacktestAccountLossInputs? accountLoss = null)
+        BacktestAccountLossInputs? accountLoss = null,
+        IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? confirmedQuietIntervals = null)
     {
         return BuildPortfolioTradesCore(
             portfolio,
@@ -776,7 +780,8 @@ public sealed partial class BacktestRunner
             _ => strategy,
             universeMembership,
             _ => regimeCalendar,
-            marketBars ?? BuildSyntheticExecutionBars(candidates, _ => strategy), accounting: accounting, accountLoss: accountLoss);
+            marketBars ?? BuildSyntheticExecutionBars(candidates, _ => strategy), accounting: accounting, accountLoss: accountLoss,
+            confirmedQuietIntervals: confirmedQuietIntervals);
     }
 
     private static IReadOnlyList<BacktestTrade> BuildUnifiedPortfolioTrades(
@@ -804,7 +809,8 @@ public sealed partial class BacktestRunner
         IReadOnlyCollection<OhlcvBar>? marketBars = null,
         IExecutionEventSink? executionEvidence = null,
         NativeDailyAccountingContext? accounting = null,
-        BacktestAccountLossInputs? accountLoss = null)
+        BacktestAccountLossInputs? accountLoss = null,
+        IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? confirmedQuietIntervals = null)
     {
         var strategiesById = strategies.ToDictionary(
             strategy => strategy.StrategyId,
@@ -827,7 +833,7 @@ public sealed partial class BacktestRunner
                     ? strategy
                     : throw new InvalidOperationException(
                         $"Candidate references unknown strategy ID '{candidate.StrategyId}'.")),
-            executionEvidence, accounting, accountLoss);
+            executionEvidence, accounting, accountLoss, confirmedQuietIntervals);
     }
 
     // Advance the actual portfolio to each admission time, then apply the calendar-backed loss gate before reserving capital.
@@ -840,7 +846,8 @@ public sealed partial class BacktestRunner
         IReadOnlyCollection<OhlcvBar> marketBars,
         IExecutionEventSink? executionEvidence = null,
         NativeDailyAccountingContext? accounting = null,
-        BacktestAccountLossInputs? accountLoss = null)
+        BacktestAccountLossInputs? accountLoss = null,
+        IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? confirmedQuietIntervals = null)
     {
         var admissionAudit = new PortfolioAdmissionAudit();
         var holdingRules = accounting is { ResearchScreenHoldingRules: true }
@@ -849,7 +856,8 @@ public sealed partial class BacktestRunner
         using var execution = new ChronologicalBacktestExecutionCoordinator(
             portfolio, marketBars, executionEvidence: executionEvidence, holdingRules: holdingRules,
             decisionHour: DecisionHourInputs(candidates, accounting), fillSchedules: accounting?.Sessions, accountLoss: accountLoss,
-            marketTimeIndex: marketBars as IExecutionMarketTimeIndex);
+            marketTimeIndex: marketBars as IExecutionMarketTimeIndex, confirmedQuietIntervals: confirmedQuietIntervals);
+        var sessionAdmittedEntries = new Dictionary<DateOnly, int>();
 
         foreach (var entryGroup in candidates
                      .OrderBy(candidate => candidate.EntryTimestamp.ToUniversalTime())
@@ -925,6 +933,21 @@ public sealed partial class BacktestRunner
                     continue;
                 }
 
+                DateOnly? entrySessionDate = null;
+                if (portfolio.MaxNewEntriesPerSession is { } maxEntriesPerSession)
+                {
+                    entrySessionDate = ToExchangeDate(candidate.EntryTimestamp, "America/New_York");
+                    var sessionEntries = sessionAdmittedEntries.GetValueOrDefault(entrySessionDate.Value);
+                    if (sessionEntries >= maxEntriesPerSession)
+                    {
+                        admissionAudit.Reject(
+                            candidate,
+                            "max_new_entries_per_session_reached",
+                            $"SessionEntries: {sessionEntries}, Allowed: {maxEntriesPerSession}");
+                        continue;
+                    }
+                }
+
                 var requestedNotional = Math.Min(capacity.SlotValue, capacity.AvailableValue);
                 var side = candidate.Direction.Equals("short", StringComparison.OrdinalIgnoreCase)
                     ? PlannedOrderSide.Short
@@ -967,6 +990,11 @@ public sealed partial class BacktestRunner
                 {
                     admissionAudit.Reject(candidate, executionRejection ?? "execution_schedule_rejected");
                     continue;
+                }
+
+                if (entrySessionDate is { } admittedSessionDate)
+                {
+                    sessionAdmittedEntries[admittedSessionDate] = sessionAdmittedEntries.GetValueOrDefault(admittedSessionDate) + 1;
                 }
             }
         }

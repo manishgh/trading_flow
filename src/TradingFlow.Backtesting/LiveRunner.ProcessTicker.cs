@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Audit;
+using TradingFlow.Domain.Execution;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Strategies;
@@ -39,6 +40,9 @@ public sealed partial class LiveRunner
         bool brokerStateConfirmedForOrderDecisions,
         bool entriesStopped,
         Lazy<Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>?>> decisionCalendar,
+        LiveSessionEntryQuota sessionEntryQuota,
+        LiveCashReserveTracker cashReserveTracker,
+        PendingOpenEntryNotionalEstimate pendingOpenBuyNotional,
         CancellationToken cancellationToken,
         IProgress<string>? progress = null)
     {
@@ -70,6 +74,7 @@ public sealed partial class LiveRunner
             .ToDictionary(x => x.Key, x => x.Value.ToList(), StringComparer.OrdinalIgnoreCase);
 
         IReadOnlyList<CatalystEvent> catalysts = [];
+        CatalystFilterDiagnostics? liveCatalystDiagnostics = null;
         if (run.News.Enabled)
         {
             var allBars = barsByTimeframe.Values.SelectMany(x => x).ToArray();
@@ -80,6 +85,7 @@ public sealed partial class LiveRunner
                     allBars.Min(x => x.Timestamp),
                     allBars.Max(x => x.Timestamp),
                     cancellationToken);
+                liveCatalystDiagnostics = SummarizeAndLogDroppedLiveCatalysts(run.RunName, ticker, catalysts);
                 foreach (var timeframe in snapshotsByTimeframe.Keys)
                 {
                     CatalystSnapshotAttacher.AttachToSnapshots(snapshotsByTimeframe[timeframe], catalysts, cancellationToken);
@@ -188,6 +194,33 @@ public sealed partial class LiveRunner
                 progress);
             if (technicalExitHandled || entriesStopped)
             {
+                continue;
+            }
+
+            if (run.News.Enabled &&
+                liveCatalystDiagnostics is { TotalLoaded: > 0, UsableCount: 0 } &&
+                HistoricalNewsPresenceEvaluation.StrategyUsesNews(strategy))
+            {
+                var reason = FormatLiveCatalystProvenanceUnavailableReason(liveCatalystDiagnostics);
+                logger.LogWarning(
+                    "Skipping live entry for {Ticker} {StrategyName}: {Reason}",
+                    ticker,
+                    strategy.StrategyName,
+                    reason);
+                progress?.Report($"Skipped {ticker}: {reason}");
+                await SaveLiveEntryRejectionAuditAsync(
+                    run.RunName,
+                    ticker,
+                    strategy.StrategyName,
+                    now,
+                    reason,
+                    JsonSerializer.Serialize(new
+                    {
+                        ticker,
+                        strategy = strategy.StrategyName,
+                        catalystDiagnostics = liveCatalystDiagnostics
+                    }),
+                    cancellationToken);
                 continue;
             }
 
@@ -490,180 +523,32 @@ public sealed partial class LiveRunner
                 // Submit Order if broker is configured
                 if (_brokerClient != null && !run.Execution.DryRun && run.Execution.AllowLiveOrders)
                 {
-                    progress?.Report($"Calculating position size for {ticker}...");
-                    if (_brokerClient is not IBrokerAccountProvider accountProvider)
-                    {
-                        throw new InvalidOperationException(
-                            "Broker account equity is unavailable; live sizing fails closed.");
-                    }
-
-                    if (!completedBarsByTimeframe.TryGetValue(
-                            strategy.Execution.Timeframe,
-                            out var executionBars) ||
-                        !completedSnapshotsByTimeframe.TryGetValue(
-                            strategy.Execution.Timeframe,
-                            out var executionSnapshots) ||
-                        executionBars.Count == 0 ||
-                        executionSnapshots.Count == 0)
-                    {
-                        throw new InvalidOperationException(
-                            $"Execution market state {strategy.Execution.Timeframe} is unavailable for risk planning.");
-                    }
-
-                    var account = await accountProvider.GetAccountSnapshotAsync(cancellationToken);
-                    var finalizedOrderPlan = new StrategyOrderPlanner().Plan(
-                        new StrategyOrderPlanningRequest(
-                            canonicalOrderPlan,
-                            orderSignal,
-                            account.Equity,
-                            new OrderPlanningRiskLimits(
-                                run.Portfolio.AccountRiskBudgetPct,
-                                run.Portfolio.MaxPositionNotionalPct,
-                                regimeDecision.RiskScale),
-                            run.Portfolio.FixedBuyFee,
-                            run.Portfolio.FixedSellFee));
-                    var order = finalizedOrderPlan.Order;
-
-                    if (order != null)
-                    {
-                        var shares = order.ShareQuantity;
-
-                        try
-                        {
-                            if (_orderSubmissionService is null || _executionRunContext is null)
-                            {
-                                throw new InvalidOperationException(
-                                    "Order submission is not armed because the durable submission service or execution provenance is unavailable.");
-                            }
-
-                            var submissionTime = _timeProvider.GetUtcNow();
-                            if (entryWindow is not null && submissionTime < entryWindow.OpenUtc) continue;
-                            var setupDeadlineElapsed = submissionTime >= candidateExpiresAtUtc;
-                            if (setupDeadlineElapsed || !HasEntryMembership(run, ticker, discoveryAggregate, submissionTime))
-                            {
-                                await entrySkipAudit.SaveAsync(ticker, strategy, lastSnapshot.Timestamp, membership,
-                                    new EntryCheck(entryWindow is not null && setupDeadlineElapsed ? "entry_window" : "before_order_submission",
-                                        submissionTime, candidateExpiresAtUtc, persistedDecision.Candidate.CandidateId, setupDeadlineElapsed,
-                                        entryWindow, setupAvailableAtUtc),
-                                    cancellationToken);
-                                continue;
-                            }
-
-                            progress?.Report($"Submitting Bracket Order: {shares} shares of {ticker}...");
-                            var intentId = OrderIntentIdFactory.Create(
-                                _executionRunContext.RunId,
-                                strategy.StrategyId,
-                                "buy",
-                                ticker,
-                                orderSignal.Timestamp);
-                            var submission = await _orderSubmissionService.SubmitEntryOrderAsync(
-                                new EntryOrderSubmission(
-                                    intentId,
-                                     new ValidatedEntryCandidate(
-                                         persistedDecision.Candidate.CandidateId,
-                                         DiscoverySource: String.Join(",", discovery.Sources),
-                                         Horizon: "swing",
-                                         DiscoveredAtUtc: persistedDecision.Candidate.DiscoveredAtUtc,
-                                         RevalidatedAtUtc: persistedDecision.Candidate.RevalidatedAtUtc,
-                                         SetupEvidenceJson: signalJson,
-                                         CandidateVersion: persistedDecision.Candidate.Version,
-                                         SemanticDecisionSha256: persistedDecision.Candidate.SemanticDecisionSha256),
-                                    _executionRunContext,
-                                    strategy.StrategyId,
-                                    Side: "buy",
-                                    OrderType: ResolveEntryOrderType(run),
-                                    TimeInForce: ResolveEntryTimeInForce(run),
-                                    ExecutionRunContextFactory.ResolveSessionDate(
-                                        decisionTimestamp,
-                                        strategy.Session.ExchangeTimezone),
-                                    decisionTimestamp,
-                                    order,
-                                    AllowExtendedHoursTrading: run.Execution.AllowExtendedHoursTrading,
-                                    StrategyIdentity: runtimeStrategy.Identity,
-                                    StrategySelectionMode: runtimeStrategy.SelectionMode)
-                                {
-                                    DecisionReference = new(canonicalOrderPlan.TriggerReferencePrice, canonicalOrderPlan.TriggeredAtUtc)
-                                    {
-                                        EntryWindow = entryWindow is not null && strategy.Execution.EntryWindow is { } windowPolicy
-                                            ? new(windowPolicy.Policy, windowPolicy.Version, windowPolicy.GraceSeconds,
-                                                lastSnapshot.Timestamp.ToUniversalTime(), setupAvailableAtUtc.ToUniversalTime(),
-                                                strategy.Execution.EffectiveConfirmation.Enabled ? canonicalOrderPlan.TriggeredAtUtc : null,
-                                                entryWindow.OpenUtc, entryWindow.EndUtc) : null
-                                    }
-                                },
-                                _brokerClient,
-                                cancellationToken);
-                            var orderId = submission.BrokerOrderId;
-                            var successMsg = $"Order submitted successfully: ID {orderId}";
-                            logger.LogInformation(
-                                "Order submitted for {Ticker} {StrategyName}. OrderId={OrderId} Shares={ShareQuantity}",
-                                ticker,
-                                strategy.StrategyName,
-                                orderId,
-                                shares);
-                            progress?.Report(successMsg);
-                            _auditor.LogEvent(ticker, strategy.StrategyName, DateTimeOffset.UtcNow, ExecutionState.BracketOrderSubmitted, successMsg);
-
-                        }
-                        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-                        {
-                            throw;
-                        }
-                        catch (Exception missed) when (entryWindow is not null &&
-                            (missed is OrderDispatchExpiredException or ExpiredCandidateOrderIntentException))
-                        {
-                            await entrySkipAudit.SaveAsync(ticker, strategy, lastSnapshot.Timestamp, membership,
-                                new EntryCheck("entry_window", _timeProvider.GetUtcNow(), entryWindow.EndUtc,
-                                    persistedDecision.Candidate.CandidateId, true, entryWindow, setupAvailableAtUtc),
-                                cancellationToken);
-                        }
-                        catch (PaperEntryDispatchBlockedException refused)
-                        {
-                            // Use the actual durable fence outcome when membership or ownership changed after evaluation.
-                            await entrySkipAudit.SaveAsync(ticker, strategy, lastSnapshot.Timestamp, membership,
-                                new EntryCheck("durable_entry_fence", _timeProvider.GetUtcNow(), candidateExpiresAtUtc,
-                                    persistedDecision.Candidate.CandidateId, EntryWindow: entryWindow,
-                                    SetupAvailableAtUtc: setupAvailableAtUtc, RefusalReason: refused.ReasonCode), cancellationToken);
-                            progress?.Report(refused.Message);
-                        }
-                        catch (Exception ex)
-                        {
-                            var errMsg = $"Order submission failed: {ex.Message}";
-                            logger.LogError(
-                                ex,
-                                "Order submission failed for {Ticker} {StrategyName}.",
-                                ticker,
-                                strategy.StrategyName);
-                            progress?.Report(errMsg);
-                        }
-                    }
-                    else
-                    {
-                        var reason = finalizedOrderPlan.RiskRejection?.Reason ??
-                            finalizedOrderPlan.StopRejectionReason ??
-                            "order_risk_plan_rejected";
-                        logger.LogWarning(
-                            "Order risk plan rejected for {Ticker} {StrategyName}: {Reason}",
-                            ticker,
-                            strategy.StrategyName,
-                            reason);
-                        progress?.Report($"Skipped {ticker}: {reason}");
-                        if (_auditRepo != null)
-                        {
-                            await _auditRepo.SaveAuditAsync(
-                                new TradingFlow.Domain.Audit.DecisionAuditRecord
-                                {
-                                    RunName = run.RunName,
-                                    Ticker = ticker,
-                                    StrategyName = strategy.StrategyName,
-                                    Timestamp = decisionTimestamp,
-                                    Decision = "Rejected",
-                                    RejectionReason = reason,
-                                    SignalJson = signalJson
-                                },
-                                cancellationToken);
-                        }
-                    }
+                    await SubmitPlannedLiveEntryAsync(
+                        run,
+                        runtimeStrategy,
+                        strategy,
+                        ticker,
+                        lastSnapshot,
+                        completedBarsByTimeframe,
+                        completedSnapshotsByTimeframe,
+                        canonicalOrderPlan,
+                        orderSignal,
+                        regimeDecision,
+                        discovery,
+                        discoveryAggregate,
+                        membership,
+                        entrySkipAudit,
+                        entryWindow,
+                        setupAvailableAtUtc,
+                        candidateExpiresAtUtc,
+                        decisionTimestamp,
+                        persistedDecision,
+                        signalJson,
+                        sessionEntryQuota,
+                        cashReserveTracker,
+                        pendingOpenBuyNotional,
+                        cancellationToken,
+                        progress);
                 }
         }
         }
@@ -889,6 +774,380 @@ public sealed partial class LiveRunner
 
             return "paper_discovery_membership_unavailable";
         }
+    }
+
+    // Plans position size under atomic cash-reserve and session-entry-quota coordination, submits the entry order,
+    // and guarantees any unconfirmed reservation is released in one finally block on failure, skip, or cancellation.
+    private async Task SubmitPlannedLiveEntryAsync(
+        BacktestRunConfig run,
+        AuthorizedRuntimeStrategy runtimeStrategy,
+        StrategyDefinition strategy,
+        string ticker,
+        IndicatorSnapshot lastSnapshot,
+        IReadOnlyDictionary<string, List<OhlcvBar>> completedBarsByTimeframe,
+        IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> completedSnapshotsByTimeframe,
+        StrategyOrderPlan canonicalOrderPlan,
+        TradeSignal orderSignal,
+        RegimeEntryDecision regimeDecision,
+        StrategyDiscoveryEvidence discovery,
+        ActiveDiscoveryAggregate? discoveryAggregate,
+        EntryMembershipObservation membership,
+        EntrySkipAudit entrySkipAudit,
+        NextRegularOpenEntryWindow? entryWindow,
+        DateTimeOffset setupAvailableAtUtc,
+        DateTimeOffset candidateExpiresAtUtc,
+        DateTimeOffset decisionTimestamp,
+        PersistedStrategyDecision persistedDecision,
+        string signalJson,
+        LiveSessionEntryQuota sessionEntryQuota,
+        LiveCashReserveTracker cashReserveTracker,
+        PendingOpenEntryNotionalEstimate pendingOpenBuyNotional,
+        CancellationToken cancellationToken,
+        IProgress<string>? progress)
+    {
+        progress?.Report($"Calculating position size for {ticker}...");
+        if (_brokerClient is not IBrokerAccountProvider accountProvider)
+        {
+            throw new InvalidOperationException(
+                "Broker account equity is unavailable; live sizing fails closed.");
+        }
+
+        if (!completedBarsByTimeframe.TryGetValue(strategy.Execution.Timeframe, out var executionBars) ||
+            !completedSnapshotsByTimeframe.TryGetValue(strategy.Execution.Timeframe, out var executionSnapshots) ||
+            executionBars.Count == 0 ||
+            executionSnapshots.Count == 0)
+        {
+            throw new InvalidOperationException(
+                $"Execution market state {strategy.Execution.Timeframe} is unavailable for risk planning.");
+        }
+
+        var account = await accountProvider.GetAccountSnapshotAsync(cancellationToken);
+        var planner = new StrategyOrderPlanner();
+        var riskLimits = new OrderPlanningRiskLimits(
+            run.Portfolio.AccountRiskBudgetPct,
+            run.Portfolio.MaxPositionNotionalPct,
+            regimeDecision.RiskScale);
+        var cashReserveKey = $"{ticker}:{strategy.StrategyId}:{Guid.NewGuid():N}";
+        var planResult = cashReserveTracker.TryPlanAndReserve(
+            cashReserveKey,
+            account,
+            pendingOpenBuyNotional,
+            run.Portfolio.CashReservePct,
+            requestedNotional => planner.Plan(
+                new StrategyOrderPlanningRequest(
+                    canonicalOrderPlan,
+                    orderSignal,
+                    account.Equity,
+                    riskLimits,
+                    run.Portfolio.FixedBuyFee,
+                    run.Portfolio.FixedSellFee,
+                    RequestedNotional: requestedNotional)));
+
+        if (planResult.Plan?.Order is not { } order)
+        {
+            var reason = FormatOrderPlanRejectionReason(run.Portfolio.CashReservePct, planResult);
+            logger.LogWarning("Order risk plan rejected for {Ticker} {StrategyName}: {Reason}", ticker, strategy.StrategyName, reason);
+            progress?.Report($"Skipped {ticker}: {reason}");
+            await SaveLiveEntryRejectionAuditAsync(run.RunName, ticker, strategy.StrategyName, decisionTimestamp, reason, signalJson, cancellationToken);
+            return;
+        }
+
+        var reservedCashKey = planResult.ReservedKey;
+        DateOnly? reservedSessionDate = null;
+        string? sessionReservationKey = null;
+
+        try
+        {
+            if (_orderSubmissionService is null || _executionRunContext is null)
+            {
+                throw new InvalidOperationException(
+                    "Order submission is not armed because the durable submission service or execution provenance is unavailable.");
+            }
+
+            var submissionTime = _timeProvider.GetUtcNow();
+            if (entryWindow is not null && submissionTime < entryWindow.OpenUtc)
+            {
+                return;
+            }
+
+            var setupDeadlineElapsed = submissionTime >= candidateExpiresAtUtc;
+            if (setupDeadlineElapsed || !HasEntryMembership(run, ticker, discoveryAggregate, submissionTime))
+            {
+                await entrySkipAudit.SaveAsync(ticker, strategy, lastSnapshot.Timestamp, membership,
+                    new EntryCheck(entryWindow is not null && setupDeadlineElapsed ? "entry_window" : "before_order_submission",
+                        submissionTime, candidateExpiresAtUtc, persistedDecision.Candidate.CandidateId, setupDeadlineElapsed,
+                        entryWindow, setupAvailableAtUtc),
+                    cancellationToken);
+                return;
+            }
+
+            var intentId = OrderIntentIdFactory.Create(
+                _executionRunContext.RunId,
+                strategy.StrategyId,
+                "buy",
+                ticker,
+                orderSignal.Timestamp);
+            if (!await TryReserveSessionEntrySlotAsync(
+                    run,
+                    strategy,
+                    ticker,
+                    submissionTime,
+                    decisionTimestamp,
+                    intentId,
+                    signalJson,
+                    sessionEntryQuota,
+                    progress,
+                    cancellationToken))
+            {
+                return;
+            }
+
+            if (run.Portfolio.MaxNewEntriesPerSession is not null)
+            {
+                reservedSessionDate = TradingLimitDay.At(submissionTime);
+                sessionReservationKey = intentId.ToString("N");
+            }
+
+            var shares = order.ShareQuantity;
+            progress?.Report($"Submitting Bracket Order: {shares} shares of {ticker}...");
+            var submission = await _orderSubmissionService.SubmitEntryOrderAsync(
+                new EntryOrderSubmission(
+                    intentId,
+                    new ValidatedEntryCandidate(
+                        persistedDecision.Candidate.CandidateId,
+                        DiscoverySource: String.Join(",", discovery.Sources),
+                        Horizon: "swing",
+                        DiscoveredAtUtc: persistedDecision.Candidate.DiscoveredAtUtc,
+                        RevalidatedAtUtc: persistedDecision.Candidate.RevalidatedAtUtc,
+                        SetupEvidenceJson: signalJson,
+                        CandidateVersion: persistedDecision.Candidate.Version,
+                        SemanticDecisionSha256: persistedDecision.Candidate.SemanticDecisionSha256),
+                    _executionRunContext,
+                    strategy.StrategyId,
+                    Side: "buy",
+                    OrderType: ResolveEntryOrderType(run),
+                    TimeInForce: ResolveEntryTimeInForce(run),
+                    ExecutionRunContextFactory.ResolveSessionDate(
+                        decisionTimestamp,
+                        strategy.Session.ExchangeTimezone),
+                    decisionTimestamp,
+                    order,
+                    AllowExtendedHoursTrading: run.Execution.AllowExtendedHoursTrading,
+                    StrategyIdentity: runtimeStrategy.Identity,
+                    StrategySelectionMode: runtimeStrategy.SelectionMode)
+                {
+                    DecisionReference = new(canonicalOrderPlan.TriggerReferencePrice, canonicalOrderPlan.TriggeredAtUtc)
+                    {
+                        EntryWindow = entryWindow is not null && strategy.Execution.EntryWindow is { } windowPolicy
+                            ? new(windowPolicy.Policy, windowPolicy.Version, windowPolicy.GraceSeconds,
+                                lastSnapshot.Timestamp.ToUniversalTime(), setupAvailableAtUtc.ToUniversalTime(),
+                                strategy.Execution.EffectiveConfirmation.Enabled ? canonicalOrderPlan.TriggeredAtUtc : null,
+                                entryWindow.OpenUtc, entryWindow.EndUtc) : null
+                    }
+                },
+                _brokerClient!,
+                cancellationToken);
+
+            var orderId = submission.BrokerOrderId;
+            if (reservedSessionDate is { } confirmedDate && sessionReservationKey is not null)
+            {
+                sessionEntryQuota.ConfirmSubmitted(confirmedDate, sessionReservationKey, orderId);
+                reservedSessionDate = null;
+                sessionReservationKey = null;
+            }
+
+            if (reservedCashKey is not null)
+            {
+                cashReserveTracker.ConfirmSubmitted(reservedCashKey);
+                reservedCashKey = null;
+            }
+
+            var successMsg = $"Order submitted successfully: ID {orderId}";
+            logger.LogInformation(
+                "Order submitted for {Ticker} {StrategyName}. OrderId={OrderId} Shares={ShareQuantity}",
+                ticker,
+                strategy.StrategyName,
+                orderId,
+                shares);
+            progress?.Report(successMsg);
+            _auditor.LogEvent(ticker, strategy.StrategyName, DateTimeOffset.UtcNow, ExecutionState.BracketOrderSubmitted, successMsg);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception missed) when (entryWindow is not null &&
+            (missed is OrderDispatchExpiredException or ExpiredCandidateOrderIntentException))
+        {
+            await entrySkipAudit.SaveAsync(ticker, strategy, lastSnapshot.Timestamp, membership,
+                new EntryCheck("entry_window", _timeProvider.GetUtcNow(), entryWindow.EndUtc,
+                    persistedDecision.Candidate.CandidateId, true, entryWindow, setupAvailableAtUtc),
+                cancellationToken);
+        }
+        catch (PaperEntryDispatchBlockedException refused)
+        {
+            // Use the actual durable fence outcome when membership or ownership changed after evaluation.
+            await entrySkipAudit.SaveAsync(ticker, strategy, lastSnapshot.Timestamp, membership,
+                new EntryCheck("durable_entry_fence", _timeProvider.GetUtcNow(), candidateExpiresAtUtc,
+                    persistedDecision.Candidate.CandidateId, EntryWindow: entryWindow,
+                    SetupAvailableAtUtc: setupAvailableAtUtc, RefusalReason: refused.ReasonCode), cancellationToken);
+            progress?.Report(refused.Message);
+        }
+        catch (Exception ex)
+        {
+            var errMsg = $"Order submission failed: {ex.Message}";
+            logger.LogError(
+                ex,
+                "Order submission failed for {Ticker} {StrategyName}.",
+                ticker,
+                strategy.StrategyName);
+            progress?.Report(errMsg);
+        }
+        finally
+        {
+            if (reservedSessionDate is { } date && sessionReservationKey is not null)
+            {
+                sessionEntryQuota.Release(date, sessionReservationKey);
+            }
+
+            if (reservedCashKey is not null)
+            {
+                cashReserveTracker.Release(reservedCashKey);
+            }
+        }
+    }
+
+    // Checks fill-history sync confirmation and reserves one per-session entry slot when MaxNewEntriesPerSession is configured.
+    // Fails closed with session_entry_quota_fill_history_unavailable when broker fill history is degraded or incomplete.
+    private async Task<bool> TryReserveSessionEntrySlotAsync(
+        BacktestRunConfig run,
+        StrategyDefinition strategy,
+        string ticker,
+        DateTimeOffset submissionTime,
+        DateTimeOffset decisionTimestamp,
+        Guid intentId,
+        string signalJson,
+        LiveSessionEntryQuota sessionEntryQuota,
+        IProgress<string>? progress,
+        CancellationToken cancellationToken)
+    {
+        if (run.Portfolio.MaxNewEntriesPerSession is not { } maxEntriesPerSession)
+        {
+            return true;
+        }
+
+        var nySessionDate = TradingLimitDay.At(submissionTime);
+        if (!sessionEntryQuota.IsSyncConfirmed(nySessionDate, out var unavailableDetail))
+        {
+            var reason = $"session_entry_quota_fill_history_unavailable ({unavailableDetail})";
+            logger.LogWarning("Skipping live entry for {Ticker} {StrategyName}: {Reason}", ticker, strategy.StrategyName, reason);
+            progress?.Report($"Skipped {ticker}: {reason}");
+            await SaveLiveEntryRejectionAuditAsync(run.RunName, ticker, strategy.StrategyName, decisionTimestamp, reason, signalJson, cancellationToken);
+            return false;
+        }
+
+        var reservationKey = intentId.ToString("N");
+        if (!sessionEntryQuota.TryReserve(nySessionDate, reservationKey, maxEntriesPerSession, out var currentSessionEntries))
+        {
+            var reason = $"max_new_entries_per_session_reached (SessionEntries: {currentSessionEntries}, Allowed: {maxEntriesPerSession})";
+            logger.LogWarning("Skipping live entry for {Ticker} {StrategyName}: {Reason}", ticker, strategy.StrategyName, reason);
+            progress?.Report($"Skipped {ticker}: {reason}");
+            await SaveLiveEntryRejectionAuditAsync(run.RunName, ticker, strategy.StrategyName, decisionTimestamp, reason, signalJson, cancellationToken);
+            return false;
+        }
+
+        return true;
+    }
+
+    // Formats the order planning rejection reason, failing closed on unpriceable pending opening orders and reporting
+    // cash_reserve_headroom_insufficient only when cash headroom (not stop distance or AccountRiskBudgetPct) prevented sizing.
+    private static string FormatOrderPlanRejectionReason(decimal cashReservePct, LiveCashReservePlanResult planResult)
+    {
+        if (planResult.UnpriceablePendingOrderTickers is { Count: > 0 } unpriceable)
+        {
+            return $"cash_reserve_pending_order_price_unavailable (Tickers: {String.Join(", ", unpriceable)}, ReservePct: {cashReservePct:F2})";
+        }
+
+        if (planResult.IsCashReserveLimited)
+        {
+            return $"cash_reserve_headroom_insufficient (AvailableCash: {planResult.EffectiveAvailableCash:F2}, " +
+                $"CashReserve: {planResult.CashReserve:F2}, InFlightReserved: {planResult.InFlightBefore:F2}, " +
+                $"Headroom: {planResult.Headroom ?? 0m:F2}, ReservePct: {cashReservePct:F2})";
+        }
+
+        return planResult.Plan?.RiskRejection?.Reason ??
+            planResult.Plan?.StopRejectionReason ??
+            "order_risk_plan_rejected";
+    }
+
+    // Summarizes loaded live catalysts and logs a structured warning whenever any article fails causal snapshot filtering.
+    private CatalystFilterDiagnostics? SummarizeAndLogDroppedLiveCatalysts(string runName, string ticker, IReadOnlyList<CatalystEvent> catalysts)
+    {
+        if (catalysts.Count == 0)
+        {
+            return null;
+        }
+
+        var diagnostics = StrategyDecisionRequestAssembler.SummarizeCatalystFiltering(catalysts);
+        var dropped = diagnostics.TotalLoaded - diagnostics.UsableCount;
+        if (dropped > 0)
+        {
+            logger.LogWarning(
+                "Dropped {DroppedCount} of {TotalLoaded} live catalyst article(s) for {RunName} {Ticker} " +
+                "(Usable={UsableCount}, MissingReceivedAt={MissingReceivedAt}, MissingDecisionAvailableAt={MissingDecisionAvailableAt}, " +
+                "MissingClassificationVersion={MissingClassificationVersion}, MissingAvailabilityEvidence={MissingAvailabilityEvidence}, " +
+                "DecisionBeforeReceived={DecisionBeforeReceived}).",
+                dropped,
+                diagnostics.TotalLoaded,
+                runName,
+                ticker,
+                diagnostics.UsableCount,
+                diagnostics.DroppedMissingReceivedAt,
+                diagnostics.DroppedMissingDecisionAvailableAt,
+                diagnostics.DroppedMissingClassificationVersion,
+                diagnostics.DroppedMissingAvailabilityEvidence,
+                diagnostics.DroppedDecisionBeforeReceived);
+        }
+
+        return diagnostics;
+    }
+
+    // Builds the fail-closed audit rejection reason when 100% of loaded live catalysts fail causal provenance checks.
+    private static string FormatLiveCatalystProvenanceUnavailableReason(CatalystFilterDiagnostics diagnostics) =>
+        $"catalyst_provenance_unavailable (Loaded: {diagnostics.TotalLoaded}, Usable: {diagnostics.UsableCount}, " +
+        $"MissingReceivedAt: {diagnostics.DroppedMissingReceivedAt}, " +
+        $"MissingDecisionAvailableAt: {diagnostics.DroppedMissingDecisionAvailableAt}, " +
+        $"MissingClassificationVersion: {diagnostics.DroppedMissingClassificationVersion}, " +
+        $"MissingAvailabilityEvidence: {diagnostics.DroppedMissingAvailabilityEvidence}, " +
+        $"DecisionBeforeReceived: {diagnostics.DroppedDecisionBeforeReceived})";
+
+    // Persists a live entry rejection audit record when the optional audit repository is configured.
+    private async Task SaveLiveEntryRejectionAuditAsync(
+        string runName,
+        string ticker,
+        string strategyName,
+        DateTimeOffset timestamp,
+        string reason,
+        string signalJson,
+        CancellationToken cancellationToken)
+    {
+        if (_auditRepo is null)
+        {
+            return;
+        }
+
+        await _auditRepo.SaveAuditAsync(
+            new DecisionAuditRecord
+            {
+                RunName = runName,
+                Ticker = ticker,
+                StrategyName = strategyName,
+                Timestamp = timestamp,
+                Decision = "Rejected",
+                RejectionReason = reason,
+                SignalJson = signalJson
+            },
+            cancellationToken);
     }
 
     private static string ResolveEntryOrderType(BacktestRunConfig run) =>

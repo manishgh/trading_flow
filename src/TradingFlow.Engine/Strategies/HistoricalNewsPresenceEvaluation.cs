@@ -50,7 +50,9 @@ public static class HistoricalNewsPresenceEvaluation
     public static bool HasStrictNewsRequirements(EntryRules rules) =>
         UsesMaxNewsAge(rules) ||
         rules.DrawdownQualification?.UsesEventContext == true ||
-        rules.VetoFreshNewsHours is not null;
+        rules.VetoFreshNewsHours is not null ||
+        rules.UsePreviousSessionCloseNewsWindow ||
+        rules.VetoContradictoryGuidance;
 
     /// <summary>
     /// True when <paramref name="rules"/> actively evaluates <see cref="EntryRules.MaxNewsAgeHours"/> (Tier-1 news,

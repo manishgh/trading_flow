@@ -1251,6 +1251,7 @@ public sealed class RunConfigWriter
         if (profile.Engine.MaxRetainedReplayBars <= 0 || profile.Engine.MaxStrategyWorkItems <= 0 ||
             profile.Engine.MaxRetainedCandidates <= 0 || profile.Portfolio.MaxExecutionOrderHistory <= 0)
             throw new InvalidOperationException("Replay bars, strategy work, retained candidates and execution order history must each have a positive limit.");
+        profile.Portfolio.ValidateControls();
 
         foreach (var ticker in request.Tickers)
         {
@@ -1346,6 +1347,11 @@ public sealed class RunConfigWriter
         // Opt-in rotation admission settings, written only when set so other runs are unchanged.
         if (portfolio.SameOpenExitsReleaseCapacity) yaml.AppendLine("  same_open_exits_release_capacity: true");
         if (portfolio.SizeFromMarkedEquity) yaml.AppendLine("  size_from_marked_equity: true");
+        // Opt-in cash reserve and session entry cap, written only when active so existing run hashes stay unchanged.
+        if (portfolio.CashReservePct > 0m)
+            yaml.AppendLine($"  cash_reserve_pct: {portfolio.CashReservePct.ToString(CultureInfo.InvariantCulture)}");
+        if (portfolio.MaxNewEntriesPerSession is { } maxNewEntriesPerSession)
+            yaml.AppendLine($"  max_new_entries_per_session: {maxNewEntriesPerSession}");
     }
 
     /// <summary>Quote a scalar the current reader can round-trip; reject characters it cannot preserve instead of changing them.</summary>

@@ -297,7 +297,34 @@ public sealed record PortfolioConfig(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool SameOpenExitsReleaseCapacity = false,
     // Size each new position's slot from marked equity (cash plus held positions at their last close) instead of starting
     // capital plus closed profits. Off keeps every existing sizing unchanged.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool SizeFromMarkedEquity = false);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool SizeFromMarkedEquity = false,
+    // Minimum share of sizing equity (0 to 95%) kept unallocated in cash so new entries preserve cash headroom.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] decimal CashReservePct = 0m,
+    // Optional cap on newly admitted entries per New York trading session; null leaves entries uncapped per session.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? MaxNewEntriesPerSession = null)
+{
+    /// <summary>
+    /// Validates portfolio-level cash reserve, per-session entry cap, and gross-exposure compatibility once
+    /// across YAML parsing, config writing, backtest replay, and live/paper execution.
+    /// </summary>
+    public void ValidateControls()
+    {
+        if (CashReservePct is < 0m or > 95m)
+        {
+            throw new InvalidOperationException("portfolio.cash_reserve_pct must be between 0 and 95.");
+        }
+
+        if (MaxNewEntriesPerSession is <= 0)
+        {
+            throw new InvalidOperationException("portfolio.max_new_entries_per_session must be at least 1 when specified.");
+        }
+
+        if (MaxGrossExposurePct is not null && CashReservePct > 0m)
+        {
+            throw new InvalidOperationException("portfolio.cash_reserve_pct cannot be combined with portfolio.max_gross_exposure_pct.");
+        }
+    }
+}
 
 public sealed record SignalSourceConfig(
     string Type,

@@ -795,6 +795,8 @@ public sealed partial class BacktestRunner(
             preparedMarket.WindowEnd,
             cancellationToken,
             progress);
+        var catalystDiagnostics = newsHistory?.GetFilterDiagnostics();
+        ValidateLoadedCatalystAdmissibility(run, strategies, catalystDiagnostics);
         var regimeCalendars = await BuildRegimeCalendarsAsync(
             run,
             strategies,
@@ -951,6 +953,8 @@ public sealed partial class BacktestRunner(
             .OrderBy(x => x.EntryTimestamp)
             .ThenBy(x => x.Ticker, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        var fineExecutionQuietIntervals = await ResolveAndPublishFineExecutionQuietIntervalsAsync(
+            run, strategies, candidates, tickerContexts, cancellationToken);
         if (_opportunityObserver is not null)
             await _opportunityObserver.ObserveAsync(CaptureOpportunities(run.RunName, run.Portfolio,
                 strategies, candidates, allBars, universeMembership, regimeCalendars), cancellationToken);
@@ -987,7 +991,7 @@ public sealed partial class BacktestRunner(
             ? await ExecuteEventPortfolioAsync(run, strategies, candidates, allBars,
                 universeMembership, regimeCalendars, portfolioExecutionJournal, cancellationToken)
             : accounting is not null || lossInputs is not null ? BuildUnifiedPortfolioTradesWithAudit(run.Portfolio, strategies, candidates,
-                universeMembership, regimeCalendars, allBars, portfolioExecutionJournal, accounting, lossInputs) : null;
+                universeMembership, regimeCalendars, allBars, portfolioExecutionJournal, accounting, lossInputs, fineExecutionQuietIntervals) : null;
         await PublishDataGapsAsync(run, batches, stoppingBatches, eventOutcome?.Trades ?? [], cancellationToken,
             eventOutcome?.DecisionHourCounts);
         if (eventOutcome?.State is { } nativeState && stoppingBatches.Count > 0)
@@ -1003,7 +1007,7 @@ public sealed partial class BacktestRunner(
             allBars,
             universeMembership,
             regimeCalendars,
-            portfolioExecutionJournal, eventOutcome);
+            portfolioExecutionJournal, eventOutcome, fineExecutionQuietIntervals);
         var unifiedCompletedTradesForAudit = unifiedPortfolio.CompletedTrades;
         var economicResultsComplete = unifiedPortfolio.EconomicResultsComplete && stoppingBatches.Count == 0;
         if (!economicResultsComplete)
@@ -1017,7 +1021,7 @@ public sealed partial class BacktestRunner(
             allBars,
             candidateDiagnostics,
             universeMembership,
-            regimeCalendars, strategies.Length == 1 ? eventOutcome : null, accounting, lossInputs);
+            regimeCalendars, strategies.Length == 1 ? eventOutcome : null, accounting, lossInputs, fineExecutionQuietIntervals);
         if (!economicResultsComplete)
         {
             strategyResults = strategyResults
@@ -1090,7 +1094,8 @@ public sealed partial class BacktestRunner(
             AccountLossReplay = BacktestAccountLossReplayReport.From(run.Engine.AccountLossReplay),
             DecisionContextEvidence = frozenEvidence?.Provenance ?? (_decisionContextProvider as FrozenManifestDecisionContextProvider)?.Provenance,
             HistoryEligibility = batches.Where(b => b.HistoryEligibility is not null)
-                .Select(b => b.HistoryEligibility!).OrderBy(h => h.StrategyId).ThenBy(h => h.Ticker).ToArray()
+                .Select(b => b.HistoryEligibility!).OrderBy(h => h.StrategyId).ThenBy(h => h.Ticker).ToArray(),
+            CatalystDiagnostics = catalystDiagnostics
         };
 
         result = AttachRetrospectiveProvenance(result, run);
@@ -1286,11 +1291,60 @@ public sealed partial class BacktestRunner(
                 "portfolio.max_execution_order_history must be greater than zero.");
         }
 
+        run.Portfolio.ValidateControls();
+
         if (run.Mode.Equals("live", StringComparison.OrdinalIgnoreCase) &&
             run.Execution.AllowLiveOrders &&
             run.Execution.DryRun)
         {
             throw new InvalidOperationException("Live orders cannot be enabled while dry_run is true.");
+        }
+    }
+
+    // Logs structured warnings for any dropped catalysts and fails closed when a catalyst-dependent run has zero usable articles.
+    private void ValidateLoadedCatalystAdmissibility(
+        BacktestRunConfig run,
+        IReadOnlyCollection<StrategyDefinition> strategies,
+        CatalystFilterDiagnostics? diagnostics)
+    {
+        if (diagnostics is null)
+        {
+            return;
+        }
+
+        var dropped = diagnostics.TotalLoaded - diagnostics.UsableCount;
+        if (dropped > 0)
+        {
+            _logger.LogWarning(
+                "Dropped {DroppedCount} of {TotalLoaded} loaded catalyst article(s) during causal snapshot filtering for run {RunName} " +
+                "(Usable={UsableCount}, MissingReceivedAt={MissingReceivedAt}, MissingDecisionAvailableAt={MissingDecisionAvailableAt}, " +
+                "MissingClassificationVersion={MissingClassificationVersion}, MissingAvailabilityEvidence={MissingAvailabilityEvidence}, " +
+                "DecisionBeforeReceived={DecisionBeforeReceived}).",
+                dropped,
+                diagnostics.TotalLoaded,
+                run.RunName,
+                diagnostics.UsableCount,
+                diagnostics.DroppedMissingReceivedAt,
+                diagnostics.DroppedMissingDecisionAvailableAt,
+                diagnostics.DroppedMissingClassificationVersion,
+                diagnostics.DroppedMissingAvailabilityEvidence,
+                diagnostics.DroppedDecisionBeforeReceived);
+        }
+
+        if (run.News.Enabled &&
+            strategies.Any(HistoricalNewsPresenceEvaluation.StrategyUsesNews) &&
+            diagnostics.TotalLoaded > 0 &&
+            diagnostics.UsableCount == 0)
+        {
+            throw new InvalidDataException(
+                $"Loaded {diagnostics.TotalLoaded} catalyst article(s) for run '{run.RunName}', but 0 were usable for strategy decisions " +
+                $"(missing ReceivedAt: {diagnostics.DroppedMissingReceivedAt}, " +
+                $"missing DecisionAvailableAt: {diagnostics.DroppedMissingDecisionAvailableAt}, " +
+                $"missing ClassificationVersion: {diagnostics.DroppedMissingClassificationVersion}, " +
+                $"missing AvailabilityEvidence: {diagnostics.DroppedMissingAvailabilityEvidence}, " +
+                $"DecisionAvailableAt before ReceivedAt: {diagnostics.DroppedDecisionBeforeReceived}). " +
+                "Continuing with zero usable catalysts would evaluate catalyst rules as if no news existed. " +
+                "Supply classified catalyst records with observed receipt and decision-availability timestamps before retrying.");
         }
     }
 

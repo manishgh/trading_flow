@@ -55,7 +55,19 @@ public sealed record BacktestResult(
     public RetrospectiveWishlistProvenance? RetrospectiveWishlist { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public RetrospectiveSubsetProvenance? RetrospectiveSubset { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public CatalystFilterDiagnostics? CatalystDiagnostics { get; init; }
 }
+
+/// <summary>Summarizes loaded catalysts versus catalysts dropped during causal snapshot filtering by exact missing or invalid field.</summary>
+public sealed record CatalystFilterDiagnostics(
+    int TotalLoaded,
+    int UsableCount,
+    int DroppedMissingReceivedAt,
+    int DroppedMissingDecisionAvailableAt,
+    int DroppedMissingClassificationVersion,
+    int DroppedMissingAvailabilityEvidence,
+    int DroppedDecisionBeforeReceived);
 
 /// <summary>Explicitly identifies hindsight selection separately from the original screen, VIX and prepared market evidence.</summary>
 public sealed record RetrospectiveSubsetProvenance(string OriginalPlanSha256, string SymbolsSha256, string SourceSha256,

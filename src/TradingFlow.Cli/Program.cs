@@ -63,6 +63,23 @@ if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.ResearchBacktestCommand.Pr
     return;
 }
 
+// Collects and seals Alpaca SIP trade-print archives for unresolved 5m gaps from a run's quiet-intervals.json.
+if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.CollectSipQuietIntervalsCommand.Name, StringComparison.Ordinal))
+{
+    using var quietCancellation = new CancellationTokenSource();
+    ConsoleCancelEventHandler cancelHandler = (_, signal) => { signal.Cancel = true; quietCancellation.Cancel(); };
+    Console.CancelKeyPress += cancelHandler;
+    try
+    {
+        Environment.ExitCode = await TradingFlow.Cli.CollectSipQuietIntervalsCommand.RunAsync(args[1..], Console.Out, quietCancellation.Token);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= cancelHandler;
+    }
+    return;
+}
+
 // Cleanup is a saved quant-review operation, independent of strategy promotion or broker execution.
 if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.BacktestInputCleanupCommand.Name, StringComparison.Ordinal))
 {

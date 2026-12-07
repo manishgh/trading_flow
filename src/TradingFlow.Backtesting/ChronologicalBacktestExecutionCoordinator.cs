@@ -33,6 +33,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
     private readonly IExecutionEventSink? _executionEvidence;
     private readonly HoldingDataRules? _holdingRules;
     private readonly IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? _fillSchedules;
+    private readonly IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? _confirmedQuietIntervals;
     private readonly SampledBacktestAccountLoss? _accountLoss;
     private readonly IEnumerator<AccountLossReplayBoundary>? _lossBoundaries;
     private readonly Func<string, DateTimeOffset, decimal?> _exactLossMark;
@@ -64,9 +65,10 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         HoldingDataRules? holdingRules = null,
         DecisionHourExecution? decisionHour = null,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? fillSchedules = null,
-        BacktestAccountLossInputs? accountLoss = null)
+        BacktestAccountLossInputs? accountLoss = null,
+        IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? confirmedQuietIntervals = null)
         : this(portfolio, Array.Empty<OhlcvBar>(), simulator, executionEvidence, holdingRules,
-            decisionHour, fillSchedules, accountLoss, marketTimeIndex)
+            decisionHour, fillSchedules, accountLoss, marketTimeIndex, confirmedQuietIntervals)
     {
     }
 
@@ -87,7 +89,8 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         DecisionHourExecution? decisionHour = null,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? fillSchedules = null,
         BacktestAccountLossInputs? accountLoss = null,
-        IExecutionMarketTimeIndex? marketTimeIndex = null)
+        IExecutionMarketTimeIndex? marketTimeIndex = null,
+        IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? confirmedQuietIntervals = null)
     {
         _portfolio = portfolio;
         _simulator = simulator ?? new DeterministicExecutionSimulator();
@@ -95,6 +98,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         _holdingRules = holdingRules;
         _decisionHour = decisionHour;
         _fillSchedules = fillSchedules ?? holdingRules?.Schedules ?? decisionHour?.Schedules;
+        _confirmedQuietIntervals = confirmedQuietIntervals;
         _exactLossMark = ExactLossMark;
         if (accountLoss?.Settings.Enabled == true)
         {
@@ -467,15 +471,23 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         foreach (var active in _active.Where(t => !t.IsTerminal && t.Plan.Candidate.ExecutionReplay is not null).ToArray())
         {
             var required = active.Plan.Candidate.ExecutionReplay!.RequiredSliceStarts;
-            if (active.NextRequiredSlice < required.Count)
+            while (active.NextRequiredSlice < required.Count)
             {
                 var expected = required[active.NextRequiredSlice];
-                if (expected.AddMinutes(5) <= timelineBar.AvailableAtUtc &&
-                    !HasExecutionBar(active.Plan.Candidate.Ticker, ExecutionReplayPolicy.Timeframe, expected))
+                if (expected.AddMinutes(5) > timelineBar.AvailableAtUtc ||
+                    HasExecutionBar(active.Plan.Candidate.Ticker, ExecutionReplayPolicy.Timeframe, expected))
                 {
-                    Fail(active, $"required_execution_slice_missing:{expected:O}");
-                    return;
+                    break;
                 }
+
+                if (CanSkipAsConfirmedQuietSlice(active, expected))
+                {
+                    active.NextRequiredSlice++;
+                    continue;
+                }
+
+                Fail(active, $"required_execution_slice_missing:{expected:O}");
+                return;
             }
         }
         var symbol = NormalizeSymbol(timelineBar.Bar.Ticker);
@@ -490,12 +502,13 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
             return;
         }
 
-        // A fine-policy order requires every authoritative regular-session slice
-        // while active. Never turn a gap into a no-touch observation.
+        // A fine-policy order requires every authoritative regular-session slice while active, except slices
+        // whose sealed SIP trade-print archive proved zero price-setting trades. Never turn an unproved gap into no-touch.
         var fineTrackers = trackers.Where(t => !t.IsTerminal && t.Plan.Candidate.ExecutionReplay is not null).ToArray();
         foreach (var tracker in fineTrackers)
         {
             var required = tracker.Plan.Candidate.ExecutionReplay!.RequiredSliceStarts;
+            SkipConfirmedQuietSlicesBefore(tracker, timelineBar.StartUtc);
             if (tracker.NextRequiredSlice >= required.Count) { Fail(tracker, "execution_past_terminal_boundary"); return; }
             var expected = required[tracker.NextRequiredSlice];
             if (timelineBar.StartUtc < expected) return; // extended hours, never executable under this policy
@@ -1231,8 +1244,8 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
             var entryPrice = tracker.EntryFilledNotional / tracker.EntryFilledQuantity;
             var exitPrice = tracker.ExitFilledNotional / tracker.ExitFilledQuantity;
             var grossProfit = tracker.IsShort
-                ? (entryPrice - exitPrice) * tracker.EntryFilledQuantity
-                : (exitPrice - entryPrice) * tracker.EntryFilledQuantity;
+                ? tracker.EntryFilledNotional - tracker.ExitFilledNotional
+                : tracker.ExitFilledNotional - tracker.EntryFilledNotional;
             var participation = tracker.EntryLiquidityVolume > 0m
                 ? tracker.EntryFilledQuantity / tracker.EntryLiquidityVolume * 100m
                 : 0m;
@@ -1322,6 +1335,57 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
     // Coverage is a source-identity lookup; it exposes no future price to admission.
     private bool HasExecutionBar(string ticker, string timeframe, DateTimeOffset timestamp) =>
         _marketIndex.ContainsBar(NormalizeSymbol(ticker), timeframe.Trim().ToLowerInvariant(), timestamp);
+
+    // Advances NextRequiredSlice across slices strictly before boundaryUtc that carry a verified SIP quiet-interval proof
+    // (zero price-setting trades), stopping immediately at the first observed bar or unproved missing slice.
+    private void SkipConfirmedQuietSlicesBefore(ExecutionTracker tracker, DateTimeOffset boundaryUtc)
+    {
+        var replay = tracker.Plan.Candidate.ExecutionReplay;
+        if (replay is null)
+        {
+            return;
+        }
+
+        var required = replay.RequiredSliceStarts;
+        while (tracker.NextRequiredSlice < required.Count)
+        {
+            var expected = required[tracker.NextRequiredSlice];
+            if (expected >= boundaryUtc || !CanSkipAsConfirmedQuietSlice(tracker, expected))
+            {
+                break;
+            }
+
+            tracker.NextRequiredSlice++;
+        }
+    }
+
+    // Allows skipping a missing five-minute holding slice only when sampled account loss is off, the slice is neither
+    // the opening entry slice nor a scheduled exit/terminal open requiring a market fill, no 5m bar exists, and a sealed
+    // SIP trade-print archive confirmed zero price-setting trades for that exact interval.
+    private bool CanSkipAsConfirmedQuietSlice(ExecutionTracker tracker, DateTimeOffset sliceStartUtc)
+    {
+        if (_accountLoss is not null || tracker.NextRequiredSlice == 0 || _confirmedQuietIntervals is null)
+        {
+            return false;
+        }
+
+        var replay = tracker.Plan.Candidate.ExecutionReplay;
+        if (replay is null || sliceStartUtc == replay.TerminalOpenUtc)
+        {
+            return false;
+        }
+
+        if (tracker.Plan.Candidate.ExitTimestamp is { } exitTimestamp &&
+            exitTimestamp.ToUniversalTime() == sliceStartUtc.ToUniversalTime())
+        {
+            return false;
+        }
+
+        var ticker = tracker.Plan.Candidate.Ticker;
+        return !HasExecutionBar(ticker, ExecutionReplayPolicy.Timeframe, sliceStartUtc) &&
+            _confirmedQuietIntervals.TryGetValue(NormalizeSymbol(ticker), out var quietSlices) &&
+            quietSlices.Contains(sliceStartUtc.ToUniversalTime());
+    }
 
     // Release only the cursor owned by this book; the caller retains the verified shared market index.
     public void Dispose() => _timelineCursor.Dispose();
