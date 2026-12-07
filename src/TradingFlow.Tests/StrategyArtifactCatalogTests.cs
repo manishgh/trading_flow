@@ -16,13 +16,15 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Twelve swing artifacts (including Post-Earnings Swing v2 2.0.0) and the three exact opening-range versions.
+                // Fifteen swing artifacts (including Checkpoint 3 Package C v2 2.0.0 variants) and the three exact opening-range versions.
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
+                "technical.bollinger-squeeze-breakout@2.0.0",
                 "technical.ema21-rejection-short@1.0.0",
                 "technical.ema21-rejection-short@1.1.0",
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
+                "technical.ema21-trend-pullback@2.0.0",
                 "technical.news-orb-breakdown@1.0.0",
                 "technical.news-orb-breakdown@2.0.0",
                 "technical.news-orb-swing@1.0.0",
@@ -31,7 +33,8 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
                 "technical.parabolic-exhaustion-short@1.0.0",
-                "technical.rubber-band-reclaim@1.0.0"
+                "technical.rubber-band-reclaim@1.0.0",
+                "technical.rubber-band-reclaim@2.0.0"
             },
             snapshot.ExecutableArtifacts
                 .Where(artifact => !IsTemporaryVariant(artifact.Identity))
@@ -65,10 +68,12 @@ public sealed class StrategyArtifactCatalogTests
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
+                "technical.bollinger-squeeze-breakout@2.0.0",
                 "technical.ema21-rejection-short@1.0.0",
                 "technical.ema21-rejection-short@1.1.0",
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
+                "technical.ema21-trend-pullback@2.0.0",
                 "technical.news-orb-breakdown@1.0.0",
                 "technical.news-orb-breakdown@2.0.0",
                 "technical.news-orb-swing@1.0.0",
@@ -77,7 +82,8 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
                 "technical.parabolic-exhaustion-short@1.0.0",
-                "technical.rubber-band-reclaim@1.0.0"
+                "technical.rubber-band-reclaim@1.0.0",
+                "technical.rubber-band-reclaim@2.0.0"
             },
             artifacts
                 .Where(item => !IsTemporaryVariant(item.Identity))

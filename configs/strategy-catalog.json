@@ -666,6 +666,60 @@
         "warmupSessions": 260,
         "legacyContentSha256": "070927ae46980f506a1acd1d5a8dff3542e3af29ec23cf6b8830a0599fd2fbb9"
       }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v2.yaml",
+      "strategyId": "technical.ema21-trend-pullback",
+      "semanticVersion": "2.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 7 December 2026 (packages-abc-and-system-gaps-design.md Checkpoint 3): Derived from technical.ema21-trend-pullback@1.1.0 (MTR-14) with close_vs_52w_high_descending candidate ranking, 5-session pre-earnings blackout + exit-before-earnings protection, and ATR trailing stop (1.5R activation, 2.0 ATR trail, 20-bar max hold). Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.ema21-trend-pullback",
+        "semanticVersion": "1.1.0",
+        "contentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/rubber-band-reclaim.bt-v2.yaml",
+      "strategyId": "technical.rubber-band-reclaim",
+      "semanticVersion": "2.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 7 December 2026 (packages-abc-and-system-gaps-design.md Checkpoint 3): Derived from technical.rubber-band-reclaim@1.0.0 with 5-session pre-earnings blackout + exit-before-earnings protection and ATR trailing stop (1.5R activation, 1.5 ATR trail, 20-bar max hold). Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.rubber-band-reclaim",
+        "semanticVersion": "1.0.0",
+        "contentSha256": "d556e04c828b9c2096be3c2e88ac3da937d076d47dac659f75c4a95e33b953c2"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v2.yaml",
+      "strategyId": "technical.bollinger-squeeze-breakout",
+      "semanticVersion": "2.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "bollinger-squeeze-as-traded-research-v1",
+      "reason": "Approved 7 December 2026 (packages-abc-and-system-gaps-design.md Checkpoint 3): Derived from technical.bollinger-squeeze-breakout@1.0.0 with close_vs_52w_high_descending candidate ranking, 5-session pre-earnings blackout + exit-before-earnings protection, and ATR trailing stop (1.5R activation, 2.0 ATR trail, 20-bar max hold). Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.bollinger-squeeze-breakout",
+        "semanticVersion": "1.0.0",
+        "contentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
     }
   ]
 }
