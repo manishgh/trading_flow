@@ -1140,13 +1140,14 @@ public sealed partial class BacktestRunner
         return drawdown;
     }
 
-    private static decimal CalculateMaxDrawdown(decimal startingCapital, IReadOnlyList<BacktestTrade> completedTrades)
+    /// <summary>Computes peak-to-trough realized drawdown percentage using the exact publication exit-timestamp ordering so backtest metrics reconcile with manifest verification on equal-exit ties.</summary>
+    internal static decimal CalculateMaxDrawdown(decimal startingCapital, IReadOnlyList<BacktestTrade> completedTrades)
     {
         var equity = startingCapital;
         var highWaterMark = startingCapital;
         var maxDrawdown = 0m;
 
-        foreach (var trade in completedTrades.OrderBy(x => x.ExitTimestamp))
+        foreach (var trade in OrderCompletedTradesForPublication(completedTrades))
         {
             equity += trade.NetProfit;
             highWaterMark = Math.Max(highWaterMark, equity);

@@ -2179,6 +2179,19 @@ public sealed partial class BacktestRunner(
         return Path.Combine(directory, $"s-{Guid.NewGuid():N}.ndjson");
     }
 
+    /// <summary>
+    /// Orders completed trades chronologically by exit timestamp with deterministic tie-breakers so published
+    /// <c>unified_completed_trades</c> journals satisfy manifest integrity and closed-trade drawdown verification.
+    /// </summary>
+    internal static IReadOnlyList<BacktestTrade> OrderCompletedTradesForPublication(IReadOnlyList<BacktestTrade> trades) =>
+        trades
+            .OrderBy(trade => trade.ExitTimestamp.ToUniversalTime())
+            .ThenBy(trade => trade.EntryTimestamp.ToUniversalTime())
+            .ThenBy(trade => trade.Ticker, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(trade => trade.StrategyName, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(trade => trade.CandidateId, StringComparer.Ordinal)
+            .ToArray();
+
     /// <summary>Publishes immutable results and journals, including SIP source evidence, into one hashed artifact set.</summary>
     private async Task<BacktestArtifactWriteResult> WriteResultAsync(
         string resultPath,
@@ -2236,12 +2249,13 @@ public sealed partial class BacktestRunner(
                 portfolioExecutionJournal.ReadAsync(token),
                 cancellationToken: token),
             cancellationToken);
+        var orderedUnifiedCompletedTrades = OrderCompletedTradesForPublication(unifiedCompletedTrades);
         var unifiedCompletedTradesPath = Path.ChangeExtension(exclusivePath, ".unified-completed-trades.json");
         await _artifactWriter.WriteStreamExclusiveAsync(
             unifiedCompletedTradesPath,
             (stream, token) => JsonSerializer.SerializeAsync(
                 stream,
-                unifiedCompletedTrades,
+                orderedUnifiedCompletedTrades,
                 cancellationToken: token),
             cancellationToken);
         var manifestPath = Path.ChangeExtension(exclusivePath, ".manifest.json");
@@ -2251,7 +2265,7 @@ public sealed partial class BacktestRunner(
             await BacktestArtifactIntegrity.CreateReferenceAsync(artifactRoot, "candidate_evidence", candidateEvidencePath, candidateEvidenceCount, cancellationToken),
             await BacktestArtifactIntegrity.CreateReferenceAsync(artifactRoot, "candidate_hypotheses", candidateHypothesisAuditPath, candidateHypothesisJournal.Count, cancellationToken),
             await BacktestArtifactIntegrity.CreateReferenceAsync(artifactRoot, "unified_portfolio_execution", portfolioExecutionAuditPath, portfolioExecutionJournal.Count, cancellationToken),
-            await BacktestArtifactIntegrity.CreateReferenceAsync(artifactRoot, "unified_completed_trades", unifiedCompletedTradesPath, unifiedCompletedTrades.Count, cancellationToken)
+            await BacktestArtifactIntegrity.CreateReferenceAsync(artifactRoot, "unified_completed_trades", unifiedCompletedTradesPath, orderedUnifiedCompletedTrades.Count, cancellationToken)
         };
         // Preserve the independent valuation grid alongside native fills and source-session marks.
         if (result.PortfolioState is not null)

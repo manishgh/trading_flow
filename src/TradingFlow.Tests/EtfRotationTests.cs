@@ -238,7 +238,7 @@ public sealed class EtfRotationTests
         Assert.Equal(screen.ManifestSha256, result.Validation.BiasRisk.UniverseManifestSha256);
         var completedTradesPath = Path.ChangeExtension(result.ResultPath, ".unified-completed-trades.json");
         var published = JsonSerializer.Deserialize<BacktestTrade[]>(await File.ReadAllTextAsync(completedTradesPath));
-        Assert.Equal(result.UnifiedPortfolio!.CompletedTrades, published);
+        Assert.Equal(BacktestRunner.OrderCompletedTradesForPublication(result.UnifiedPortfolio!.CompletedTrades), published);
         return result;
     }
 

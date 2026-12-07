@@ -635,6 +635,132 @@ public sealed class Checkpoint1SystemGapsTests
         }
     }
 
+    [Fact]
+    public void OrderCompletedTradesForPublication_SortsByExitTimestampWithDeterministicTieBreakers()
+    {
+        var day1 = new DateTimeOffset(2026, 5, 2, 4, 0, 0, TimeSpan.Zero);
+        var day2 = new DateTimeOffset(2026, 5, 3, 4, 0, 0, TimeSpan.Zero);
+        var day5Utc = new DateTimeOffset(2026, 5, 6, 4, 0, 0, TimeSpan.Zero);
+        var day5Edt = new DateTimeOffset(2026, 5, 6, 0, 0, 0, TimeSpan.FromHours(-4)); // identical instant to day5Utc
+        var day10 = new DateTimeOffset(2026, 5, 11, 4, 0, 0, TimeSpan.Zero);
+
+        var trades = new[]
+        {
+            new BacktestTrade("CIEN", "StratA", "long", day1, day10, 10, 100m, 110m, 95m, 120m, "max_hold_bars", 100m, 0m, 100m, CandidateId: "c-cien"),
+            new BacktestTrade("APA", "StratA", "long", day2, day5Utc, 10, 30m, 29m, 29m, 35m, "stop_loss", -10m, 0m, -10m, CandidateId: "c-apa-later-entry"),
+            new BacktestTrade("APA", "StratB", "long", day1, day5Edt, 10, 30m, 29m, 29m, 35m, "stop_loss", -10m, 0m, -10m, CandidateId: "c-apa-stratB"),
+            new BacktestTrade("APA", "StratA", "long", day1, day5Utc, 10, 30m, 20m, 20m, 35m, "stop_loss", -1000m, 0m, -1000m, CandidateId: "c-apa-2"),
+            new BacktestTrade("APA", "StratA", "long", day1, day5Edt, 10, 30m, 40m, 20m, 40m, "take_profit", 1000m, 0m, 1000m, CandidateId: "c-apa-1"),
+            new BacktestTrade("FIVE", "StratA", "long", day1, day5Utc, 10, 50m, 48m, 48m, 60m, "stop_loss", -20m, 0m, -20m, CandidateId: "c-five")
+        };
+
+        var ordered = BacktestRunner.OrderCompletedTradesForPublication(trades);
+
+        Assert.Equal(
+            ["c-apa-1", "c-apa-2", "c-apa-stratB", "c-five", "c-apa-later-entry", "c-cien"],
+            ordered.Select(t => t.CandidateId).ToArray());
+
+        // Equal-exit-timestamp drawdown must be invariant to caller input order and match published trade sequence:
+        // c-apa-1 (+1000 -> 11,000 HWM), then c-apa-2 (-1000 -> 10,000 => 9.0909% DD), not 10.0000% from reversed order.
+        var equalExitPair = new[] { trades[3], trades[4] }; // input has c-apa-2 (-1000) before c-apa-1 (+1000)
+        var reversedPair = new[] { trades[4], trades[3] };
+        var ddFromUnsorted = Decimal.Round(BacktestRunner.CalculateMaxDrawdown(10_000m, equalExitPair), 4);
+        var ddFromOrdered = Decimal.Round(BacktestRunner.CalculateMaxDrawdown(10_000m, reversedPair), 4);
+        Assert.Equal(9.0909m, ddFromUnsorted);
+        Assert.Equal(ddFromOrdered, ddFromUnsorted);
+    }
+
+    [Fact]
+    public async Task BacktestRunner_OverlappingTradesExitingOutOfEntryOrder_WritesExitOrderedArtifactAndPassesVerification()
+    {
+        var tempDir = CreateTempDirectory();
+        try
+        {
+            // Construct bars for AAA and BBB where both enter on the same day, BBB stops out on the next session,
+            // and AAA holds until max_hold_bars (4 sessions later) so EntryTimestamp/Ticker order diverges from ExitTimestamp order.
+            var startDate = new DateOnly(2025, 11, 10);
+            var tradingDays = new List<DateOnly>();
+            for (var d = startDate; tradingDays.Count < 35; d = d.AddDays(1))
+            {
+                if (d.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday) continue;
+                tradingDays.Add(d);
+            }
+
+            var bars = new List<OhlcvBar>();
+            for (var i = 0; i < tradingDays.Count; i++)
+            {
+                var openTime = new DateTimeOffset(tradingDays[i].ToDateTime(new TimeOnly(9, 30)), TimeSpan.FromHours(-5)).ToUniversalTime();
+                // AAA trends gently upward and holds to max_hold_bars.
+                var aaaOpen = 50m + i * 0.25m;
+                var aaaClose = aaaOpen + 0.15m;
+                bars.Add(new OhlcvBar("AAA", openTime, "1d", aaaOpen, aaaClose + 0.2m, aaaOpen - 0.15m, aaaClose, 1_000_000m,
+                    DataFeed: "sip", AdjustmentPolicy: "all"));
+
+                // BBB rises steadily so it enters alongside AAA, then flashes an intraday low wick that hits its stop_loss
+                // before AAA reaches max_hold_bars (4 sessions later).
+                var bbbOpen = 60m + i * 0.25m;
+                var bbbClose = bbbOpen + 0.15m;
+                var bbbLow = (i >= 18 && i % 2 == 1) ? bbbOpen - 15m : bbbOpen - 0.15m;
+                bars.Add(new OhlcvBar("BBB", openTime, "1d", bbbOpen, bbbClose + 0.2m, bbbLow, bbbClose, 1_000_000m,
+                    DataFeed: "sip", AdjustmentPolicy: "all"));
+            }
+
+            var strategy = CreateSimpleDailyLongStrategy("exit_order_strat", "Exit Order Strat") with
+            {
+                ExitRules = CreateSimpleDailyLongStrategy("exit_order_strat", "Exit Order Strat").ExitRules with
+                {
+                    StopAtrMultiple = 1.5m,
+                    TargetRMultiple = 10.0m,
+                    MaxHoldBars = 4
+                }
+            };
+            var run = CreateDailyBacktestConfig(tempDir, ["AAA", "BBB"], bars.Min(b => b.Timestamp), bars.Max(b => b.Timestamp));
+
+            var runner = new BacktestRunner(
+                new SimpleYamlReader(),
+                CreateEmptyCatalog(tempDir),
+                marketDataProviderFactory: _ => new InMemoryMarketDataProvider(bars));
+            var resultPath = Path.Combine(tempDir, "results", "exit-order-result.json");
+            var result = await runner.RunAsync(run, [strategy], DateTimeOffset.UtcNow, resultPath, CancellationToken.None);
+
+            Assert.True(result.EconomicResultsComplete);
+            Assert.NotNull(result.UnifiedPortfolio);
+            var trades = result.UnifiedPortfolio!.CompletedTrades;
+            Assert.Contains(trades, t => t.Ticker == "AAA");
+            Assert.Contains(trades, t => t.Ticker == "BBB");
+
+            // Confirm the scenario actually produced overlapping trades whose Entry/Ticker order differs from ExitTimestamp order.
+            var hasOutOfExitOrderInEntrySort = false;
+            for (var i = 1; i < trades.Count; i++)
+            {
+                if (trades[i].ExitTimestamp < trades[i - 1].ExitTimestamp)
+                {
+                    hasOutOfExitOrderInEntrySort = true;
+                    break;
+                }
+            }
+            Assert.True(hasOutOfExitOrderInEntrySort, "Expected overlapping trades with out-of-order exit timestamps when sorted by entry.");
+
+            // Published unified_completed_trades artifact must be monotonically ordered by ExitTimestamp.
+            var publishedTradesPath = Path.ChangeExtension(result.ResultPath, ".unified-completed-trades.json");
+            var publishedTrades = JsonSerializer.Deserialize<BacktestTrade[]>(await File.ReadAllTextAsync(publishedTradesPath))!;
+            Assert.Equal(trades.Count, publishedTrades.Length);
+            for (var i = 1; i < publishedTrades.Length; i++)
+            {
+                Assert.True(publishedTrades[i].ExitTimestamp >= publishedTrades[i - 1].ExitTimestamp);
+            }
+
+            // Full manifest + semantic + native state verification must now succeed cleanly.
+            var publication = await BacktestResearchPublication.VerifyAsync(
+                result.ResultPath, CancellationToken.None, result.ArtifactManifestPath);
+            Assert.False(String.IsNullOrWhiteSpace(publication.ManifestSha256));
+        }
+        finally
+        {
+            Directory.Delete(tempDir, recursive: true);
+        }
+    }
+
     // -------------------------------------------------------------------------
     // 2.5 — Dropped Catalysts Diagnostics & Fail-Closed Guard
     // -------------------------------------------------------------------------
