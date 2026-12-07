@@ -125,4 +125,11 @@ public sealed record TradeSignal(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Ema21RejectionDetail = null,
     // True when short_setup_type parabolic_shooting_star_breakdown triggered on bar D; omitted when false.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsParabolicShootingStarBreakdown = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ParabolicShootingStarRejectionDetail = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ParabolicShootingStarRejectionDetail = null,
+    // Resolved entry relative volume (cumulative or slot per MinVolumeSpikeSource) for shared portfolio candidate ranking; omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? RelativeVolume = null,
+    // Point-in-time upcoming earnings proximity context (populated when strategy configures earnings rules); omitted when null/false.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? UpcomingEarningsDaysAway = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateOnly? UpcomingEarningsReportDate = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TradingFlow.Domain.Earnings.EarningsReleaseWindow? UpcomingEarningsReleaseWindow = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool EarningsScheduleUnavailable = false);

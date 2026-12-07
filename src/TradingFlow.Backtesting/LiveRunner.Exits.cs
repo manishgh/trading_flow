@@ -1,10 +1,13 @@
 ﻿using System.Text.Json;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Domain.Earnings;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
+using TradingFlow.Engine.Earnings;
+using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Pipeline;
 using TradingFlow.Engine.Strategies;
@@ -15,9 +18,11 @@ using TradingFlow.Engine.Execution;
 
 namespace TradingFlow.Backtesting;
 
-// Technical-exit + broker trailing-stop handling (LiveRunner partial split).
+// Technical-exit, pre-earnings exit, and bidirectional broker trailing-stop handling (LiveRunner partial split).
 public sealed partial class LiveRunner
 {
+    // Evaluates technical, time, and pre-earnings exits for a run-owned open long or short position and updates
+    // protective broker trailing stops (raising sell stops for longs; lowering buy stops for shorts) when no exit fires.
     private async Task<bool> TrySubmitTechnicalExitAsync(
         BacktestRunConfig run,
         StrategyDefinition strategy,
@@ -26,6 +31,8 @@ public sealed partial class LiveRunner
         IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> snapshotsByTimeframe,
         IReadOnlyCollection<ActiveBrokerOrder> openOrders,
         IReadOnlyCollection<BrokerPosition> openPositions,
+        IEarningsScheduleLookup? pollEarningsLookup,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules,
         CancellationToken cancellationToken,
         IProgress<string>? progress)
     {
@@ -42,12 +49,13 @@ public sealed partial class LiveRunner
 
         var position = openPositions.FirstOrDefault(x =>
             x.Ticker.Equals(ticker, StringComparison.OrdinalIgnoreCase) &&
-            x.Qty > 0 &&
-            !x.Side.Equals("short", StringComparison.OrdinalIgnoreCase));
+            x.Qty != 0m);
         if (position is null)
         {
             return false;
         }
+
+        var isShort = IsShortBrokerPosition(position);
 
         var ownedPositions = (await _positionLedger.ListCurrentForRunAsync(
                 _executionRunContext.RunId,
@@ -101,13 +109,6 @@ public sealed partial class LiveRunner
             return false;
         }
 
-        var entryTimestamp = entryState.BrokerTimestampUtc ?? entryIntent.CreatedAtUtc;
-        var entryIndex = FindFirstBarIndexAtOrAfter(executionBars, entryTimestamp);
-        if (entryIndex >= executionBars.Count)
-        {
-            return true;
-        }
-
         var entryPrice = position.EntryPrice > 0
             ? position.EntryPrice
             : entryState.FillPrice ?? entryIntent.LimitPrice ?? 0m;
@@ -120,14 +121,62 @@ public sealed partial class LiveRunner
             return false;
         }
 
+        var entryTimestamp = entryState.BrokerTimestampUtc ?? entryIntent.CreatedAtUtc;
+        var entryIndex = FindFirstBarIndexAtOrAfter(executionBars, entryTimestamp);
+        if (entryIndex >= executionBars.Count)
+        {
+            // Even when filled on the current still-open session bar, honor exit_before_earnings_close immediately.
+            var sameDayPreEarningsReason = TryGetLivePreEarningsExitReason(strategy, ticker, pollEarningsLookup, schedules);
+            if (sameDayPreEarningsReason is not null)
+            {
+                return await SubmitConfirmedLiveExitAsync(
+                    run,
+                    strategy,
+                    ticker,
+                    isShort,
+                    position,
+                    ownedPosition,
+                    entryPrice,
+                    sameDayPreEarningsReason,
+                    executionBars[^1].Close,
+                    _timeProvider.GetUtcNow(),
+                    cancellationToken,
+                    progress);
+            }
+
+            return true;
+        }
+
         var latestSnapshot = executionSnapshots[^1];
         var fallbackVolatility = strategy.ExitRules.ResolveVolatilityUnit(latestSnapshot) ?? 0m;
         var initialStopLossPrice = entryIntent.StopPrice is > 0m
             ? entryIntent.StopPrice.Value
-            : entryPrice - (fallbackVolatility * strategy.ExitRules.StopAtrMultiple);
-        var stopDistance = entryPrice - initialStopLossPrice;
+            : isShort
+                ? entryPrice + (fallbackVolatility * strategy.ExitRules.StopAtrMultiple)
+                : entryPrice - (fallbackVolatility * strategy.ExitRules.StopAtrMultiple);
+        var stopDistance = isShort
+            ? initialStopLossPrice - entryPrice
+            : entryPrice - initialStopLossPrice;
         if (stopDistance <= 0)
         {
+            // Honor exit_before_earnings_close even for no-stop strategies or when stop distance is unavailable.
+            if (TryGetLivePreEarningsExitReason(strategy, ticker, pollEarningsLookup, schedules) is { } noStopPreEarningsReason)
+            {
+                return await SubmitConfirmedLiveExitAsync(
+                    run,
+                    strategy,
+                    ticker,
+                    isShort,
+                    position,
+                    ownedPosition,
+                    entryPrice,
+                    noStopPreEarningsReason,
+                    executionBars[^1].Close,
+                    _timeProvider.GetUtcNow(),
+                    cancellationToken,
+                    progress);
+            }
+
             logger.LogWarning(
                 "Cannot evaluate technical exit for {Ticker} {StrategyName}; stop distance is invalid. Entry={EntryPrice} Stop={StopLossPrice}",
                 ticker,
@@ -140,17 +189,129 @@ public sealed partial class LiveRunner
         var configuredTakeProfitPrice = ReadDecimalProperty(entryIntent.RequestJson, "takeProfitPrice");
         var takeProfitPrice = configuredTakeProfitPrice is > 0m
             ? configuredTakeProfitPrice.Value
-            : entryPrice + (stopDistance * strategy.ExitRules.TargetRMultiple);
+            : isShort
+                ? entryPrice - (stopDistance * strategy.ExitRules.TargetRMultiple)
+                : entryPrice + (stopDistance * strategy.ExitRules.TargetRMultiple);
         var currentStopLossPrice = initialStopLossPrice;
-        var highestHighSinceEntry = entryPrice;
+        var (exitReason, exitPrice, exitSignalTimestamp) = EvaluateOpenPositionExits(
+            strategy,
+            isShort,
+            executionBars,
+            executionSnapshots,
+            entryIndex,
+            entryTimestamp,
+            entryPrice,
+            initialStopLossPrice,
+            takeProfitPrice,
+            stopDistance,
+            ref currentStopLossPrice);
 
-        string? exitReason = null;
-        decimal? exitPrice = null;
-        DateTimeOffset exitSignalTimestamp = DateTimeOffset.UtcNow;
+        if (exitReason is null &&
+            TryGetLivePreEarningsExitReason(strategy, ticker, pollEarningsLookup, schedules) is { } preEarningsReason)
+        {
+            exitReason = preEarningsReason;
+            exitPrice = executionBars[^1].Close;
+            exitSignalTimestamp = _timeProvider.GetUtcNow();
+        }
+
+        if (exitReason is null)
+        {
+            await TryUpdateBrokerTrailingStopAsync(
+                strategy,
+                ticker,
+                isShort,
+                ownedPosition.PositionGenerationEventId,
+                openOrders,
+                initialStopLossPrice,
+                currentStopLossPrice,
+                cancellationToken,
+                progress);
+
+            return false;
+        }
+
+        return await SubmitConfirmedLiveExitAsync(
+            run,
+            strategy,
+            ticker,
+            isShort,
+            position,
+            ownedPosition,
+            entryPrice,
+            exitReason,
+            exitPrice,
+            exitSignalTimestamp,
+            cancellationToken,
+            progress);
+    }
+
+    // Walks completed execution bars since entry for either a long or short open position, updating the trailing stop
+    // watermark and returning the first triggered stop, target, technical, or time exit.
+    private (string? ExitReason, decimal? ExitPrice, DateTimeOffset SignalTimestamp) EvaluateOpenPositionExits(
+        StrategyDefinition strategy,
+        bool isShort,
+        IReadOnlyList<OhlcvBar> executionBars,
+        IReadOnlyList<IndicatorSnapshot> executionSnapshots,
+        int entryIndex,
+        DateTimeOffset entryTimestamp,
+        decimal entryPrice,
+        decimal initialStopLossPrice,
+        decimal takeProfitPrice,
+        decimal stopDistance,
+        ref decimal currentStopLossPrice)
+    {
         var exitStartIndex = TimeframeParser.IsDailyOrHigher(strategy.Execution.Timeframe) ||
             !strategy.ExitRules.AllowSameBarStopTarget
             ? entryIndex + 1
             : entryIndex;
+
+        if (isShort)
+        {
+            var lowestLowSinceEntry = entryPrice;
+            for (var index = exitStartIndex; index < executionBars.Count; index++)
+            {
+                var bar = executionBars[index];
+                var snapshot = executionSnapshots[index];
+                var previousSnapshot = index > 0 ? executionSnapshots[index - 1] : null;
+                currentStopLossPrice = _technicalExecutionEngine.CalculateEffectiveShortStopLoss(
+                    strategy,
+                    snapshot,
+                    entryPrice,
+                    stopDistance,
+                    initialStopLossPrice,
+                    currentStopLossPrice,
+                    lowestLowSinceEntry);
+
+                if (strategy.ExitRules.HasProtectiveStop && bar.High >= currentStopLossPrice)
+                {
+                    var stopReason = currentStopLossPrice < initialStopLossPrice ? "trailing_stop" : "stop_loss";
+                    return (stopReason, currentStopLossPrice, bar.Timestamp);
+                }
+
+                if (strategy.ExitRules.HasProfitTarget && bar.Low <= takeProfitPrice)
+                {
+                    return ("take_profit", takeProfitPrice, bar.Timestamp);
+                }
+
+                var shortReason = TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(
+                    strategy,
+                    snapshot,
+                    index - entryIndex,
+                    bar.Timestamp,
+                    entryTimestamp,
+                    previousSnapshot);
+                if (shortReason is not null)
+                {
+                    return (shortReason, bar.Close, bar.Timestamp);
+                }
+
+                lowestLowSinceEntry = Math.Min(lowestLowSinceEntry, bar.Low);
+            }
+
+            return (null, null, DateTimeOffset.UtcNow);
+        }
+
+        var highestHighSinceEntry = entryPrice;
         for (var index = exitStartIndex; index < executionBars.Count; index++)
         {
             var exitPriceLogTrend = TechnicalExecutionEngine.ComputeLogTrend(
@@ -175,10 +336,7 @@ public sealed partial class LiveRunner
                 Math.Max(highestHighSinceEntry, executionBars[index].High),
                 index - entryIndex))
             {
-                exitReason = "confirmed_vwap_failure";
-                exitPrice = executionBars[index].Close;
-                exitSignalTimestamp = executionBars[index].Timestamp;
-                break;
+                return ("confirmed_vwap_failure", executionBars[index].Close, executionBars[index].Timestamp);
             }
 
             var (candidateExitPrice, candidateExitReason) = _technicalExecutionEngine.EvaluateBarForExit(
@@ -199,28 +357,84 @@ public sealed partial class LiveRunner
 
             if (candidateExitReason is not null)
             {
-                exitReason = candidateExitReason;
-                exitPrice = candidateExitPrice;
-                exitSignalTimestamp = executionBars[index].Timestamp;
-                break;
+                return (candidateExitReason, candidateExitPrice, executionBars[index].Timestamp);
             }
         }
 
-        if (exitReason is null)
-        {
-            await TryRaiseBrokerTrailingStopAsync(
-                strategy,
-                ticker,
-                ownedPosition.PositionGenerationEventId,
-                openOrders,
-                initialStopLossPrice,
-                currentStopLossPrice,
-                cancellationToken,
-                progress);
+        return (null, null, DateTimeOffset.UtcNow);
+    }
 
-            return false;
+    // Evaluates exit_before_earnings_close for an open live/paper position using immediate-exit timing (fillAtNextOpen = false)
+    // against the per-poll prefetched earnings lookup. Logs errors without throwing so unrelated technical exits still run.
+    private string? TryGetLivePreEarningsExitReason(
+        StrategyDefinition strategy,
+        string ticker,
+        IEarningsScheduleLookup? pollEarningsLookup,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules)
+    {
+        if (!strategy.ExitRules.ExitBeforeEarningsClose)
+        {
+            return null;
         }
 
+        if (pollEarningsLookup is UnavailableEarningsScheduleLookup)
+        {
+            return null;
+        }
+
+        if (pollEarningsLookup is null)
+        {
+            logger.LogError(
+                "Earnings schedule lookup is unavailable while evaluating exit_before_earnings_close for open position {Ticker} {StrategyName}.",
+                ticker,
+                strategy.StrategyName);
+            return null;
+        }
+
+        try
+        {
+            var nowUtc = _timeProvider.GetUtcNow().ToUniversalTime();
+            var decisionDate = EarningsProximityCalculator.ResolveExchangeDate(nowUtc, strategy.Session.ExchangeTimezone);
+            var lookupEndDate = EarningsProximityCalculator.ResolveLookupEndDate(
+                decisionDate,
+                excludeDaysBeforeEarnings: null,
+                exitBeforeEarningsClose: true);
+            var events = pollEarningsLookup.GetKnownUpcomingEarnings(ticker, nowUtc, decisionDate, lookupEndDate);
+            return TechnicalExecutionEngine.GetPreEarningsExitReason(
+                strategy,
+                decisionDate,
+                nowUtc,
+                events,
+                fillAtNextOpen: false,
+                schedules);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "Earnings schedule lookup failed while evaluating exit_before_earnings_close for open position {Ticker} {StrategyName}.",
+                ticker,
+                strategy.StrategyName);
+            return null;
+        }
+    }
+
+    // Confirms the live broker position is still open in the same direction, submits the durable position exit command,
+    // and records execution and decision audit entries.
+    private async Task<bool> SubmitConfirmedLiveExitAsync(
+        BacktestRunConfig run,
+        StrategyDefinition strategy,
+        string ticker,
+        bool isShort,
+        BrokerPosition position,
+        PositionLedgerSnapshot ownedPosition,
+        decimal entryPrice,
+        string exitReason,
+        decimal? exitPrice,
+        DateTimeOffset exitSignalTimestamp,
+        CancellationToken cancellationToken,
+        IProgress<string>? progress)
+    {
         logger.LogInformation(
             "Technical exit triggered for {Ticker} {StrategyName}. Reason={ExitReason} SignalTime={SignalTime} EstimatedExitPrice={ExitPrice}",
             ticker,
@@ -236,11 +450,11 @@ public sealed partial class LiveRunner
                 "Technical exits require the durable order command service and execution run context.");
         }
 
-        var refreshedPosition = (await _brokerClient.GetOpenPositionsAsync(cancellationToken))
+        var refreshedPosition = (await _brokerClient!.GetOpenPositionsAsync(cancellationToken))
             .FirstOrDefault(candidate =>
                 candidate.Ticker.Equals(ticker, StringComparison.OrdinalIgnoreCase) &&
-                candidate.Qty > 0m &&
-                !candidate.Side.Equals("short", StringComparison.OrdinalIgnoreCase));
+                candidate.Qty != 0m &&
+                IsShortBrokerPosition(candidate) == isShort);
         if (refreshedPosition is null)
         {
             logger.LogInformation(
@@ -310,9 +524,12 @@ public sealed partial class LiveRunner
         return true;
     }
 
-    private async Task TryRaiseBrokerTrailingStopAsync(
+    // Updates run-owned protective broker stop legs when ATR/MTR trailing stop tightens beyond $0.01:
+    // raises sell stops for long positions and lowers buy stops for short positions, never loosening past initialStopLossPrice.
+    private async Task TryUpdateBrokerTrailingStopAsync(
         StrategyDefinition strategy,
         string ticker,
+        bool isShort,
         long positionGenerationEventId,
         IReadOnlyCollection<ActiveBrokerOrder> openOrders,
         decimal initialStopLossPrice,
@@ -320,22 +537,29 @@ public sealed partial class LiveRunner
         CancellationToken cancellationToken,
         IProgress<string>? progress)
     {
+        var tightenedFromInitial = isShort
+            ? calculatedStopLossPrice < initialStopLossPrice
+            : calculatedStopLossPrice > initialStopLossPrice;
         if (_brokerClient is null ||
             _orderIntents is null ||
             !strategy.ExitRules.EnableAtrTrailingStop ||
-            calculatedStopLossPrice <= initialStopLossPrice ||
+            calculatedStopLossPrice <= 0m ||
+            !tightenedFromInitial ||
             positionGenerationEventId <= 0)
         {
             return;
         }
 
+        var expectedStopSide = isShort ? "buy" : "sell";
         var candidateStopOrders = openOrders
             .Where(order =>
                 order.Ticker.Equals(ticker, StringComparison.OrdinalIgnoreCase) &&
-                order.Side.Equals("sell", StringComparison.OrdinalIgnoreCase) &&
+                order.Side.Equals(expectedStopSide, StringComparison.OrdinalIgnoreCase) &&
                 order.OrderType is "stop" or "stop_limit" &&
                 order.StopPrice is not null &&
-                calculatedStopLossPrice > order.StopPrice.Value + 0.01m)
+                (isShort
+                    ? calculatedStopLossPrice < order.StopPrice.Value - 0.01m
+                    : calculatedStopLossPrice > order.StopPrice.Value + 0.01m))
             .OrderByDescending(order => order.CreatedAt)
             .ToArray();
         if (candidateStopOrders.Length == 0)
@@ -367,6 +591,7 @@ public sealed partial class LiveRunner
                 "Trailing-stop replacement requires the common order command service.");
         }
 
+        var replacementReason = isShort ? "atr_trailing_stop_lower" : "atr_trailing_stop_raise";
         foreach (var stopOrder in stopOrders)
         {
             await _orderSubmissionService.ReplaceProtectiveStopAsync(
@@ -375,20 +600,26 @@ public sealed partial class LiveRunner
                     stopOrder.OrderId,
                     ticker,
                     calculatedStopLossPrice,
-                    "atr_trailing_stop_raise",
+                    replacementReason,
                     _timeProvider.GetUtcNow().ToUniversalTime()),
                 _brokerClient,
                 cancellationToken);
         }
 
+        var actionVerb = isShort ? "Lowered" : "Raised";
         logger.LogInformation(
-            "Raised {StopCount} trailing stop tranche(s) for {Ticker} {StrategyName}. NewStop={StopLossPrice}",
+            "{ActionVerb} {StopCount} trailing stop tranche(s) for {Ticker} {StrategyName}. NewStop={StopLossPrice}",
+            actionVerb,
             stopOrders.Count,
             ticker,
             strategy.StrategyName,
             calculatedStopLossPrice);
-        progress?.Report($"Raised trailing stop for {ticker} to {calculatedStopLossPrice:0.00}.");
+        progress?.Report($"{actionVerb} trailing stop for {ticker} to {calculatedStopLossPrice:0.00}.");
     }
+
+    // Resolves short broker position direction from explicit Side or signed Qty.
+    private static bool IsShortBrokerPosition(BrokerPosition position) =>
+        position.Side.Equals("short", StringComparison.OrdinalIgnoreCase) || position.Qty < 0m;
 
     private static decimal? ReadDecimalProperty(string json, string propertyName)
     {

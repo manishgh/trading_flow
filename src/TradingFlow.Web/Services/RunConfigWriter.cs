@@ -196,6 +196,10 @@ public sealed class RunConfigWriter
             yaml.AppendLine($"  max_articles_per_ticker: {baseConfig.News.MaxArticlesPerTicker}");
             yaml.AppendLine($"  sentiment_timeout_seconds: {baseConfig.News.SentimentTimeoutSeconds}");
         }
+        if (!String.IsNullOrWhiteSpace(baseConfig.News.EarningsCalendarPath))
+        {
+            yaml.AppendLine($"  earnings_calendar_path: {RunYamlScalar(NormalizePath(baseConfig.News.EarningsCalendarPath), "news.earnings_calendar_path")}");
+        }
         yaml.AppendLine();
         yaml.AppendLine("artifacts:");
         yaml.AppendLine("  retention_mode: full");
@@ -609,6 +613,10 @@ public sealed class RunConfigWriter
             newYaml.AppendLine($"    ttl_minutes: {baseConfig.News.VetoTtlMinutes}");
             newYaml.AppendLine($"    negative_threshold: {baseConfig.News.VetoNegativeThreshold.ToString(CultureInfo.InvariantCulture)}");
         }
+        if (!String.IsNullOrWhiteSpace(baseConfig.News.EarningsCalendarPath))
+        {
+            newYaml.AppendLine($"  earnings_calendar_path: {RunYamlScalar(NormalizePath(baseConfig.News.EarningsCalendarPath), "news.earnings_calendar_path")}");
+        }
 
         if (maxConcurrentPositions is not null && !wrotePositionLimit)
             throw new InvalidOperationException("The paper profile must declare portfolio.max_concurrent_positions before applying the common account limit.");
@@ -835,6 +843,9 @@ public sealed class RunConfigWriter
         strategy.ExitRules.ContinuationProtection?.Validate(strategy.ExitRules);
         strategy.ExitRules.ValidateVolatilityUnit();
         strategy.EntryRules.OpeningRangeBreakout?.Validate(strategy);
+        if (strategy.EntryRules.ExcludeDaysBeforeEarnings is < 0)
+            throw new InvalidOperationException("entry_rules.exclude_days_before_earnings must be zero or positive when specified.");
+        TradingFlow.Engine.Strategies.PortfolioCandidateRanker.Validate(strategy.EntryRules.PortfolioRankMode);
         var yaml = new StringBuilder();
         yaml.AppendLine($"strategy_id: {strategy.StrategyId}");
         yaml.AppendLine($"strategy_name: {strategy.StrategyName}");
@@ -998,6 +1009,8 @@ public sealed class RunConfigWriter
             yaml.AppendLine("  use_previous_session_close_news_window: true");
         if (strategy.EntryRules.VetoContradictoryGuidance)
             yaml.AppendLine("  veto_contradictory_guidance: true");
+        if (strategy.EntryRules.ExcludeDaysBeforeEarnings is { } excludeDaysBeforeEarnings)
+            yaml.AppendLine($"  exclude_days_before_earnings: {excludeDaysBeforeEarnings.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.EntryRules.RecentLowLookbackBars != 0)
             yaml.AppendLine($"  recent_low_lookback_bars: {strategy.EntryRules.RecentLowLookbackBars.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.EntryRules.MinGapDownAtr is { } minGapDownAtr)
@@ -1183,6 +1196,8 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"  initial_stop_mode: {strategy.ExitRules.InitialStopMode}");
         if (strategy.ExitRules.VolatilityUnit is { } volatilityUnit)
             yaml.AppendLine($"  volatility_unit: {volatilityUnit}");
+        if (strategy.ExitRules.ExitBeforeEarningsClose)
+            yaml.AppendLine("  exit_before_earnings_close: true");
         yaml.AppendLine($"  profit_target_mode: {strategy.ExitRules.ProfitTargetMode}");
         yaml.AppendLine($"  stop_tick_buffer: {strategy.ExitRules.StopTickBuffer.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  require_confirmed_ema20_exit: {strategy.ExitRules.RequireConfirmedEma20Exit.ToString().ToLowerInvariant()}");

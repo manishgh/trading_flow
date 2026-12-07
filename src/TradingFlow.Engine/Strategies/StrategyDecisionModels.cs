@@ -90,12 +90,23 @@ public sealed record StrategyDecisionRequest(
     // The exchange calendar's next trading session after the setup bar's session; required by a scheduled entry rule.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateOnly? NextExchangeSessionDate = null,
     // Authoritative exchange session schedules (honoring early closes such as 13:00 NY) for daily sub-session rules.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableDictionary<DateOnly, MarketSessionSchedule>? SessionSchedules = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableDictionary<DateOnly, MarketSessionSchedule>? SessionSchedules = null,
+    // Point-in-time upcoming earnings proximity resolved before kernel evaluation; omitted when null to preserve existing hashes.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] StrategyEarningsContext? EarningsContext = null)
 {
     /// <summary>Optional precomputed intraday breakout evaluation from the same bar/context prefix to avoid duplicate evaluation in backtest replay.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public IntradayBreakoutEvaluation? PrecomputedIntradayEvaluation { get; init; }
 }
+
+/// <summary>
+/// Point-in-time upcoming earnings context supplied to <see cref="StrategyDecisionKernel"/> for entry blackout enforcement.
+/// </summary>
+public sealed record StrategyEarningsContext(
+    int? UpcomingEarningsDaysAway,
+    DateOnly? UpcomingEarningsReportDate,
+    TradingFlow.Domain.Earnings.EarningsReleaseWindow? UpcomingEarningsReleaseWindow,
+    bool ScheduleUnavailable = false);
 
 public sealed record StrategyDecisionRule(
     string Stage,

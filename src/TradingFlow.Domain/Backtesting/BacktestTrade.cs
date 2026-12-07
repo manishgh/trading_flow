@@ -37,6 +37,11 @@ public sealed record BacktestCandidateTrade(
     // a daily strategy filling on the last hourly bar); null fills on the strategy's own execution bars.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public string? FillTimeframe { get; init; }
+
+    // Strictly causal end-of-day stepped trailing stop levels keyed by the NY session date they take effect on
+    // (computed solely from completed daily bars through the prior session). Omitted when null.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<DateOnly, decimal>? SteppedStopPricesBySession { get; init; }
 }
 
 public sealed record BacktestPendingExitDecision(DateTimeOffset KnownAtUtc, string Reason)

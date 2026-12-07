@@ -211,7 +211,8 @@ public sealed class SimpleYamlReader
                 MaxShootingStarCloseLocation: OptionalDecimal(map, "entry_rules.max_shooting_star_close_location"),
                 AverageRangeMethod: OptionalNullableString(map, "entry_rules.average_range_method"),
                 UsePreviousSessionCloseNewsWindow: OptionalBool(map, "entry_rules.use_previous_session_close_news_window", false),
-                VetoContradictoryGuidance: OptionalBool(map, "entry_rules.veto_contradictory_guidance", false)),
+                VetoContradictoryGuidance: OptionalBool(map, "entry_rules.veto_contradictory_guidance", false),
+                ExcludeDaysBeforeEarnings: OptionalNullableInt(map, "entry_rules.exclude_days_before_earnings")),
             new ConfluenceRules(
                 OptionalBool(map, "confluence.enabled", false),
                 OptionalString(map, "confluence.timeframe", RequireString(map, "timeframe")),
@@ -258,7 +259,8 @@ public sealed class SimpleYamlReader
                 OptionalDecimal(map, "exit_rules.exit_on_entry_factor_at_or_below"),
                 OptionalNullableString(map, "exit_rules.entry_factor_exit_schedule"),
                 OptionalBool(map, "exit_rules.exit_when_off_list", false),
-                OptionalNullableString(map, "exit_rules.volatility_unit")?.Trim().ToLowerInvariant()),
+                OptionalNullableString(map, "exit_rules.volatility_unit")?.Trim().ToLowerInvariant(),
+                OptionalBool(map, "exit_rules.exit_before_earnings_close", false)),
             new ExecutionRules(
                 OptionalString(map, "execution.timeframe", RequireString(map, "timeframe")),
                 RequireDecimal(map, "execution.slippage_bps"),
@@ -312,6 +314,9 @@ public sealed class SimpleYamlReader
             (strategy.Execution.ShortBorrowAprPct is > 0m || strategy.Execution.EnforceSecRule201))
             throw new InvalidOperationException(
                 "execution.short_borrow_apr_pct (> 0) and execution.enforce_sec_rule_201 require entry_rules.enable_short: true.");
+        if (strategy.EntryRules.ExcludeDaysBeforeEarnings is < 0)
+            throw new InvalidOperationException("entry_rules.exclude_days_before_earnings must be zero or positive when specified.");
+        TradingFlow.Engine.Strategies.PortfolioCandidateRanker.Validate(strategy.EntryRules.PortfolioRankMode);
         strategy.ExitRules.ContinuationProtection?.Validate(strategy.ExitRules);
         strategy.EntryRules.OpeningRangeBreakout?.Validate(strategy);
         RejectRemovedSetupRules(strategy);
@@ -493,7 +498,8 @@ public sealed class SimpleYamlReader
                 OptionalInt(runMap, "news.veto.ttl_minutes", 60),
                 OptionalDecimal(runMap, "news.veto.negative_threshold") ?? -0.5m,
                 OptionalInt(runMap, "news.max_articles_per_ticker", 120),
-                OptionalInt(runMap, "news.sentiment_timeout_seconds", 3)),
+                OptionalInt(runMap, "news.sentiment_timeout_seconds", 3),
+                ResolveOptionalCalendarPath(runDirectory, repositoryRoot, OptionalNullableString(runMap, "news.earnings_calendar_path"))),
             new ScreenerConfig(
                 OptionalBool(runMap, "screener.enabled", false),
                 OptionalString(runMap, "screener.provider", "finviz"),
@@ -1657,6 +1663,25 @@ public sealed class SimpleYamlReader
     private static string Unquote(string value)
     {
         return value.Trim().Trim('"', '\'');
+    }
+
+    // Resolves an optional earnings calendar path (rooted, relative to the run config directory if present, or relative to repository root).
+    private static string? ResolveOptionalCalendarPath(string runDirectory, string repositoryRoot, string? path)
+    {
+        if (String.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        if (Path.IsPathRooted(path))
+        {
+            return Path.GetFullPath(path);
+        }
+
+        var relativeToRun = Path.GetFullPath(Path.Combine(runDirectory, path));
+        return File.Exists(relativeToRun)
+            ? relativeToRun
+            : ResolveRepositoryPath(repositoryRoot, path);
     }
 
     private static string ResolveConfigPath(string baseDirectory, string path)

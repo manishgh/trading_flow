@@ -57,7 +57,18 @@ public sealed record BacktestResult(
     public RetrospectiveSubsetProvenance? RetrospectiveSubset { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public CatalystFilterDiagnostics? CatalystDiagnostics { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public EarningsScheduleDiagnostics? EarningsScheduleDiagnostics { get; init; }
 }
+
+/// <summary>Summarizes backtest earnings-schedule date coverage and rule actions without fabricating missing historical schedules.</summary>
+public sealed record EarningsScheduleDiagnostics(
+    DateOnly? CoverageStartDate,
+    DateOnly? CoverageEndDate,
+    int SignalsEvaluatedWithCoverage,
+    int SignalsWithoutScheduleCoverage,
+    int EntriesBlockedByEarnings,
+    int ExitsTriggeredBeforeEarnings);
 
 /// <summary>Summarizes loaded catalysts versus catalysts dropped during causal snapshot filtering by exact missing or invalid field.</summary>
 public sealed record CatalystFilterDiagnostics(

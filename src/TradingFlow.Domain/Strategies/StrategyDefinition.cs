@@ -406,7 +406,10 @@ public sealed record EntryRules(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool UsePreviousSessionCloseNewsWindow = false,
     // Vetoes Tier-1 news entries when any eligible catalyst in the window contains an asserted contradictory forward-guidance
     // cue (negative guidance cue for longs; positive guidance cue for shorts), even when FinBERT scores neutral/aligned. Omitted when false.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool VetoContradictoryGuidance = false);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool VetoContradictoryGuidance = false,
+    // Pre-earnings entry blackout: blocks new long and short entries when a known upcoming earnings report is at or within
+    // this many NY trading sessions (0 = same session, 1 = next session, etc.). Omitted when null to preserve existing hashes.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? ExcludeDaysBeforeEarnings = null);
 
 /// <summary>The supported ways to measure a strategy's 20-session average daily range percentage (ADR%).</summary>
 public static class AverageRangeMethods
@@ -471,7 +474,9 @@ public sealed record ExitRules(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitWhenOffList = false,
     // Volatility unit for initial stop sizing: null or "atr14" uses Wilder ATR(14); "mtr14" uses median of 14 True Ranges
     // (Experiment V2-01). Omitted from serialized definitions when unset so existing strategies keep their content hashes.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? VolatilityUnit = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? VolatilityUnit = null,
+    // Closes open positions before the earnings announcement overnight gap (pre_earnings_exit). Omitted when false to preserve existing hashes.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitBeforeEarningsClose = false)
 {
     /// <summary>Published rules such as Connors RSI-2 place no protective stop; long-only research backtests size by position notional instead.</summary>
     public const string NoStop = "none";

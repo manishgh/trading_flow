@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Domain.Earnings;
 using TradingFlow.Domain.Execution;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
@@ -7,6 +9,7 @@ using TradingFlow.Domain.Persistence;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Configuration;
+using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Pipeline;
 using TradingFlow.Engine.Regime;
@@ -45,10 +48,13 @@ public sealed partial class LiveRunner(
     Func<LivePipelineHealth, CancellationToken, Task>? publishPipelineHealth = null,
     bool exitOnly = false,
     // FRED's latest VIX closes for strategies with VIX sizing; without it their entries are refused as vix_lookup_failed.
-    IVixCloseSource? vixCloses = null)
+    IVixCloseSource? vixCloses = null,
+    // Read-only point-in-time earnings schedule lookup for strategies with pre-earnings blackout or close rules.
+    IEarningsScheduleLookup? earningsScheduleLookup = null)
 {
     private readonly IStrategyDecisionContextProvider? _configuredDecisionContextProvider = decisionContextProvider;
     private IStrategyDecisionContextProvider? _decisionContextProvider;
+    private readonly IEarningsScheduleLookup? _earningsScheduleLookup = earningsScheduleLookup;
     private readonly CandlePipelineEngine _candlePipeline = new(candleStore);
     private readonly TechnicalExecutionEngine _technicalExecutionEngine = new();
     private readonly ExecutionAuditor _auditor = new();
@@ -409,14 +415,40 @@ public sealed partial class LiveRunner(
                 var failedSources = pipelineHealth.Discovery?.FailedSources.ToDictionary(
                     source => (source.SourceKind, source.SourceKey)) ?? new();
                 var calendar = decisionCalendar.ForPoll(end, cancellationToken);
+                if (strategies.Any(strategy =>
+                        strategy.ExitRules.ExitBeforeEarningsClose &&
+                        !strategy.Session.IsContinuousMarket))
+                {
+                    try
+                    {
+                        await calendar.Value;
+                    }
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        logger.LogWarning(
+                            ex,
+                            "Failed to preload exchange session schedules before pre-earnings exit checks for {RunName}; falling back to weekday session counting.",
+                            run.RunName);
+                    }
+                }
+
+                var pollEarningsLookup = await PrefetchPollEarningsScheduleAsync(
+                    run,
+                    strategies,
+                    iterationTickers,
+                    end,
+                    cancellationToken);
                 var activeTickerSnapshot = activeExposureTickers.ToArray();
                 var latestPricesByTicker = ExtractLatestPricesByTicker(preparation.States);
                 var pendingOpenBuyNotional = ComputePendingOpenBuyNotional(openOrdersSnapshot, latestPricesByTicker);
                 var cashReserveTracker = new LiveCashReserveTracker();
                 await SyncLiveSessionEntryQuotaAsync(run, sessionEntryQuota, openOrdersSnapshot, end, cancellationToken);
+                var pendingRankedEntries = new ConcurrentBag<PendingRankedLiveEntry>();
+                var heldTickerLocks = new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 var processed = 0;
                 try
                 {
+                    // Phase 1: Evaluate all tickers in parallel (chart snapshots, exits, broker trailing stops, and signal qualification).
                     await Parallel.ForEachAsync(
                         iterationTickers,
                         new ParallelOptions
@@ -457,8 +489,8 @@ public sealed partial class LiveRunner(
                                     activeTickerSnapshot, openOrdersSnapshot, openPositionsSnapshot,
                                     brokerStateConfirmedForOrderDecisions,
                                     exitOnly || pipelineHealth.EntriesStopped || preparation.SharedFailure is not null ||
-                                    marketFailure is not null, calendar, sessionEntryQuota, cashReserveTracker,
-                                    pendingOpenBuyNotional, token, progress);
+                                    marketFailure is not null, calendar, pollEarningsLookup, pendingRankedEntries, heldTickerLocks,
+                                    token, progress);
 
                                 if (marketFailure is not null)
                                 {
@@ -479,11 +511,29 @@ public sealed partial class LiveRunner(
                                 progress?.Report($"Processed {finished}/{iterationTickers.Count} ticker pipeline(s).");
                             }
                         });
+
+                    // Phase 2: Submit qualified entries in deterministic PortfolioCandidateRanker priority order so
+                    // CashReservePct, MaxNewEntriesPerSession, MaxOpenTradesPerTicker, and central caps admit top-ranked setups first.
+                    await SubmitRankedLiveEntriesAsync(
+                        run,
+                        pendingRankedEntries,
+                        activeTickerSnapshot,
+                        entrySkipAudit,
+                        sessionEntryQuota,
+                        cashReserveTracker,
+                        pendingOpenBuyNotional,
+                        tickerFailures,
+                        cancellationToken,
+                        progress);
                 }
                 catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {
                     runWideFailures.Add($"Ticker batch coordination: {LivePipelineHealth.DescribeFailure(exception)}");
                     logger.LogError(exception, "Error coordinating the ticker batch for {RunName}.", run.RunName);
+                }
+                finally
+                {
+                    await ReleaseHeldTickerLocksAsync(heldTickerLocks);
                 }
 
                 if (calendar.IsValueCreated && !calendar.Value.IsCompletedSuccessfully)

@@ -2,6 +2,7 @@ using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
+using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Execution;
 using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Market;
@@ -113,13 +114,18 @@ public sealed partial class BacktestRunner
     }
 
     /// <summary>
-    /// Refuses the decision-hour timing outside the implemented path: no fine or terminal replay, and no trailing stops, VWAP
-    /// confirmations or log-trend exits, which read evidence the provisional session does not supply.
+    /// Refuses the decision-hour timing outside the implemented path: no fine or terminal replay, no earnings blackout
+    /// or pre-earnings close rules, and no trailing stops, VWAP confirmations or log-trend exits, which read evidence
+    /// the provisional session does not supply.
     /// </summary>
     private static void RequireDecisionHourSupport(BacktestRunConfig run, StrategyDefinition strategy)
     {
         if (run.Engine.ExecutionReplayPolicyId is not null || run.Engine.PrecommittedLiquidationSourceUtc is not null)
             throw new NotSupportedException("The decision-hour timing runs on the native daily book without an execution replay policy or terminal exit.");
+        if (EarningsProximityCalculator.StrategyUsesEarningsRules(strategy))
+            throw new InvalidOperationException(
+                $"{strategy.StrategyName}: the decision-hour timing ({ExecutionRules.DecisionHourAsTradedTimingPolicy}) " +
+                "does not support exclude_days_before_earnings or exit_before_earnings_close.");
         var exits = strategy.ExitRules;
         if (exits.EnableAtrTrailingStop || exits.EnableConfirmedVwapExit || exits.ExitOnLogPriceFade)
             throw new NotSupportedException($"{strategy.StrategyName}: the decision-hour timing does not support trailing stops, " +

@@ -166,6 +166,25 @@ public sealed partial class BacktestRunner
                 gapExitBar.Timestamp, gapExitPrice, GapThroughStopExitReason, stopDistance, bars[entryIndex - 1].Volume), exitStartIndex);
         }
 
+        // Check pre-earnings exit on the completed fill bar close when the main loop starts at entryIndex + 1,
+        // so a position entered on D-2 open before D BMO schedules its next-open exit at D-1 open.
+        if (!strategy.ExitRules.CheckExitsFromFillDay &&
+            GetBacktestPreEarningsExitReason(strategy, signal.Ticker, entryBar) is { } entryBarPreEarningsExit)
+        {
+            RecordBacktestPreEarningsExit();
+            var entryExitEvidence = BacktestDecisionTiming.DescribeCompletedExit(
+                entryBar, strategy, [BacktestExitCondition.PreEarningsExit], candidateSessionSchedules);
+            var nextExitBar = bars[exitStartIndex];
+            var nextRelativeVolume = run.Engine.PrecommittedLiquidationSourceUtc == nextExitBar.Timestamp
+                ? snapshots[entryIndex].RelativeVolume ?? relativeVolume
+                : snapshots[exitStartIndex].RelativeVolume ?? relativeVolume;
+            var nextExitPrice = ApplyLongExitSlippage(nextExitBar.Open, nextRelativeVolume, strategy, approximateTradeAmount);
+            auditor.LogEvent(signal.Ticker, strategy.StrategyName, nextExitBar.Timestamp, ExecutionState.PositionClosed, $"Exit via {entryBarPreEarningsExit} at {nextExitPrice}", candidateId);
+            return (BuildCandidate(candidateId, strategy, signal, "long", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice,
+                nextExitBar.Timestamp, nextExitPrice, entryBarPreEarningsExit, stopDistance, bars[entryIndex - 1].Volume)
+                with { ExitEvidence = entryExitEvidence }, exitStartIndex);
+        }
+
         var technicalEngine = new TradingFlow.Engine.Execution.TechnicalExecutionEngine();
 
         BacktestPendingExitDecision? pendingExit = null;
@@ -261,12 +280,13 @@ public sealed partial class BacktestRunner
                 exitPriceLogTrend?.Slope,
                 exitVolumeLogTrend?.Slope,
                 previousSnapshot);
-            // The entry-factor and off-list exits are completed-close technical exits, judged after the stop, target and other
-            // exits and filled at the next open.
+            // The entry-factor, off-list, and pre-earnings exits are completed-close exits filled at the next open.
             if (exitReason is null && EntryFactorExitReason(strategy, bars, snapshots, i) is { } factorExit)
                 (exitPrice, exitReason) = (bar.Close, factorExit);
             if (exitReason is null && OffListExitReasonAt(strategy, bars, i, membership) is { } offList)
                 (exitPrice, exitReason) = (bar.Close, offList);
+            if (exitReason is null && GetBacktestPreEarningsExitReason(strategy, signal.Ticker, bar) is { } preEarningsExit)
+                (exitPrice, exitReason) = (bar.Close, preEarningsExit);
 
             if (exitPrice.HasValue && exitReason is not null)
             {
@@ -278,6 +298,11 @@ public sealed partial class BacktestRunner
                     technicalEngine.GetTechnicalOrTimeExitReason(strategy, snapshots[i], barsHeld, bar.Timestamp,
                         entryTimestamp, exitPriceLogTrend?.Slope, exitVolumeLogTrend?.Slope, previousSnapshot, observations);
                     ObserveLongScheduledExits(strategy, bars, snapshots, i, membership, exitReason, observations);
+                    if (exitReason == TechnicalExecutionEngine.PreEarningsExitReason)
+                    {
+                        observations.Add(BacktestExitCondition.PreEarningsExit);
+                        RecordBacktestPreEarningsExit();
+                    }
                     var evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, strategy, observations, candidateSessionSchedules);
                     var nextExitIndex = FindNextValidExecutionBarIndex(
                         bars,
@@ -376,6 +401,27 @@ public sealed partial class BacktestRunner
                 gapExitBar.Timestamp, gapExitPrice, GapThroughStopExitReason, stopDistance, bars[entryIndex - 1].Volume), exitStartIndex);
         }
 
+        // Check pre-earnings exit on the completed fill bar close when the main loop starts at entryIndex + 1,
+        // so a short entered on D-2 open before D BMO schedules its next-open cover at D-1 open.
+        if (!strategy.ExitRules.CheckExitsFromFillDay &&
+            GetBacktestPreEarningsExitReason(strategy, signal.Ticker, entryBar) is { } shortEntryBarPreEarningsExit)
+        {
+            RecordBacktestPreEarningsExit();
+            var entryExitEvidence = BacktestDecisionTiming.DescribeCompletedExit(
+                entryBar, strategy, [BacktestExitCondition.PreEarningsExit], candidateSessionSchedules);
+            var nextExitBar = bars[exitStartIndex];
+            var nextRelativeVolume = run.Engine.PrecommittedLiquidationSourceUtc == nextExitBar.Timestamp
+                ? snapshots[entryIndex].RelativeVolume ?? relativeVolume
+                : snapshots[exitStartIndex].RelativeVolume ?? relativeVolume;
+            var nextExitPrice = ApplyShortExitSlippage(nextExitBar.Open, nextRelativeVolume, strategy, approximateTradeAmount);
+            auditor.LogEvent(signal.Ticker, strategy.StrategyName, nextExitBar.Timestamp, ExecutionState.PositionClosed, $"Short exit via {shortEntryBarPreEarningsExit} at {nextExitPrice}", candidateId);
+            return (BuildCandidate(candidateId, strategy, signal, "short", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice,
+                nextExitBar.Timestamp, nextExitPrice, shortEntryBarPreEarningsExit, stopDistance, bars[entryIndex - 1].Volume)
+                with { ExitEvidence = entryExitEvidence }, exitStartIndex);
+        }
+
+        var technicalEngine = new TradingFlow.Engine.Execution.TechnicalExecutionEngine();
+
         BacktestPendingExitDecision? pendingExit = null;
         var eligibleBarsHeld = 1;
         for (var i = FirstExitCheckIndex(strategy, entryIndex, exitStartIndex); i < bars.Count; i++)
@@ -402,14 +448,16 @@ public sealed partial class BacktestRunner
             var barsHeld = eligibleBarsHeld;
             eligibleBarsHeld++;
             var previousEligibleIndex = FindPreviousValidExecutionBarIndex(bars, i - 1, strategy);
-            if (strategy.ExitRules.EnableAtrTrailingStop &&
-                previousEligibleIndex >= entryIndex &&
-                strategy.ExitRules.ResolveVolatilityUnit(snapshots[previousEligibleIndex]) is { } priorAtr &&
-                priorAtr > 0m &&
-                (entryPrice - lowestLowSinceEntry) / stopDistance >= strategy.ExitRules.TrailingActivationR)
+            if (previousEligibleIndex >= entryIndex)
             {
-                var trailingStop = lowestLowSinceEntry + (strategy.ExitRules.TrailingStopAtrMultiple * priorAtr);
-                currentStopLossPrice = Math.Min(initialStopLossPrice, Math.Min(currentStopLossPrice, trailingStop));
+                currentStopLossPrice = technicalEngine.CalculateEffectiveShortStopLoss(
+                    strategy,
+                    snapshots[previousEligibleIndex],
+                    entryPrice,
+                    stopDistance,
+                    initialStopLossPrice,
+                    currentStopLossPrice,
+                    lowestLowSinceEntry);
             }
 
             if (strategy.ExitRules.HasProtectiveStop && bar.High >= currentStopLossPrice)
@@ -449,6 +497,10 @@ public sealed partial class BacktestRunner
                 ref currentStopLossPrice,
                 ref lowestLowSinceEntry,
                 previousSnapshot);
+            if (exitReason is null && GetBacktestPreEarningsExitReason(strategy, signal.Ticker, bar) is { } shortPreEarningsExit)
+            {
+                (exitPrice, exitReason) = (bar.Close, shortPreEarningsExit);
+            }
 
             if (exitPrice.HasValue && exitReason is not null)
             {
@@ -458,6 +510,11 @@ public sealed partial class BacktestRunner
                     if (confirmedVwapReclaim) observations.Add(BacktestExitCondition.ConfirmedVwapReclaim);
                     TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(strategy, snapshots[i], barsHeld,
                         bar.Timestamp, entryTimestamp, previousSnapshot, observations);
+                    if (exitReason == TechnicalExecutionEngine.PreEarningsExitReason)
+                    {
+                        observations.Add(BacktestExitCondition.PreEarningsExit);
+                        RecordBacktestPreEarningsExit();
+                    }
                     var evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, strategy, observations, candidateSessionSchedules);
                     var nextExitIndex = FindNextValidExecutionBarIndex(
                         bars,
@@ -806,20 +863,11 @@ public sealed partial class BacktestRunner
             _ => "structural"
         };
 
-    // Score same-day candidates for capital: rsi2_ascending ranks the most oversold long first, rsi2_descending the most overbought short.
+    // Delegates candidate selection scoring to the shared PortfolioCandidateRanker used identically by backtest and live/paper.
     private static decimal ResolvePortfolioSelectionScore(
         StrategyDefinition strategy,
-        TradeSignal signal)
-    {
-        return strategy.EntryRules.PortfolioRankMode.Trim().ToLowerInvariant() switch
-        {
-            "none" => 0m,
-            "rsi2_ascending" => signal.CurrentRsi2 is { } rsi2 ? 100m - rsi2 : 0m,
-            "rsi2_descending" => signal.CurrentRsi2 ?? 0m,
-            _ => throw new NotSupportedException(
-                $"Unsupported portfolio_rank_mode: {strategy.EntryRules.PortfolioRankMode}.")
-        };
-    }
+        TradeSignal signal) =>
+        PortfolioCandidateRanker.ResolveSelectionScore(strategy, signal);
 
     private static decimal ResolveTakeProfitPrice(
         StrategyOrderPlan orderPlan,

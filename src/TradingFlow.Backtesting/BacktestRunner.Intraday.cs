@@ -5,6 +5,7 @@ using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
+using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Execution;
 using TradingFlow.Engine.Universe;
 
@@ -18,6 +19,9 @@ public sealed partial class BacktestRunner
         if (strategies.Count != 1 || run.Universe is { IsHistoricalScreener: true })
             throw new InvalidOperationException("The intraday diagnostic requires one strategy and a frozen stock cohort per portfolio.");
         var strategy = strategies.Single();
+        if (EarningsProximityCalculator.StrategyUsesEarningsRules(strategy))
+            throw new InvalidOperationException(
+                $"{strategy.StrategyName}: intraday candle replay does not support exclude_days_before_earnings or exit_before_earnings_close.");
         if (strategy.ExitRules.ContinuationProtection is null && strategy.EntryRules.OpeningRangeBreakout is not { IsPublishedRecipe: true })
             throw new InvalidOperationException("The intraday replay requires continuation protection.");
         if (strategy.EntryRules.OpeningRangeBreakout is { } opening)

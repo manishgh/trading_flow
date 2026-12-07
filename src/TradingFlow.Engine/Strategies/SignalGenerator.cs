@@ -353,7 +353,8 @@ public sealed partial class SignalGenerator
             IsEma21RejectionBreakdown: ema21RejectionContext.IsBreakdown,
             Ema21RejectionDetail: ema21RejectionContext.RejectionDetail,
             IsParabolicShootingStarBreakdown: parabolicContext.IsBreakdown,
-            ParabolicShootingStarRejectionDetail: parabolicContext.RejectionDetail);
+            ParabolicShootingStarRejectionDetail: parabolicContext.RejectionDetail,
+            RelativeVolume: StrategyDecisionBrain.ResolveEntryRelativeVolume(strategy, snapshot));
     }
 
     /// <summary>

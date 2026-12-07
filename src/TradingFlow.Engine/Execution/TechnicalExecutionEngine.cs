@@ -31,6 +31,77 @@ public sealed class TechnicalExecutionEngine
     }
 
     public const string EntryFactorExitReason = "technical_exit_entry_factor";
+    public const string PreEarningsExitReason = "pre_earnings_exit";
+
+    /// <summary>
+    /// Evaluates whether an open position must trigger <see cref="PreEarningsExitReason"/> on the current decision session
+    /// using strictly causal point-in-time earnings schedule entries (<c>FirstSeenAtUtc &lt;= asOfUtc</c>).
+    /// </summary>
+    public static string? GetPreEarningsExitReason(
+        StrategyDefinition strategy,
+        DateOnly decisionDateExchange,
+        DateTimeOffset asOfUtc,
+        IReadOnlyList<TradingFlow.Domain.Earnings.EarningsScheduleEntry> knownEvents,
+        bool fillAtNextOpen,
+        IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Indicators.MarketSessionSchedule>? schedules = null)
+    {
+        if (!strategy.ExitRules.ExitBeforeEarningsClose)
+        {
+            return null;
+        }
+
+        var proximity = TradingFlow.Engine.Earnings.EarningsProximityCalculator.FindNearestKnownUpcoming(
+            decisionDateExchange,
+            asOfUtc,
+            knownEvents,
+            schedules);
+        return TradingFlow.Engine.Earnings.EarningsProximityCalculator.ShouldExitBeforeEarningsClose(
+            strategy.ExitRules.ExitBeforeEarningsClose,
+            proximity,
+            fillAtNextOpen)
+            ? PreEarningsExitReason
+            : null;
+    }
+
+    /// <summary>
+    /// Shared completed-bar pre-earnings exit evaluator used by both the native daily backtest simulator and
+    /// fine/SIP daily exit planning. Resolves the bar's exchange decision date and causal close UTC timestamp,
+    /// queries <paramref name="earningsLookup"/>, and returns <see cref="PreEarningsExitReason"/> when due.
+    /// </summary>
+    public static string? GetCompletedBarPreEarningsExitReason(
+        StrategyDefinition strategy,
+        OhlcvBar bar,
+        TradingFlow.Domain.Earnings.IEarningsScheduleLookup? earningsLookup,
+        bool fillAtNextOpen,
+        IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Indicators.MarketSessionSchedule>? schedules = null)
+    {
+        if (!strategy.ExitRules.ExitBeforeEarningsClose || earningsLookup is null)
+        {
+            return null;
+        }
+
+        var decisionDate = TradingFlow.Engine.Earnings.EarningsProximityCalculator.ResolveExchangeDate(
+            bar.Timestamp,
+            strategy.Session.ExchangeTimezone);
+        var asOfUtc = TradingFlow.Engine.Earnings.EarningsProximityCalculator.ResolveDecisionCloseUtc(
+            bar,
+            strategy.Execution.Timeframe,
+            strategy.Session.ExchangeTimezone,
+            schedules,
+            strategy.Session.IsContinuousMarket);
+        var lookupEndDate = TradingFlow.Engine.Earnings.EarningsProximityCalculator.ResolveLookupEndDate(
+            decisionDate,
+            excludeDaysBeforeEarnings: null,
+            exitBeforeEarningsClose: true);
+        var events = earningsLookup.GetKnownUpcomingEarnings(bar.Ticker, asOfUtc, decisionDate, lookupEndDate);
+        return GetPreEarningsExitReason(
+            strategy,
+            decisionDate,
+            asOfUtc,
+            events,
+            fillAtNextOpen,
+            schedules);
+    }
 
     /// <summary>
     /// Exit when the entry rule's technical factor, recomputed on completed bar <paramref name="index"/>, is at or below the
@@ -192,6 +263,39 @@ public sealed class TechnicalExecutionEngine
 
         var trailingStop = highestHighSinceEntry - (strategy.ExitRules.TrailingStopAtrMultiple * volatilityUnit.Value);
         return Math.Max(initialStopLossPrice, Math.Max(currentStopLossPrice, trailingStop));
+    }
+
+    /// <summary>
+    /// Calculates the short-side ATR/MTR trailing stop, monotonically lowering the protective buy-stop
+    /// once unrealized profit reaches <see cref="ExitRules.TrailingActivationR"/> without ever loosening above
+    /// <paramref name="initialStopLossPrice"/> or <paramref name="currentStopLossPrice"/>.
+    /// </summary>
+    public decimal CalculateEffectiveShortStopLoss(
+        StrategyDefinition strategy,
+        IndicatorSnapshot snapshot,
+        decimal entryPrice,
+        decimal stopDistance,
+        decimal initialStopLossPrice,
+        decimal currentStopLossPrice,
+        decimal lowestLowSinceEntry)
+    {
+        RequireSupportedExitPolicy(strategy);
+        var volatilityUnit = strategy.ExitRules.ResolveVolatilityUnit(snapshot);
+        if (!strategy.ExitRules.EnableAtrTrailingStop ||
+            volatilityUnit is not > 0m ||
+            stopDistance <= 0m)
+        {
+            return currentStopLossPrice;
+        }
+
+        var profitR = (entryPrice - lowestLowSinceEntry) / stopDistance;
+        if (profitR < strategy.ExitRules.TrailingActivationR)
+        {
+            return currentStopLossPrice;
+        }
+
+        var trailingStop = lowestLowSinceEntry + (strategy.ExitRules.TrailingStopAtrMultiple * volatilityUnit.Value);
+        return Math.Min(initialStopLossPrice, Math.Min(currentStopLossPrice, trailingStop));
     }
 
     // Observe true long technical predicates only after the configured minimum holding period.

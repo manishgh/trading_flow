@@ -140,7 +140,8 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         {
             flags |= IndicatorFeatureFlags.DailyRvol;
         }
-        else if (UsesRelativeVolumeRule(strategy))
+
+        if (!TimeframeParser.IsDailyOrHigher(strategy.Timeframe) && UsesRelativeVolumeRule(strategy))
         {
             // CandleCloseIndicators gates non-daily RVOL accumulators via FiveMinuteRvol for all intraday timeframes (5m, 15m, 1h, 65m).
             flags |= IndicatorFeatureFlags.FiveMinuteRvol;
@@ -290,11 +291,14 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
          strategy.Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
          strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase));
 
-    // Determine whether a non-swing strategy explicitly reads relative volume in entry or execution confirmation rules.
+    // Determine whether a non-swing strategy explicitly reads relative volume in entry, ranking, or execution confirmation rules.
     private static bool UsesRelativeVolumeRule(StrategyDefinition strategy) =>
         strategy.EntryRules.MinVolumeSpike > 0m ||
         strategy.EntryRules.RejectWeakCloseOnHighRelativeVolume ||
         strategy.EntryRules.MaxPullbackRelativeVolume is not null ||
+        strategy.EntryRules.PortfolioRankMode.Trim().Equals(
+            TradingFlow.Engine.Strategies.PortfolioCandidateRanker.RelativeVolumeDescending,
+            StringComparison.OrdinalIgnoreCase) ||
         strategy.Execution.Confirmation?.Enabled == true;
 
     // Collect every indicator flag consumed by entry setup, filter, and stretch rules.
@@ -361,13 +365,18 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             flags |= IndicatorFeatureFlags.Ema200;
         }
 
+        var rankMode = rules.PortfolioRankMode.Trim();
         if (rules.MinEntryRsi > 0m || rules.MaxEntryRsi < 100m ||
+            rankMode.Equals(TradingFlow.Engine.Strategies.PortfolioCandidateRanker.Rsi14Descending, StringComparison.OrdinalIgnoreCase) ||
+            rankMode.Equals(TradingFlow.Engine.Strategies.PortfolioCandidateRanker.Rsi14Ascending, StringComparison.OrdinalIgnoreCase) ||
             (usesShort && (rules.MinShortEntryRsi is not null || rules.MaxShortEntryRsi is not null)))
         {
             flags |= IndicatorFeatureFlags.Rsi14;
         }
         if (rules.MaxReversionRsi2 is not null ||
             rules.SetupType.Equals("rsi2_oversold", StringComparison.OrdinalIgnoreCase) ||
+            rankMode.Equals(TradingFlow.Engine.Strategies.PortfolioCandidateRanker.Rsi2Ascending, StringComparison.OrdinalIgnoreCase) ||
+            rankMode.Equals(TradingFlow.Engine.Strategies.PortfolioCandidateRanker.Rsi2Descending, StringComparison.OrdinalIgnoreCase) ||
             (usesShort && (rules.MinShortReversionRsi2 is not null ||
                 rules.ShortSetupType.Equals("rsi2_overbought", StringComparison.OrdinalIgnoreCase))))
         {
@@ -494,7 +503,8 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         if (rules.EnableLowerBollingerStretch || rules.MaxReversionRsi2 is not null || rules.MinConsecutiveDownClosesForStretch > 0 ||
             (usesShort && rules.MinShortReversionRsi2 is not null))
             maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.ReversionStretchLookbackBars) + Math.Max(0, rules.MinConsecutiveDownClosesForStretch) + 2));
-        if (rules.MinPriceVs52WeekLowPct is not null || rules.MaxPriceVs52WeekHighPct is not null)
+        if (rules.MinPriceVs52WeekLowPct is not null || rules.MaxPriceVs52WeekHighPct is not null ||
+            rules.PortfolioRankMode.Trim().Equals(TradingFlow.Engine.Strategies.PortfolioCandidateRanker.CloseVs52WeekHighDescending, StringComparison.OrdinalIgnoreCase))
             maxBars = Math.Max(maxBars, 252);
         // Always cover volume-SMA trend and prior-entry gain lookbacks because SignalGenerator computes both unconditionally for audit parity.
         maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.VolumeSmaPeriod) + Math.Max(1, rules.VolumeSmaRisingLookbackBars) + 1));

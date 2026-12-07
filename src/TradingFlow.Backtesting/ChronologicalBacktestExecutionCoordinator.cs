@@ -1070,9 +1070,28 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         }
     }
 
+    // Resolves the active protective stop price at timestamp: for DailyRthFiveMinuteV1 candidates carrying causal
+    // end-of-day stepped trailing stops, tightens monotonically at the start of each New York session S without ever
+    // loosening past the active protective stop; otherwise retains existing daily trailing-stop behavior.
     private static decimal ResolveEffectiveStopPrice(ExecutionTracker tracker, DateTimeOffset timestamp)
     {
         var candidate = tracker.Plan.Candidate;
+        if (candidate.ExecutionReplay?.PolicyId == ExecutionReplayPolicy.DailyRthFiveMinuteV1 &&
+            candidate.SteppedStopPricesBySession is { Count: > 0 } stepped)
+        {
+            var effective = tracker.ActiveProtectiveStopPrice;
+            var session = SessionOf(timestamp);
+            if (stepped.TryGetValue(session, out var steppedStop))
+            {
+                effective = tracker.IsShort
+                    ? Math.Min(effective, steppedStop)
+                    : Math.Max(effective, steppedStop);
+                tracker.ActiveProtectiveStopPrice = effective;
+            }
+
+            return effective;
+        }
+
         return candidate.ExitReason.Equals("trailing_stop", StringComparison.OrdinalIgnoreCase) &&
             candidate.ExitTimestamp?.ToUniversalTime() <= timestamp
                 ? candidate.ExitPrice ?? throw new InvalidDataException("A price-triggered exit requires its price.")
@@ -1606,6 +1625,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         private HashSet<string> StopOrderIds { get; } = new(StringComparer.Ordinal);
         private HashSet<string> TargetOrderIds { get; } = new(StringComparer.Ordinal);
         public bool IsShort => Plan.Candidate.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
+        public decimal ActiveProtectiveStopPrice { get; set; } = plan.Candidate.StopLossPrice;
         public bool EntrySubmitted { get; set; }
         public bool ExitSubmitted { get; set; }
         public bool MarketExitSubmitted { get; set; }

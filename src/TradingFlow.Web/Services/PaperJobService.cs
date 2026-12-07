@@ -11,6 +11,7 @@ using TradingFlow.Engine.Storage;
 using TradingFlow.Engine.Execution;
 using TradingFlow.Engine.Market;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Domain.Earnings;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
 using TradingFlow.Domain.Strategies;
@@ -74,6 +75,7 @@ public sealed class PaperJobService : IDurableJobHandler
     private readonly PaperJobServiceOptions jobOptions;
     private readonly IPaperRunLifecycleRepository? runLifecycle;
     private readonly IVixCloseSource? vixCloses;
+    private readonly IEarningsScheduleLookup? earningsScheduleLookup;
 
     // Compose the paper worker and its lease-fenced journal without starting runtime work.
     public PaperJobService(
@@ -104,7 +106,9 @@ public sealed class PaperJobService : IDurableJobHandler
         PaperJobServiceOptions? jobOptions = null,
         IPaperRunLifecycleRepository? runLifecycle = null,
         // FRED's latest VIX closes, passed to each paper runner for strategies with VIX sizing.
-        IVixCloseSource? vixCloses = null)
+        IVixCloseSource? vixCloses = null,
+        // Read-only point-in-time earnings schedule lookup backed by tradingflow.db EarningsCalendarEvents.
+        IEarningsScheduleLookup? earningsScheduleLookup = null)
     {
         this.yamlReader = yamlReader;
         _ = alpacaCredentials;
@@ -133,6 +137,7 @@ public sealed class PaperJobService : IDurableJobHandler
         this.runLifecycle = runLifecycle ?? this.durableJobs as IPaperRunLifecycleRepository;
         this.jobOptions = (jobOptions ?? PaperJobServiceOptions.Default).Validate();
         this.vixCloses = vixCloses;
+        this.earningsScheduleLookup = earningsScheduleLookup;
     }
 
     public string JobType => "paper";
@@ -719,7 +724,8 @@ public sealed class PaperJobService : IDurableJobHandler
                 initialPipelineHealth: job.ToSnapshot().PaperPipelineHealth,
                 publishPipelineHealth: (health, token) => SaveSnapshotAsync(token, health),
                 exitOnly: continuation is not null,
-                vixCloses: vixCloses);
+                vixCloses: vixCloses,
+                earningsScheduleLookup: earningsScheduleLookup);
 
             var progress = new Progress<string>(msg =>
             {

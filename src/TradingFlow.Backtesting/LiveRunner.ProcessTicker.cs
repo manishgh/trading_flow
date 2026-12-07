@@ -2,11 +2,13 @@ using System.Collections.Concurrent;
 using System.Text.Json;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Audit;
+using TradingFlow.Domain.Earnings;
 using TradingFlow.Domain.Execution;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
+using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Pipeline;
 using TradingFlow.Engine.Strategies;
@@ -25,7 +27,8 @@ namespace TradingFlow.Backtesting;
 // Per-ticker live processing (LiveRunner partial split).
 public sealed partial class LiveRunner
 {
-    // Process chart and exit decisions before checking this run’s entry health and current membership.
+    // Phase 1 per-ticker processing: writes chart state, executes immediate technical/pre-earnings exits and broker
+    // trailing-stop updates, evaluates entry qualification, and enqueues qualified live entries for Phase 2 ranked submission.
     private async Task ProcessTickerLiveAsync(
         BacktestRunConfig run,
         StrategyDefinition[] strategies,
@@ -40,15 +43,16 @@ public sealed partial class LiveRunner
         bool brokerStateConfirmedForOrderDecisions,
         bool entriesStopped,
         Lazy<Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>?>> decisionCalendar,
-        LiveSessionEntryQuota sessionEntryQuota,
-        LiveCashReserveTracker cashReserveTracker,
-        PendingOpenEntryNotionalEstimate pendingOpenBuyNotional,
+        IEarningsScheduleLookup? pollEarningsLookup,
+        ConcurrentBag<PendingRankedLiveEntry> pendingRankedEntries,
+        ConcurrentDictionary<string, string> heldTickerLocks,
         CancellationToken cancellationToken,
         IProgress<string>? progress = null)
     {
         var discoveryAggregate = membership.Eligible;
         var podId = Environment.MachineName;
         var lockAcquired = false;
+        var queuedEntryForTicker = false;
 
         // 0. Acquire Distributed Lock
         if (_lockService != null)
@@ -182,6 +186,34 @@ public sealed partial class LiveRunner
                 continue;
             }
 
+            IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? loadedSchedulesForExit = null;
+            if (strategy.ExitRules.ExitBeforeEarningsClose && !strategy.Session.IsContinuousMarket)
+            {
+                if (!decisionCalendar.IsValueCreated || !decisionCalendar.Value.IsCompleted)
+                {
+                    try
+                    {
+                        loadedSchedulesForExit = await decisionCalendar.Value;
+                    }
+                    catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                    {
+                        logger.LogWarning(
+                            ex,
+                            "Failed to load exchange session schedules for pre-earnings exit checks on {Ticker} {StrategyName}; falling back to weekday session counting.",
+                            ticker,
+                            strategy.StrategyName);
+                    }
+                }
+                else if (decisionCalendar.Value.IsCompletedSuccessfully)
+                {
+                    loadedSchedulesForExit = decisionCalendar.Value.Result;
+                }
+            }
+            else if (decisionCalendar.IsValueCreated && decisionCalendar.Value.IsCompletedSuccessfully)
+            {
+                loadedSchedulesForExit = decisionCalendar.Value.Result;
+            }
+
             var technicalExitHandled = await TrySubmitTechnicalExitAsync(
                 run,
                 strategy,
@@ -190,6 +222,8 @@ public sealed partial class LiveRunner
                 completedSnapshotsByTimeframe,
                 openOrders,
                 openPositions,
+                pollEarningsLookup,
+                loadedSchedulesForExit,
                 cancellationToken,
                 progress);
             if (technicalExitHandled || entriesStopped)
@@ -367,6 +401,13 @@ public sealed partial class LiveRunner
                     DateOnly.FromDateTime(now.AddDays(-400).UtcDateTime), DateOnly.FromDateTime(now.UtcDateTime).AddDays(1), cancellationToken);
                 factorSessions = TechnicalFactorCalculator.ExpectedCompletedSessions(calendar, now, factor.LookbackBars + 1);
             }
+            var earningsContext = ResolveLiveEarningsContext(
+                strategy,
+                ticker,
+                lastSnapshot.Timestamp,
+                now,
+                pollEarningsLookup,
+                schedules);
             var decisionRequest = StrategyDecisionRequestAssembler.Create(
                 runtimeStrategy,
                 ticker,
@@ -391,7 +432,8 @@ public sealed partial class LiveRunner
                     ticker, now, completedBarsByTimeframe.ToDictionary(pair => pair.Key,
                         pair => (IReadOnlyList<OhlcvBar>)pair.Value, StringComparer.OrdinalIgnoreCase), run.Mode,
                     cancellationToken),
-                sessionSchedules: schedules);
+                sessionSchedules: schedules,
+                earningsContext: earningsContext);
             // Source membership may expire while loading regime or decision context.
             var evaluationTime = _timeProvider.GetUtcNow();
             if (entryWindow is not null && evaluationTime < entryWindow.OpenUtc) continue;
@@ -520,11 +562,12 @@ public sealed partial class LiveRunner
                     }, cancellationToken);
                 }
 
-                // Submit Order if broker is configured
+                // Enqueue qualified entry for Phase 2 deterministic ranked submission when broker routing is enabled.
                 if (_brokerClient != null && !run.Execution.DryRun && run.Execution.AllowLiveOrders)
                 {
-                    await SubmitPlannedLiveEntryAsync(
-                        run,
+                    var selectionScore = PortfolioCandidateRanker.ResolveSelectionScore(strategy, signal);
+                    pendingRankedEntries.Add(new PendingRankedLiveEntry(
+                        selectionScore,
                         runtimeStrategy,
                         strategy,
                         ticker,
@@ -537,18 +580,13 @@ public sealed partial class LiveRunner
                         discovery,
                         discoveryAggregate,
                         membership,
-                        entrySkipAudit,
                         entryWindow,
                         setupAvailableAtUtc,
                         candidateExpiresAtUtc,
                         decisionTimestamp,
                         persistedDecision,
-                        signalJson,
-                        sessionEntryQuota,
-                        cashReserveTracker,
-                        pendingOpenBuyNotional,
-                        cancellationToken,
-                        progress);
+                        signalJson));
+                    queuedEntryForTicker = true;
                 }
         }
         }
@@ -556,17 +594,307 @@ public sealed partial class LiveRunner
         {
             if (lockAcquired && _lockService != null)
             {
-                try
+                if (queuedEntryForTicker)
                 {
-                    await _lockService.ReleaseLockAsync(ticker, podId, CancellationToken.None);
+                    heldTickerLocks[ticker] = podId;
                 }
-                catch (Exception ex)
+                else
                 {
-                    logger.LogWarning(ex, "Failed to release ticker lock for {Ticker}. It will expire by TTL.", ticker);
+                    await ReleaseTickerLockSafeAsync(ticker, podId);
                 }
             }
         }
     }
+
+    // Phase 2 ranked live submission: sorts all qualified entries from Phase 1 by PortfolioCandidateRanker score
+    // descending, then ticker (OrdinalIgnoreCase) and strategy ID (Ordinal) ascending — matching backtest admission
+    // order identically — and submits sequentially so cash reserve, session quota, and per-ticker open caps favor top setups.
+    private async Task SubmitRankedLiveEntriesAsync(
+        BacktestRunConfig run,
+        ConcurrentBag<PendingRankedLiveEntry> pendingEntries,
+        IReadOnlyCollection<string> activeTickers,
+        EntrySkipAudit entrySkipAudit,
+        LiveSessionEntryQuota sessionEntryQuota,
+        LiveCashReserveTracker cashReserveTracker,
+        PendingOpenEntryNotionalEstimate pendingOpenBuyNotional,
+        ConcurrentDictionary<string, string> tickerFailures,
+        CancellationToken cancellationToken,
+        IProgress<string>? progress)
+    {
+        if (pendingEntries.IsEmpty)
+        {
+            return;
+        }
+
+        var intraPollActiveCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var activeTicker in activeTickers)
+        {
+            intraPollActiveCounts[activeTicker] = intraPollActiveCounts.GetValueOrDefault(activeTicker) + 1;
+        }
+
+        var rankedEntries = pendingEntries
+            .OrderByDescending(entry => entry.SelectionScore)
+            .ThenBy(entry => entry.Ticker, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(entry => entry.Strategy.StrategyId, StringComparer.Ordinal)
+            .ToArray();
+
+        foreach (var entry in rankedEntries)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var currentTickerActiveCount = intraPollActiveCounts.GetValueOrDefault(entry.Ticker);
+            if (run.Portfolio.MaxOpenTradesPerTicker > 0 &&
+                currentTickerActiveCount >= run.Portfolio.MaxOpenTradesPerTicker)
+            {
+                var reason = $"max_open_trades_per_ticker_reached (Actual: {currentTickerActiveCount}, Allowed: {run.Portfolio.MaxOpenTradesPerTicker})";
+                logger.LogDebug(
+                    "Skipping queued entry for {Ticker} {StrategyName} because {Count} open/submitted position(s) reached the per-ticker limit of {Max}.",
+                    entry.Ticker,
+                    entry.Strategy.StrategyName,
+                    currentTickerActiveCount,
+                    run.Portfolio.MaxOpenTradesPerTicker);
+                await SaveLiveEntryRejectionAuditAsync(
+                    run.RunName,
+                    entry.Ticker,
+                    entry.Strategy.StrategyName,
+                    entry.DecisionTimestamp,
+                    reason,
+                    entry.SignalJson,
+                    cancellationToken);
+                continue;
+            }
+
+            try
+            {
+                var submitted = await SubmitPlannedLiveEntryAsync(
+                    run,
+                    entry.RuntimeStrategy,
+                    entry.Strategy,
+                    entry.Ticker,
+                    entry.LastSnapshot,
+                    entry.CompletedBarsByTimeframe,
+                    entry.CompletedSnapshotsByTimeframe,
+                    entry.CanonicalOrderPlan,
+                    entry.OrderSignal,
+                    entry.RegimeDecision,
+                    entry.Discovery,
+                    entry.DiscoveryAggregate,
+                    entry.Membership,
+                    entrySkipAudit,
+                    entry.EntryWindow,
+                    entry.SetupAvailableAtUtc,
+                    entry.CandidateExpiresAtUtc,
+                    entry.DecisionTimestamp,
+                    entry.PersistedDecision,
+                    entry.SignalJson,
+                    sessionEntryQuota,
+                    cashReserveTracker,
+                    pendingOpenBuyNotional,
+                    cancellationToken,
+                    progress);
+                if (submitted)
+                {
+                    intraPollActiveCounts[entry.Ticker] = currentTickerActiveCount + 1;
+                }
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                var reason = LivePipelineHealth.DescribeFailure(exception);
+                tickerFailures[entry.Ticker] = reason;
+                logger.LogWarning(exception, "Ranked live entry submission failed for {Ticker}; continuing with remaining entries.", entry.Ticker);
+                progress?.Report($"Ticker {entry.Ticker} submission failed: {reason}");
+                await SaveTickerPipelineAuditsAsync(run, [entry.Strategy], entry.Ticker, reason, marketEvidenceUnavailable: false, cancellationToken);
+            }
+        }
+    }
+
+    // Performs one async batched earnings schedule prefetch per poll when any active strategy enables earnings rules
+    // and the configured lookup supports async batch prefetching, avoiding sync-over-async blocking and N+1 DB reads.
+    // On prefetch failure, logs once and returns UnavailableEarningsScheduleLookup so entries fail closed safely.
+    private async Task<IEarningsScheduleLookup?> PrefetchPollEarningsScheduleAsync(
+        BacktestRunConfig run,
+        StrategyDefinition[] strategies,
+        IReadOnlyCollection<string> iterationTickers,
+        DateTimeOffset pollTimeUtc,
+        CancellationToken cancellationToken)
+    {
+        if (!strategies.Any(EarningsProximityCalculator.StrategyUsesEarningsRules))
+        {
+            return null;
+        }
+
+        if (_earningsScheduleLookup is null)
+        {
+            return null;
+        }
+
+        if (_earningsScheduleLookup is not IPollEarningsSchedulePrefetcher prefetcher)
+        {
+            return _earningsScheduleLookup;
+        }
+
+        var exchangeTimezone = ResolveExchangeTimezone(strategies);
+        var pollExchangeDate = EarningsProximityCalculator.ResolveExchangeDate(pollTimeUtc, exchangeTimezone);
+        // Start 7 calendar days prior so completed daily setup bars spanning weekends or 3-4 day holidays are always covered.
+        var fromDate = pollExchangeDate.AddDays(-7);
+        var maxExcludeDays = strategies.Max(strategy => strategy.EntryRules.ExcludeDaysBeforeEarnings ?? 0);
+        var anyExitBeforeClose = strategies.Any(strategy => strategy.ExitRules.ExitBeforeEarningsClose);
+        var toDate = EarningsProximityCalculator.ResolveLookupEndDate(
+            pollExchangeDate,
+            maxExcludeDays > 0 ? maxExcludeDays : null,
+            anyExitBeforeClose);
+
+        try
+        {
+            return await prefetcher.PrefetchAsync(iterationTickers, fromDate, toDate, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "Per-poll earnings schedule prefetch failed for {RunName} ({TickerCount} ticker(s), {FromDate}..{ToDate}); " +
+                "blocking new entries fail-closed with earnings_schedule_unavailable while allowing exits to proceed.",
+                run.RunName,
+                iterationTickers.Count,
+                fromDate,
+                toDate);
+            return UnavailableEarningsScheduleLookup.Instance;
+        }
+    }
+
+    // Resolves point-in-time upcoming earnings proximity for a live/paper entry using the shared entry decision clock
+    // (aligning completed daily bar D identically with backtest) and the per-poll prefetched earnings lookup.
+    // Fails closed (ScheduleUnavailable = true) whenever a strategy enables earnings rules and the lookup is missing or fails.
+    private StrategyEarningsContext? ResolveLiveEarningsContext(
+        StrategyDefinition strategy,
+        string ticker,
+        DateTimeOffset setupBarTimestamp,
+        DateTimeOffset asOfUtc,
+        IEarningsScheduleLookup? pollEarningsLookup,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules)
+    {
+        if (!EarningsProximityCalculator.StrategyUsesEarningsRules(strategy))
+        {
+            return null;
+        }
+
+        if (pollEarningsLookup is UnavailableEarningsScheduleLookup)
+        {
+            return new StrategyEarningsContext(null, null, null, ScheduleUnavailable: true);
+        }
+
+        if (pollEarningsLookup is null)
+        {
+            logger.LogError(
+                "Earnings schedule lookup is not configured for {Ticker} {StrategyName}; blocking new entries fail-closed with earnings_schedule_unavailable.",
+                ticker,
+                strategy.StrategyName);
+            return new StrategyEarningsContext(null, null, null, ScheduleUnavailable: true);
+        }
+
+        try
+        {
+            var (decisionDate, resolvedAsOfUtc) = EarningsProximityCalculator.ResolveEntryDecisionClock(
+                strategy,
+                setupBarTimestamp,
+                asOfUtc,
+                schedules,
+                isLive: true);
+            var lookupEndDate = EarningsProximityCalculator.ResolveLookupEndDate(
+                decisionDate,
+                strategy.EntryRules.ExcludeDaysBeforeEarnings,
+                strategy.ExitRules.ExitBeforeEarningsClose);
+            var events = pollEarningsLookup.GetKnownUpcomingEarnings(ticker, resolvedAsOfUtc, decisionDate, lookupEndDate);
+            var proximity = EarningsProximityCalculator.FindNearestKnownUpcoming(decisionDate, resolvedAsOfUtc, events, schedules);
+            return new StrategyEarningsContext(
+                proximity?.TradingSessionsAway,
+                proximity?.ReportDateExchange,
+                proximity?.ReleaseWindow,
+                ScheduleUnavailable: false);
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(
+                ex,
+                "Earnings schedule lookup failed for {Ticker} {StrategyName}; blocking new entries fail-closed with earnings_schedule_unavailable.",
+                ticker,
+                strategy.StrategyName);
+            return new StrategyEarningsContext(null, null, null, ScheduleUnavailable: true);
+        }
+    }
+
+    // Sentinel lookup returned for a poll when async earnings prefetch threw, signaling fail-closed entry blocking
+    // without repeating per-ticker error stack traces.
+    private sealed class UnavailableEarningsScheduleLookup : IEarningsScheduleLookup
+    {
+        public static readonly UnavailableEarningsScheduleLookup Instance = new();
+
+        public EarningsScheduleCoverage? Coverage => null;
+
+        public IReadOnlyList<EarningsScheduleEntry> GetKnownUpcomingEarnings(
+            string ticker,
+            DateTimeOffset asOfUtc,
+            DateOnly fromExchangeDate,
+            DateOnly toExchangeDate) =>
+            throw new InvalidOperationException("Per-poll earnings schedule prefetch failed.");
+    }
+
+    // Releases all ticker locks retained from Phase 1 after Phase 2 ranked submission completes or aborts.
+    private async Task ReleaseHeldTickerLocksAsync(ConcurrentDictionary<string, string> heldTickerLocks)
+    {
+        if (_lockService is null || heldTickerLocks.IsEmpty)
+        {
+            return;
+        }
+
+        foreach (var (ticker, podId) in heldTickerLocks)
+        {
+            await ReleaseTickerLockSafeAsync(ticker, podId);
+        }
+    }
+
+    // Releases one ticker lock best-effort so a transient lock-store error never masks poll results.
+    private async Task ReleaseTickerLockSafeAsync(string ticker, string podId)
+    {
+        if (_lockService is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _lockService.ReleaseLockAsync(ticker, podId, CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to release ticker lock for {Ticker}. It will expire by TTL.", ticker);
+        }
+    }
+
+    // Immutable Phase 1 entry candidate awaiting deterministic Phase 2 ranked submission.
+    private sealed record PendingRankedLiveEntry(
+        decimal SelectionScore,
+        AuthorizedRuntimeStrategy RuntimeStrategy,
+        StrategyDefinition Strategy,
+        string Ticker,
+        IndicatorSnapshot LastSnapshot,
+        IReadOnlyDictionary<string, List<OhlcvBar>> CompletedBarsByTimeframe,
+        IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> CompletedSnapshotsByTimeframe,
+        StrategyOrderPlan CanonicalOrderPlan,
+        TradeSignal OrderSignal,
+        RegimeEntryDecision RegimeDecision,
+        StrategyDiscoveryEvidence Discovery,
+        ActiveDiscoveryAggregate? DiscoveryAggregate,
+        EntryMembershipObservation Membership,
+        NextRegularOpenEntryWindow? EntryWindow,
+        DateTimeOffset SetupAvailableAtUtc,
+        DateTimeOffset CandidateExpiresAtUtc,
+        DateTimeOffset DecisionTimestamp,
+        PersistedStrategyDecision PersistedDecision,
+        string SignalJson);
 
     // The exact same row is checked at startup and when candidate evidence is journaled.
     internal static ProductionRun CreateProductionRun(ExecutionRunContext context) => new()
@@ -777,8 +1105,8 @@ public sealed partial class LiveRunner
     }
 
     // Plans position size under atomic cash-reserve and session-entry-quota coordination, submits the entry order,
-    // and guarantees any unconfirmed reservation is released in one finally block on failure, skip, or cancellation.
-    private async Task SubmitPlannedLiveEntryAsync(
+    // returns true when the broker order was submitted, and guarantees any unconfirmed reservation is released in one finally block.
+    private async Task<bool> SubmitPlannedLiveEntryAsync(
         BacktestRunConfig run,
         AuthorizedRuntimeStrategy runtimeStrategy,
         StrategyDefinition strategy,
@@ -849,7 +1177,7 @@ public sealed partial class LiveRunner
             logger.LogWarning("Order risk plan rejected for {Ticker} {StrategyName}: {Reason}", ticker, strategy.StrategyName, reason);
             progress?.Report($"Skipped {ticker}: {reason}");
             await SaveLiveEntryRejectionAuditAsync(run.RunName, ticker, strategy.StrategyName, decisionTimestamp, reason, signalJson, cancellationToken);
-            return;
+            return false;
         }
 
         var reservedCashKey = planResult.ReservedKey;
@@ -867,7 +1195,7 @@ public sealed partial class LiveRunner
             var submissionTime = _timeProvider.GetUtcNow();
             if (entryWindow is not null && submissionTime < entryWindow.OpenUtc)
             {
-                return;
+                return false;
             }
 
             var setupDeadlineElapsed = submissionTime >= candidateExpiresAtUtc;
@@ -878,7 +1206,7 @@ public sealed partial class LiveRunner
                         submissionTime, candidateExpiresAtUtc, persistedDecision.Candidate.CandidateId, setupDeadlineElapsed,
                         entryWindow, setupAvailableAtUtc),
                     cancellationToken);
-                return;
+                return false;
             }
 
             var intentId = OrderIntentIdFactory.Create(
@@ -899,7 +1227,7 @@ public sealed partial class LiveRunner
                     progress,
                     cancellationToken))
             {
-                return;
+                return false;
             }
 
             if (run.Portfolio.MaxNewEntriesPerSession is not null)
@@ -971,6 +1299,7 @@ public sealed partial class LiveRunner
                 shares);
             progress?.Report(successMsg);
             _auditor.LogEvent(ticker, strategy.StrategyName, DateTimeOffset.UtcNow, ExecutionState.BracketOrderSubmitted, successMsg);
+            return true;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -983,6 +1312,7 @@ public sealed partial class LiveRunner
                 new EntryCheck("entry_window", _timeProvider.GetUtcNow(), entryWindow.EndUtc,
                     persistedDecision.Candidate.CandidateId, true, entryWindow, setupAvailableAtUtc),
                 cancellationToken);
+            return false;
         }
         catch (PaperEntryDispatchBlockedException refused)
         {
@@ -992,6 +1322,7 @@ public sealed partial class LiveRunner
                     persistedDecision.Candidate.CandidateId, EntryWindow: entryWindow,
                     SetupAvailableAtUtc: setupAvailableAtUtc, RefusalReason: refused.ReasonCode), cancellationToken);
             progress?.Report(refused.Message);
+            return false;
         }
         catch (Exception ex)
         {
@@ -1002,6 +1333,7 @@ public sealed partial class LiveRunner
                 ticker,
                 strategy.StrategyName);
             progress?.Report(errMsg);
+            return false;
         }
         finally
         {

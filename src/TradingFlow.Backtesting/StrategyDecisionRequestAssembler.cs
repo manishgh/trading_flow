@@ -64,7 +64,8 @@ public static class StrategyDecisionRequestAssembler
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null,
         IReadOnlyDictionary<string, int>? totalCompletedBarsByTimeframe = null,
         int? maxBarsPerTimeframe = null,
-        TimeSpan? maxCatalystLookback = null)
+        TimeSpan? maxCatalystLookback = null,
+        StrategyEarningsContext? earningsContext = null)
     {
         ArgumentNullException.ThrowIfNull(runtimeStrategy);
         ArgumentException.ThrowIfNullOrWhiteSpace(symbol);
@@ -243,7 +244,8 @@ public static class StrategyDecisionRequestAssembler
             SessionSchedules: (runtimeStrategy.Definition.EntryRules.OpeningRangeMinutes > 0 ||
                 runtimeStrategy.Definition.EntryRules.UsePreviousSessionCloseNewsWindow) && sessionSchedules is not null
                 ? sessionSchedules.ToImmutableDictionary()
-                : null);
+                : null,
+            EarningsContext: earningsContext);
     }
 
     // Resolves the authoritative total completed count so bounded tail slices keep identical StrategyMarketStateEvidence hashes.

@@ -339,7 +339,10 @@ public sealed record NewsConfig(
     int VetoTtlMinutes,
     decimal VetoNegativeThreshold,
     int MaxArticlesPerTicker = 120,
-    int SentimentTimeoutSeconds = 3);
+    int SentimentTimeoutSeconds = 3,
+    // Optional path to a read-only SQLite database (EarningsCalendarEvents) or JSON schedule file for backtest earnings rules.
+    // Omitted when null so existing run configs and hashes stay untouched.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? EarningsCalendarPath = null);
 
 public sealed record ScreenerConfig(
     bool Enabled,

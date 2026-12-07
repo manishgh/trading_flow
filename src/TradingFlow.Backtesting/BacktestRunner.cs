@@ -797,6 +797,7 @@ public sealed partial class BacktestRunner(
             progress);
         var catalystDiagnostics = newsHistory?.GetFilterDiagnostics();
         ValidateLoadedCatalystAdmissibility(run, strategies, catalystDiagnostics);
+        InitializeBacktestEarningsSupport(run, strategies);
         var regimeCalendars = await BuildRegimeCalendarsAsync(
             run,
             strategies,
@@ -1095,7 +1096,8 @@ public sealed partial class BacktestRunner(
             DecisionContextEvidence = frozenEvidence?.Provenance ?? (_decisionContextProvider as FrozenManifestDecisionContextProvider)?.Provenance,
             HistoryEligibility = batches.Where(b => b.HistoryEligibility is not null)
                 .Select(b => b.HistoryEligibility!).OrderBy(h => h.StrategyId).ThenBy(h => h.Ticker).ToArray(),
-            CatalystDiagnostics = catalystDiagnostics
+            CatalystDiagnostics = catalystDiagnostics,
+            EarningsScheduleDiagnostics = BuildAndLogBacktestEarningsDiagnostics(run)
         };
 
         result = AttachRetrospectiveProvenance(result, run);
@@ -1236,6 +1238,13 @@ public sealed partial class BacktestRunner(
         if (run.Engine.ExecutionReplayPolicyId is not null && !ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId))
             foreach (var strategy in strategies)
                 ValidateFineExecutionPolicy(run, ResolveRuntimeStrategy(strategy), strategy);
+        foreach (var strategy in strategies)
+        {
+            if (IsDecisionHour(strategy))
+            {
+                RequireDecisionHourSupport(run, strategy);
+            }
+        }
         if (!run.Mode.Equals("backtest", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Expected mode backtest, got {run.Mode}.");
@@ -1976,6 +1985,7 @@ public sealed partial class BacktestRunner(
             var candidateState = StrategyCandidateState.DataWarming;
             string? lastReason = null;
             var candidateCreated = false;
+            var earningsCoverageRecordedForSetup = false;
             var maxBarsPerTimeframe = ResolveDecisionMaxBarsPerTimeframe(strategy, UseReferenceExecutionInputs);
 
             foreach (var decisionTime in decisionTimes)
@@ -1984,6 +1994,13 @@ public sealed partial class BacktestRunner(
                 if (decisionClock is not null) await decisionClock.WaitAsync(decisionTime, cancellationToken);
                 var (universeEvidence, regimeEvidence) = EligibilityEvidence(snapshot.Ticker, strategy, decisionTime,
                     universeMembership, regimeCalendar);
+                var earningsContext = ResolveBacktestEarningsContext(
+                    strategy,
+                    snapshot.Ticker,
+                    snapshot.Timestamp,
+                    decisionTime,
+                    recordCoverage: !earningsCoverageRecordedForSetup);
+                earningsCoverageRecordedForSetup = true;
                 var request = StrategyDecisionRequestAssembler.Create(
                     runtimeStrategy,
                     snapshot.Ticker,
@@ -2012,7 +2029,8 @@ public sealed partial class BacktestRunner(
                     strategy.EntryRules.HistoricalNewsDiagnostic is not null && _historicalNewsProvider is not null
                         ? await _historicalNewsProvider.ResolveAsync(snapshot.Ticker, decisionTime, cancellationToken) : null,
                     sessionSchedules: candidateSessionSchedules,
-                    maxBarsPerTimeframe: maxBarsPerTimeframe);
+                    maxBarsPerTimeframe: maxBarsPerTimeframe,
+                    earningsContext: earningsContext);
                 request = WithNextExchangeSession(request, strategy);
                 var persistedDecision = await candidateDecisions.EvaluateAsync(
                     simulationRun,
@@ -2118,6 +2136,7 @@ public sealed partial class BacktestRunner(
             if (!candidateCreated)
             {
                 diagnostics.IncrementRejection(lastReason ?? "execution_trigger_not_ready");
+                RecordBacktestEarningsEntryBlocked(lastReason);
             }
         }
 

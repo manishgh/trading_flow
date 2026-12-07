@@ -132,6 +132,8 @@ public sealed class SqliteEarningsRepository : IEarningsRepository
         return true;
     }
 
+    // Queries earnings calendar rows within [fromExchangeDate, toExchangeDate], pushing optional ticker filters directly
+    // into SQL IN(...) clauses (chunked at 500 symbols for SQLite parameter safety) rather than filtering in memory.
     public async Task<IReadOnlyList<EarningsCalendarEvent>> GetCalendarAsync(
         DateOnly fromExchangeDate,
         DateOnly toExchangeDate,
@@ -139,25 +141,53 @@ public sealed class SqliteEarningsRepository : IEarningsRepository
         CancellationToken cancellationToken)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
-        var results = await db.EarningsCalendarEvents
-            .AsNoTracking()
-            .Where(item => item.ReportDateExchange >= fromExchangeDate && item.ReportDateExchange <= toExchangeDate)
-            .ToArrayAsync(cancellationToken);
+        IReadOnlyList<EarningsCalendarEvent> results;
 
-        if (tickers is not null)
+        if (tickers is null)
+        {
+            results = await db.EarningsCalendarEvents
+                .AsNoTracking()
+                .Where(item => item.ReportDateExchange >= fromExchangeDate && item.ReportDateExchange <= toExchangeDate)
+                .ToArrayAsync(cancellationToken);
+        }
+        else
         {
             var normalized = tickers
                 .Select(ticker => ticker.Trim().ToUpperInvariant())
                 .Where(ticker => ticker.Length > 0)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            if (normalized.Count == 0)
+                .Distinct(StringComparer.Ordinal)
+                .ToArray();
+            if (normalized.Length == 0)
             {
                 return Array.Empty<EarningsCalendarEvent>();
             }
 
-            results = results
-                .Where(item => normalized.Contains(item.Ticker))
-                .ToArray();
+            if (normalized.Length <= 500)
+            {
+                results = await db.EarningsCalendarEvents
+                    .AsNoTracking()
+                    .Where(item =>
+                        item.ReportDateExchange >= fromExchangeDate &&
+                        item.ReportDateExchange <= toExchangeDate &&
+                        normalized.Contains(item.Ticker))
+                    .ToArrayAsync(cancellationToken);
+            }
+            else
+            {
+                var batched = new List<EarningsCalendarEvent>();
+                foreach (var tickerBatch in normalized.Chunk(500))
+                {
+                    batched.AddRange(await db.EarningsCalendarEvents
+                        .AsNoTracking()
+                        .Where(item =>
+                            item.ReportDateExchange >= fromExchangeDate &&
+                            item.ReportDateExchange <= toExchangeDate &&
+                            tickerBatch.Contains(item.Ticker))
+                        .ToArrayAsync(cancellationToken));
+                }
+
+                results = batched;
+            }
         }
 
         return results

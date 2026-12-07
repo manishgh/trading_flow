@@ -18,6 +18,11 @@ public sealed class BasicStrategyEvaluator
             return "timeframe_mismatch";
         }
 
+        var earningsRejection = GetEarningsBlackoutRejection(strategy, signal);
+        if (earningsRejection is not null)
+        {
+            return earningsRejection;
+        }
 
         if (strategy.EntryRules.RequireVolumeSmaRising && !signal.IsVolumeSmaRising)
         {
@@ -233,6 +238,12 @@ public sealed class BasicStrategyEvaluator
         if (!strategy.Timeframe.Equals(signal.Timeframe, StringComparison.OrdinalIgnoreCase))
         {
             return "timeframe_mismatch";
+        }
+
+        var earningsRejection = GetEarningsBlackoutRejection(strategy, signal);
+        if (earningsRejection is not null)
+        {
+            return earningsRejection;
         }
 
         var rules = strategy.EntryRules;
@@ -524,6 +535,51 @@ public sealed class BasicStrategyEvaluator
         var maxAtr = strategy.EntryRules.MaxEma21PullbackAtr?.ToString("F2", invariant) ?? "n/a";
         var maxRvol = strategy.EntryRules.MaxPullbackRelativeVolume?.ToString("F2", invariant) ?? "n/a";
         return $"setup_ema21_pullback_reclaim_not_triggered (Reason: {detail}, LookbackBars: {strategy.EntryRules.PullbackLookbackBars}, MaxAtr: {maxAtr}, MaxPullbackRvol: {maxRvol})";
+    }
+
+    // Enforces pre-earnings blackout symmetrically for long and short setups: fails closed when the earnings schedule
+    // is unavailable, enforces explicit ExcludeDaysBeforeEarnings, and prevents ExitBeforeEarningsClose strategies from
+    // opening a position that would immediately be trapped overnight into an earnings release.
+    private static string? GetEarningsBlackoutRejection(StrategyDefinition strategy, TradeSignal signal)
+    {
+        var excludeDays = strategy.EntryRules.ExcludeDaysBeforeEarnings;
+        var exitBeforeClose = strategy.ExitRules.ExitBeforeEarningsClose;
+        if (excludeDays is null && !exitBeforeClose)
+        {
+            return null;
+        }
+
+        if (signal.EarningsScheduleUnavailable)
+        {
+            return "earnings_schedule_unavailable";
+        }
+
+        if (signal.UpcomingEarningsDaysAway is not { } days)
+        {
+            return null;
+        }
+
+        var releaseWindow = signal.UpcomingEarningsReleaseWindow ?? TradingFlow.Domain.Earnings.EarningsReleaseWindow.Unknown;
+        var dateText = signal.UpcomingEarningsReportDate?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "unknown";
+        if (excludeDays is { } maxDays && days <= maxDays)
+        {
+            return $"upcoming_earnings_blackout (ReportDate: {dateText}, ReleaseWindow: {releaseWindow}, TradingSessionsAway: {days}, ExcludeWithin: {maxDays})";
+        }
+
+        var fillAtNextOpen = TradingFlow.Engine.Market.TimeframeParser.IsDailyOrHigher(strategy.Execution.Timeframe);
+        if (TradingFlow.Engine.Earnings.EarningsProximityCalculator.IsEntryBlockedByExitBeforeEarningsClose(
+                exitBeforeClose,
+                days,
+                releaseWindow,
+                fillAtNextOpen))
+        {
+            var exitWindow = TradingFlow.Engine.Earnings.EarningsProximityCalculator.ResolveExitBeforeEarningsMaxSessionsAway(
+                releaseWindow,
+                fillAtNextOpen);
+            return $"upcoming_earnings_blackout (ReportDate: {dateText}, ReleaseWindow: {releaseWindow}, TradingSessionsAway: {days}, ExitBeforeEarningsCloseWithin: {exitWindow})";
+        }
+
+        return null;
     }
 
     // Enforces strategy-owned 20-session ADR% and average daily dollar-volume floors across backtest and paper/live

@@ -408,6 +408,7 @@ builder.Services.AddSingleton<ScreenerPresetService>();
 builder.Services.AddSingleton<PositionProtectionService>();
 builder.Services.AddSingleton<IPositionProtectionReader>(sp => sp.GetRequiredService<PositionProtectionService>());
 builder.Services.AddSingleton<IEarningsRepository, SqliteEarningsRepository>();
+builder.Services.AddSingleton<TradingFlow.Domain.Earnings.IEarningsScheduleLookup, TradingFlow.Data.Earnings.RepositoryEarningsScheduleLookup>();
 builder.Services.AddSingleton(EarningsMonitorOptions.Default);
 builder.Services.AddSingleton<EarningsAnalyzer>();
 builder.Services.AddSingleton<EarningsMarketStateLoader>();

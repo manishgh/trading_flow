@@ -294,6 +294,17 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             return Finish(failedState, noEntryReason: "setup_signal_not_available");
         }
 
+        if (request.EarningsContext is { } earningsContext)
+        {
+            signal = signal with
+            {
+                UpcomingEarningsDaysAway = earningsContext.UpcomingEarningsDaysAway,
+                UpcomingEarningsReportDate = earningsContext.UpcomingEarningsReportDate,
+                UpcomingEarningsReleaseWindow = earningsContext.UpcomingEarningsReleaseWindow,
+                EarningsScheduleUnavailable = earningsContext.ScheduleUnavailable
+            };
+        }
+
         AddRule(rules, "qualification", "setup_signal_available", true, "signal_generator", new
         {
             signal.Timestamp,
