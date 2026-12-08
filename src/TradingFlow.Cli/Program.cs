@@ -138,6 +138,23 @@ if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.DailyScreenCommand.Name, S
     return;
 }
 
+// Offline development-only MarketBarsAsTraded slice derived from an existing catalog dataset before a UTC cutoff.
+if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.DevelopmentSliceCommand.Name, StringComparison.Ordinal))
+{
+    using var sliceCancellation = new CancellationTokenSource();
+    ConsoleCancelEventHandler cancelHandler = (_, signal) => { signal.Cancel = true; sliceCancellation.Cancel(); };
+    Console.CancelKeyPress += cancelHandler;
+    try
+    {
+        Environment.ExitCode = await TradingFlow.Cli.DevelopmentSliceCommand.RunAsync(args[1..], Console.Out, sliceCancellation.Token);
+    }
+    finally
+    {
+        Console.CancelKeyPress -= cancelHandler;
+    }
+    return;
+}
+
 // Daily options readings for explicit stocks (the site's daily schedule uses the same collector).
 if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.OptionsDailyCommand.Name, StringComparison.Ordinal))
 {
