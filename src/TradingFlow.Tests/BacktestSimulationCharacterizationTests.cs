@@ -425,6 +425,7 @@ public sealed class BacktestSimulationCharacterizationTests
             new ExecutionAuditor(20, sink, "candidate_hypothesis"),
             CancellationToken.None,
             1,
+            null,
             null
         ]);
     }

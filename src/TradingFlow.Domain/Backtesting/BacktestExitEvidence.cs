@@ -25,7 +25,8 @@ public enum BacktestExitCondition
     MaxHoldTime,
     EntryFactorAtOrBelowThreshold,
     OffList,
-    PreEarningsExit
+    PreEarningsExit,
+    AdverseNewsReversalExit
 }
 
 /// <summary>The source session or interval close when known, and the replay's separate evidence availability.</summary>

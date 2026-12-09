@@ -1257,13 +1257,30 @@ public sealed partial class BacktestRunner(
             throw new InvalidOperationException("At least one strategy is required.");
         }
 
-        if (strategies.Any(strategy => HistoricalNewsPresenceEvaluation.HasStrictNewsRequirements(strategy.EntryRules)) &&
+        if (strategies.Any(HistoricalNewsPresenceEvaluation.HasStrictNewsRequirements) &&
             (!run.News.Enabled || string.IsNullOrWhiteSpace(run.News.ProviderName) ||
              run.News.ProviderName.Equals("none", StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidOperationException(
                 "A selected strategy declares strict news or catalyst rules (for example allowed_catalyst_categories, " +
-                "veto_fresh_news_hours, or require_positive_news), which require news.enabled: true and a configured news.provider.name.");
+                "veto_fresh_news_hours, require_positive_news, or exit_on_adverse_news_reversal), which require news.enabled: true and a configured news.provider.name.");
+        }
+
+        if (run.Portfolio.MaxNewEntriesPerSession is > 0)
+        {
+            foreach (var strategy in strategies)
+            {
+                if (string.IsNullOrWhiteSpace(strategy.EntryRules.PortfolioRankMode) ||
+                    strategy.EntryRules.PortfolioRankMode.Equals("none", StringComparison.OrdinalIgnoreCase))
+                {
+                    logger?.LogWarning(
+                        "Strategy {StrategyName} ({StrategyId}) uses portfolio_rank_mode=none with max_new_entries_per_session={MaxEntries}; " +
+                        "same-session admission ties will break alphabetically by ticker.",
+                        strategy.StrategyName,
+                        strategy.StrategyId,
+                        run.Portfolio.MaxNewEntriesPerSession.Value);
+                }
+            }
         }
 
         if (!run.Engine.Pipeline.Equals("tpl", StringComparison.OrdinalIgnoreCase))
@@ -1477,6 +1494,11 @@ public sealed partial class BacktestRunner(
             if (rules.MaxCatalystConfirmationBars is > 0)
             {
                 lookbackHours = Math.Max(lookbackHours, ((double)rules.MaxCatalystConfirmationBars.Value * 96d) + DailyBarSlackHours);
+            }
+
+            if (strategy.ExitRules.ExitOnAdverseNewsReversal)
+            {
+                lookbackHours = Math.Max(lookbackHours, (double)strategy.ExitRules.EffectiveAdverseNewsLookbackHours + DailyBarSlackHours);
             }
         }
 
@@ -2095,13 +2117,19 @@ public sealed partial class BacktestRunner(
                     break;
                 }
 
+                if (GetBacktestOpeningGapRejection(run, strategy, canonicalOrderPlan, executionBars, barsByTimeframe, plannedEntryIndex) is { } openingGapRejection)
+                {
+                    lastReason = openingGapRejection;
+                    break;
+                }
+
                 var candidate = run.Engine.ExecutionReplayPolicyId == ExecutionReplayPolicy.DailyRthSipPortfolioV1
                     ? CreateEventExecutionCandidate(persistedDecision.Candidate.CandidateId.ToString("D"), run, runtimeStrategy, strategy,
-                        signal, canonicalOrderPlan, executionBars, executionSnapshots, plannedEntryIndex, executionAuditor)
+                        signal, canonicalOrderPlan, executionBars, executionSnapshots, plannedEntryIndex, executionAuditor, catalysts)
                     : run.Engine.ExecutionReplayPolicyId is not null
                     ? CreateFineExecutionCandidate(persistedDecision.Candidate.CandidateId.ToString("D"), run, runtimeStrategy, strategy,
                         signal, canonicalOrderPlan, executionBars, executionSnapshots,
-                        barsByTimeframe[ExecutionReplayPolicy.Timeframe], plannedEntryIndex, executionAuditor)
+                        barsByTimeframe[ExecutionReplayPolicy.Timeframe], plannedEntryIndex, executionAuditor, catalysts)
                     : CreateCandidate(
                     persistedDecision.Candidate.CandidateId.ToString("D"),
                     run,
@@ -2113,7 +2141,8 @@ public sealed partial class BacktestRunner(
                     executionAuditor,
                     cancellationToken,
                     plannedEntryIndex,
-                    universeMembership);
+                    universeMembership,
+                    catalysts);
                 if (candidate is null)
                 {
                     lastReason = "no_next_bar_or_invalid_stop";

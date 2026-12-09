@@ -549,6 +549,10 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         {
             hours = Math.Max(hours, Math.Max((double)rules.MaxNewsAgeHours, 72d) + 24d);
         }
+        if (strategy.ExitRules.ExitOnAdverseNewsReversal)
+        {
+            hours = Math.Max(hours, Math.Max((double)strategy.ExitRules.EffectiveAdverseNewsLookbackHours, 72d) + 24d);
+        }
         return hours <= 0d ? TimeSpan.Zero : TimeSpan.FromHours(hours);
     }
 

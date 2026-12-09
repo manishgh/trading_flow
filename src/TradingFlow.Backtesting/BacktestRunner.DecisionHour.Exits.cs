@@ -25,6 +25,11 @@ public sealed partial class BacktestRunner
         int entrySession, TradeSignal signal, StrategyOrderPlan orderPlan, ExecutionAuditor auditor)
     {
         var strategy = context.Strategy;
+        if (strategy.ExitRules.ExitOnAdverseNewsReversal)
+        {
+            throw new InvalidOperationException(
+                $"Strategy '{strategy.StrategyName}' enables exit_on_adverse_news_reversal, which is not yet supported in decision-hour backtest replay.");
+        }
         var session = context.Sessions[entrySession];
         var fillBar = session.Decision!.LastHourBar;
         var isShort = orderPlan.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);

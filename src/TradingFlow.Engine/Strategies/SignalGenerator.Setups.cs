@@ -97,10 +97,11 @@ public sealed partial class SignalGenerator
     /// bar D must close above EMA(21)_D and above High_{D-1}; within the prior <c>PullbackLookbackBars</c> completed bars
     /// at least one bar k must pull into within <c>MaxEma21PullbackAtr * ATR_k</c> of EMA(21)_k on dry-up relative volume
     /// (<c>RelativeVolume_k &lt; MaxPullbackRelativeVolume</c>); and when <c>RequirePullbackLowAboveSma50</c> is true,
-    /// every bar from k through D must keep <c>Low &gt;= SMA(50)</c>. Missing indicators or RVOL fail closed with a
-    /// concrete diagnostic reason.
+    /// every bar from k through D must keep <c>Low &gt;= SMA(50)</c>. Also returns the lowest low across [k..D] so
+    /// <c>initial_stop_mode: swing_low</c> can anchor protective stops below the structural pullback low.
+    /// Missing indicators or RVOL fail closed with a concrete diagnostic reason.
     /// </summary>
-    internal static (bool IsReclaim, string? RejectionDetail) GetEma21PullbackReclaimContext(
+    internal static (bool IsReclaim, string? RejectionDetail, decimal? PullbackLow) GetEma21PullbackReclaimContext(
         StrategyDefinition strategy,
         IReadOnlyList<OhlcvBar> bars,
         IReadOnlyList<IndicatorSnapshot> snapshots,
@@ -112,34 +113,34 @@ public sealed partial class SignalGenerator
             rules.MaxEma21PullbackAtr is not { } maxAtr || maxAtr <= 0m ||
             rules.MaxPullbackRelativeVolume is not { } maxRvol || maxRvol <= 0m)
         {
-            return (false, "invalid_pullback_configuration");
+            return (false, "invalid_pullback_configuration", null);
         }
 
         if (snapshots[index].Ema21 is not { } triggerEma21)
         {
-            return (false, "ema21_unavailable_on_trigger_bar");
+            return (false, "ema21_unavailable_on_trigger_bar", null);
         }
 
         if (bars[index].Close <= triggerEma21)
         {
-            return (false, "trigger_close_not_above_ema21");
+            return (false, "trigger_close_not_above_ema21", null);
         }
 
         if (bars[index].Close <= bars[index - 1].High)
         {
-            return (false, "trigger_close_not_above_prior_high");
+            return (false, "trigger_close_not_above_prior_high", null);
         }
 
         if (rules.RequirePullbackLowAboveSma50)
         {
             if (snapshots[index].Sma50 is not { } triggerSma50)
             {
-                return (false, "sma50_unavailable_on_trigger_bar");
+                return (false, "sma50_unavailable_on_trigger_bar", null);
             }
 
             if (bars[index].Low < triggerSma50)
             {
-                return (false, "trigger_low_below_sma50");
+                return (false, "trigger_low_below_sma50", null);
             }
         }
 
@@ -186,7 +187,7 @@ public sealed partial class SignalGenerator
                 continue;
             }
 
-            return (true, null);
+            return (true, null, ComputeRangeLow(bars, k, index));
         }
 
         var detail = sawSma50Failure
@@ -194,7 +195,31 @@ public sealed partial class SignalGenerator
             : sawZoneTouch
                 ? (sawWetVolumeInZone ? "pullback_volume_not_dried_up" : sawMissingRvolInZone ? "pullback_rvol_unavailable" : "pullback_volume_not_dried_up")
                 : (sawMissingIndicators ? "pullback_indicators_unavailable" : "no_ema21_zone_pullback_in_lookback");
-        return (false, detail);
+        return (false, detail, null);
+    }
+
+    /// <summary>Computes the lowest bar low across the inclusive completed-bar slice [<paramref name="fromIndex"/>, <paramref name="toIndex"/>].</summary>
+    private static decimal ComputeRangeLow(IReadOnlyList<OhlcvBar> bars, int fromIndex, int toIndex)
+    {
+        var lowest = bars[fromIndex].Low;
+        for (var m = fromIndex + 1; m <= toIndex; m++)
+        {
+            if (bars[m].Low < lowest) lowest = bars[m].Low;
+        }
+
+        return lowest;
+    }
+
+    /// <summary>Computes the highest bar high across the inclusive completed-bar slice [<paramref name="fromIndex"/>, <paramref name="toIndex"/>].</summary>
+    private static decimal ComputeRangeHigh(IReadOnlyList<OhlcvBar> bars, int fromIndex, int toIndex)
+    {
+        var highest = bars[fromIndex].High;
+        for (var m = fromIndex + 1; m <= toIndex; m++)
+        {
+            if (bars[m].High > highest) highest = bars[m].High;
+        }
+
+        return highest;
     }
 
     /// <summary>Verifies that every bar in [<paramref name="fromIndex"/>, <paramref name="toIndex"/>] has a known SMA(50) and Low &gt;= SMA(50).</summary>
@@ -221,9 +246,9 @@ public sealed partial class SignalGenerator
     /// bars at least one bar k must bounce into within <c>MaxEma21PullbackAtr * ATR_k</c> of EMA(21)_k on weak
     /// relative volume (<c>RelativeVolume_k &lt; MaxPullbackRelativeVolume</c>); and when
     /// <c>RequireBounceHighBelowSma50</c> is true, every bar from k through D must keep <c>High &lt;= SMA(50)</c>.
-    /// Missing indicators or RVOL fail closed with a concrete diagnostic reason.
+    /// Also returns the highest high across [k..D] as structural stop context. Missing indicators or RVOL fail closed.
     /// </summary>
-    internal static (bool IsBreakdown, string? RejectionDetail) GetEma21RejectionBreakdownContext(
+    internal static (bool IsBreakdown, string? RejectionDetail, decimal? BounceHigh) GetEma21RejectionBreakdownContext(
         StrategyDefinition strategy,
         IReadOnlyList<OhlcvBar> bars,
         IReadOnlyList<IndicatorSnapshot> snapshots,
@@ -235,34 +260,34 @@ public sealed partial class SignalGenerator
             rules.MaxEma21PullbackAtr is not { } maxAtr || maxAtr <= 0m ||
             rules.MaxPullbackRelativeVolume is not { } maxRvol || maxRvol <= 0m)
         {
-            return (false, "invalid_bounce_configuration");
+            return (false, "invalid_bounce_configuration", null);
         }
 
         if (snapshots[index].Ema21 is not { } triggerEma21)
         {
-            return (false, "ema21_unavailable_on_trigger_bar");
+            return (false, "ema21_unavailable_on_trigger_bar", null);
         }
 
         if (bars[index].Close >= triggerEma21)
         {
-            return (false, "trigger_close_not_below_ema21");
+            return (false, "trigger_close_not_below_ema21", null);
         }
 
         if (bars[index].Close >= bars[index - 1].Low)
         {
-            return (false, "trigger_close_not_below_prior_low");
+            return (false, "trigger_close_not_below_prior_low", null);
         }
 
         if (rules.RequireBounceHighBelowSma50)
         {
             if (snapshots[index].Sma50 is not { } triggerSma50)
             {
-                return (false, "sma50_unavailable_on_trigger_bar");
+                return (false, "sma50_unavailable_on_trigger_bar", null);
             }
 
             if (bars[index].High > triggerSma50)
             {
-                return (false, "trigger_high_above_sma50");
+                return (false, "trigger_high_above_sma50", null);
             }
         }
 
@@ -309,7 +334,7 @@ public sealed partial class SignalGenerator
                 continue;
             }
 
-            return (true, null);
+            return (true, null, ComputeRangeHigh(bars, k, index));
         }
 
         var detail = sawSma50Failure
@@ -317,7 +342,7 @@ public sealed partial class SignalGenerator
             : sawZoneTouch
                 ? (sawWetVolumeInZone ? "bounce_volume_not_dried_up" : sawMissingRvolInZone ? "bounce_rvol_unavailable" : "bounce_volume_not_dried_up")
                 : (sawMissingIndicators ? "bounce_indicators_unavailable" : "no_ema21_zone_bounce_in_lookback");
-        return (false, detail);
+        return (false, detail, null);
     }
 
     /// <summary>Verifies that every bar in [<paramref name="fromIndex"/>, <paramref name="toIndex"/>] has a known SMA(50) and High &lt;= SMA(50).</summary>

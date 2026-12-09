@@ -16,7 +16,7 @@ public sealed partial class BacktestRunner
     private (BacktestCandidateTrade Candidate, int ExitIndex)? CreateEventExecutionCandidate(
         string candidateId, BacktestRunConfig run, AuthorizedRuntimeStrategy runtimeStrategy, StrategyDefinition strategy, TradeSignal signal,
         StrategyOrderPlan plan, IReadOnlyList<OhlcvBar> daily, IReadOnlyList<IndicatorSnapshot> snapshots,
-        int entryIndex, ExecutionAuditor auditor)
+        int entryIndex, ExecutionAuditor auditor, IReadOnlyCollection<CatalystEvent>? tickerCatalysts = null)
     {
         ValidateFineExecutionPolicy(run, runtimeStrategy, strategy);
         if (entryIndex <= 0 || daily.Take(entryIndex).Any(x => x.AdjustmentPolicy != "raw"))
@@ -36,7 +36,9 @@ public sealed partial class BacktestRunner
             bar => _sessionClock.ValidateExecutionWindow(bar.Timestamp, strategy.Execution.Timeframe, strategy.Session),
             source => FineExecutionTiming.SessionOpen(source, strategy.Session.ExchangeTimezone, schedules), schedules,
             isShort: false,
-            earningsLookup: _earningsScheduleLookup);
+            earningsLookup: _earningsScheduleLookup,
+            entryPrice: daily[entryIndex].Open > 0m ? daily[entryIndex].Open : reference,
+            tickerCatalysts: tickerCatalysts);
         if (reason == TechnicalExecutionEngine.PreEarningsExitReason)
         {
             RecordBacktestPreEarningsExit();
@@ -58,7 +60,7 @@ public sealed partial class BacktestRunner
         string candidateId, BacktestRunConfig run, AuthorizedRuntimeStrategy runtimeStrategy, StrategyDefinition strategy, TradeSignal signal,
         StrategyOrderPlan plan, IReadOnlyList<OhlcvBar> daily,
         IReadOnlyList<IndicatorSnapshot> snapshots, IReadOnlyList<OhlcvBar> fine,
-        int entryIndex, ExecutionAuditor auditor)
+        int entryIndex, ExecutionAuditor auditor, IReadOnlyCollection<CatalystEvent>? tickerCatalysts = null)
     {
         ValidateFineExecutionPolicy(run, runtimeStrategy, strategy);
         var schedules = candidateSessionSchedules
@@ -89,7 +91,9 @@ public sealed partial class BacktestRunner
         var (exitIndex, reason, evidence) = FineExecutionTiming.DailyExit(strategy, daily, snapshots, entryIndex,
             precommittedTerminal, bar => _sessionClock.ValidateExecutionWindow(bar.Timestamp, strategy.Execution.Timeframe, strategy.Session),
             source => FineExecutionTiming.SessionOpen(source, strategy.Session.ExchangeTimezone, schedules), schedules, isShort,
-            earningsLookup: _earningsScheduleLookup);
+            earningsLookup: _earningsScheduleLookup,
+            entryPrice: entryPrice,
+            tickerCatalysts: tickerCatalysts);
         if (reason == TechnicalExecutionEngine.PreEarningsExitReason)
         {
             RecordBacktestPreEarningsExit();
@@ -322,37 +326,62 @@ internal static class FineExecutionTiming
         IReadOnlyList<OhlcvBar> daily, IReadOnlyList<IndicatorSnapshot> snapshots, int entryIndex,
         DateTimeOffset? terminalSource, Func<OhlcvBar, bool> eligible, Func<DateTimeOffset, DateTimeOffset> sessionOpen,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool isShort = false,
-        IEarningsScheduleLookup? earningsLookup = null)
+        IEarningsScheduleLookup? earningsLookup = null,
+        decimal entryPrice = 0m,
+        IReadOnlyCollection<CatalystEvent>? tickerCatalysts = null)
     {
         var entrySource = daily[entryIndex].Timestamp;
+        var resolvedEntryPrice = entryPrice > 0m ? entryPrice : daily[entryIndex].Open;
         var engine = new TechnicalExecutionEngine();
-        // When the main loop starts at entryIndex + 1, still check exit_before_earnings_close at entryIndex's completed
-        // close so a position entered on D-2 open before D BMO schedules its next-open exit at D-1 open.
-        if (!strategy.ExitRules.CheckExitsFromFillDay &&
-            TechnicalExecutionEngine.GetCompletedBarPreEarningsExitReason(
-                strategy, daily[entryIndex], earningsLookup, fillAtNextOpen: true, schedules) is { } fillDayEarningsExit)
+        // When the main loop starts at entryIndex + 1, still check exit_before_earnings_close and exit_on_adverse_news_reversal
+        // at entryIndex's completed close so a position entered on D-2 open before D BMO or hit by bad news schedules its next-open exit.
+        if (!strategy.ExitRules.CheckExitsFromFillDay)
         {
             var entryBar = daily[entryIndex];
-            var entryEvidence = BacktestDecisionTiming.DescribeCompletedExit(
-                entryBar, strategy, [BacktestExitCondition.PreEarningsExit], schedules);
-            var available = entryBar.Timestamp.AddDays(1);
-            if (entryBar.KnownAtUtc > available) available = entryBar.KnownAtUtc.Value;
-            var exitIdx = Enumerable.Range(entryIndex + 1, daily.Count - entryIndex - 1)
-                .FirstOrDefault(j => eligible(daily[j]) && sessionOpen(daily[j].Timestamp) >= available, daily.Count);
-            if (terminalSource is { } forcedTerminal)
+            var fillDayReason = TechnicalExecutionEngine.GetCompletedBarPreEarningsExitReason(
+                strategy, entryBar, earningsLookup, fillAtNextOpen: true, schedules);
+            BacktestExitCondition? fillDayCondition = fillDayReason is not null
+                ? BacktestExitCondition.PreEarningsExit
+                : null;
+            if (fillDayReason is null &&
+                BacktestRunner.EvaluateBacktestAdverseNewsReversalExit(
+                    strategy,
+                    isShort,
+                    resolvedEntryPrice,
+                    entrySource,
+                    entryBar,
+                    entryIndex > 0 ? daily[entryIndex - 1] : null,
+                    snapshots[entryIndex],
+                    tickerCatalysts,
+                    schedules) is { } fillDayNewsExit)
             {
-                if (exitIdx >= daily.Count || daily[exitIdx].Timestamp >= forcedTerminal)
-                {
-                    exitIdx = Enumerable.Range(0, daily.Count).First(j => daily[j].Timestamp >= forcedTerminal);
-                    fillDayEarningsExit = "scheduled_study_exit";
-                }
-            }
-            else if (exitIdx >= daily.Count)
-            {
-                return (null, "open_at_study_end", entryEvidence);
+                fillDayReason = fillDayNewsExit;
+                fillDayCondition = BacktestExitCondition.AdverseNewsReversalExit;
             }
 
-            return (exitIdx, fillDayEarningsExit, entryEvidence);
+            if (fillDayReason is not null && fillDayCondition is { } condition)
+            {
+                var entryEvidence = BacktestDecisionTiming.DescribeCompletedExit(
+                    entryBar, strategy, [condition], schedules);
+                var available = entryBar.Timestamp.AddDays(1);
+                if (entryBar.KnownAtUtc > available) available = entryBar.KnownAtUtc.Value;
+                var exitIdx = Enumerable.Range(entryIndex + 1, daily.Count - entryIndex - 1)
+                    .FirstOrDefault(j => eligible(daily[j]) && sessionOpen(daily[j].Timestamp) >= available, daily.Count);
+                if (terminalSource is { } forcedTerminal)
+                {
+                    if (exitIdx >= daily.Count || daily[exitIdx].Timestamp >= forcedTerminal)
+                    {
+                        exitIdx = Enumerable.Range(0, daily.Count).First(j => daily[j].Timestamp >= forcedTerminal);
+                        fillDayReason = "scheduled_study_exit";
+                    }
+                }
+                else if (exitIdx >= daily.Count)
+                {
+                    return (null, "open_at_study_end", entryEvidence);
+                }
+
+                return (exitIdx, fillDayReason, entryEvidence);
+            }
         }
         // Match the daily baseline: the first evaluated session has barsHeld=1. It is the session after the entry, or the
         // entry session itself with check_exits_from_fill_day. Five-minute bars never increment this count.
@@ -398,6 +427,21 @@ internal static class FineExecutionTiming
                 {
                     reason = preEarningsReason;
                     observations.Add(BacktestExitCondition.PreEarningsExit);
+                }
+                if (reason is null &&
+                    BacktestRunner.EvaluateBacktestAdverseNewsReversalExit(
+                        strategy,
+                        isShort,
+                        resolvedEntryPrice,
+                        entrySource,
+                        bar,
+                        i > 0 ? daily[i - 1] : null,
+                        snapshots[i],
+                        tickerCatalysts,
+                        schedules) is { } adverseNewsReason)
+                {
+                    reason = adverseNewsReason;
+                    observations.Add(BacktestExitCondition.AdverseNewsReversalExit);
                 }
                 if (reason is null) continue;
                 evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, strategy, observations, schedules);

@@ -55,6 +55,14 @@ public static class HistoricalNewsPresenceEvaluation
         rules.VetoContradictoryGuidance;
 
     /// <summary>
+    /// True when <paramref name="strategy"/> requires strict news/catalyst evidence for either entry rules
+    /// or adverse-news reversal exits. Prevents silently running news-dependent exits with <c>news.enabled: false</c>.
+    /// </summary>
+    public static bool HasStrictNewsRequirements(StrategyDefinition strategy) =>
+        HasStrictNewsRequirements(strategy.EntryRules) ||
+        strategy.ExitRules.ExitOnAdverseNewsReversal;
+
+    /// <summary>
     /// True when <paramref name="rules"/> actively evaluates <see cref="EntryRules.MaxNewsAgeHours"/> (Tier-1 news,
     /// positive/sentiment/move catalyst filters, receipt delay, or catalyst-based setup/anchor rules), as opposed to
     /// leaving the field at its unused record default while only applying <see cref="EntryRules.VetoFreshNewsHours"/>
@@ -87,7 +95,7 @@ public static class HistoricalNewsPresenceEvaluation
     public static bool StrategyUsesNews(StrategyDefinition strategy)
     {
         var rules = strategy.EntryRules;
-        return HasStrictNewsRequirements(rules) ||
+        return HasStrictNewsRequirements(strategy) ||
                rules.HistoricalNewsDiagnostic is not null ||
                rules.SetupType.Contains("catalyst", StringComparison.OrdinalIgnoreCase) ||
                rules.SetupType.Contains("news_", StringComparison.OrdinalIgnoreCase) ||

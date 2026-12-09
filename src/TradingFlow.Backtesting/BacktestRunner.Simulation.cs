@@ -81,7 +81,8 @@ public sealed partial class BacktestRunner
         TradingFlow.Engine.Execution.ExecutionAuditor auditor,
         CancellationToken cancellationToken,
         int? plannedEntryIndex = null,
-        TradingFlow.Engine.Abstractions.UniverseMembership? membership = null)
+        TradingFlow.Engine.Abstractions.UniverseMembership? membership = null,
+        IReadOnlyCollection<CatalystEvent>? tickerCatalysts = null)
     {
         var signalCloseTimestamp = signal.Timestamp.Add(ParseTimeframe(strategy.Timeframe));
         var entryIndex = plannedEntryIndex ?? FindFirstBarIndexAtOrAfter(bars, signalCloseTimestamp);
@@ -115,7 +116,8 @@ public sealed partial class BacktestRunner
                 snapshots,
                 auditor,
                 relativeVolume,
-                cancellationToken);
+                cancellationToken,
+                tickerCatalysts);
         }
 
         // Approximate trade amount based on portfolio config
@@ -143,6 +145,21 @@ public sealed partial class BacktestRunner
         var entryTimestamp = entryBar.Timestamp;
         var highestHighSinceEntry = Math.Max(entryPrice, entryBar.High);
 
+        // Opt-in conservative fill-day stop check (stop-only, matching live bracket protection active immediately after open fill).
+        // Evaluated before the exit-horizon guard so a final-bar stop-out aligns with ChronologicalBacktestExecutionCoordinator.
+        if (strategy.ExitRules.CheckProtectiveStopsOnFillDay &&
+            strategy.ExitRules.HasProtectiveStop &&
+            !(strategy.Execution.KeepsOpeningGaps() && entryBar.Open <= initialStopLossPrice) &&
+            entryBar.Low <= initialStopLossPrice)
+        {
+            var slippedFillDayStop = ApplyLongExitSlippage(initialStopLossPrice, snapshots[entryIndex].RelativeVolume ?? relativeVolume, strategy, approximateTradeAmount);
+            auditor.LogEvent(signal.Ticker, strategy.StrategyName, signal.Timestamp, TradingFlow.Engine.Execution.ExecutionState.SignalGenerated, $"LONG signal generated at {signal.CurrentPrice}", candidateId);
+            auditor.LogEvent(signal.Ticker, strategy.StrategyName, entryTimestamp, TradingFlow.Engine.Execution.ExecutionState.OrderFilled, $"Simulated fill at {entryPrice} (Stop: {initialStopLossPrice}, TP: {takeProfitPrice})", candidateId);
+            auditor.LogEvent(signal.Ticker, strategy.StrategyName, entryBar.Timestamp, ExecutionState.PositionClosed, $"Fill-day exit via stop_loss at {slippedFillDayStop}", candidateId);
+            return (BuildCandidate(candidateId, strategy, signal, "long", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice,
+                entryBar.Timestamp, initialStopLossPrice, "stop_loss", stopDistance, bars[entryIndex - 1].Volume), entryIndex);
+        }
+
         // The entry is filled from this completed bar. Protective orders become
         // known at its close and can first participate in the next eligible bar.
         var exitStartIndex = FindNextValidExecutionBarIndex(bars, entryIndex + 1, strategy);
@@ -166,23 +183,30 @@ public sealed partial class BacktestRunner
                 gapExitBar.Timestamp, gapExitPrice, GapThroughStopExitReason, stopDistance, bars[entryIndex - 1].Volume), exitStartIndex);
         }
 
-        // Check pre-earnings exit on the completed fill bar close when the main loop starts at entryIndex + 1,
-        // so a position entered on D-2 open before D BMO schedules its next-open exit at D-1 open.
+        // Check pre-earnings and adverse-news reversal exits on the completed fill bar close when the main loop starts at entryIndex + 1,
+        // so a position entered on D-2 open before D BMO or hit by bad news on fill day schedules its next-open exit immediately.
         if (!strategy.ExitRules.CheckExitsFromFillDay &&
-            GetBacktestPreEarningsExitReason(strategy, signal.Ticker, entryBar) is { } entryBarPreEarningsExit)
+            TryBuildFillBarScheduledExit(
+                run,
+                candidateId,
+                strategy,
+                signal,
+                isShort: false,
+                entryTimestamp,
+                entryPrice,
+                initialStopLossPrice,
+                takeProfitPrice,
+                stopDistance,
+                relativeVolume,
+                approximateTradeAmount,
+                bars,
+                snapshots,
+                entryIndex,
+                exitStartIndex,
+                tickerCatalysts,
+                auditor) is { } longFillBarExit)
         {
-            RecordBacktestPreEarningsExit();
-            var entryExitEvidence = BacktestDecisionTiming.DescribeCompletedExit(
-                entryBar, strategy, [BacktestExitCondition.PreEarningsExit], candidateSessionSchedules);
-            var nextExitBar = bars[exitStartIndex];
-            var nextRelativeVolume = run.Engine.PrecommittedLiquidationSourceUtc == nextExitBar.Timestamp
-                ? snapshots[entryIndex].RelativeVolume ?? relativeVolume
-                : snapshots[exitStartIndex].RelativeVolume ?? relativeVolume;
-            var nextExitPrice = ApplyLongExitSlippage(nextExitBar.Open, nextRelativeVolume, strategy, approximateTradeAmount);
-            auditor.LogEvent(signal.Ticker, strategy.StrategyName, nextExitBar.Timestamp, ExecutionState.PositionClosed, $"Exit via {entryBarPreEarningsExit} at {nextExitPrice}", candidateId);
-            return (BuildCandidate(candidateId, strategy, signal, "long", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice,
-                nextExitBar.Timestamp, nextExitPrice, entryBarPreEarningsExit, stopDistance, bars[entryIndex - 1].Volume)
-                with { ExitEvidence = entryExitEvidence }, exitStartIndex);
+            return longFillBarExit;
         }
 
         var technicalEngine = new TradingFlow.Engine.Execution.TechnicalExecutionEngine();
@@ -287,6 +311,16 @@ public sealed partial class BacktestRunner
                 (exitPrice, exitReason) = (bar.Close, offList);
             if (exitReason is null && GetBacktestPreEarningsExitReason(strategy, signal.Ticker, bar) is { } preEarningsExit)
                 (exitPrice, exitReason) = (bar.Close, preEarningsExit);
+            if (exitReason is null && GetBacktestAdverseNewsReversalExitReason(
+                    strategy,
+                    isShort: false,
+                    entryPrice,
+                    entryTimestamp,
+                    bar,
+                    i > 0 ? bars[i - 1] : null,
+                    snapshots[i],
+                    tickerCatalysts) is { } adverseNewsExit)
+                (exitPrice, exitReason) = (bar.Close, adverseNewsExit);
 
             if (exitPrice.HasValue && exitReason is not null)
             {
@@ -302,6 +336,10 @@ public sealed partial class BacktestRunner
                     {
                         observations.Add(BacktestExitCondition.PreEarningsExit);
                         RecordBacktestPreEarningsExit();
+                    }
+                    else if (exitReason == TechnicalExecutionEngine.AdverseNewsReversalExitReason)
+                    {
+                        observations.Add(BacktestExitCondition.AdverseNewsReversalExit);
                     }
                     var evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, strategy, observations, candidateSessionSchedules);
                     var nextExitIndex = FindNextValidExecutionBarIndex(
@@ -354,7 +392,8 @@ public sealed partial class BacktestRunner
         IReadOnlyList<IndicatorSnapshot> snapshots,
         TradingFlow.Engine.Execution.ExecutionAuditor auditor,
         decimal relativeVolume,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<CatalystEvent>? tickerCatalysts = null)
     {
         var entryBar = bars[entryIndex];
         var approximateTradeAmount = run.Portfolio.StartingCapital / run.Portfolio.MaxConcurrentPositions;
@@ -380,6 +419,22 @@ public sealed partial class BacktestRunner
 
         var entryTimestamp = entryBar.Timestamp;
         var lowestLowSinceEntry = Math.Min(entryPrice, entryBar.Low);
+
+        // Opt-in conservative fill-day stop check for shorts (stop-only, matching live bracket protection active immediately after open fill).
+        // Evaluated before the exit-horizon guard so a final-bar stop-out aligns with ChronologicalBacktestExecutionCoordinator.
+        if (strategy.ExitRules.CheckProtectiveStopsOnFillDay &&
+            strategy.ExitRules.HasProtectiveStop &&
+            !(strategy.Execution.KeepsOpeningGaps() && entryBar.Open >= initialStopLossPrice) &&
+            entryBar.High >= initialStopLossPrice)
+        {
+            var slippedFillDayStop = ApplyShortExitSlippage(initialStopLossPrice, snapshots[entryIndex].RelativeVolume ?? relativeVolume, strategy, approximateTradeAmount);
+            auditor.LogEvent(signal.Ticker, strategy.StrategyName, signal.Timestamp, TradingFlow.Engine.Execution.ExecutionState.SignalGenerated, $"SHORT signal generated at {signal.CurrentPrice}", candidateId);
+            auditor.LogEvent(signal.Ticker, strategy.StrategyName, entryTimestamp, TradingFlow.Engine.Execution.ExecutionState.OrderFilled, $"Simulated short fill at {entryPrice} (Stop: {initialStopLossPrice}, TP: {takeProfitPrice})", candidateId);
+            auditor.LogEvent(signal.Ticker, strategy.StrategyName, entryBar.Timestamp, ExecutionState.PositionClosed, $"Short fill-day exit via stop_loss at {slippedFillDayStop}", candidateId);
+            return (BuildCandidate(candidateId, strategy, signal, "short", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice,
+                entryBar.Timestamp, initialStopLossPrice, "stop_loss", stopDistance, bars[entryIndex - 1].Volume), entryIndex);
+        }
+
         var exitStartIndex = FindNextValidExecutionBarIndex(bars, entryIndex + 1, strategy);
         if (exitStartIndex >= bars.Count)
         {
@@ -401,23 +456,30 @@ public sealed partial class BacktestRunner
                 gapExitBar.Timestamp, gapExitPrice, GapThroughStopExitReason, stopDistance, bars[entryIndex - 1].Volume), exitStartIndex);
         }
 
-        // Check pre-earnings exit on the completed fill bar close when the main loop starts at entryIndex + 1,
-        // so a short entered on D-2 open before D BMO schedules its next-open cover at D-1 open.
+        // Check pre-earnings and adverse-news reversal exits on the completed fill bar close when the main loop starts at entryIndex + 1,
+        // so a short entered on D-2 open before D BMO or hit by adverse news on fill day schedules its next-open cover immediately.
         if (!strategy.ExitRules.CheckExitsFromFillDay &&
-            GetBacktestPreEarningsExitReason(strategy, signal.Ticker, entryBar) is { } shortEntryBarPreEarningsExit)
+            TryBuildFillBarScheduledExit(
+                run,
+                candidateId,
+                strategy,
+                signal,
+                isShort: true,
+                entryTimestamp,
+                entryPrice,
+                initialStopLossPrice,
+                takeProfitPrice,
+                stopDistance,
+                relativeVolume,
+                approximateTradeAmount,
+                bars,
+                snapshots,
+                entryIndex,
+                exitStartIndex,
+                tickerCatalysts,
+                auditor) is { } shortFillBarExit)
         {
-            RecordBacktestPreEarningsExit();
-            var entryExitEvidence = BacktestDecisionTiming.DescribeCompletedExit(
-                entryBar, strategy, [BacktestExitCondition.PreEarningsExit], candidateSessionSchedules);
-            var nextExitBar = bars[exitStartIndex];
-            var nextRelativeVolume = run.Engine.PrecommittedLiquidationSourceUtc == nextExitBar.Timestamp
-                ? snapshots[entryIndex].RelativeVolume ?? relativeVolume
-                : snapshots[exitStartIndex].RelativeVolume ?? relativeVolume;
-            var nextExitPrice = ApplyShortExitSlippage(nextExitBar.Open, nextRelativeVolume, strategy, approximateTradeAmount);
-            auditor.LogEvent(signal.Ticker, strategy.StrategyName, nextExitBar.Timestamp, ExecutionState.PositionClosed, $"Short exit via {shortEntryBarPreEarningsExit} at {nextExitPrice}", candidateId);
-            return (BuildCandidate(candidateId, strategy, signal, "short", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice,
-                nextExitBar.Timestamp, nextExitPrice, shortEntryBarPreEarningsExit, stopDistance, bars[entryIndex - 1].Volume)
-                with { ExitEvidence = entryExitEvidence }, exitStartIndex);
+            return shortFillBarExit;
         }
 
         var technicalEngine = new TradingFlow.Engine.Execution.TechnicalExecutionEngine();
@@ -501,6 +563,18 @@ public sealed partial class BacktestRunner
             {
                 (exitPrice, exitReason) = (bar.Close, shortPreEarningsExit);
             }
+            if (exitReason is null && GetBacktestAdverseNewsReversalExitReason(
+                    strategy,
+                    isShort: true,
+                    entryPrice,
+                    entryTimestamp,
+                    bar,
+                    i > 0 ? bars[i - 1] : null,
+                    snapshots[i],
+                    tickerCatalysts) is { } shortAdverseNewsExit)
+            {
+                (exitPrice, exitReason) = (bar.Close, shortAdverseNewsExit);
+            }
 
             if (exitPrice.HasValue && exitReason is not null)
             {
@@ -514,6 +588,10 @@ public sealed partial class BacktestRunner
                     {
                         observations.Add(BacktestExitCondition.PreEarningsExit);
                         RecordBacktestPreEarningsExit();
+                    }
+                    else if (exitReason == TechnicalExecutionEngine.AdverseNewsReversalExitReason)
+                    {
+                        observations.Add(BacktestExitCondition.AdverseNewsReversalExit);
                     }
                     var evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, strategy, observations, candidateSessionSchedules);
                     var nextExitIndex = FindNextValidExecutionBarIndex(
@@ -885,6 +963,247 @@ public sealed partial class BacktestRunner
         return orderPlan.Direction.Equals("short", StringComparison.OrdinalIgnoreCase)
             ? entryPrice - (stopDistance * orderPlan.TargetRMultiple)
             : entryPrice + (stopDistance * orderPlan.TargetRMultiple);
+    }
+
+    // Shared helper evaluating fill-day completed-bar pre-earnings and adverse-news reversal exits for long and short candidates.
+    private (BacktestCandidateTrade Candidate, int ExitIndex)? TryBuildFillBarScheduledExit(
+        BacktestRunConfig run,
+        string candidateId,
+        StrategyDefinition strategy,
+        TradeSignal signal,
+        bool isShort,
+        DateTimeOffset entryTimestamp,
+        decimal entryPrice,
+        decimal initialStopLossPrice,
+        decimal takeProfitPrice,
+        decimal stopDistance,
+        decimal relativeVolume,
+        decimal approximateTradeAmount,
+        IReadOnlyList<OhlcvBar> bars,
+        IReadOnlyList<IndicatorSnapshot> snapshots,
+        int entryIndex,
+        int exitStartIndex,
+        IReadOnlyCollection<CatalystEvent>? tickerCatalysts,
+        ExecutionAuditor auditor)
+    {
+        var entryBar = bars[entryIndex];
+        var scheduledExit = GetBacktestPreEarningsExitReason(strategy, signal.Ticker, entryBar);
+        BacktestExitCondition? condition = scheduledExit is not null
+            ? BacktestExitCondition.PreEarningsExit
+            : null;
+        if (scheduledExit is null &&
+            GetBacktestAdverseNewsReversalExitReason(
+                strategy,
+                isShort,
+                entryPrice,
+                entryTimestamp,
+                entryBar,
+                entryIndex > 0 ? bars[entryIndex - 1] : null,
+                snapshots[entryIndex],
+                tickerCatalysts) is { } newsExit)
+        {
+            scheduledExit = newsExit;
+            condition = BacktestExitCondition.AdverseNewsReversalExit;
+        }
+
+        if (scheduledExit is null || condition is null)
+        {
+            return null;
+        }
+
+        if (condition == BacktestExitCondition.PreEarningsExit)
+        {
+            RecordBacktestPreEarningsExit();
+        }
+
+        var entryExitEvidence = BacktestDecisionTiming.DescribeCompletedExit(
+            entryBar, strategy, [condition.Value], candidateSessionSchedules);
+        var nextExitBar = bars[exitStartIndex];
+        var nextRelativeVolume = run.Engine.PrecommittedLiquidationSourceUtc == nextExitBar.Timestamp
+            ? snapshots[entryIndex].RelativeVolume ?? relativeVolume
+            : snapshots[exitStartIndex].RelativeVolume ?? relativeVolume;
+        var nextExitPrice = isShort
+            ? ApplyShortExitSlippage(nextExitBar.Open, nextRelativeVolume, strategy, approximateTradeAmount)
+            : ApplyLongExitSlippage(nextExitBar.Open, nextRelativeVolume, strategy, approximateTradeAmount);
+        var direction = isShort ? "short" : "long";
+        auditor.LogEvent(signal.Ticker, strategy.StrategyName, nextExitBar.Timestamp, ExecutionState.PositionClosed,
+            $"{(isShort ? "Short e" : "E")}xit via {scheduledExit} at {nextExitPrice}", candidateId);
+        return (BuildCandidate(candidateId, strategy, signal, direction, entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice,
+            nextExitBar.Timestamp, nextExitPrice, scheduledExit, stopDistance, bars[entryIndex - 1].Volume)
+            with { ExitEvidence = entryExitEvidence }, exitStartIndex);
+    }
+
+    // Evaluates optional opening-gap chase/adverse entry guards against TriggerReferencePrice (falling back to prior close)
+    // and planned 1R; under DailyRthFiveMinuteV1 resolves the 09:30 NY 5m opening print to match actual fine execution fills.
+    private string? GetBacktestOpeningGapRejection(
+        BacktestRunConfig run,
+        StrategyDefinition strategy,
+        StrategyOrderPlan canonicalOrderPlan,
+        IReadOnlyList<OhlcvBar> executionBars,
+        IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> barsByTimeframe,
+        int plannedEntryIndex)
+    {
+        if (strategy.Execution.MaxChaseOpenGapR is null && strategy.Execution.MaxAdverseOpenGapR is null)
+        {
+            return null;
+        }
+
+        if (plannedEntryIndex < 1 || plannedEntryIndex >= executionBars.Count)
+        {
+            return null;
+        }
+
+        var isShort = canonicalOrderPlan.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
+        var planningPrice = canonicalOrderPlan.TriggerReferencePrice > 0m
+            ? canonicalOrderPlan.TriggerReferencePrice
+            : executionBars[plannedEntryIndex - 1].Close;
+        var initialStop = canonicalOrderPlan.InitialStopPrice;
+        var stopDistance = strategy.ExitRules.HasProtectiveStop
+            ? (isShort ? initialStop - planningPrice : planningPrice - initialStop)
+            : planningPrice;
+
+        var openPrice = executionBars[plannedEntryIndex].Open;
+        if (run.Engine.ExecutionReplayPolicyId == ExecutionReplayPolicy.DailyRthFiveMinuteV1 &&
+            candidateSessionSchedules is { } schedules &&
+            barsByTimeframe.TryGetValue(ExecutionReplayPolicy.Timeframe, out var fine))
+        {
+            var entryOpen = FineExecutionTiming.SessionOpen(
+                executionBars[plannedEntryIndex].Timestamp,
+                strategy.Session.ExchangeTimezone,
+                schedules);
+            if (FindUniqueSliceAt(fine, entryOpen) is { } opening && opening.Open > 0m)
+            {
+                openPrice = opening.Open;
+            }
+        }
+
+        return OpeningGapEntryGuard.GetRejectionReason(
+            strategy.Execution,
+            isShort,
+            planningPrice,
+            openPrice,
+            stopDistance);
+    }
+
+    // Resolves the economic entry UTC timestamp for a backtest bar: for non-continuous daily bars stamped at 00:00 exchange
+    // time, returns the actual session open (e.g., 09:30 America/New_York) so pre-market news before the fill is never treated as post-entry.
+    internal static DateTimeOffset ResolveBacktestEntryTimestampUtc(
+        StrategyDefinition strategy,
+        DateTimeOffset entryBarTimestamp,
+        IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Indicators.MarketSessionSchedule>? schedules)
+    {
+        if (!TimeframeParser.IsDailyOrHigher(strategy.Execution.Timeframe) || strategy.Session.IsContinuousMarket)
+        {
+            return entryBarTimestamp.ToUniversalTime();
+        }
+
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(strategy.Session.ExchangeTimezone);
+        var local = TimeZoneInfo.ConvertTime(entryBarTimestamp, zone).DateTime;
+        var date = DateOnly.FromDateTime(local);
+        if (schedules is not null &&
+            schedules.TryGetValue(date, out var session) &&
+            session.IsTradingDay)
+        {
+            var localOpen = DateTime.SpecifyKind(date.ToDateTime(session.RegularOpen), DateTimeKind.Unspecified);
+            return new DateTimeOffset(localOpen, zone.GetUtcOffset(localOpen)).ToUniversalTime();
+        }
+
+        // Fallback to standard 09:30 exchange open when authoritative schedule is absent (isolated unit tests).
+        var defaultOpen = DateTime.SpecifyKind(date.ToDateTime(new TimeOnly(9, 30)), DateTimeKind.Unspecified);
+        return new DateTimeOffset(defaultOpen, zone.GetUtcOffset(defaultOpen)).ToUniversalTime();
+    }
+
+    // Evaluates the shared adverse-news + confirmed price reversal exit on a completed backtest bar using strictly causal
+    // post-entry catalysts. Short-circuits on price reversal BEFORE querying SQLite ReadWindow to avoid unnecessary I/O,
+    // and honors the explicit frozen historical receipt-delay contract when strategy.EntryRules.CatalystReceiptDelayMinutes is set.
+    internal static string? EvaluateBacktestAdverseNewsReversalExit(
+        StrategyDefinition strategy,
+        bool isShort,
+        decimal entryPrice,
+        DateTimeOffset entryBarTimestamp,
+        OhlcvBar bar,
+        OhlcvBar? priorBar,
+        IndicatorSnapshot snapshot,
+        IReadOnlyCollection<CatalystEvent>? tickerCatalysts,
+        IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Indicators.MarketSessionSchedule>? schedules)
+    {
+        if (!strategy.ExitRules.ExitOnAdverseNewsReversal)
+        {
+            return null;
+        }
+
+        // Fast-path price check BEFORE querying SQLite ReadWindow or copying catalyst collections.
+        if (!TechnicalExecutionEngine.IsAdverseNewsPriceReversalConfirmed(
+                strategy.ExitRules.EffectiveAdverseNewsReversalMode,
+                isShort,
+                entryPrice,
+                bar.Close,
+                priorBar?.Low,
+                priorBar?.High,
+                snapshot.Vwap))
+        {
+            return null;
+        }
+
+        var decisionUtc = TradingFlow.Engine.Earnings.EarningsProximityCalculator.ResolveDecisionCloseUtc(
+            bar,
+            strategy.Execution.Timeframe,
+            strategy.Session.ExchangeTimezone,
+            schedules,
+            strategy.Session.IsContinuousMarket);
+        var entryOpenUtc = ResolveBacktestEntryTimestampUtc(strategy, entryBarTimestamp, schedules);
+        var lookbackStart = decisionUtc.AddHours(-(double)strategy.ExitRules.EffectiveAdverseNewsLookbackHours);
+        var windowStart = entryOpenUtc > lookbackStart ? entryOpenUtc : lookbackStart;
+
+        IReadOnlyList<CatalystEvent>? catalystsForBar = tickerCatalysts is BacktestCatalystHistory.Series series
+            ? series.ReadWindow(windowStart, decisionUtc)
+            : tickerCatalysts is IReadOnlyList<CatalystEvent> { Count: > 0 } list
+                ? list
+                : tickerCatalysts is { Count: > 0 } collection
+                    ? [.. collection]
+                    : snapshot.Catalyst is { } single
+                        ? [single]
+                        : null;
+
+        var usesHistoricalReceiptDelayContract = strategy.EntryRules.CatalystReceiptDelayMinutes is not null;
+        var receiptDelayMinutes = strategy.EntryRules.CatalystReceiptDelayMinutes ?? 0;
+
+        return TechnicalExecutionEngine.GetAdverseNewsReversalExitReason(
+            strategy,
+            isShort,
+            entryPrice,
+            entryOpenUtc,
+            bar.Close,
+            priorBar?.Low,
+            priorBar?.High,
+            snapshot.Vwap,
+            decisionUtc,
+            catalystsForBar,
+            receiptDelayMinutes,
+            usesHistoricalReceiptDelayContract);
+    }
+
+    // Instance wrapper forwarding candidateSessionSchedules to the shared backtest adverse-news reversal exit evaluator.
+    private string? GetBacktestAdverseNewsReversalExitReason(
+        StrategyDefinition strategy,
+        bool isShort,
+        decimal entryPrice,
+        DateTimeOffset entryTimestamp,
+        OhlcvBar bar,
+        OhlcvBar? priorBar,
+        IndicatorSnapshot snapshot,
+        IReadOnlyCollection<CatalystEvent>? tickerCatalysts)
+    {
+        return EvaluateBacktestAdverseNewsReversalExit(
+            strategy,
+            isShort,
+            entryPrice,
+            entryTimestamp,
+            bar,
+            priorBar,
+            snapshot,
+            tickerCatalysts,
+            candidateSessionSchedules);
     }
 
     private static string NormalizeRuleName(string? value)

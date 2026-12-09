@@ -77,27 +77,47 @@ public sealed partial class LiveRunner
         var snapshotsByTimeframe = marketState.SnapshotsByTimeframe
             .ToDictionary(x => x.Key, x => x.Value.ToList(), StringComparer.OrdinalIgnoreCase);
 
+        var now = _timeProvider.GetUtcNow();
         IReadOnlyList<CatalystEvent> catalysts = [];
         CatalystFilterDiagnostics? liveCatalystDiagnostics = null;
-        if (run.News.Enabled)
+        var catalystLoadFailed = false;
+        var hasOpenBrokerPosition = openPositions.Any(x =>
+            x.Ticker.Equals(ticker, StringComparison.OrdinalIgnoreCase) && x.Qty != 0m);
+        var needsHeldPositionNewsMonitoring = hasOpenBrokerPosition &&
+            catalystProvider is not null &&
+            strategies.Any(s => s.ExitRules.ExitOnAdverseNewsReversal);
+        if (run.News.Enabled || needsHeldPositionNewsMonitoring)
         {
             var allBars = barsByTimeframe.Values.SelectMany(x => x).ToArray();
             if (allBars.Length > 0)
             {
-                catalysts = await catalystStreamer.LoadTickerCatalystsAsync(
-                    ticker,
-                    allBars.Min(x => x.Timestamp),
-                    allBars.Max(x => x.Timestamp),
-                    cancellationToken);
-                liveCatalystDiagnostics = SummarizeAndLogDroppedLiveCatalysts(run.RunName, ticker, catalysts);
-                foreach (var timeframe in snapshotsByTimeframe.Keys)
+                var maxBarTimestamp = allBars.Max(x => x.Timestamp);
+                var catalystEndUtc = maxBarTimestamp > now ? maxBarTimestamp : now;
+                try
                 {
-                    CatalystSnapshotAttacher.AttachToSnapshots(snapshotsByTimeframe[timeframe], catalysts, cancellationToken);
+                    catalysts = await catalystStreamer.LoadTickerCatalystsAsync(
+                        ticker,
+                        allBars.Min(x => x.Timestamp),
+                        catalystEndUtc,
+                        cancellationToken);
+                    liveCatalystDiagnostics = SummarizeAndLogDroppedLiveCatalysts(run.RunName, ticker, catalysts);
+                    foreach (var timeframe in snapshotsByTimeframe.Keys)
+                    {
+                        CatalystSnapshotAttacher.AttachToSnapshots(snapshotsByTimeframe[timeframe], catalysts, cancellationToken);
+                    }
+                }
+                catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+                {
+                    catalystLoadFailed = true;
+                    catalysts = [];
+                    logger.LogWarning(
+                        ex,
+                        "Live catalyst load failed for {Ticker} on run {RunName}; preserving open-position technical/pre-earnings exits and bracket stops, and blocking news-dependent new entries on this poll.",
+                        ticker,
+                        run.RunName);
                 }
             }
         }
-
-        var now = _timeProvider.GetUtcNow();
         var completedBarsByTimeframe = barsByTimeframe.ToDictionary(
             pair => pair.Key,
             pair => pair.Value
@@ -220,6 +240,9 @@ public sealed partial class LiveRunner
                 ticker,
                 completedBarsByTimeframe,
                 completedSnapshotsByTimeframe,
+                barsByTimeframe,
+                snapshotsByTimeframe,
+                catalysts,
                 openOrders,
                 openPositions,
                 pollEarningsLookup,
@@ -228,6 +251,26 @@ public sealed partial class LiveRunner
                 progress);
             if (technicalExitHandled || entriesStopped)
             {
+                continue;
+            }
+
+            if (catalystLoadFailed && HistoricalNewsPresenceEvaluation.StrategyUsesNews(strategy))
+            {
+                const string reason = "catalyst_provider_unavailable";
+                logger.LogWarning(
+                    "Skipping live entry for {Ticker} {StrategyName}: {Reason}",
+                    ticker,
+                    strategy.StrategyName,
+                    reason);
+                progress?.Report($"Skipped {ticker}: {reason}");
+                await SaveLiveEntryRejectionAuditAsync(
+                    run.RunName,
+                    ticker,
+                    strategy.StrategyName,
+                    now,
+                    reason,
+                    JsonSerializer.Serialize(new { ticker, strategy = strategy.StrategyName, reason }),
+                    cancellationToken);
                 continue;
             }
 
@@ -566,6 +609,9 @@ public sealed partial class LiveRunner
                 if (_brokerClient != null && !run.Execution.DryRun && run.Execution.AllowLiveOrders)
                 {
                     var selectionScore = PortfolioCandidateRanker.ResolveSelectionScore(strategy, signal);
+                    var warmObservation = ResolveLatestWarmMarketObservation(barsByTimeframe, strategy.Execution.Timeframe);
+                    var liveMarketPrice = warmObservation?.Price ?? lastSnapshot.CurrentPrice;
+                    var liveMarketPriceTimestampUtc = warmObservation?.TimestampUtc;
                     pendingRankedEntries.Add(new PendingRankedLiveEntry(
                         selectionScore,
                         runtimeStrategy,
@@ -585,7 +631,9 @@ public sealed partial class LiveRunner
                         candidateExpiresAtUtc,
                         decisionTimestamp,
                         persistedDecision,
-                        signalJson));
+                        signalJson,
+                        liveMarketPrice,
+                        liveMarketPriceTimestampUtc));
                     queuedEntryForTicker = true;
                 }
         }
@@ -686,6 +734,8 @@ public sealed partial class LiveRunner
                     entry.DecisionTimestamp,
                     entry.PersistedDecision,
                     entry.SignalJson,
+                    entry.LiveMarketPrice,
+                    entry.LiveMarketPriceTimestampUtc,
                     sessionEntryQuota,
                     cashReserveTracker,
                     pendingOpenBuyNotional,
@@ -894,7 +944,9 @@ public sealed partial class LiveRunner
         DateTimeOffset CandidateExpiresAtUtc,
         DateTimeOffset DecisionTimestamp,
         PersistedStrategyDecision PersistedDecision,
-        string SignalJson);
+        string SignalJson,
+        decimal LiveMarketPrice,
+        DateTimeOffset? LiveMarketPriceTimestampUtc);
 
     // The exact same row is checked at startup and when candidate evidence is journaled.
     internal static ProductionRun CreateProductionRun(ExecutionRunContext context) => new()
@@ -1127,12 +1179,54 @@ public sealed partial class LiveRunner
         DateTimeOffset decisionTimestamp,
         PersistedStrategyDecision persistedDecision,
         string signalJson,
+        decimal liveMarketPrice,
+        DateTimeOffset? liveMarketPriceTimestampUtc,
         LiveSessionEntryQuota sessionEntryQuota,
         LiveCashReserveTracker cashReserveTracker,
         PendingOpenEntryNotionalEstimate pendingOpenBuyNotional,
         CancellationToken cancellationToken,
         IProgress<string>? progress)
     {
+        // Enforce the shared opening-gap chase/adverse guard against a fresh live warm market price before reserving cash or slots.
+        // Fails closed when a strategy enables opening-gap guards but no price newer than the completed trigger bar has arrived yet.
+        if (strategy.Execution.MaxChaseOpenGapR is not null || strategy.Execution.MaxAdverseOpenGapR is not null)
+        {
+            var triggerBarEndUtc = lastSnapshot.Timestamp.Add(TimeframeParser.Parse(strategy.Execution.Timeframe)).ToUniversalTime();
+            if (liveMarketPriceTimestampUtc is null || liveMarketPriceTimestampUtc.Value.ToUniversalTime() <= triggerBarEndUtc)
+            {
+                const string staleReason = "opening_gap_guard_live_price_stale";
+                logger.LogWarning(
+                    "Live entry rejected by opening-gap guard for {Ticker} {StrategyName}: {Reason} (warmPriceAt={WarmPriceAt}, triggerBarEnd={TriggerBarEnd})",
+                    ticker,
+                    strategy.StrategyName,
+                    staleReason,
+                    liveMarketPriceTimestampUtc,
+                    triggerBarEndUtc);
+                progress?.Report($"Skipped {ticker}: {staleReason}");
+                await SaveLiveEntryRejectionAuditAsync(run.RunName, ticker, strategy.StrategyName, decisionTimestamp, staleReason, signalJson, cancellationToken);
+                return false;
+            }
+
+            var isShortPlan = canonicalOrderPlan.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
+            var plannedStopDistance = strategy.ExitRules.HasProtectiveStop
+                ? (isShortPlan
+                    ? canonicalOrderPlan.InitialStopPrice - canonicalOrderPlan.TriggerReferencePrice
+                    : canonicalOrderPlan.TriggerReferencePrice - canonicalOrderPlan.InitialStopPrice)
+                : canonicalOrderPlan.TriggerReferencePrice;
+            if (OpeningGapEntryGuard.GetRejectionReason(
+                    strategy.Execution,
+                    isShortPlan,
+                    canonicalOrderPlan.TriggerReferencePrice,
+                    liveMarketPrice,
+                    plannedStopDistance) is { } openingGapRejection)
+            {
+                logger.LogWarning("Live entry rejected by opening-gap guard for {Ticker} {StrategyName}: {Reason}", ticker, strategy.StrategyName, openingGapRejection);
+                progress?.Report($"Skipped {ticker}: {openingGapRejection}");
+                await SaveLiveEntryRejectionAuditAsync(run.RunName, ticker, strategy.StrategyName, decisionTimestamp, openingGapRejection, signalJson, cancellationToken);
+                return false;
+            }
+        }
+
         progress?.Report($"Calculating position size for {ticker}...");
         if (_brokerClient is not IBrokerAccountProvider accountProvider)
         {

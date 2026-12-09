@@ -111,7 +111,9 @@ public sealed record ExecutionStepRequest(
     ExecutionBookState PriorState,
     ExecutionMarketSlice Market,
     IReadOnlyList<SimulatedOrderCommand> Commands,
-    ExecutionSimulationPolicy Policy);
+    ExecutionSimulationPolicy Policy,
+    int? MaximumSliceFillQuantity = null,
+    IReadOnlySet<string>? RestrictToClientOrderIds = null);
 
 public sealed record ExecutionStepResult(
     ExecutionBookState State,
@@ -195,11 +197,15 @@ public sealed partial class DeterministicExecutionSimulator
                 request.Policy.MaxParticipationPct,
                 missingVolumeFailsClosed: true)
             : Int32.MaxValue;
-        var remainingCapacity = capacity;
+        var remainingCapacity = request.MaximumSliceFillQuantity is { } maxSliceFill
+            ? Math.Min(capacity, Math.Max(0, maxSliceFill))
+            : capacity;
 
         foreach (var order in working.Values
                      .Where(item => NormalizeSymbol(item.Command.Symbol) == symbol)
                      .Where(item => item.Command.KnownAtUtc <= request.Market.StartUtc)
+                     .Where(item => request.RestrictToClientOrderIds is null ||
+                         request.RestrictToClientOrderIds.Contains(item.Command.ClientOrderId))
                      .OrderByDescending(item => item.Command.IsRiskReducing)
                      .ThenBy(item => ResolveRiskReducingPriority(item, positions))
                      .ThenBy(item => item.Command.KnownAtUtc)

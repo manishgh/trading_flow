@@ -219,10 +219,10 @@ public sealed partial class SignalGenerator
             : (IsReclaim: false, StretchLow: (decimal?)null);
         var ema21PullbackContext = UsesLongSetup(strategy, "ema21_pullback_reclaim")
             ? GetEma21PullbackReclaimContext(strategy, bars, snapshots, index)
-            : (IsReclaim: false, RejectionDetail: (string?)null);
+            : (IsReclaim: false, RejectionDetail: (string?)null, PullbackLow: (decimal?)null);
         var ema21RejectionContext = UsesShortSetup(strategy, "ema21_rejection_breakdown")
             ? GetEma21RejectionBreakdownContext(strategy, bars, snapshots, index)
-            : (IsBreakdown: false, RejectionDetail: (string?)null);
+            : (IsBreakdown: false, RejectionDetail: (string?)null, BounceHigh: (decimal?)null);
         var parabolicContext = UsesShortSetup(strategy, "parabolic_shooting_star_breakdown")
             ? GetParabolicShootingStarBreakdownContext(strategy, bars, snapshots, index)
             : (IsBreakdown: false, RejectionDetail: (string?)null);
@@ -335,6 +335,7 @@ public sealed partial class SignalGenerator
             IsSma50Rising: isSma50Rising,
             IsEma21PullbackReclaim: ema21PullbackContext.IsReclaim,
             Ema21PullbackRejectionDetail: ema21PullbackContext.RejectionDetail,
+            SetupStructuralStopPrice: ema21PullbackContext.PullbackLow ?? ema21RejectionContext.BounceHigh,
             CurrentMtr14: strategy.ExitRules.UsesMtr14 ? snapshot.Mtr14 : null,
             GapUpAtr: gapUpAtr,
             OpeningRangeHigh: openingRangeEvidence?.OpeningRangeHigh,

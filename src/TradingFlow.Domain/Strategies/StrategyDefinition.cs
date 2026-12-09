@@ -476,7 +476,16 @@ public sealed record ExitRules(
     // (Experiment V2-01). Omitted from serialized definitions when unset so existing strategies keep their content hashes.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? VolatilityUnit = null,
     // Closes open positions before the earnings announcement overnight gap (pre_earnings_exit). Omitted when false to preserve existing hashes.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitBeforeEarningsClose = false)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitBeforeEarningsClose = false,
+    // Checks initial protective stops intraday on the fill day (Day D+1) in daily backtests to match live bracket protection.
+    // Omitted when false to preserve existing baselines and strategy content hashes.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool CheckProtectiveStopsOnFillDay = false,
+    // Enables continuous/completed-bar exit when a fresh post-entry adverse news catalyst is confirmed by real price reversal.
+    // Omitted when false/null to preserve existing strategy content hashes.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitOnAdverseNewsReversal = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? AdverseNewsExitSentimentThreshold = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? AdverseNewsExitLookbackHours = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AdverseNewsReversalMode = null)
 {
     /// <summary>Published rules such as Connors RSI-2 place no protective stop; long-only research backtests size by position notional instead.</summary>
     public const string NoStop = "none";
@@ -490,6 +499,18 @@ public sealed record ExitRules(
     /// <summary>Median of 14 completed True Ranges initial stop volatility unit (Experiment V2-01).</summary>
     public const string Mtr14VolatilityUnit = "mtr14";
 
+    /// <summary>Default adverse-news reversal confirmation mode: price below entry or prior bar low (mirrored for shorts).</summary>
+    public const string PriceBelowEntryOrPriorLowMode = "price_below_entry_or_prior_low";
+
+    /// <summary>Intraday adverse-news reversal confirmation mode: price below both entry and session VWAP (mirrored for shorts).</summary>
+    public const string PriceBelowVwapAndEntryMode = "price_below_vwap_and_entry";
+
+    /// <summary>Default FinBERT sentiment threshold for long adverse-news exits when enabled without an explicit override.</summary>
+    public const decimal DefaultAdverseNewsSentimentThreshold = -0.55m;
+
+    /// <summary>Default fresh-news lookback window (hours) for post-entry adverse-news exits.</summary>
+    public const decimal DefaultAdverseNewsLookbackHours = 24m;
+
     /// <summary>True when the strategy places a protective stop order.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool HasProtectiveStop => !InitialStopMode.Equals(NoStop, StringComparison.OrdinalIgnoreCase);
@@ -501,6 +522,21 @@ public sealed record ExitRules(
     /// <summary>True when initial stop sizing uses MTR-14 instead of Wilder ATR(14).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool UsesMtr14 => VolatilityUnit is not null && VolatilityUnit.Equals(Mtr14VolatilityUnit, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Effective FinBERT long sentiment cutoff (&lt;= 0) for adverse-news reversal exits; shorts use its positive mirror.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal EffectiveAdverseNewsSentimentThreshold => AdverseNewsExitSentimentThreshold ?? DefaultAdverseNewsSentimentThreshold;
+
+    /// <summary>Effective post-entry fresh-news lookback window in hours for adverse-news reversal exits.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public decimal EffectiveAdverseNewsLookbackHours => AdverseNewsExitLookbackHours ?? DefaultAdverseNewsLookbackHours;
+
+    /// <summary>Effective normalized price-confirmation mode for adverse-news reversal exits.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string EffectiveAdverseNewsReversalMode =>
+        String.IsNullOrWhiteSpace(AdverseNewsReversalMode)
+            ? PriceBelowEntryOrPriorLowMode
+            : AdverseNewsReversalMode.Trim().ToLowerInvariant();
 
     /// <summary>
     /// Returns the indicator volatility unit configured for this strategy's stops and trailing stops
@@ -519,6 +555,49 @@ public sealed record ExitRules(
         {
             throw new InvalidOperationException(
                 $"exit_rules.volatility_unit must be '{Atr14VolatilityUnit}' or '{Mtr14VolatilityUnit}'; got '{VolatilityUnit}'.");
+        }
+    }
+
+    /// <summary>
+    /// Validates optional adverse-news reversal exit thresholds and confirmation mode. Throws <see cref="InvalidOperationException"/>
+    /// when a parameter is out of range or supplied while <see cref="ExitOnAdverseNewsReversal"/> is disabled.
+    /// </summary>
+    public void ValidateAdverseNewsReversal()
+    {
+        var hasSubOptions = AdverseNewsExitSentimentThreshold is not null ||
+            AdverseNewsExitLookbackHours is not null ||
+            !String.IsNullOrWhiteSpace(AdverseNewsReversalMode);
+        if (!ExitOnAdverseNewsReversal)
+        {
+            if (hasSubOptions)
+            {
+                throw new InvalidOperationException(
+                    "adverse_news_exit_sentiment_threshold, adverse_news_exit_lookback_hours, and adverse_news_reversal_mode require exit_rules.exit_on_adverse_news_reversal: true.");
+            }
+
+            return;
+        }
+
+        var threshold = EffectiveAdverseNewsSentimentThreshold;
+        if (threshold is < -1m or >= 0m)
+        {
+            throw new InvalidOperationException(
+                $"exit_rules.adverse_news_exit_sentiment_threshold must be in [-1.0, 0.0) (e.g. -0.55); got {threshold}.");
+        }
+
+        var lookback = EffectiveAdverseNewsLookbackHours;
+        if (lookback <= 0m || lookback > 168m)
+        {
+            throw new InvalidOperationException(
+                $"exit_rules.adverse_news_exit_lookback_hours must be > 0 and <= 168; got {lookback}.");
+        }
+
+        var mode = EffectiveAdverseNewsReversalMode;
+        if (!mode.Equals(PriceBelowEntryOrPriorLowMode, StringComparison.OrdinalIgnoreCase) &&
+            !mode.Equals(PriceBelowVwapAndEntryMode, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                $"exit_rules.adverse_news_reversal_mode must be '{PriceBelowEntryOrPriorLowMode}' or '{PriceBelowVwapAndEntryMode}'; got '{AdverseNewsReversalMode}'.");
         }
     }
 }
@@ -541,8 +620,27 @@ public sealed record ExecutionRules(
     // Annualized short-borrow cost charged in backtest portfolio accounting (entryNotional * aprPct / 100 * max(1, daysHeld) / 365).
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? ShortBorrowAprPct = null,
     // SEC Rule 201 short-sale circuit breaker: refuses next-open short entry when bar D's low or D+1 open drops >= 10% from prior close.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool EnforceSecRule201 = false)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool EnforceSecRule201 = false,
+    // Optional opening-gap entry guard thresholds expressed in multiples of planned 1R (|planningPrice - initialStopPrice|).
+    // Omitted when null so existing strategy content hashes and legacy behavior remain unchanged.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxChaseOpenGapR = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxAdverseOpenGapR = null)
 {
+    /// <summary>Validates optional opening-gap entry guard thresholds (must be strictly positive when specified).</summary>
+    public void ValidateOpeningGapGuards()
+    {
+        if (MaxChaseOpenGapR is <= 0m)
+        {
+            throw new InvalidOperationException(
+                $"execution.max_chase_open_gap_r must be strictly positive when specified; got {MaxChaseOpenGapR}.");
+        }
+
+        if (MaxAdverseOpenGapR is <= 0m)
+        {
+            throw new InvalidOperationException(
+                $"execution.max_adverse_open_gap_r must be strictly positive when specified; got {MaxAdverseOpenGapR}.");
+        }
+    }
     /// <summary>Plan from the prior close, keep a trade that opens beyond its stop, and exit it at the next eligible open.</summary>
     public const string KeepAndExitNextOpen = "keep_and_exit_next_open";
 

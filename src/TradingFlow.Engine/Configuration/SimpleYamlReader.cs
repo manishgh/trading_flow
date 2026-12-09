@@ -260,7 +260,12 @@ public sealed class SimpleYamlReader
                 OptionalNullableString(map, "exit_rules.entry_factor_exit_schedule"),
                 OptionalBool(map, "exit_rules.exit_when_off_list", false),
                 OptionalNullableString(map, "exit_rules.volatility_unit")?.Trim().ToLowerInvariant(),
-                OptionalBool(map, "exit_rules.exit_before_earnings_close", false)),
+                OptionalBool(map, "exit_rules.exit_before_earnings_close", false),
+                OptionalBool(map, "exit_rules.check_protective_stops_on_fill_day", false),
+                OptionalBool(map, "exit_rules.exit_on_adverse_news_reversal", false),
+                OptionalDecimal(map, "exit_rules.adverse_news_exit_sentiment_threshold"),
+                OptionalDecimal(map, "exit_rules.adverse_news_exit_lookback_hours"),
+                OptionalNullableString(map, "exit_rules.adverse_news_reversal_mode")?.Trim().ToLowerInvariant()),
             new ExecutionRules(
                 OptionalString(map, "execution.timeframe", RequireString(map, "timeframe")),
                 RequireDecimal(map, "execution.slippage_bps"),
@@ -275,7 +280,9 @@ public sealed class SimpleYamlReader
                 OptionalNullableString(map, "execution.opening_gap_policy"),
                 ReadEntryWindow(map),
                 OptionalDecimal(map, "execution.short_borrow_apr_pct"),
-                OptionalBool(map, "execution.enforce_sec_rule_201", false)),
+                OptionalBool(map, "execution.enforce_sec_rule_201", false),
+                OptionalDecimal(map, "execution.max_chase_open_gap_r"),
+                OptionalDecimal(map, "execution.max_adverse_open_gap_r")),
             new SessionRules(
                 RequireString(map, "session.exchange_timezone"),
                 RequireInt(map, "session.quiet_minutes_after_open"),
@@ -322,6 +329,8 @@ public sealed class SimpleYamlReader
         RejectRemovedSetupRules(strategy);
         ValidateNoStopRules(strategy);
         ValidateExitVolatilityUnit(strategy.ExitRules);
+        strategy.ExitRules.ValidateAdverseNewsReversal();
+        strategy.Execution.ValidateOpeningGapGuards();
         ValidateStretchAndShortThresholds(strategy.EntryRules);
         ValidateDailyOpeningRangeAndTierOneCatalyst(strategy);
         ValidateShortCoverExit(strategy);

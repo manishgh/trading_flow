@@ -21,14 +21,17 @@ namespace TradingFlow.Backtesting;
 // Technical-exit, pre-earnings exit, and bidirectional broker trailing-stop handling (LiveRunner partial split).
 public sealed partial class LiveRunner
 {
-    // Evaluates technical, time, and pre-earnings exits for a run-owned open long or short position and updates
-    // protective broker trailing stops (raising sell stops for longs; lowering buy stops for shorts) when no exit fires.
+    // Evaluates technical, time, pre-earnings, and continuous adverse-news reversal exits for a run-owned open long or
+    // short position and updates protective broker trailing stops (raising sell stops for longs; lowering buy stops for shorts).
     private async Task<bool> TrySubmitTechnicalExitAsync(
         BacktestRunConfig run,
         StrategyDefinition strategy,
         string ticker,
         IReadOnlyDictionary<string, List<OhlcvBar>> barsByTimeframe,
         IReadOnlyDictionary<string, IReadOnlyList<IndicatorSnapshot>> snapshotsByTimeframe,
+        IReadOnlyDictionary<string, List<OhlcvBar>> warmBarsByTimeframe,
+        IReadOnlyDictionary<string, List<IndicatorSnapshot>> warmSnapshotsByTimeframe,
+        IReadOnlyList<CatalystEvent> catalysts,
         IReadOnlyCollection<ActiveBrokerOrder> openOrders,
         IReadOnlyCollection<BrokerPosition> openPositions,
         IEarningsScheduleLookup? pollEarningsLookup,
@@ -125,25 +128,25 @@ public sealed partial class LiveRunner
         var entryIndex = FindFirstBarIndexAtOrAfter(executionBars, entryTimestamp);
         if (entryIndex >= executionBars.Count)
         {
-            // Even when filled on the current still-open session bar, honor exit_before_earnings_close immediately.
-            var sameDayPreEarningsReason = TryGetLivePreEarningsExitReason(strategy, ticker, pollEarningsLookup, schedules);
-            if (sameDayPreEarningsReason is not null)
-            {
-                return await SubmitConfirmedLiveExitAsync(
-                    run,
-                    strategy,
-                    ticker,
-                    isShort,
-                    position,
-                    ownedPosition,
-                    entryPrice,
-                    sameDayPreEarningsReason,
-                    executionBars[^1].Close,
-                    _timeProvider.GetUtcNow(),
-                    cancellationToken,
-                    progress);
-            }
-
+            // Even when filled on the current still-open session bar, honor pre-earnings and continuous adverse-news reversal exits immediately.
+            await TrySubmitImmediateProtectionExitAsync(
+                run,
+                strategy,
+                ticker,
+                isShort,
+                position,
+                ownedPosition,
+                entryPrice,
+                entryTimestamp,
+                executionBars,
+                executionSnapshots,
+                warmBarsByTimeframe,
+                warmSnapshotsByTimeframe,
+                catalysts,
+                pollEarningsLookup,
+                schedules,
+                cancellationToken,
+                progress);
             return true;
         }
 
@@ -159,22 +162,27 @@ public sealed partial class LiveRunner
             : entryPrice - initialStopLossPrice;
         if (stopDistance <= 0)
         {
-            // Honor exit_before_earnings_close even for no-stop strategies or when stop distance is unavailable.
-            if (TryGetLivePreEarningsExitReason(strategy, ticker, pollEarningsLookup, schedules) is { } noStopPreEarningsReason)
+            // Honor pre-earnings and continuous adverse-news reversal exits even for no-stop strategies.
+            if (await TrySubmitImmediateProtectionExitAsync(
+                run,
+                strategy,
+                ticker,
+                isShort,
+                position,
+                ownedPosition,
+                entryPrice,
+                entryTimestamp,
+                executionBars,
+                executionSnapshots,
+                warmBarsByTimeframe,
+                warmSnapshotsByTimeframe,
+                catalysts,
+                pollEarningsLookup,
+                schedules,
+                cancellationToken,
+                progress))
             {
-                return await SubmitConfirmedLiveExitAsync(
-                    run,
-                    strategy,
-                    ticker,
-                    isShort,
-                    position,
-                    ownedPosition,
-                    entryPrice,
-                    noStopPreEarningsReason,
-                    executionBars[^1].Close,
-                    _timeProvider.GetUtcNow(),
-                    cancellationToken,
-                    progress);
+                return true;
             }
 
             logger.LogWarning(
@@ -212,6 +220,29 @@ public sealed partial class LiveRunner
             exitReason = preEarningsReason;
             exitPrice = executionBars[^1].Close;
             exitSignalTimestamp = _timeProvider.GetUtcNow();
+        }
+
+        if (exitReason is null && strategy.ExitRules.ExitOnAdverseNewsReversal)
+        {
+            var nowUtc = _timeProvider.GetUtcNow();
+            if (ResolveContinuousLivePrice(warmBarsByTimeframe, position, strategy.Execution.Timeframe, nowUtc, entryTimestamp) is { } continuousLivePrice &&
+                TryGetLiveAdverseNewsReversalExitReason(
+                    run,
+                    strategy,
+                    ticker,
+                    isShort,
+                    entryPrice,
+                    entryTimestamp,
+                    continuousLivePrice,
+                    executionBars,
+                    executionSnapshots,
+                    warmSnapshotsByTimeframe,
+                    catalysts) is { } adverseNewsReason)
+            {
+                exitReason = adverseNewsReason;
+                exitPrice = continuousLivePrice;
+                exitSignalTimestamp = nowUtc;
+            }
         }
 
         if (exitReason is null)
@@ -417,6 +448,239 @@ public sealed partial class LiveRunner
                 strategy.StrategyName);
             return null;
         }
+    }
+
+    // Shared helper evaluating immediate pre-earnings and continuous adverse-news reversal exits for same-day and no-stop positions.
+    private async Task<bool> TrySubmitImmediateProtectionExitAsync(
+        BacktestRunConfig run,
+        StrategyDefinition strategy,
+        string ticker,
+        bool isShort,
+        BrokerPosition position,
+        PositionLedgerSnapshot ownedPosition,
+        decimal entryPrice,
+        DateTimeOffset entryTimestamp,
+        IReadOnlyList<OhlcvBar> executionBars,
+        IReadOnlyList<IndicatorSnapshot> executionSnapshots,
+        IReadOnlyDictionary<string, List<OhlcvBar>> warmBarsByTimeframe,
+        IReadOnlyDictionary<string, List<IndicatorSnapshot>> warmSnapshotsByTimeframe,
+        IReadOnlyList<CatalystEvent> catalysts,
+        IEarningsScheduleLookup? pollEarningsLookup,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules,
+        CancellationToken cancellationToken,
+        IProgress<string>? progress)
+    {
+        var nowUtc = _timeProvider.GetUtcNow();
+        var livePrice = ResolveContinuousLivePrice(warmBarsByTimeframe, position, strategy.Execution.Timeframe, nowUtc, entryTimestamp);
+        var exitReason = TryGetLivePreEarningsExitReason(strategy, ticker, pollEarningsLookup, schedules);
+        if (exitReason is null && livePrice is { } freshPrice)
+        {
+            exitReason = TryGetLiveAdverseNewsReversalExitReason(
+                run,
+                strategy,
+                ticker,
+                isShort,
+                entryPrice,
+                entryTimestamp,
+                freshPrice,
+                executionBars,
+                executionSnapshots,
+                warmSnapshotsByTimeframe,
+                catalysts);
+        }
+
+        if (exitReason is null)
+        {
+            return false;
+        }
+
+        var markPrice = livePrice ?? (position.CurrentPrice > 0m ? position.CurrentPrice : executionBars[^1].Close);
+        return await SubmitConfirmedLiveExitAsync(
+            run,
+            strategy,
+            ticker,
+            isShort,
+            position,
+            ownedPosition,
+            entryPrice,
+            exitReason,
+            markPrice,
+            nowUtc,
+            cancellationToken,
+            progress);
+    }
+
+    // Evaluates continuous adverse-news + confirmed price reversal exit on every live/paper poll cycle using the
+    // shared TechnicalExecutionEngine predicate. Fails safe (keeps broker bracket stop active) when news is unavailable.
+    private string? TryGetLiveAdverseNewsReversalExitReason(
+        BacktestRunConfig run,
+        StrategyDefinition strategy,
+        string ticker,
+        bool isShort,
+        decimal entryPrice,
+        DateTimeOffset entryTimestamp,
+        decimal currentLivePrice,
+        IReadOnlyList<OhlcvBar> completedExecutionBars,
+        IReadOnlyList<IndicatorSnapshot> completedExecutionSnapshots,
+        IReadOnlyDictionary<string, List<IndicatorSnapshot>> warmSnapshotsByTimeframe,
+        IReadOnlyList<CatalystEvent> catalysts)
+    {
+        if (!strategy.ExitRules.ExitOnAdverseNewsReversal)
+        {
+            return null;
+        }
+
+        if (!run.News.Enabled && catalystProvider is null)
+        {
+            logger.LogWarning(
+                "Strategy {StrategyName} enables exit_on_adverse_news_reversal for open position {Ticker}, but no catalyst provider is configured; keeping protective bracket stop active.",
+                strategy.StrategyName,
+                ticker);
+            return null;
+        }
+
+        if (catalysts.Count == 0)
+        {
+            return null;
+        }
+
+        var nowUtc = _timeProvider.GetUtcNow();
+        var isDailyOrHigher = TimeframeParser.IsDailyOrHigher(strategy.Execution.Timeframe);
+        OhlcvBar? priorBar = null;
+        if (completedExecutionBars.Count > 0)
+        {
+            var latestCompleted = completedExecutionBars[^1];
+            if (isDailyOrHigher)
+            {
+                var sameExchangeDay = EarningsProximityCalculator.ResolveExchangeDate(latestCompleted.Timestamp, strategy.Session.ExchangeTimezone)
+                    == EarningsProximityCalculator.ResolveExchangeDate(nowUtc, strategy.Session.ExchangeTimezone);
+                priorBar = sameExchangeDay && completedExecutionBars.Count >= 2
+                    ? completedExecutionBars[^2]
+                    : sameExchangeDay
+                        ? null
+                        : latestCompleted;
+            }
+            else
+            {
+                priorBar = latestCompleted;
+            }
+        }
+
+        var sessionVwap = ResolveLiveSessionVwap(
+            strategy,
+            isDailyOrHigher,
+            nowUtc,
+            completedExecutionSnapshots,
+            warmSnapshotsByTimeframe);
+        return TechnicalExecutionEngine.GetAdverseNewsReversalExitReason(
+            strategy,
+            isShort,
+            entryPrice,
+            entryTimestamp,
+            currentLivePrice,
+            priorBar?.Low,
+            priorBar?.High,
+            sessionVwap,
+            nowUtc,
+            catalysts,
+            receiptDelayMinutes: strategy.EntryRules.CatalystReceiptDelayMinutes ?? 0,
+            ignoreObservedReceiptForHistoricalResearch: false);
+    }
+
+    // Resolves today's session VWAP for continuous live news-reversal confirmation: on daily strategies uses today's warm
+    // intraday (1m/5m/15m) VWAP rather than yesterday's stale completed daily VWAP.
+    private static decimal? ResolveLiveSessionVwap(
+        StrategyDefinition strategy,
+        bool isDailyOrHigher,
+        DateTimeOffset nowUtc,
+        IReadOnlyList<IndicatorSnapshot> completedExecutionSnapshots,
+        IReadOnlyDictionary<string, List<IndicatorSnapshot>> warmSnapshotsByTimeframe)
+    {
+        if (!isDailyOrHigher)
+        {
+            return completedExecutionSnapshots.Count > 0 ? completedExecutionSnapshots[^1].Vwap : null;
+        }
+
+        var todayExchange = EarningsProximityCalculator.ResolveExchangeDate(nowUtc, strategy.Session.ExchangeTimezone);
+        string[] intradayOrder = ["1m", "5m", "15m"];
+        foreach (var tf in intradayOrder)
+        {
+            if (warmSnapshotsByTimeframe.TryGetValue(tf, out var snaps) && snaps.Count > 0)
+            {
+                var latest = snaps[^1];
+                if (latest.Vwap is > 0m &&
+                    EarningsProximityCalculator.ResolveExchangeDate(latest.Timestamp, strategy.Session.ExchangeTimezone) == todayExchange)
+                {
+                    return latest.Vwap;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    // Resolves a fresh post-entry real-time mark price for continuous open-position monitoring: prefers a recent warm
+    // intraday bar (1m/5m/15m within 30 minutes of nowUtc), then the broker position's live CurrentPrice, then a warm
+    // execution bar newer than entryTimestampUtc. Returns null if only stale pre-entry bars exist so yesterday's close
+    // can never trigger a false adverse-news exit.
+    internal static decimal? ResolveContinuousLivePrice(
+        IReadOnlyDictionary<string, List<OhlcvBar>> warmBarsByTimeframe,
+        BrokerPosition position,
+        string executionTimeframe,
+        DateTimeOffset nowUtc,
+        DateTimeOffset entryTimestampUtc)
+    {
+        var freshCutoffUtc = nowUtc.ToUniversalTime().AddMinutes(-30);
+        string[] intradayOrder = ["1m", "5m", "15m"];
+        foreach (var tf in intradayOrder)
+        {
+            if (warmBarsByTimeframe.TryGetValue(tf, out var bars) && bars.Count > 0)
+            {
+                var latest = bars[^1];
+                var barEndUtc = latest.Timestamp.Add(TimeframeParser.Parse(tf)).ToUniversalTime();
+                if (latest.Close > 0m && barEndUtc >= freshCutoffUtc && barEndUtc > entryTimestampUtc.ToUniversalTime())
+                {
+                    return latest.Close;
+                }
+            }
+        }
+
+        if (position.CurrentPrice > 0m)
+        {
+            return position.CurrentPrice;
+        }
+
+        if (warmBarsByTimeframe.TryGetValue(executionTimeframe, out var execBars) && execBars.Count > 0)
+        {
+            var latest = execBars[^1];
+            var barEndUtc = latest.Timestamp.Add(TimeframeParser.Parse(executionTimeframe)).ToUniversalTime();
+            if (latest.Close > 0m && barEndUtc > entryTimestampUtc.ToUniversalTime())
+            {
+                return latest.Close;
+            }
+        }
+
+        return null;
+    }
+
+    // Resolves the latest warm market close price and bar end timestamp from the finest available live timeframe
+    // (1m -> 5m -> 15m -> 1h -> execution TF) so opening-gap entry guards verify observation freshness against the trigger bar.
+    internal static (decimal Price, DateTimeOffset TimestampUtc)? ResolveLatestWarmMarketObservation(
+        IReadOnlyDictionary<string, List<OhlcvBar>> warmBarsByTimeframe,
+        string executionTimeframe)
+    {
+        string[] preferenceOrder = ["1m", "5m", "15m", "1h", executionTimeframe];
+        foreach (var tf in preferenceOrder)
+        {
+            if (warmBarsByTimeframe.TryGetValue(tf, out var bars) && bars.Count > 0 && bars[^1].Close > 0m)
+            {
+                var latest = bars[^1];
+                var barEndUtc = latest.Timestamp.Add(TimeframeParser.Parse(tf)).ToUniversalTime();
+                return (latest.Close, barEndUtc);
+            }
+        }
+
+        return null;
     }
 
     // Confirms the live broker position is still open in the same direction, submits the durable position exit command,

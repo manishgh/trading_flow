@@ -32,6 +32,152 @@ public sealed class TechnicalExecutionEngine
 
     public const string EntryFactorExitReason = "technical_exit_entry_factor";
     public const string PreEarningsExitReason = "pre_earnings_exit";
+    public const string AdverseNewsReversalExitReason = "adverse_news_reversal_exit";
+
+    /// <summary>
+    /// Evaluates whether an open position must trigger <see cref="AdverseNewsReversalExitReason"/> because BOTH:
+    /// (1) an adverse FinBERT-classified catalyst was published strictly after entry and was causally available at or before
+    /// <paramref name="decisionUtc"/> within <see cref="ExitRules.EffectiveAdverseNewsLookbackHours"/> (honoring the frozen
+    /// historical receipt-delay contract when <paramref name="ignoreObservedReceiptForHistoricalResearch"/> is true, and observed
+    /// <c>DecisionAvailableAt</c>/<c>ReceivedAt</c> plus <c>UpdatedAt</c> otherwise), AND
+    /// (2) objective price weakness confirms a real reversal according to <see cref="ExitRules.EffectiveAdverseNewsReversalMode"/>.
+    /// Shared across BacktestRunner and LiveRunner so both modes obey identical decision semantics.
+    /// </summary>
+    public static string? GetAdverseNewsReversalExitReason(
+        StrategyDefinition strategy,
+        bool isShort,
+        decimal entryPrice,
+        DateTimeOffset entryTimestampUtc,
+        decimal currentPrice,
+        decimal? priorBarLow,
+        decimal? priorBarHigh,
+        decimal? sessionVwap,
+        DateTimeOffset decisionUtc,
+        IReadOnlyList<CatalystEvent>? catalysts,
+        int receiptDelayMinutes = 0,
+        bool ignoreObservedReceiptForHistoricalResearch = false)
+    {
+        ArgumentNullException.ThrowIfNull(strategy);
+        if (!strategy.ExitRules.ExitOnAdverseNewsReversal ||
+            catalysts is null ||
+            catalysts.Count == 0 ||
+            entryPrice <= 0m ||
+            currentPrice <= 0m)
+        {
+            return null;
+        }
+
+        if (!IsAdverseNewsPriceReversalConfirmed(
+                strategy.ExitRules.EffectiveAdverseNewsReversalMode,
+                isShort,
+                entryPrice,
+                currentPrice,
+                priorBarLow,
+                priorBarHigh,
+                sessionVwap))
+        {
+            return null;
+        }
+
+        return HasFreshPostEntryAdverseCatalyst(
+            strategy.ExitRules,
+            isShort,
+            entryTimestampUtc,
+            decisionUtc,
+            catalysts,
+            receiptDelayMinutes,
+            ignoreObservedReceiptForHistoricalResearch)
+            ? AdverseNewsReversalExitReason
+            : null;
+    }
+
+    // Requires objective price weakness before acting on an adverse headline so noisy articles on rising positions do not trigger exits.
+    // Exposed publicly so callers can short-circuit before querying indexed historical catalyst storage when price has not reversed.
+    public static bool IsAdverseNewsPriceReversalConfirmed(
+        string reversalMode,
+        bool isShort,
+        decimal entryPrice,
+        decimal currentPrice,
+        decimal? priorBarLow,
+        decimal? priorBarHigh,
+        decimal? sessionVwap)
+    {
+        if (entryPrice <= 0m || currentPrice <= 0m)
+        {
+            return false;
+        }
+
+        if (reversalMode.Equals(ExitRules.PriceBelowVwapAndEntryMode, StringComparison.OrdinalIgnoreCase))
+        {
+            return isShort
+                ? currentPrice > entryPrice && sessionVwap is > 0m && currentPrice > sessionVwap.Value
+                : currentPrice < entryPrice && sessionVwap is > 0m && currentPrice < sessionVwap.Value;
+        }
+
+        return isShort
+            ? currentPrice > entryPrice || (priorBarHigh is > 0m && currentPrice > priorBarHigh.Value)
+            : currentPrice < entryPrice || (priorBarLow is > 0m && currentPrice < priorBarLow.Value);
+    }
+
+    // Scans catalysts strictly inside (entryTimestampUtc, decisionUtc] within the configured lookback window for adverse FinBERT sentiment.
+    // Enforces TierOneCatalystEvaluator.EffectiveAvailableAtUtc (including UpdatedAt and ReceivedAt/DecisionAvailableAt) so live/paper
+    // never leaks unreceived/unrevised stories while historical backtests honor their explicit frozen receipt-delay assumption.
+    private static bool HasFreshPostEntryAdverseCatalyst(
+        ExitRules exitRules,
+        bool isShort,
+        DateTimeOffset entryTimestampUtc,
+        DateTimeOffset decisionUtc,
+        IReadOnlyList<CatalystEvent> catalysts,
+        int receiptDelayMinutes,
+        bool ignoreObservedReceiptForHistoricalResearch)
+    {
+        var entryUtc = entryTimestampUtc.ToUniversalTime();
+        var cutoffUtc = decisionUtc.ToUniversalTime();
+        var maxAgeHours = (double)exitRules.EffectiveAdverseNewsLookbackHours;
+        var longThreshold = exitRules.EffectiveAdverseNewsSentimentThreshold;
+        var shortThreshold = Math.Abs(longThreshold);
+
+        for (var i = 0; i < catalysts.Count; i++)
+        {
+            var catalyst = catalysts[i];
+            var publishedUtc = catalyst.Timestamp.ToUniversalTime();
+            if (publishedUtc <= entryUtc || publishedUtc > cutoffUtc)
+            {
+                continue;
+            }
+
+            if (!ignoreObservedReceiptForHistoricalResearch &&
+                catalyst.ReceivedAt is { } receivedAt &&
+                receivedAt.ToUniversalTime() > cutoffUtc)
+            {
+                continue;
+            }
+
+            var availableUtc = TradingFlow.Engine.Catalysts.TierOneCatalystEvaluator.EffectiveAvailableAtUtc(
+                catalyst,
+                receiptDelayMinutes,
+                ignoreObservedReceiptForHistoricalResearch);
+            if (availableUtc > cutoffUtc)
+            {
+                continue;
+            }
+
+            if ((cutoffUtc - publishedUtc).TotalHours > maxAgeHours)
+            {
+                continue;
+            }
+
+            var isAdverse = isShort
+                ? catalyst.SentimentScore >= shortThreshold
+                : catalyst.SentimentScore <= longThreshold;
+            if (isAdverse)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Evaluates whether an open position must trigger <see cref="PreEarningsExitReason"/> on the current decision session

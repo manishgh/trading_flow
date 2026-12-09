@@ -1198,6 +1198,16 @@ public sealed class RunConfigWriter
             yaml.AppendLine($"  volatility_unit: {volatilityUnit}");
         if (strategy.ExitRules.ExitBeforeEarningsClose)
             yaml.AppendLine("  exit_before_earnings_close: true");
+        if (strategy.ExitRules.CheckProtectiveStopsOnFillDay)
+            yaml.AppendLine("  check_protective_stops_on_fill_day: true");
+        if (strategy.ExitRules.ExitOnAdverseNewsReversal)
+            yaml.AppendLine("  exit_on_adverse_news_reversal: true");
+        if (strategy.ExitRules.AdverseNewsExitSentimentThreshold is { } adverseNewsThreshold)
+            yaml.AppendLine($"  adverse_news_exit_sentiment_threshold: {adverseNewsThreshold.ToString(CultureInfo.InvariantCulture)}");
+        if (strategy.ExitRules.AdverseNewsExitLookbackHours is { } adverseNewsLookbackHours)
+            yaml.AppendLine($"  adverse_news_exit_lookback_hours: {adverseNewsLookbackHours.ToString(CultureInfo.InvariantCulture)}");
+        if (strategy.ExitRules.AdverseNewsReversalMode is { } adverseNewsReversalMode)
+            yaml.AppendLine($"  adverse_news_reversal_mode: {adverseNewsReversalMode}");
         yaml.AppendLine($"  profit_target_mode: {strategy.ExitRules.ProfitTargetMode}");
         yaml.AppendLine($"  stop_tick_buffer: {strategy.ExitRules.StopTickBuffer.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  require_confirmed_ema20_exit: {strategy.ExitRules.RequireConfirmedEma20Exit.ToString().ToLowerInvariant()}");
@@ -1209,6 +1219,10 @@ public sealed class RunConfigWriter
             yaml.AppendLine($"  short_borrow_apr_pct: {shortBorrowAprPct.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.Execution.EnforceSecRule201)
             yaml.AppendLine("  enforce_sec_rule_201: true");
+        if (strategy.Execution.MaxChaseOpenGapR is { } maxChaseOpenGapR)
+            yaml.AppendLine($"  max_chase_open_gap_r: {maxChaseOpenGapR.ToString(CultureInfo.InvariantCulture)}");
+        if (strategy.Execution.MaxAdverseOpenGapR is { } maxAdverseOpenGapR)
+            yaml.AppendLine($"  max_adverse_open_gap_r: {maxAdverseOpenGapR.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.Execution.EntryWindow is { } entryWindow)
         {
             yaml.AppendLine("  entry_window:");
