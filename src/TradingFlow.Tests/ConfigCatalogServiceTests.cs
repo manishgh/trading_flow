@@ -22,17 +22,20 @@ public sealed class ConfigCatalogServiceTests
 
         var strategies = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest);
 
-        // The three original opening-range versions were restored for research on 27 November 2026; the twelve swing
-        // artifacts (including Post-Earnings Swing v2 long/short 2.0.0) and temporary gate comparisons remain active.
+        // Checkpoint 5 cleanup: only active research/candidate recipes and required lineage ancestors remain selectable;
+        // failed short families, failed v2.0.0 trailing-stop variants, and temporary gate comparisons are disabled.
         Assert.Equal(
             new[]
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
+                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
-                "technical.ema21-rejection-short@1.0.0",
-                "technical.ema21-rejection-short@1.1.0",
+                "technical.bollinger-squeeze-breakout@1.1.0",
+                "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
+                "technical.ema21-trend-pullback@3.0.0",
+                "technical.ema21-trend-pullback@3.1.0",
                 "technical.news-orb-breakdown@1.0.0",
                 "technical.news-orb-breakdown@2.0.0",
                 "technical.news-orb-swing@1.0.0",
@@ -40,14 +43,21 @@ public sealed class ConfigCatalogServiceTests
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
-                "technical.parabolic-exhaustion-short@1.0.0",
-                "technical.rubber-band-reclaim@1.0.0"
+                "technical.rubber-band-reclaim@1.0.0",
+                "technical.rubber-band-reclaim@2.0.0"
             },
             strategies
-                .Where(item => !StrategyArtifactCatalogTests.IsTemporaryVariant(item.Identity))
                 .Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
-        Assert.Empty(catalog.GetDisabledResearchStrategies());
+        var disabledIds = catalog.GetDisabledResearchStrategies()
+            .Select(item => $"{item.Artifact.Identity.StrategyId}@{item.Artifact.Identity.SemanticVersion}")
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(25, disabledIds.Count);
+        Assert.Contains("technical.bollinger-squeeze-breakout@2.0.0", disabledIds);
+        Assert.Contains("technical.ema21-trend-pullback@2.0.0", disabledIds);
+        Assert.Contains("technical.ema21-rejection-short@1.0.0", disabledIds);
+        Assert.Contains("technical.ema21-rejection-short@1.1.0", disabledIds);
+        Assert.Contains("technical.parabolic-exhaustion-short@1.0.0", disabledIds);
     }
 
     [Fact]

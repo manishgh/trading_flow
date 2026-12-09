@@ -16,10 +16,12 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Eighteen swing artifacts (including Checkpoint 4 v3/v3.1/v1.1 research variants) and the three exact opening-range versions.
+                // Twenty swing artifacts (including Checkpoint 4-5 v1.1/v1.2/v3/v3.1 variants) and the three exact opening-range versions.
                 "technical.bollinger-squeeze-breakdown@1.0.0",
+                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.1.0",
+                "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.bollinger-squeeze-breakout@2.0.0",
                 "technical.ema21-rejection-short@1.0.0",
                 "technical.ema21-rejection-short@1.1.0",
@@ -64,20 +66,19 @@ public sealed class StrategyArtifactCatalogTests
         Assert.DoesNotContain(artifacts, item =>
             item.Identity.StrategyId == "swing.minervini-vcp" &&
             item.Identity.SemanticVersion == "10.0.0");
-        // The three restored same-day versions join the unchanged swing artifacts as research-only choices.
+        // Checkpoint 5 cleanup: failed/superseded swing recipes and temporary gate variants are disabled for selection while remaining in ExecutableArtifacts for immutable hash resolution.
         Assert.Equal(3, artifacts.Count(item => item.Identity.StrategyId == "technical.opening-range-breakout"));
+        Assert.DoesNotContain(artifacts, item => IsTemporaryVariant(item.Identity));
         Assert.Equal(
             new[]
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
+                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.1.0",
-                "technical.bollinger-squeeze-breakout@2.0.0",
-                "technical.ema21-rejection-short@1.0.0",
-                "technical.ema21-rejection-short@1.1.0",
+                "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
-                "technical.ema21-trend-pullback@2.0.0",
                 "technical.ema21-trend-pullback@3.0.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.news-orb-breakdown@1.0.0",
@@ -87,12 +88,10 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
-                "technical.parabolic-exhaustion-short@1.0.0",
                 "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             artifacts
-                .Where(item => !IsTemporaryVariant(item.Identity))
                 .Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
         Assert.DoesNotContain(artifacts, item => item.Identity.StrategyId.StartsWith("swing.", StringComparison.Ordinal));
