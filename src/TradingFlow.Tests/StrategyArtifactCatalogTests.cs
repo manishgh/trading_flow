@@ -16,15 +16,18 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Fifteen swing artifacts (including Checkpoint 3 Package C v2 2.0.0 variants) and the three exact opening-range versions.
+                // Eighteen swing artifacts (including Checkpoint 4 v3/v3.1/v1.1 research variants) and the three exact opening-range versions.
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
+                "technical.bollinger-squeeze-breakout@1.1.0",
                 "technical.bollinger-squeeze-breakout@2.0.0",
                 "technical.ema21-rejection-short@1.0.0",
                 "technical.ema21-rejection-short@1.1.0",
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
                 "technical.ema21-trend-pullback@2.0.0",
+                "technical.ema21-trend-pullback@3.0.0",
+                "technical.ema21-trend-pullback@3.1.0",
                 "technical.news-orb-breakdown@1.0.0",
                 "technical.news-orb-breakdown@2.0.0",
                 "technical.news-orb-swing@1.0.0",
@@ -68,12 +71,15 @@ public sealed class StrategyArtifactCatalogTests
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
+                "technical.bollinger-squeeze-breakout@1.1.0",
                 "technical.bollinger-squeeze-breakout@2.0.0",
                 "technical.ema21-rejection-short@1.0.0",
                 "technical.ema21-rejection-short@1.1.0",
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
                 "technical.ema21-trend-pullback@2.0.0",
+                "technical.ema21-trend-pullback@3.0.0",
+                "technical.ema21-trend-pullback@3.1.0",
                 "technical.news-orb-breakdown@1.0.0",
                 "technical.news-orb-breakdown@2.0.0",
                 "technical.news-orb-swing@1.0.0",

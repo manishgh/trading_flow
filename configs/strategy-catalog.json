@@ -720,6 +720,60 @@
         "horizon": "swing",
         "warmupSessions": 260
       }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v3.yaml",
+      "strategyId": "technical.ema21-trend-pullback",
+      "semanticVersion": "3.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 9 December 2026 (execution-upgrade-ema21v3-and-news-reversal-exit-design.md Checkpoint B): Derived from technical.ema21-trend-pullback@1.1.0 with Stage-2 structure (Close > SMA200, EMA20 > EMA50, rising SMA50), reclaim conviction (CLV >= 0.65, RVOL >= 1.1), close_vs_52w_high_descending ranking, 5-session pre-earnings protection, 1.5x ATR stop, 2.5R target, 10-bar max hold, fill-day stop-only protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R). Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.ema21-trend-pullback",
+        "semanticVersion": "1.1.0",
+        "contentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v3.1.yaml",
+      "strategyId": "technical.ema21-trend-pullback",
+      "semanticVersion": "3.1.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 9 December 2026 (execution-upgrade-ema21v3-and-news-reversal-exit-design.md Checkpoint B): Controlled unconfounded A/B variant identical to technical.ema21-trend-pullback@3.0.0 plus exit_on_adverse_news_reversal: true (FinBERT <= -0.55 within 24h post-entry + price_below_entry_or_prior_low, +5m frozen historical receipt delay). Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.ema21-trend-pullback",
+        "semanticVersion": "1.1.0",
+        "contentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.1.yaml",
+      "strategyId": "technical.bollinger-squeeze-breakout",
+      "semanticVersion": "1.1.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "bollinger-squeeze-as-traded-research-v1",
+      "reason": "Approved 9 December 2026 (execution-upgrade-ema21v3-and-news-reversal-exit-design.md Checkpoint B): Derived from technical.bollinger-squeeze-breakout@1.0.0 preserving 1.0 ATR stop, 2.5R target, and 10-bar max hold while adding close_vs_52w_high_descending ranking, 5-session pre-earnings protection, fill-day stop-only protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R). Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.bollinger-squeeze-breakout",
+        "semanticVersion": "1.0.0",
+        "contentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
     }
   ]
 }
