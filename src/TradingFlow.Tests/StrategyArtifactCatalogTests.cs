@@ -16,18 +16,13 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Twenty swing artifacts (including Checkpoint 4-5 v1.1/v1.2/v3/v3.1 variants) and the three exact opening-range versions.
+                // Fourteen active swing artifacts (including Checkpoint 4-5 v1.1/v1.2/v3/v3.1) and the three exact opening-range versions.
                 "technical.bollinger-squeeze-breakdown@1.0.0",
-                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
-                "technical.bollinger-squeeze-breakout@2.0.0",
-                "technical.ema21-rejection-short@1.0.0",
-                "technical.ema21-rejection-short@1.1.0",
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
-                "technical.ema21-trend-pullback@2.0.0",
                 "technical.ema21-trend-pullback@3.0.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.news-orb-breakdown@1.0.0",
@@ -37,7 +32,6 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
-                "technical.parabolic-exhaustion-short@1.0.0",
                 "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },

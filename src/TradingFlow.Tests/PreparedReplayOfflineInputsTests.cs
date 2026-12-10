@@ -129,8 +129,7 @@ public sealed class PreparedReplayOfflineInputsTests
         var (source, config) = await fixture.ProviderAsync(new string('a', 64));
         var reader = new SimpleYamlReader();
         var catalog = ReplayCatalog(reader);
-        var runtime = new StrategyRunArtifactValidator(reader, catalog).ReadAndValidateRuntimeArtifact(
-            SwingStrategyPath("gate-off"), StrategySelectionMode.Backtest);
+        var runtime = CreateDerivedSwingRuntime(catalog, stripAllRegime: true);
         var strategy = runtime.Definition;
         var root = Path.GetDirectoryName(fixture.RawRoot)!;
         var run = EvidenceSwingRun(reader, root, config);
@@ -219,8 +218,7 @@ public sealed class PreparedReplayOfflineInputsTests
             Assert.Null(await disk.GetDatasetAsync(missingDataset));
             var reader = new SimpleYamlReader();
             var catalog = ReplayCatalog(reader);
-            var runtime = new StrategyRunArtifactValidator(reader, catalog).ReadAndValidateRuntimeArtifact(
-                SwingStrategyPath("gate-spy-qqq"), StrategySelectionMode.Backtest);
+            var runtime = CreateDerivedSwingRuntime(catalog, stripAllRegime: false);
             var run = EvidenceSwingRun(reader, Path.GetDirectoryName(fixture.RawRoot)!, config);
             run = run with { Engine = run.Engine with { FailFast = true } };
             var newsRoot = Path.Combine(run.NormalizedRoot, "20260929-20261002", "ABC");
@@ -378,12 +376,27 @@ public sealed class PreparedReplayOfflineInputsTests
         };
     }
 
-    /// <summary>Uses the ungated fixture to make missing assessments the first input failure.</summary>
-    private static StrategyDefinition ReadSwingStrategy(SimpleYamlReader reader) => reader.ReadStrategy(SwingStrategyPath("gate-off"));
+    /// <summary>Uses an ungated in-memory derivation of news-orb-swing@1.0.0 so missing assessments are the first input failure.</summary>
+    private static StrategyDefinition ReadSwingStrategy(SimpleYamlReader reader) =>
+        CreateDerivedSwingRuntime(ReplayCatalog(reader), stripAllRegime: true).Definition;
 
-    /// <summary>Finds the cataloged swing research artifacts while keeping the test's data roots private.</summary>
-    private static string SwingStrategyPath(string gate) =>
-        Path.Combine(TestRepository.FindRoot(), "configs", "backtest", "strategies", $"news-orb-swing.bt-v1.{gate}.yaml");
+    /// <summary>Derives an authorized test strategy from news-orb-swing@1.0.0 with either the full regime gate or VIX sizing stripped.</summary>
+    private static AuthorizedRuntimeStrategy CreateDerivedSwingRuntime(StrategyArtifactCatalog catalog, bool stripAllRegime)
+    {
+        var source = catalog.GetSnapshot().ExecutableArtifacts.Single(item =>
+            item.Identity.StrategyId == "technical.news-orb-swing" &&
+            item.Identity.SemanticVersion == "1.0.0");
+        var modified = stripAllRegime
+            ? source.ResolvedStrategy with { Regime = null }
+            : source.ResolvedStrategy with
+            {
+                Regime = source.ResolvedStrategy.Regime is { } regime
+                    ? regime with { VixSeries = null, VixFullRiskBelow = null, VixNoLongsAbove = null, VixReducedRiskScale = null }
+                    : null
+            };
+        var derived = catalog.CreateDerivedArtifact(source, modified, stripAllRegime ? "1.0.0-test-gate-off.1" : "1.0.0-test-spy-qqq.1");
+        return new AuthorizedRuntimeStrategy(derived.Identity, StrategySelectionMode.Backtest, derived.ResolvedStrategy, derived.AdmissionProfile);
+    }
 
     /// <summary>Uses the normal artifact catalog without enabling or changing any strategies.</summary>
     private static StrategyArtifactCatalog ReplayCatalog(SimpleYamlReader reader) =>

@@ -120,12 +120,6 @@ public sealed record TradeSignal(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsPriceBelowSma50 = false,
     // True when SMA(50)_D < SMA(50)_{D - Sma50FallingLookbackBars}; omitted when false.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsSma50Falling = false,
-    // True when short_setup_type ema21_rejection_breakdown triggered on bar D; omitted when false.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsEma21RejectionBreakdown = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Ema21RejectionDetail = null,
-    // True when short_setup_type parabolic_shooting_star_breakdown triggered on bar D; omitted when false.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsParabolicShootingStarBreakdown = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? ParabolicShootingStarRejectionDetail = null,
     // Resolved entry relative volume (cumulative or slot per MinVolumeSpikeSource) for shared portfolio candidate ranking; omitted when null.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? RelativeVolume = null,
     // Point-in-time upcoming earnings proximity context (populated when strategy configures earnings rules); omitted when null/false.

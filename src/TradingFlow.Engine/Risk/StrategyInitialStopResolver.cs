@@ -100,21 +100,6 @@ public sealed class StrategyInitialStopResolver
                 stop = PlannedStopRequest.FromStructuralPrice(stopPrice);
                 break;
 
-            case "swing_high" when isShort:
-                var swingHigh = request.Signal.SetupStructuralStopPrice ??
-                    HighestHighThroughStopContext(
-                        request.ExecutionBars,
-                        request.StopContextIndex,
-                        Math.Max(1, request.Strategy.EntryRules.ReversionStretchLookbackBars));
-                if (swingHigh is not > 0m)
-                {
-                    return StrategyInitialStopResult.Rejected("swing_high_unavailable_for_initial_stop");
-                }
-
-                stopPrice = swingHigh.Value + request.Strategy.ExitRules.StopTickBuffer;
-                stop = PlannedStopRequest.FromStructuralPrice(stopPrice);
-                break;
-
             case "atr":
                 if (request.Strategy.ExitRules.UsesMtr14)
                 {
@@ -190,23 +175,6 @@ public sealed class StrategyInitialStopResolver
 
         return low;
     }
-
-    // Computes the highest structural high across [stopContextIndex - lookback .. stopContextIndex] for short swing_high stops.
-    private static decimal? HighestHighThroughStopContext(
-        IReadOnlyList<OhlcvBar> bars,
-        int stopContextIndex,
-        int lookback)
-    {
-        var start = Math.Max(0, stopContextIndex - lookback);
-        decimal? high = null;
-        for (var i = start; i <= stopContextIndex && i < bars.Count; i++)
-        {
-            high = high is { } current ? Math.Max(current, bars[i].High) : bars[i].High;
-        }
-
-        return high;
-    }
-
 
     private static string NormalizeRuleName(string? value) =>
         String.IsNullOrWhiteSpace(value)

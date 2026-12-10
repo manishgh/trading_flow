@@ -22,8 +22,8 @@ public sealed class ConfigCatalogServiceTests
 
         var strategies = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest);
 
-        // Checkpoint 5 cleanup: only active research/candidate recipes and required lineage ancestors remain selectable;
-        // failed short families, failed v2.0.0 trailing-stop variants, and temporary gate comparisons are disabled.
+        // Batch 2 cleanup: all 26 failed/superseded recipes and temporary gate variants were removed from the catalog;
+        // only the 17 active research/candidate recipes and required lineage ancestors remain.
         Assert.Equal(
             new[]
             {
@@ -48,16 +48,7 @@ public sealed class ConfigCatalogServiceTests
             strategies
                 .Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
-        var disabledIds = catalog.GetDisabledResearchStrategies()
-            .Select(item => $"{item.Artifact.Identity.StrategyId}@{item.Artifact.Identity.SemanticVersion}")
-            .ToHashSet(StringComparer.Ordinal);
-        Assert.Equal(26, disabledIds.Count);
-        Assert.Contains("technical.bollinger-squeeze-breakdown@1.1.0", disabledIds);
-        Assert.Contains("technical.bollinger-squeeze-breakout@2.0.0", disabledIds);
-        Assert.Contains("technical.ema21-trend-pullback@2.0.0", disabledIds);
-        Assert.Contains("technical.ema21-rejection-short@1.0.0", disabledIds);
-        Assert.Contains("technical.ema21-rejection-short@1.1.0", disabledIds);
-        Assert.Contains("technical.parabolic-exhaustion-short@1.0.0", disabledIds);
+        Assert.Empty(catalog.GetDisabledResearchStrategies());
     }
 
     [Fact]

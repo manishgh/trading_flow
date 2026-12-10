@@ -1027,14 +1027,6 @@ public sealed class RunConfigWriter
             yaml.AppendLine("  require_price_below_sma50_for_short: true");
         if (strategy.EntryRules.Sma50FallingLookbackBars != 0)
             yaml.AppendLine($"  sma50_falling_lookback_bars: {strategy.EntryRules.Sma50FallingLookbackBars.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.RequireBounceHighBelowSma50)
-            yaml.AppendLine("  require_bounce_high_below_sma50: true");
-        if (strategy.EntryRules.MinParabolicAtrAboveEma21 is { } minParabolicAtrAboveEma21)
-            yaml.AppendLine($"  min_parabolic_atr_above_ema21: {minParabolicAtrAboveEma21.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.MinShootingStarWickToBody is { } minShootingStarWickToBody)
-            yaml.AppendLine($"  min_shooting_star_wick_to_body: {minShootingStarWickToBody.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.MaxShootingStarCloseLocation is { } maxShootingStarCloseLocation)
-            yaml.AppendLine($"  max_shooting_star_close_location: {maxShootingStarCloseLocation.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  reject_weak_close_on_high_relative_volume: {strategy.EntryRules.RejectWeakCloseOnHighRelativeVolume.ToString().ToLowerInvariant()}");
         yaml.AppendLine($"  weak_close_max_location_value: {strategy.EntryRules.WeakCloseMaxLocationValue.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  weak_close_min_relative_volume: {strategy.EntryRules.WeakCloseMinRelativeVolume.ToString(CultureInfo.InvariantCulture)}");

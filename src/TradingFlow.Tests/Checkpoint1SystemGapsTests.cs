@@ -1211,8 +1211,6 @@ public sealed class Checkpoint1SystemGapsTests
     [Theory]
     [InlineData("rsi2_overbought")]
     [InlineData("bollinger_squeeze_breakdown")]
-    [InlineData("ema21_rejection_breakdown")]
-    [InlineData("parabolic_shooting_star_breakdown")]
     public void BasicStrategyEvaluator_ShortNewsAndCatalystVetoes_ApplyAcrossAllShortSetups(string shortSetupType)
     {
         var evaluator = new BasicStrategyEvaluator();
@@ -1892,9 +1890,7 @@ public sealed class Checkpoint1SystemGapsTests
             Catalyst: catalyst,
             CatalystAgeHours: catalystAgeHours,
             IsConnorsRsi2Overbought: true,
-            PriorBollingerWidthPercentile: 0.10m,
-            IsEma21RejectionBreakdown: true,
-            IsParabolicShootingStarBreakdown: true);
+            PriorBollingerWidthPercentile: 0.10m);
 
     // Yields in-memory OHLCV bars as an async sequence for strict market-data provider mocks.
     private static async IAsyncEnumerable<OhlcvBar> YieldBarsAsync(

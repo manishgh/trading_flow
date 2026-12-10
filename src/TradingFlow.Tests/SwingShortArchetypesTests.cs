@@ -539,79 +539,6 @@ public sealed class SwingShortArchetypesTests
     }
 
     [Fact]
-    public void Ema21RejectionShort_AndV201Mtr14_TriggerRejectAndDifferOnOutlierStopSizing()
-    {
-        var control = ReadCatalogStrategy("configs/backtest/strategies/ema21-rejection-short.bt-v1.yaml");
-        var treatment = ReadCatalogStrategy("configs/backtest/strategies/ema21-rejection-short-mtr14.bt-v1.yaml");
-        var engine = new IndicatorEngine();
-
-        var bars = BuildEma21RejectionBars(bounceHighAboveSma50: false, dryBounceVolume: true, includeOutlierTrBar: true);
-        var snapshots = engine.Compute(bars).ToArray();
-        snapshots[83] = snapshots[83] with { RelativeVolume = 0.60m };
-        var signalControl = new SignalGenerator().CreateTradeSignal(control, bars, snapshots, bars.Count - 1)!
-            with { AverageRangePct = 4.0m, AverageDollarVolume = 40_000_000m };
-        var signalMtr = new SignalGenerator().CreateTradeSignal(treatment, bars, snapshots, bars.Count - 1)!
-            with { AverageRangePct = 4.0m, AverageDollarVolume = 40_000_000m };
-
-        Assert.Null(new BasicStrategyEvaluator().GetShortEntryRejection(control, signalControl, 1.0m));
-        Assert.Null(new BasicStrategyEvaluator().GetShortEntryRejection(treatment, signalMtr, 1.0m));
-
-        // V2-01 MTR-14 stop distance is tighter than Wilder ATR(14) when a single outlier bar inflates ATR.
-        var stopResolver = new StrategyInitialStopResolver();
-        var atrStop = stopResolver.Resolve(new StrategyInitialStopRequest(control, signalControl, PlannedOrderSide.Short, bars[^1].Close, bars.Count - 1, bars, snapshots));
-        var mtrStop = stopResolver.Resolve(new StrategyInitialStopRequest(treatment, signalMtr, PlannedOrderSide.Short, bars[^1].Close, bars.Count - 1, bars, snapshots));
-        Assert.True(atrStop.IsResolved && mtrStop.IsResolved);
-        Assert.True(mtrStop.StopDistance < atrStop.StopDistance,
-            $"Expected MTR-14 stop distance ({mtrStop.StopDistance}) < ATR-14 ({atrStop.StopDistance}) when an outlier bar exists.");
-
-        // Bounce high breaking above SMA(50) rejects with bounce_high_above_sma50_or_sma50_missing.
-        var highAboveBars = BuildEma21RejectionBars(bounceHighAboveSma50: true, dryBounceVolume: true, includeOutlierTrBar: false);
-        var highAboveSnaps = engine.Compute(highAboveBars).ToArray();
-        highAboveSnaps[83] = highAboveSnaps[83] with { RelativeVolume = 0.60m };
-        var highAboveSignal = new SignalGenerator().CreateTradeSignal(control, highAboveBars, highAboveSnaps, highAboveBars.Count - 1)!
-            with { AverageRangePct = 4.0m, AverageDollarVolume = 40_000_000m };
-        Assert.Contains("bounce_high_above_sma50", new BasicStrategyEvaluator().GetShortEntryRejection(control, highAboveSignal, 1.0m), StringComparison.Ordinal);
-
-        // Wet bounce volume (RVOL >= 0.85) rejects with bounce_volume_not_dried_up.
-        var wetBars = BuildEma21RejectionBars(bounceHighAboveSma50: false, dryBounceVolume: false, includeOutlierTrBar: false);
-        var wetSnaps = engine.Compute(wetBars).ToArray();
-        wetSnaps[83] = wetSnaps[83] with { RelativeVolume = 1.10m };
-        var wetSignal = new SignalGenerator().CreateTradeSignal(control, wetBars, wetSnaps, wetBars.Count - 1)!
-            with { AverageRangePct = 4.0m, AverageDollarVolume = 40_000_000m };
-        Assert.Contains("bounce_volume_not_dried_up", new BasicStrategyEvaluator().GetShortEntryRejection(control, wetSignal, 1.0m), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ParabolicShootingStarBreakdown_TriggersAndRejectsInvalidCandleGeometry()
-    {
-        var strategy = ReadCatalogStrategy("configs/backtest/strategies/parabolic-exhaustion-short.bt-v1.yaml");
-        var bars = BuildParabolicBars(shootingStarHigh: 120m, shootingStarOpen: 109.5m, shootingStarClose: 109m, shootingStarLow: 108m, triggerClose: 107m);
-        var snapshots = new IndicatorEngine().Compute(bars);
-
-        var signal = new SignalGenerator().CreateTradeSignal(strategy, bars, snapshots, bars.Count - 1)!
-            with { AverageRangePct = 4.0m, AverageDollarVolume = 40_000_000m };
-        Assert.Null(new BasicStrategyEvaluator().GetShortEntryRejection(strategy, signal, 1.0m));
-
-        // Too-small upper wick rejects.
-        var smallWickBars = BuildParabolicBars(shootingStarHigh: 120m, shootingStarOpen: 118m, shootingStarClose: 110m, shootingStarLow: 108m, triggerClose: 107m);
-        var smallWickSignal = new SignalGenerator().CreateTradeSignal(strategy, smallWickBars, new IndicatorEngine().Compute(smallWickBars), smallWickBars.Count - 1)!
-            with { AverageRangePct = 4.0m, AverageDollarVolume = 40_000_000m };
-        Assert.Contains("prior_bar_upper_wick_too_small", new BasicStrategyEvaluator().GetShortEntryRejection(strategy, smallWickSignal, 1.0m), StringComparison.Ordinal);
-
-        // High CLV (> 0.35) rejects.
-        var highClvBars = BuildParabolicBars(shootingStarHigh: 120m, shootingStarOpen: 113m, shootingStarClose: 112.8m, shootingStarLow: 108m, triggerClose: 107m);
-        var highClvSignal = new SignalGenerator().CreateTradeSignal(strategy, highClvBars, new IndicatorEngine().Compute(highClvBars), highClvBars.Count - 1)!
-            with { AverageRangePct = 4.0m, AverageDollarVolume = 40_000_000m };
-        Assert.Contains("prior_bar_close_location_too_high", new BasicStrategyEvaluator().GetShortEntryRejection(strategy, highClvSignal, 1.0m), StringComparison.Ordinal);
-
-        // Trigger failing to close below prior low rejects.
-        var noBreakBars = BuildParabolicBars(shootingStarHigh: 120m, shootingStarOpen: 109.5m, shootingStarClose: 109m, shootingStarLow: 108m, triggerClose: 108.5m);
-        var noBreakSignal = new SignalGenerator().CreateTradeSignal(strategy, noBreakBars, new IndicatorEngine().Compute(noBreakBars), noBreakBars.Count - 1)!
-            with { AverageRangePct = 4.0m, AverageDollarVolume = 40_000_000m };
-        Assert.Contains("trigger_close_not_below_prior_low", new BasicStrategyEvaluator().GetShortEntryRejection(strategy, noBreakSignal, 1.0m), StringComparison.Ordinal);
-    }
-
-    [Fact]
     public void ShortCatalogRecipes_RoundTripCleanlyAndPreserveAllPriorCanonicalHashes()
     {
         var repoRoot = TestRepository.FindRoot();
@@ -627,20 +554,12 @@ public sealed class SwingShortArchetypesTests
         Assert.Equal("d556e04c828b9c2096be3c2e88ac3da937d076d47dac659f75c4a95e33b953c2", byKey["technical.rubber-band-reclaim@1.0.0"].Identity.ContentSha256);
         Assert.Equal("15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2", byKey["technical.news-orb-swing@1.0.0"].Identity.ContentSha256);
 
-        // V2-01 short treatment is explicitly bound to 1.0.0's immutable content hash.
-        var shortControl = byKey["technical.ema21-rejection-short@1.0.0"];
-        var shortMtr = byKey["technical.ema21-rejection-short@1.1.0"];
-        Assert.Equal(shortControl.Identity.ContentSha256, shortMtr.DerivedFromContentSha256);
-        Assert.NotEqual(shortControl.Identity.ContentSha256, shortMtr.Identity.ContentSha256);
-
-        // All 5 short recipes round-trip through RunConfigWriter.SerializeStrategyYaml with identical canonical hashes.
+        // Retained short recipes round-trip through RunConfigWriter.SerializeStrategyYaml with identical canonical hashes.
         var shortKeys = new[]
         {
             "technical.bollinger-squeeze-breakdown@1.0.0",
             "technical.news-orb-breakdown@1.0.0",
-            "technical.ema21-rejection-short@1.0.0",
-            "technical.ema21-rejection-short@1.1.0",
-            "technical.parabolic-exhaustion-short@1.0.0"
+            "technical.news-orb-breakdown@2.0.0"
         };
         using var tmp = new TemporaryFolder();
         foreach (var key in shortKeys)
@@ -755,69 +674,6 @@ public sealed class SwingShortArchetypesTests
                 bars.Add(new OhlcvBar(ticker, start, "5m", basePrice, high, low, close, m < 6 ? 30_000m : 15_000m, DataFeed: "sip", AdjustmentPolicy: "raw"));
             }
         }
-        return bars;
-    }
-
-    private static List<OhlcvBar> BuildEma21RejectionBars(bool bounceHighAboveSma50, bool dryBounceVolume, bool includeOutlierTrBar)
-    {
-        // 85 weekday bars trending steadily downward so Close < SMA(50) and SMA(50) is falling over 20 bars.
-        var bars = BuildDailySeries("REJ", new DateOnly(2026, 1, 5), 85, i => 200m - i * 0.8m, halfRange: 1.0m, volume: 1_000_000m);
-        if (includeOutlierTrBar)
-        {
-            // One wide-range bar inside the 14-bar ATR/MTR window (bar 76) inflates Wilder ATR(14) without inflating MTR-14.
-            bars[76] = bars[76] with { High = bars[76].Close + 12m, Low = bars[76].Close - 12m };
-        }
-
-        // Compute current EMA(21) and SMA(50) at bar 83 to place a precise weak-volume bounce into the EMA(21) zone.
-        var preSnaps = new IndicatorEngine().Compute(bars);
-        var ema21Bounce = preSnaps[83].Ema21!.Value;
-        var sma50Bounce = preSnaps[83].Sma50!.Value;
-
-        var bounceHigh = bounceHighAboveSma50 ? sma50Bounce + 2.0m : ema21Bounce + 0.2m;
-        var bounceClose = ema21Bounce - 0.3m;
-        bars[83] = bars[83] with
-        {
-            Open = bounceClose - 0.4m,
-            High = bounceHigh,
-            Low = bounceClose - 1.0m,
-            Close = bounceClose,
-            Volume = dryBounceVolume ? 500_000m : 1_500_000m
-        };
-
-        // Trigger bar 84 closes strictly below EMA(21)_84 and strictly below Low_83 (and stays <= SMA50, no Rule 201).
-        var triggerClose = bars[83].Low - 1.5m;
-        bars[84] = bars[84] with
-        {
-            Open = bars[83].Close,
-            High = bars[83].Close + 0.3m,
-            Low = triggerClose - 0.2m,
-            Close = triggerClose,
-            Volume = 1_200_000m
-        };
-        return bars;
-    }
-
-    private static List<OhlcvBar> BuildParabolicBars(decimal shootingStarHigh, decimal shootingStarOpen, decimal shootingStarClose, decimal shootingStarLow, decimal triggerClose)
-    {
-        // 40 flat weekday bars around 100 with halfRange = 1 -> ATR(14) ~= 2.0, EMA(21) ~= 100.
-        // Bar 38 spikes high = 120 (>= 100 + 2.5 * 2 = 105) with shooting star geometry; bar 39 breaks below bar 38 low.
-        var bars = BuildDailySeries("PARA", new DateOnly(2026, 3, 2), 40, _ => 100m, halfRange: 1m, volume: 1_000_000m);
-        bars[38] = bars[38] with
-        {
-            Open = shootingStarOpen,
-            High = shootingStarHigh,
-            Low = shootingStarLow,
-            Close = shootingStarClose,
-            Volume = 2_000_000m
-        };
-        bars[39] = bars[39] with
-        {
-            Open = shootingStarLow + 0.2m,
-            High = shootingStarLow + 0.4m,
-            Low = triggerClose - 0.3m,
-            Close = triggerClose,
-            Volume = 1_500_000m
-        };
         return bars;
     }
 

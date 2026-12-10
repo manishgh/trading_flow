@@ -220,12 +220,6 @@ public sealed partial class SignalGenerator
         var ema21PullbackContext = UsesLongSetup(strategy, "ema21_pullback_reclaim")
             ? GetEma21PullbackReclaimContext(strategy, bars, snapshots, index)
             : (IsReclaim: false, RejectionDetail: (string?)null, PullbackLow: (decimal?)null);
-        var ema21RejectionContext = UsesShortSetup(strategy, "ema21_rejection_breakdown")
-            ? GetEma21RejectionBreakdownContext(strategy, bars, snapshots, index)
-            : (IsBreakdown: false, RejectionDetail: (string?)null, BounceHigh: (decimal?)null);
-        var parabolicContext = UsesShortSetup(strategy, "parabolic_shooting_star_breakdown")
-            ? GetParabolicShootingStarBreakdownContext(strategy, bars, snapshots, index)
-            : (IsBreakdown: false, RejectionDetail: (string?)null);
         var connorsRsi2Context = UsesLongSetup(strategy, "rsi2_oversold")
             ? new ConnorsRsi2SignalAnalyzer().AnalyzeCompletedDailyBar(
                 bar,
@@ -335,7 +329,7 @@ public sealed partial class SignalGenerator
             IsSma50Rising: isSma50Rising,
             IsEma21PullbackReclaim: ema21PullbackContext.IsReclaim,
             Ema21PullbackRejectionDetail: ema21PullbackContext.RejectionDetail,
-            SetupStructuralStopPrice: ema21PullbackContext.PullbackLow ?? ema21RejectionContext.BounceHigh,
+            SetupStructuralStopPrice: ema21PullbackContext.PullbackLow,
             CurrentMtr14: strategy.ExitRules.UsesMtr14 ? snapshot.Mtr14 : null,
             GapUpAtr: gapUpAtr,
             OpeningRangeHigh: openingRangeEvidence?.OpeningRangeHigh,
@@ -351,10 +345,6 @@ public sealed partial class SignalGenerator
             GapDownAtr: gapDownAtr,
             IsPriceBelowSma50: isPriceBelowSma50,
             IsSma50Falling: isSma50Falling,
-            IsEma21RejectionBreakdown: ema21RejectionContext.IsBreakdown,
-            Ema21RejectionDetail: ema21RejectionContext.RejectionDetail,
-            IsParabolicShootingStarBreakdown: parabolicContext.IsBreakdown,
-            ParabolicShootingStarRejectionDetail: parabolicContext.RejectionDetail,
             RelativeVolume: StrategyDecisionBrain.ResolveEntryRelativeVolume(strategy, snapshot));
     }
 

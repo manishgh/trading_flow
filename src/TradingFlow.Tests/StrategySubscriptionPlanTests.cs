@@ -79,7 +79,7 @@ public sealed class StrategySubscriptionPlanTests
             .Where(artifact => !artifact.Identity.SemanticVersion.Contains("-gate-", StringComparison.Ordinal))
             .ToArray();
 
-        Assert.Equal(15, active.Length);
+        Assert.Equal(17, active.Length);
 
         var runtimes = active.Select(artifact => new AuthorizedRuntimeStrategy(
             artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile)).ToArray();
@@ -105,7 +105,7 @@ public sealed class StrategySubscriptionPlanTests
 
         // Parity Guards 1 & 2: every swing variant keeps Atr14 + DailyRvol and never requires 5m snapshots.
         var swingEntries = byKey.Where(pair => !pair.Key.StartsWith("technical.opening-range-breakout@", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(12, swingEntries.Length);
+        Assert.Equal(14, swingEntries.Length);
         foreach (var (_, sub) in swingEntries)
         {
             Assert.True(sub.Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14));
@@ -113,13 +113,10 @@ public sealed class StrategySubscriptionPlanTests
             Assert.False(sub.Features.RequiresFiveMinuteSnapshots);
         }
 
-        // Parity Guard 1 (MTR-14 treatments): EMA21 1.1.0 variants keep BOTH Atr14 (entry bands) and Mtr14 (stops/targets).
-        foreach (var id in new[] { "technical.ema21-trend-pullback@1.1.0", "technical.ema21-rejection-short@1.1.0" })
-        {
-            var mtr = byKey[id];
-            Assert.Equal(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.Mtr14 | IndicatorFeatureFlags.DailyRvol |
-                IndicatorFeatureFlags.Ema21 | IndicatorFeatureFlags.Sma50, mtr.Features.Flags);
-        }
+        // Parity Guard 1 (MTR-14 treatments): EMA21 1.1.0 keeps BOTH Atr14 (entry bands) and Mtr14 (stops/targets).
+        var mtr = byKey["technical.ema21-trend-pullback@1.1.0"];
+        Assert.Equal(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.Mtr14 | IndicatorFeatureFlags.DailyRvol |
+            IndicatorFeatureFlags.Ema21 | IndicatorFeatureFlags.Sma50, mtr.Features.Flags);
 
         // Parity Guard 3: Bollinger Squeeze Breakout 1.0.0 omits YAML ADR%/ADV and requests Bollinger20 + Atr14 + DailyRvol.
         var bsb = byKey["technical.bollinger-squeeze-breakout@1.0.0"];
@@ -135,7 +132,7 @@ public sealed class StrategySubscriptionPlanTests
         Assert.True(byKey["technical.news-orb-swing@2.0.0"].Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.Mtr14 | IndicatorFeatureFlags.DailyRvol));
         Assert.True(byKey["technical.news-orb-breakdown@2.0.0"].Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.Mtr14 | IndicatorFeatureFlags.DailyRvol));
         Assert.True(byKey["technical.rubber-band-reclaim@1.0.0"].Features.MaxCatalystLookback >= TimeSpan.FromHours(72));
-        Assert.Equal(TimeSpan.Zero, byKey["technical.parabolic-exhaustion-short@1.0.0"].Features.MaxCatalystLookback);
+        Assert.Equal(TimeSpan.Zero, byKey["technical.bollinger-squeeze-breakdown@1.0.0"].Features.MaxCatalystLookback);
 
         // Admission profile DerivedIndicatorProfileVersion (2.4.0 vs 2.5.0) produces distinct indicator keys.
         Assert.NotEqual(

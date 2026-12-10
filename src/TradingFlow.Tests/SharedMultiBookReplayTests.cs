@@ -33,18 +33,15 @@ public sealed class SharedMultiBookReplayTests
     private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
     private static readonly JsonSerializerOptions WebJson = new(JsonSerializerDefaults.Web);
 
-    private static readonly (string Id, string Version)[] TenSwingVariants =
+    private static readonly (string Id, string Version)[] RetainedSwingVariants =
     [
-        ("technical.bollinger-squeeze-breakout", "1.0.0-gate-off.1"),
-        ("technical.ema21-trend-pullback", "1.0.0-gate-off.1"),
-        ("technical.ema21-trend-pullback", "1.1.0-gate-off.1"),
-        ("technical.rubber-band-reclaim", "1.0.0-gate-off.1"),
-        ("technical.news-orb-swing", "1.0.0-gate-off.1"),
-        ("technical.bollinger-squeeze-breakdown", "1.0.0-gate-off.1"),
-        ("technical.news-orb-breakdown", "1.0.0-gate-off.1"),
-        ("technical.ema21-rejection-short", "1.0.0-gate-off.1"),
-        ("technical.ema21-rejection-short", "1.1.0-gate-off.1"),
-        ("technical.parabolic-exhaustion-short", "1.0.0-gate-off.1")
+        ("technical.bollinger-squeeze-breakout", "1.0.0"),
+        ("technical.ema21-trend-pullback", "1.0.0"),
+        ("technical.ema21-trend-pullback", "1.1.0"),
+        ("technical.rubber-band-reclaim", "1.0.0"),
+        ("technical.news-orb-swing", "1.0.0"),
+        ("technical.bollinger-squeeze-breakdown", "1.0.0"),
+        ("technical.news-orb-breakdown", "1.0.0")
     ];
 
     private static readonly (string Id, string Version)[] ThreeOrbVariants =
@@ -68,7 +65,7 @@ public sealed class SharedMultiBookReplayTests
             var repoRoot = FindRepositoryRoot();
             var reader = new SimpleYamlReader();
             var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
-            var strategies = TenSwingVariants.Select(v => LoadAuthorized(catalog, v.Id, v.Version)).ToArray();
+            var strategies = RetainedSwingVariants.Select(v => LoadAuthorized(catalog, v.Id, v.Version, stripRegime: true)).ToArray();
 
             var tickers = new[] { "SYN0", "SYN1", "SYN2", "SPY", "QQQ" };
             var provider = SyntheticMultiRegimeProvider.CreateSwingMarket(tempRoot, tickers, totalSessions: 295, evalStartSession: 265);
@@ -115,7 +112,7 @@ public sealed class SharedMultiBookReplayTests
             var sharedMetrics = preparedHandle.Metrics.Snapshot();
             var sharedCsvRowsParsed = sharedMetrics.CsvRowsParsed - rowsBeforeShared;
 
-            Assert.Equal(10, sharedOutcomes.Count);
+            Assert.Equal(RetainedSwingVariants.Length, sharedOutcomes.Count);
             Assert.Equal(0, sharedMetrics.ArchiveFilesWritten);
             Assert.Equal(0, sharedMetrics.IndicatorUpdatesByFrame.GetValueOrDefault("5m"));
             Assert.Empty(Directory.GetFiles(Path.Combine(tempRoot, "shared-results"), "execution-*.db", SearchOption.AllDirectories));
@@ -276,11 +273,11 @@ public sealed class SharedMultiBookReplayTests
             var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
             var variants = new[]
             {
-                LoadAuthorized(catalog, "technical.bollinger-squeeze-breakout", "1.0.0-gate-off.1"),
-                LoadAuthorized(catalog, "technical.ema21-trend-pullback", "1.0.0-gate-off.1"),
-                LoadAuthorized(catalog, "technical.ema21-trend-pullback", "1.1.0-gate-off.1"),
-                LoadAuthorized(catalog, "technical.ema21-rejection-short", "1.0.0-gate-off.1"),
-                LoadAuthorized(catalog, "technical.parabolic-exhaustion-short", "1.0.0-gate-off.1")
+                LoadAuthorized(catalog, "technical.bollinger-squeeze-breakout", "1.0.0", stripRegime: true),
+                LoadAuthorized(catalog, "technical.ema21-trend-pullback", "1.0.0", stripRegime: true),
+                LoadAuthorized(catalog, "technical.ema21-trend-pullback", "1.1.0", stripRegime: true),
+                LoadAuthorized(catalog, "technical.bollinger-squeeze-breakdown", "1.0.0", stripRegime: true),
+                LoadAuthorized(catalog, "technical.rubber-band-reclaim", "1.0.0", stripRegime: true)
             };
 
             var tickers = new[] { "INV0", "INV1", "SPY", "QQQ" };
@@ -364,7 +361,7 @@ public sealed class SharedMultiBookReplayTests
             var repoRoot = FindRepositoryRoot();
             var reader = new SimpleYamlReader();
             var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
-            var runtime = LoadAuthorized(catalog, "technical.bollinger-squeeze-breakout", "1.0.0-gate-off.1");
+            var runtime = LoadAuthorized(catalog, "technical.bollinger-squeeze-breakout", "1.0.0", stripRegime: true);
 
             var tickers = new[] { "ISO0", "SPY", "QQQ" };
             var provider = SyntheticMultiRegimeProvider.CreateSwingMarket(tempRoot, tickers, totalSessions: 280, evalStartSession: 265);
@@ -540,7 +537,7 @@ public sealed class SharedMultiBookReplayTests
             var repoRoot = FindRepositoryRoot();
             var reader = new SimpleYamlReader();
             var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
-            var runtime = LoadAuthorized(catalog, "technical.ema21-trend-pullback", "1.0.0-gate-off.1");
+            var runtime = LoadAuthorized(catalog, "technical.ema21-trend-pullback", "1.0.0", stripRegime: true);
 
             var tickers = new[] { "PFX0", "SPY", "QQQ" };
             var provider = SyntheticMultiRegimeProvider.CreateSwingMarket(tempRoot, tickers, totalSessions: 295, evalStartSession: 265);
@@ -601,7 +598,7 @@ public sealed class SharedMultiBookReplayTests
             var repoRoot = FindRepositoryRoot();
             var reader = new SimpleYamlReader();
             var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
-            var runtime = LoadAuthorized(catalog, "technical.bollinger-squeeze-breakout", "1.0.0-gate-off.1");
+            var runtime = LoadAuthorized(catalog, "technical.bollinger-squeeze-breakout", "1.0.0", stripRegime: true);
 
             var tickers = new[] { "HET0", "SPY", "QQQ" };
             var provider = SyntheticMultiRegimeProvider.CreateSwingMarket(tempRoot, tickers, totalSessions: 280, evalStartSession: 265);
@@ -711,12 +708,19 @@ public sealed class SharedMultiBookReplayTests
         }
     }
 
-    // Loads an authorized backtest runtime strategy from the repository catalog by strategy ID and semantic version.
-    private static AuthorizedRuntimeStrategy LoadAuthorized(StrategyArtifactCatalog catalog, string strategyId, string version)
+    // Loads an authorized backtest runtime strategy from the repository catalog, optionally deriving an ungated variant for synthetic tests.
+    private static AuthorizedRuntimeStrategy LoadAuthorized(StrategyArtifactCatalog catalog, string strategyId, string version, bool stripRegime = false)
     {
         var artifact = catalog.GetSnapshot().ExecutableArtifacts.Single(item =>
             item.Identity.StrategyId == strategyId &&
             item.Identity.SemanticVersion == version);
+        if (stripRegime)
+        {
+            artifact = catalog.CreateDerivedArtifact(
+                artifact,
+                artifact.ResolvedStrategy with { Regime = null },
+                $"{version}-test-gate-off.1");
+        }
         return new AuthorizedRuntimeStrategy(
             artifact.Identity,
             StrategySelectionMode.Backtest,

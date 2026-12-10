@@ -9,8 +9,7 @@ internal static class SwingFixtures
 {
     internal static readonly string[] StrategyFiles = ["bollinger-squeeze-breakout.bt-v1.yaml", "ema21-trend-pullback.bt-v1.yaml",
         "ema21-trend-pullback-mtr14.bt-v1.yaml", "rubber-band-reclaim.bt-v1.yaml", "news-orb-swing.bt-v1.yaml",
-        "bollinger-squeeze-breakdown.bt-v1.yaml", "news-orb-breakdown.bt-v1.yaml", "ema21-rejection-short.bt-v1.yaml",
-        "ema21-rejection-short-mtr14.bt-v1.yaml", "parabolic-exhaustion-short.bt-v1.yaml"];
+        "bollinger-squeeze-breakdown.bt-v1.yaml", "news-orb-breakdown.bt-v1.yaml"];
     private static readonly TimeZoneInfo Zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
     internal static DateTimeOffset Utc(DateOnly day, TimeOnly time) => new(TimeZoneInfo.ConvertTimeToUtc(day.ToDateTime(time), Zone));
     internal static DateOnly Day(DateTimeOffset at) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(at, Zone).DateTime);

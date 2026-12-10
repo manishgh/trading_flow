@@ -287,8 +287,6 @@ public sealed class BasicStrategyEvaluator
             "momentum" => true,
             "bollinger_squeeze_breakdown" => IsBollingerSqueezeBreakdown(strategy, signal),
             "news_orb_breakdown" => IsNewsOrbBreakdown(strategy, signal),
-            "ema21_rejection_breakdown" => signal.IsEma21RejectionBreakdown,
-            "parabolic_shooting_star_breakdown" => signal.IsParabolicShootingStarBreakdown,
             _ => throw new NotSupportedException($"Unsupported short_setup_type: {rules.ShortSetupType}.")
         };
         if (!setupTriggered)
@@ -328,8 +326,6 @@ public sealed class BasicStrategyEvaluator
         {
             "bollinger_squeeze_breakdown" => DescribeShortSqueezeRejection(strategy, signal),
             "news_orb_breakdown" => DescribeNewsOrbBreakdownRejection(strategy, signal),
-            "ema21_rejection_breakdown" => DescribeEma21RejectionBreakdownRejection(strategy, signal),
-            "parabolic_shooting_star_breakdown" => DescribeParabolicShootingStarRejection(strategy, signal),
             _ => $"setup_{strategy.EntryRules.ShortSetupType}_not_triggered"
         };
 
@@ -416,27 +412,6 @@ public sealed class BasicStrategyEvaluator
         }
 
         return null;
-    }
-
-    // Formats the short EMA-21 rejection breakdown diagnostic with concrete failing detail and thresholds.
-    private static string DescribeEma21RejectionBreakdownRejection(StrategyDefinition strategy, TradeSignal signal)
-    {
-        var invariant = System.Globalization.CultureInfo.InvariantCulture;
-        var detail = signal.Ema21RejectionDetail ?? "no_ema21_zone_bounce_in_lookback";
-        var maxAtr = strategy.EntryRules.MaxEma21PullbackAtr?.ToString("F2", invariant) ?? "n/a";
-        var maxRvol = strategy.EntryRules.MaxPullbackRelativeVolume?.ToString("F2", invariant) ?? "n/a";
-        return $"setup_ema21_rejection_breakdown_not_triggered (Reason: {detail}, LookbackBars: {strategy.EntryRules.PullbackLookbackBars}, MaxAtr: {maxAtr}, MaxBounceRvol: {maxRvol})";
-    }
-
-    // Formats the parabolic exhaustion shooting-star breakdown diagnostic with concrete failing detail and thresholds.
-    private static string DescribeParabolicShootingStarRejection(StrategyDefinition strategy, TradeSignal signal)
-    {
-        var invariant = System.Globalization.CultureInfo.InvariantCulture;
-        var detail = signal.ParabolicShootingStarRejectionDetail ?? "parabolic_shooting_star_not_triggered";
-        var minAtr = strategy.EntryRules.MinParabolicAtrAboveEma21?.ToString("F2", invariant) ?? "n/a";
-        var minWick = strategy.EntryRules.MinShootingStarWickToBody?.ToString("F2", invariant) ?? "n/a";
-        var maxClv = strategy.EntryRules.MaxShootingStarCloseLocation?.ToString("F2", invariant) ?? "n/a";
-        return $"setup_parabolic_shooting_star_breakdown_not_triggered (Reason: {detail}, MinAtrAboveEma21: {minAtr}, MinWickToBody: {minWick}, MaxClv: {maxClv})";
     }
 
     private static bool PassesSetupType(StrategyDefinition strategy, TradeSignal signal)

@@ -52,12 +52,11 @@ public static class StrategyWarmupRequirements
             rules.RequirePriceAboveSma200 || rules.RequirePriceAboveSma200Daily || rules.RequirePriceBelowSma200ForShort || rules.Sma200RisingLookbackBars > 0
                 ? checked(200 + Math.Max(0, rules.Sma200RisingLookbackBars)) : 0,
             rules.RequirePriceAboveSma50 || rules.RequirePullbackLowAboveSma50 || rules.RequireSma20AboveSma50 ||
-                rules.Sma50RisingLookbackBars > 0 || rules.RequirePriceBelowSma50ForShort || rules.RequireBounceHighBelowSma50 || rules.Sma50FallingLookbackBars > 0
+                rules.Sma50RisingLookbackBars > 0 || rules.RequirePriceBelowSma50ForShort || rules.Sma50FallingLookbackBars > 0
                 ? checked(50 + Math.Max(Math.Max(rules.Sma50RisingLookbackBars, rules.Sma50FallingLookbackBars), Math.Max(0, rules.PullbackLookbackBars))) : 0,
             rules.RequirePriceAboveEma50 || rules.RequireEma20AboveEma50 || rules.TrendFilter.Contains("50", StringComparison.OrdinalIgnoreCase) ? 50 : 0,
             rules.MacdFilter != "none" || rules.RequireMacdHistogramPositive || rules.EnableShort && rules.RequireMacdBearishForShort ? 35 : 0,
             rules.PullbackLookbackBars > 0 ? checked(21 + rules.PullbackLookbackBars) : 0,
-            rules.MinParabolicAtrAboveEma21 is not null ? 22 : 0,
             rules.BollingerSqueezeLookbackBars > 0 ? checked(rules.BollingerSqueezeLookbackBars + 20) : 0,
             rules.EnableLowerBollingerStretch ? checked(20 + Math.Max(0, rules.ReversionStretchLookbackBars)) : 0,
             rules.OpeningRangeMinutes > 0 ? 21 : 0,

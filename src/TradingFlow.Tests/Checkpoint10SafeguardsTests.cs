@@ -391,7 +391,7 @@ public sealed class Checkpoint10SafeguardsTests
         var resolvedProfile = BacktestExecutionProfileResolver.Resolve(config, [squeeze]);
         Assert.Equal(["5m", "1d"], RunConfigWriter.ResolveDownloadTimeframes(resolvedProfile, [squeeze]));
 
-        // Verify all 10 swing strategy artifacts in configs/strategy-catalog.json keep their exact immutable hashes.
+        // Verify retained baseline swing strategy artifacts in configs/strategy-catalog.json keep their exact immutable hashes.
         var swingIds = new[]
         {
             ("technical.bollinger-squeeze-breakout", "1.0.0"),
@@ -400,10 +400,7 @@ public sealed class Checkpoint10SafeguardsTests
             ("technical.ema21-trend-pullback", "1.1.0"),
             ("technical.rubber-band-reclaim", "1.0.0"),
             ("technical.bollinger-squeeze-breakdown", "1.0.0"),
-            ("technical.news-orb-breakdown", "1.0.0"),
-            ("technical.ema21-rejection-short", "1.0.0"),
-            ("technical.ema21-rejection-short", "1.1.0"),
-            ("technical.parabolic-exhaustion-short", "1.0.0")
+            ("technical.news-orb-breakdown", "1.0.0")
         };
         var executables = artifactCatalog.GetSnapshot().ExecutableArtifacts;
         foreach (var (id, version) in swingIds)

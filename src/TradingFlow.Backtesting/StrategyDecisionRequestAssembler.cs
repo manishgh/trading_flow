@@ -92,10 +92,8 @@ public static class StrategyDecisionRequestAssembler
             requiredWarmupBars = Math.Max(requiredWarmupBars, 50 + runtimeStrategy.Definition.EntryRules.Sma50RisingLookbackBars);
         if (runtimeStrategy.Definition.EntryRules.Sma50FallingLookbackBars > 0)
             requiredWarmupBars = Math.Max(requiredWarmupBars, 50 + runtimeStrategy.Definition.EntryRules.Sma50FallingLookbackBars);
-        if (runtimeStrategy.Definition.EntryRules.RequirePriceBelowSma50ForShort || runtimeStrategy.Definition.EntryRules.RequireBounceHighBelowSma50)
+        if (runtimeStrategy.Definition.EntryRules.RequirePriceBelowSma50ForShort)
             requiredWarmupBars = Math.Max(requiredWarmupBars, 50 + Math.Max(0, runtimeStrategy.Definition.EntryRules.PullbackLookbackBars));
-        if (runtimeStrategy.Definition.EntryRules.MinParabolicAtrAboveEma21 is not null)
-            requiredWarmupBars = Math.Max(requiredWarmupBars, 22);
         // Strategy-owned ADR% and dollar-volume filters measure a 20-session rolling window matching DailyScreen.
         if (runtimeStrategy.Definition.EntryRules.MinAverageRangePct is not null ||
             runtimeStrategy.Definition.EntryRules.MinAverageDollarVolume is not null)

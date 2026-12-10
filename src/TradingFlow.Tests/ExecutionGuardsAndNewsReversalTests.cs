@@ -865,55 +865,6 @@ public sealed class ExecutionGuardsAndNewsReversalTests
     }
 
     [Fact]
-    public void Ema21RejectionBreakdown_ShortPopulatesBounceHighForSwingHighStopResolver()
-    {
-        var strategy = CreateTestLongStrategy("ema21_short_bounce") with
-        {
-            Direction = "short",
-            EntryRules = CreateTestLongStrategy("ema21_short_bounce").EntryRules with
-            {
-                SetupType = "ema21_rejection_breakdown",
-                ShortSetupType = "ema21_rejection_breakdown",
-                EnableShort = true,
-                PullbackLookbackBars = 5,
-                MaxEma21PullbackAtr = 0.5m,
-                MaxPullbackRelativeVolume = 0.85m,
-                MinVolumeSpike = 0m
-            },
-            ExitRules = CreateTestLongStrategy("ema21_short_bounce").ExitRules with
-            {
-                InitialStopMode = "swing_high",
-                StopTickBuffer = 0.05m
-            }
-        };
-
-        var d0 = new DateOnly(2026, 6, 1);
-        var bars = new[]
-        {
-            new OhlcvBar("SHRT", MidnightNewYorkUtc(d0), "1d", 100.2m, 100.5m, 99.5m, 100.0m, 500_000m, "sip", "all"),
-            new OhlcvBar("SHRT", MidnightNewYorkUtc(d0.AddDays(1)), "1d", 101.5m, 102.60m, 100.8m, 101.0m, 450_000m, "sip", "all"), // touches EMA21 (102.5), bounce high = 102.60
-            new OhlcvBar("SHRT", MidnightNewYorkUtc(d0.AddDays(2)), "1d", 100.9m, 101.2m, 98.5m, 99.0m, 1_500_000m, "sip", "all")     // closes below prior low 100.8
-        };
-        var snapshots = new[]
-        {
-            MakeSnapshot("SHRT", bars[0].Timestamp, 100.0m, 103.5m, 106m, 1.5m, 0.70m),
-            MakeSnapshot("SHRT", bars[1].Timestamp, 101m, 102.5m, 105m, 1.5m, 0.70m),
-            MakeSnapshot("SHRT", bars[2].Timestamp, 99m, 102.0m, 104m, 1.5m, 1.5m)
-        };
-
-        var signal = new SignalGenerator().CreateTradeSignal(strategy, bars, snapshots, 2);
-        Assert.NotNull(signal);
-        Assert.True(signal!.IsEma21RejectionBreakdown);
-        Assert.Equal(102.60m, signal.SetupStructuralStopPrice);
-
-        var stopResolver = new StrategyInitialStopResolver();
-        var stopResult = stopResolver.Resolve(new StrategyInitialStopRequest(
-            strategy, signal, PlannedOrderSide.Short, 99.0m, 2, bars, snapshots));
-        Assert.True(stopResult.IsResolved);
-        Assert.Equal(102.65m, stopResult.StopPrice);
-    }
-
-    [Fact]
     public void RunConfigWriter_SerializeStrategyYaml_RoundTripsAllCheckpointAFieldsAndPreservesCanonicalHash()
     {
         var original = CreateTestLongStrategy("roundtrip_guards") with

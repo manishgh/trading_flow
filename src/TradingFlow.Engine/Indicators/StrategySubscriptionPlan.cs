@@ -326,7 +326,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             rules.RequireSma50AboveSma150 || rules.Sma50RisingLookbackBars > 0 ||
             rules.RequirePullbackLowAboveSma50 ||
             rules.TrendFilter.Equals("sma_stack_10_20_50", StringComparison.OrdinalIgnoreCase) ||
-            (usesShort && (rules.RequirePriceBelowSma50ForShort || rules.Sma50FallingLookbackBars > 0 || rules.RequireBounceHighBelowSma50)))
+            (usesShort && (rules.RequirePriceBelowSma50ForShort || rules.Sma50FallingLookbackBars > 0)))
         {
             flags |= IndicatorFeatureFlags.Sma50;
         }
@@ -347,9 +347,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             flags |= IndicatorFeatureFlags.Ema20;
         }
         if (rules.SetupType.Equals("ema21_pullback_reclaim", StringComparison.OrdinalIgnoreCase) ||
-            (usesShort && (rules.ShortSetupType.Equals("ema21_rejection_breakdown", StringComparison.OrdinalIgnoreCase) ||
-                rules.ShortSetupType.Equals("parabolic_shooting_star_breakdown", StringComparison.OrdinalIgnoreCase))) ||
-            rules.PullbackLookbackBars > 0 || rules.MaxEma21PullbackAtr is not null || rules.MinParabolicAtrAboveEma21 is not null)
+            rules.PullbackLookbackBars > 0 || rules.MaxEma21PullbackAtr is not null)
         {
             flags |= IndicatorFeatureFlags.Ema21;
         }

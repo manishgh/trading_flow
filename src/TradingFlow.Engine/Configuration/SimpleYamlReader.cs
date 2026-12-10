@@ -205,10 +205,6 @@ public sealed class SimpleYamlReader
                 VetoShortNewsSentimentAtOrAbove: OptionalDecimal(map, "entry_rules.veto_short_news_sentiment_at_or_above"),
                 RequirePriceBelowSma50ForShort: OptionalBool(map, "entry_rules.require_price_below_sma50_for_short", false),
                 Sma50FallingLookbackBars: OptionalInt(map, "entry_rules.sma50_falling_lookback_bars", 0),
-                RequireBounceHighBelowSma50: OptionalBool(map, "entry_rules.require_bounce_high_below_sma50", false),
-                MinParabolicAtrAboveEma21: OptionalDecimal(map, "entry_rules.min_parabolic_atr_above_ema21"),
-                MinShootingStarWickToBody: OptionalDecimal(map, "entry_rules.min_shooting_star_wick_to_body"),
-                MaxShootingStarCloseLocation: OptionalDecimal(map, "entry_rules.max_shooting_star_close_location"),
                 AverageRangeMethod: OptionalNullableString(map, "entry_rules.average_range_method"),
                 UsePreviousSessionCloseNewsWindow: OptionalBool(map, "entry_rules.use_previous_session_close_news_window", false),
                 VetoContradictoryGuidance: OptionalBool(map, "entry_rules.veto_contradictory_guidance", false),
@@ -949,9 +945,9 @@ public sealed class SimpleYamlReader
         if (rules.EnableShort && rules.OpeningRangeBreakout is null &&
             rules.ShortSetupType.ToLowerInvariant() is not (
                 "rsi2_overbought" or "momentum" or "bollinger_squeeze_breakdown" or
-                "news_orb_breakdown" or "ema21_rejection_breakdown" or "parabolic_shooting_star_breakdown"))
+                "news_orb_breakdown"))
             throw new InvalidOperationException(
-                "enable_short on a daily strategy supports short_setup_type rsi2_overbought, momentum, bollinger_squeeze_breakdown, news_orb_breakdown, ema21_rejection_breakdown, or parabolic_shooting_star_breakdown.");
+                "enable_short on a daily strategy supports short_setup_type rsi2_overbought, momentum, bollinger_squeeze_breakdown, or news_orb_breakdown.");
     }
 
     // Each stretch gate (below or above an SMA) needs both its threshold and an SMA period the indicator snapshot computes;
@@ -967,7 +963,6 @@ public sealed class SimpleYamlReader
         ValidateBollingerSqueeze(rules);
         ValidateSma50AndLiquidityFilters(rules);
         ValidateEma21PullbackReclaim(rules);
-        ValidateParabolicShootingStar(rules);
         ValidateCombinedReversionStretch(rules);
     }
 
@@ -992,18 +987,16 @@ public sealed class SimpleYamlReader
             throw new InvalidOperationException("entry_rules.min_average_dollar_volume must be positive when specified.");
     }
 
-    // Validates the EMA-21 pullback reclaim (long) and EMA-21 rejection breakdown (short) setup fields and refuses
-    // them on other setups where they would be ignored.
+    // Validates the EMA-21 pullback reclaim (long) setup fields and refuses them on other setups where they would be ignored.
     private static void ValidateEma21PullbackReclaim(EntryRules rules)
     {
         var isLongPullback = rules.SetupType.Equals("ema21_pullback_reclaim", StringComparison.OrdinalIgnoreCase);
-        var isShortRejection = rules.EnableShort && rules.ShortSetupType.Equals("ema21_rejection_breakdown", StringComparison.OrdinalIgnoreCase);
-        if ((isLongPullback || isShortRejection) && (rules.PullbackLookbackBars < 1 ||
+        if (isLongPullback && (rules.PullbackLookbackBars < 1 ||
             rules.MaxEma21PullbackAtr is not > 0m ||
             rules.MaxPullbackRelativeVolume is not > 0m))
         {
             throw new InvalidOperationException(
-                "ema21_pullback_reclaim and ema21_rejection_breakdown require pullback_lookback_bars >= 1, positive max_ema21_pullback_atr, and positive max_pullback_relative_volume.");
+                "ema21_pullback_reclaim requires pullback_lookback_bars >= 1, positive max_ema21_pullback_atr, and positive max_pullback_relative_volume.");
         }
 
         if (!isLongPullback && rules.RequirePullbackLowAboveSma50)
@@ -1012,42 +1005,12 @@ public sealed class SimpleYamlReader
                 "require_pullback_low_above_sma50 applies only to setup_type ema21_pullback_reclaim.");
         }
 
-        if (!isShortRejection && rules.RequireBounceHighBelowSma50)
-        {
-            throw new InvalidOperationException(
-                "require_bounce_high_below_sma50 applies only to short_setup_type ema21_rejection_breakdown.");
-        }
-
-        if (!isLongPullback && !isShortRejection && (rules.PullbackLookbackBars != 0 ||
+        if (!isLongPullback && (rules.PullbackLookbackBars != 0 ||
             rules.MaxEma21PullbackAtr is not null ||
             rules.MaxPullbackRelativeVolume is not null))
         {
             throw new InvalidOperationException(
-                "pullback_lookback_bars, max_ema21_pullback_atr, and max_pullback_relative_volume apply only to ema21_pullback_reclaim or ema21_rejection_breakdown.");
-        }
-    }
-
-    // Validates the parabolic exhaustion shooting-star breakdown setup fields and refuses them on other setups.
-    private static void ValidateParabolicShootingStar(EntryRules rules)
-    {
-        var isParabolicShort = rules.EnableShort &&
-            rules.ShortSetupType.Equals("parabolic_shooting_star_breakdown", StringComparison.OrdinalIgnoreCase);
-        if (isParabolicShort && (
-            rules.MinParabolicAtrAboveEma21 is not > 0m ||
-            rules.MinShootingStarWickToBody is not > 0m ||
-            rules.MaxShootingStarCloseLocation is not (> 0m and <= 1m)))
-        {
-            throw new InvalidOperationException(
-                "short_setup_type parabolic_shooting_star_breakdown requires positive min_parabolic_atr_above_ema21, positive min_shooting_star_wick_to_body, and max_shooting_star_close_location in (0, 1].");
-        }
-
-        if (!isParabolicShort && (
-            rules.MinParabolicAtrAboveEma21 is not null ||
-            rules.MinShootingStarWickToBody is not null ||
-            rules.MaxShootingStarCloseLocation is not null))
-        {
-            throw new InvalidOperationException(
-                "min_parabolic_atr_above_ema21, min_shooting_star_wick_to_body, and max_shooting_star_close_location apply only to short_setup_type parabolic_shooting_star_breakdown.");
+                "pullback_lookback_bars, max_ema21_pullback_atr, and max_pullback_relative_volume apply only to ema21_pullback_reclaim.");
         }
     }
 

@@ -67,7 +67,6 @@ object? matchingTestCode = null;
 var reports = new List<EconomicCaseProof>();
 var names = new[] { "bollinger-squeeze-breakout.bt-v1.yaml", "ema21-trend-pullback.bt-v1.yaml", "ema21-trend-pullback-mtr14.bt-v1.yaml",
     "rubber-band-reclaim.bt-v1.yaml", "news-orb-swing.bt-v1.yaml", "bollinger-squeeze-breakdown.bt-v1.yaml", "news-orb-breakdown.bt-v1.yaml",
-    "ema21-rejection-short.bt-v1.yaml", "ema21-rejection-short-mtr14.bt-v1.yaml", "parabolic-exhaustion-short.bt-v1.yaml",
     "opening-range-breakout.bt-v3.yaml", "opening-range-breakout.bt-v4.yaml", "opening-range-breakout.bt-v5.yaml" };
 foreach (var name in names)
 {
