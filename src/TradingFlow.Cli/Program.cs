@@ -87,6 +87,13 @@ if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.BacktestInputCleanupComman
     return;
 }
 
+// Operator-approved paper-experiment registration and durable authorization in strategy-authorizations.db.
+if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.PaperExperimentAuthorizeCommand.Name, StringComparison.Ordinal))
+{
+    Environment.ExitCode = await TradingFlow.Cli.PaperExperimentAuthorizeCommand.RunAsync(args[1..], Console.Out, CancellationToken.None);
+    return;
+}
+
 // Identity evidence: the full active and inactive equity list and corporate actions, published through the shared identity coordinator.
 if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.IdentityEvidenceCollectionCommand.Name, StringComparison.Ordinal))
 {

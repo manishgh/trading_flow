@@ -202,6 +202,15 @@ The operator authorized an isolated $10,000 simulated allocation for the frozen 
 
 The worker must reconcile all prior orders and verify the sleeve is flat before buying a later basket. Each qualifying name receives at most $2,000, subject to the sleeve cash ledger, broker cash and buying power. The ledger carries losses forward and reserves 10 basis points on filled buy and sell value. A fresh decision must match the original model and rule and have a recorded publication before entry. An expired five-minute entry window leaves the allocation in cash. The unfiltered list and SPY are research comparisons. [Dated selection, approvals, tests and publication evidence](../../market-predictor/docs/reviews/active_edge_rebuild_handoff.md#alpaca-paper-order-flow-review-november-29)
 
+### December 10 Bollinger Core Swing Alpaca paper experiment
+
+On 10 December 2026 the operator explicitly authorized an isolated $50,000 virtual Alpaca paper-trading experiment sleeve (`configs/paper/swing-core-paper-v1.yaml`) covering two exact immutable strategies bound by SHA-256 in `strategy-authorizations.db`:
+
+- Long (`3:1` ATR target): `technical.bollinger-squeeze-breakout@1.2.0`
+- Short (`2.5:1` ATR target): `technical.bollinger-squeeze-breakdown@1.0.0`
+
+Scope and guardrails: Alpaca **paper account only** (`mode: paper`, `router: paper`, paper `ExpectedAccountId`); real-money live routing remains disabled. Risk limits stay at 0.5% account risk per trade, 12% max position notional, 10 max concurrent positions, 5% cash reserve, 3 max new entries per session, regular market hours only, protective bracket stops/targets, live FinBERT (`127.0.0.1:8088`), and `EarningsCalendarEvents` pre-earnings blackout (5-session blackout + exit-before-earnings configured on `technical.bollinger-squeeze-breakout@1.2.0`) against large-cap liquid leaders (`Large-Cap Liquid Leaders (S&P 500)`). Because the `2024–2025` holdout remains unopened and `May–Oct 2026` 5-minute replay halted on `JBHT` (`2026-05-21T15:30:00Z`), this authorization is an isolated `PaperExperiment` for live execution/slippage observation on virtual capital, not a formal live-trading promotion. `technical.ema21-trend-pullback@3.1.0` remains research-only.
+
 ## Persistence And Deployment Boundary
 
 - Backtest, paper, and live data roots remain isolated.

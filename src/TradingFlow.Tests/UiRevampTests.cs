@@ -44,8 +44,8 @@ public sealed class UiRevampTests
             Assert.Equal(0, view.DisabledCount);
             Assert.Contains(view.PaperSleeves, sleeve =>
                 sleeve.FileName.Equals("swing-core-paper-v1.yaml", StringComparison.OrdinalIgnoreCase) &&
-                sleeve.DryRun &&
-                !sleeve.AllowLiveOrders &&
+                !sleeve.DryRun &&
+                sleeve.AllowLiveOrders &&
                 sleeve.StartingCapital == 50_000m);
 
             // Both Bollinger Core paper sleeve strategies must be flagged as PAPER-READY.
