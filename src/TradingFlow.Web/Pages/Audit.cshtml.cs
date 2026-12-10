@@ -68,18 +68,49 @@ namespace TradingFlow.Web.Pages
         }
 
 
-        public async Task<IActionResult> OnGetAsync(string runName, string? returnUrl)
+        /// <summary>Loads decision-tree evaluations for a named run, or leaves the view in an empty selection state when no run name is provided.</summary>
+        public async Task<IActionResult> OnGetAsync(string? runName, string? returnUrl)
         {
-            RunName = runName;
-            BackUrl = IsSafeLocalUrl(returnUrl) ? returnUrl! : "/Paper";
-            await LoadPageAsync(HttpContext?.RequestAborted ?? default);
-            await BuildComparisonAsync(HttpContext?.RequestAborted ?? default);
+            RunName = runName?.Trim() ?? String.Empty;
+            BackUrl = IsSafeLocalUrl(returnUrl) ? returnUrl! : "/Backtests";
+            if (!String.IsNullOrWhiteSpace(RunName))
+            {
+                await LoadPageAsync(HttpContext?.RequestAborted ?? default);
+                await BuildComparisonAsync(HttpContext?.RequestAborted ?? default);
+            }
             return Page();
         }
 
-        public async Task<IActionResult> OnGetSnapshotAsync(string runName)
+        /// <summary>Returns the live decision-audit JSON snapshot for a named run, or an empty snapshot when no run is selected.</summary>
+        public async Task<IActionResult> OnGetSnapshotAsync(string? runName)
         {
-            RunName = runName;
+            RunName = runName?.Trim() ?? String.Empty;
+            if (String.IsNullOrWhiteSpace(RunName))
+            {
+                return new JsonResult(new
+                {
+                    success = true,
+                    refreshedAt = UiDisplayFormatter.FormatLocal(DateTimeOffset.UtcNow),
+                    evaluations = 0,
+                    sort = Sort,
+                    descending = Descending,
+                    totalMatching = 0,
+                    pageNumber = 1,
+                    pageCount = 1,
+                    pageSize = PageSize,
+                    accepted = 0,
+                    rejected = 0,
+                    tickerCount = 0,
+                    strategyCount = 0,
+                    funnel = Array.Empty<object>(),
+                    workflow = Workflow,
+                    comparison = Array.Empty<object>(),
+                    comparisonRunName = (string?)null,
+                    reasons = Array.Empty<object>(),
+                    records = Array.Empty<object>()
+                });
+            }
+
             await LoadPageAsync(HttpContext?.RequestAborted ?? default);
             await BuildComparisonAsync(HttpContext?.RequestAborted ?? default);
 
@@ -183,11 +214,17 @@ namespace TradingFlow.Web.Pages
         /// Read-only: it re-reads the same repository the page renders from and never
         /// mutates run state.
         /// </remarks>
-        public async Task<IActionResult> OnGetExportAsync(string runName, CancellationToken cancellationToken, string format = "csv")
+        public async Task<IActionResult> OnGetExportAsync(string? runName, CancellationToken cancellationToken, string format = "csv")
         {
-            var snapshot = await _auditRepo.SummarizeAsync(runName, cancellationToken);
+            var normalizedRun = runName?.Trim();
+            if (String.IsNullOrWhiteSpace(normalizedRun))
+            {
+                return BadRequest("Specify a run name to export decision audit records.");
+            }
+
+            var snapshot = await _auditRepo.SummarizeAsync(normalizedRun, cancellationToken);
             var query = new DecisionAuditQuery(Decision, Ticker, Reason, "id", false, Take: 500, ThroughId: snapshot.LastId);
-            return new AuditExportResult(_auditRepo, runName, query, format == "json", ToView);
+            return new AuditExportResult(_auditRepo, normalizedRun, query, format == "json", ToView);
         }
 
         /// <summary>Quotes a CSV field, doubling any embedded quote.</summary>

@@ -1,7 +1,7 @@
-@page "{runName}"
+@page "{runName?}"
 @model TradingFlow.Web.Pages.AuditModel
 @{
-    ViewData["Title"] = "Decision Tree Audit - " + Model.RunName;
+    ViewData["Title"] = String.IsNullOrWhiteSpace(Model.RunName) ? "Decision Tree Audit" : "Decision Tree Audit - " + Model.RunName;
     string PageUrl(int number, string? sort = null) => Url.Page("/Audit", new {
         runName = Model.RunName, decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason,
         sort = sort ?? Model.Sort, descending = sort is null ? Model.Descending : sort == Model.Sort ? !Model.Descending : false,
@@ -10,20 +10,38 @@
     string SortState(string key) => Model.Sort == key ? Model.Descending ? "descending" : "ascending" : "none";
 }
 @section Scripts {
-    <script type="module" src="~/js/audit-page.js" asp-append-version="true"></script>
+    @if (!String.IsNullOrWhiteSpace(Model.RunName))
+    {
+        <script type="module" src="~/js/audit-page.js" asp-append-version="true"></script>
+    }
 }
 
 <div class="container audit-page audit-container">
     <div class="audit-heading">
         <div>
-            <h1>Audit Analyzer: @Model.RunName</h1>
-            <p class="muted">Decision tree audit for strategy signal evaluations. Times shown in @Model.LocalTimeZoneLabel. Last refreshed: <span id="auditRefreshedAt">@Model.FormatLocal(DateTimeOffset.UtcNow)</span>.</p>
+            <h1>@(String.IsNullOrWhiteSpace(Model.RunName) ? "Decision Tree Audit" : $"Audit Analyzer: {Model.RunName}")</h1>
+            @if (String.IsNullOrWhiteSpace(Model.RunName))
+            {
+                <p class="muted">Select a completed or active run from Backtest Lab or Strategy Runs to inspect its decision evaluations and rejection funnel.</p>
+            }
+            else
+            {
+                <p class="muted">Decision tree audit for strategy signal evaluations. Times shown in @Model.LocalTimeZoneLabel. Last refreshed: <span id="auditRefreshedAt">@Model.FormatLocal(DateTimeOffset.UtcNow)</span>.</p>
+            }
         </div>
         <div class="actions">
-                <a href="@Url.Page("/Audit", "Export", new { runName = Model.RunName, decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason })" class="button secondary" data-audit-export="csv">Export CSV</a>
-                <a href="@Url.Page("/Audit", "Export", new { runName = Model.RunName, format = "json", decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason })" class="button secondary" data-audit-export="json">Export JSON</a>
-                <a href="@Model.BackUrl" class="button">Back</a>
-            </div>
+            @if (!String.IsNullOrWhiteSpace(Model.RunName))
+            {
+                <a href="@Url.Page("/Audit", "Export", new { runName = Model.RunName, decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason })" class="btn btn-secondary btn-md" data-audit-export="csv">Export CSV</a>
+                <a href="@Url.Page("/Audit", "Export", new { runName = Model.RunName, format = "json", decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason })" class="btn btn-secondary btn-md" data-audit-export="json">Export JSON</a>
+            }
+            else
+            {
+                <a asp-page="/Backtests" class="btn btn-primary btn-md">Open Backtest Lab</a>
+                <a asp-page="/Paper" class="btn btn-secondary btn-md">Open Strategy Runs</a>
+            }
+            <a href="@Model.BackUrl" class="btn btn-secondary btn-md">Back</a>
+        </div>
     </div>
 
     <div id="auditEmpty" class="audit-panel audit-stack" hidden="@(Model.Records.Count != 0)">

@@ -1,0 +1,117 @@
+@using TradingFlow.Contracts.Presentation
+@using TradingFlow.Contracts.V1
+@using TradingFlow.Domain.Backtesting
+@using TradingFlow.Web.Models
+@model IReadOnlyList<MonthlyRunResult>
+@*
+    Unified strictly-monthly performance matrix (8 October 2026 reporting convention).
+    - Separate per strategy identity, semantic version, content hash, and cohort/batch.
+    - New York source-session calendar months using month-opening equity.
+    - Explicit Marked-to-Market vs. Realized valuation label and Partial Month badges.
+    - NEVER renders accumulated-period % returns or pooled cross-strategy/batch rows.
+*@
+@{
+    var rows = Model ?? [];
+    var groups = rows
+        .GroupBy(row => new { row.Strategy.StrategyId, row.Strategy.SemanticVersion, row.Strategy.ContentSha256, row.CohortName, Name = row.StrategyName ?? row.Strategy.StrategyId })
+        .OrderBy(group => group.Key.Name, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(group => group.Key.SemanticVersion, StringComparer.OrdinalIgnoreCase)
+        .ThenBy(group => group.Key.CohortName, StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    static string SignedPct(decimal? value) => value is null
+        ? "unavailable"
+        : (value.Value > 0 ? "+" : value.Value < 0 ? "−" : String.Empty) + Math.Abs(value.Value).ToString("0.00") + "%";
+
+    static string ValuationLabel(string basis) =>
+        basis.StartsWith("marked_to_market_", StringComparison.Ordinal) ? "MTM"
+        : basis == "realized_closed_trade_equity" ? "REALIZED"
+        : "UNAVAILABLE";
+}
+
+@if (groups.Length == 0)
+{
+    <p class="empty-state">No monthly New York source-session rows were recorded for this run.</p>
+}
+else
+{
+    <div class="tf-monthly-matrix" data-monthly-matrix="strictly-monthly">
+        @foreach (var group in groups)
+        {
+            var orderedMonths = group.OrderBy(row => row.Month, StringComparer.Ordinal).ToArray();
+            var showBenchmark = orderedMonths.Any(row => row.Benchmark is not null);
+            <section class="panel" style="padding: 14px 16px;" data-strategy-matrix="@group.Key.StrategyId">
+                <div class="tf-monthly-matrix-head">
+                    <div>
+                        <h3 style="margin: 0; font-size: 0.95rem;">
+                            @group.Key.Name
+                            <small class="muted"><code>@group.Key.StrategyId@@@group.Key.SemanticVersion</code> · @group.Key.CohortName</small>
+                        </h3>
+                        <p class="muted" style="margin: 2px 0 0; font-size: 0.75rem;">
+                            New York source-session months · Month-opening equity basis · Strictly monthly (never accumulated or pooled)
+                        </p>
+                    </div>
+                    <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                        <span class="tf-pill tf-pill--accent">@orderedMonths.Length months</span>
+                        <span class="tf-pill tf-pill--muted" title="@group.Key.ContentSha256">SHA @group.Key.ContentSha256[..Math.Min(10, group.Key.ContentSha256.Length)]</span>
+                    </div>
+                </div>
+
+                <div class="table-scroll" style="margin-top: 8px;">
+                    <table class="tf-monthly-table">
+                        <thead>
+                            <tr>
+                                <th scope="col">Month (NY)</th>
+                                <th scope="col">Valuation</th>
+                                <th scope="col">Opening / Closing Equity</th>
+                                <th scope="col">Monthly Return</th>
+                                @if (showBenchmark)
+                                {
+                                    <th scope="col">Benchmark</th>
+                                }
+                                <th scope="col">Max DD</th>
+                                <th scope="col">Realized / Unrealized</th>
+                                <th scope="col">Closed / Open / Fills</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var month in orderedMonths)
+                            {
+                                var rowTone = month.ReturnPct is > 0 ? "is-gain" : month.ReturnPct is < 0 ? "is-loss" : null;
+                                var valuationBadge = ValuationLabel(month.ValuationBasis);
+                                <tr class="@rowTone" data-month="@month.Month">
+                                    <td>
+                                        <strong>@month.Month</strong>
+                                        @if (month.PartialMonth)
+                                        {
+                                            <span class="tf-pill tf-pill--warn" style="margin-left: 4px;">PARTIAL</span>
+                                        }
+                                    </td>
+                                    <td>
+                                        <span class="tf-pill @(valuationBadge == "MTM" ? "tf-pill--accent" : valuationBadge == "REALIZED" ? "tf-pill--muted" : "tf-pill--warn")" title="@month.ValuationBasis">@valuationBadge</span>
+                                    </td>
+                                    <td>@(month.OpeningEquity?.ToString("N2") ?? "unavailable") / @(month.ClosingEquity?.ToString("N2") ?? "unavailable")</td>
+                                    <td class="tf-cell-return">
+                                        @SignedPct(month.ReturnPct)
+                                        @if (!String.IsNullOrWhiteSpace(month.UnavailableReason))
+                                        {
+                                            <br /><small class="muted">@month.UnavailableReason</small>
+                                        }
+                                    </td>
+                                    @if (showBenchmark)
+                                    {
+                                        var lines = MonthlyBenchmarkPresentation.Lines(month.Benchmark);
+                                        <td>@(lines.Count > 0 ? lines[0] : "—")</td>
+                                    }
+                                    <td>@(month.MaxDrawdownPct is { } dd ? dd.ToString("0.00") + "%" : "unavailable")</td>
+                                    <td>@(month.RealizedNetProfit?.ToString("N2") ?? "unavailable") / @(month.UnrealizedProfit?.ToString("N2") ?? "unavailable")</td>
+                                    <td>@(month.ClosedTrades?.ToString() ?? "—") / @(month.OpenPositions?.ToString() ?? "—") / @(month.FillCount?.ToString() ?? "—")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            </section>
+        }
+    </div>
+}

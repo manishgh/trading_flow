@@ -881,7 +881,7 @@ public static class TradingApiV1Endpoints
         catch (Exception error) when (!token.IsCancellationRequested)
         {
             logger.LogWarning(error, "Unable to read the preparation summary for the workspace.");
-            return Results.Ok(snapshot with { PreparationReadError = "Saved preparation summary unavailable. Open Preparation to retry." });
+            return Results.Ok(snapshot with { PreparationReadError = "Saved preparation summary unavailable. Open Desk to retry." });
         }
     }
 }

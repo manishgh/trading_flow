@@ -14,6 +14,23 @@
     const dialog = document.getElementById('ExitReviewDialog');
     const canReview = root.dataset.canReview === 'true';
     const source = root.dataset.source || 'all';
+    // Read-only symbol -> PaperExperiment sleeve map serialized by Orders.cshtml so live polling preserves CLI sleeve attribution.
+    let externalSleeves = {};
+    try {
+        if (root.dataset.externalSleeves) {
+            externalSleeves = JSON.parse(root.dataset.externalSleeves) || {};
+        }
+    } catch {
+        externalSleeves = {};
+    }
+    const lookupExternalSleeve = ticker => {
+        if (!ticker) return null;
+        const key = String(ticker).trim().toUpperCase();
+        for (const [symbol, sleeve] of Object.entries(externalSleeves)) {
+            if (symbol.toUpperCase() === key) return sleeve;
+        }
+        return null;
+    };
     let loading = false;
     let readAt = root.dataset.readAt || null;
     let activeRequest;
@@ -197,7 +214,23 @@
         cells[6].className = `num ${signedClass(trade.unrealizedPl)}`;
         cells[7].textContent = signedPercent(trade.unrealizedPlPct);
         cells[7].className = `num ${signedClass(trade.unrealizedPl)}`;
-        cells[8].textContent = trade.strategyName || 'Not linked to a strategy';
+        if (trade.strategyName) {
+            cells[8].textContent = trade.strategyName;
+        } else {
+            const sleeve = lookupExternalSleeve(trade.ticker);
+            if (sleeve) {
+                const pill = document.createElement('span');
+                pill.className = 'tf-pill tf-pill--accent';
+                pill.title = 'Attributed from TradingFlow.PaperExperiment state on disk';
+                pill.textContent = `PaperExperiment · ${sleeve}`;
+                cells[8].replaceChildren(pill);
+            } else {
+                const muted = document.createElement('span');
+                muted.className = 'muted';
+                muted.textContent = 'Manual / external';
+                cells[8].replaceChildren(muted);
+            }
+        }
         cells[9].textContent = trade.protectionSummary || 'Broker protection unknown';
         cells[9].className = trade.protectionKnown ? (trade.hasBrokerStop ? 'protection-known' : 'accent-note') : 'unknown';
         cells[9].title = cells[9].textContent;

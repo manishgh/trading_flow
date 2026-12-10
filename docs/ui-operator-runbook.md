@@ -6,10 +6,10 @@ incident, kill-switch, or disaster-recovery procedures.
 ## Web
 
 - **Desk (`/Desk`, `/Wishlists`)**: monitor the selected stock group, prices, eligibility, signals, and watchlist-wide news, and manage watchlists and Finviz screen presets. Selecting a symbol adds its decision, model, and news evidence without hiding the watchlist feed.
-- **Trading (`/Orders`, `/OrderTicket`, `/Paper`, `/PaperJob`, `/AccountLossReview`)**: inspect broker positions, protection state, durable order lifecycle state, authorized paper runs, and admin account-loss guard reviews. Closing or opening a position is always a separate reviewed action.
-- **Strategy Lab / Research (`/Backtests`, `/Audit`)**: configure and run wishlist-backed or frozen-screen backtests, inspect strictly monthly MTM/Realized performance results, and inspect decision-tree audits.
+- **Trading (`/Orders`, `/OrderTicket`, `/Paper`, `/PaperJob`)**: inspect broker positions, protection state, durable order lifecycle state, and authorized paper runs. Closing or opening a position is always a separate reviewed action.
+- **Research (`/Strategies`, `/Backtests`, `/Audit`)**: browse the immutable strategy catalog (active recipes, paper-ready sleeve candidates, authorization grants), configure and run wishlist-backed or frozen-screen backtests with strictly monthly MTM/Realized performance matrices, and inspect decision-tree audits.
 - **Catalysts (`/Earnings`, `/News`)**: monitor today/tomorrow earnings schedules, post-release reactions, and news sentiment assessments.
-- **System / Operations (`/Operations`)**: inspect subsystem health (Alpaca, FinBERT, entry blocks), scheduled Finviz captures, and data readiness.
+- **System (`/Operations`, `/AccountLossReview`)**: inspect subsystem health (Alpaca, FinBERT, entry blocks), scheduled Finviz captures, offline research screen builds, two-step 5m bar collections, and admin account-loss guard reviews.
 
 Trade Desk rows do not submit orders. To buy, select a symbol, open **Review protected buy**, review
 the server-calculated quantity, quote, spread, session, stop, target, and expiry, then confirm only if

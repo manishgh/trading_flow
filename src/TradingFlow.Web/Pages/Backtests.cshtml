@@ -462,10 +462,24 @@
         @if (Model.Phase == "configure")
         {
             <section class="lab-panel">
-                <h2 class="section-heading">Recent runs</h2>
+                <div class="tf-monthly-matrix-head">
+                    <h2 class="section-heading" style="margin: 0;">Recent runs (@Model.RecentRunsTotalCount)</h2>
+                    <a class="btn btn-secondary btn-sm" asp-page="/Strategies">Browse Strategy Catalog</a>
+                </div>
+                <form method="get" class="tf-filter-bar" style="margin: 8px 0 10px;">
+                    <input type="hidden" name="wishlistId" value="@Model.WishlistId" />
+                    <input class="input" type="search" name="runsSearch" value="@Model.RunsSearch" placeholder="Search run name or job ID…" style="flex: 1 1 180px; min-height: 34px;" />
+                    <select class="input" name="runsStatus" style="width: auto; min-height: 34px;">
+                        <option value="all" selected="@(String.IsNullOrWhiteSpace(Model.RunsStatus) || Model.RunsStatus == "all")">All statuses</option>
+                        <option value="completed" selected="@(Model.RunsStatus == "completed")">Completed</option>
+                        <option value="running" selected="@(Model.RunsStatus == "running")">Running</option>
+                        <option value="failed" selected="@(Model.RunsStatus == "failed")">Failed</option>
+                    </select>
+                    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+                </form>
                 @if (Model.BacktestJobs.Count == 0)
                 {
-                    <p class="empty-state">No backtest has been started in this session.</p>
+                    <p class="empty-state">No matching backtest runs found.</p>
                 }
                 else
                 {
@@ -484,6 +498,28 @@
                             </li>
                         }
                     </ul>
+                    @if (Model.RecentRunsTotalPages > 1)
+                    {
+                        <div class="tf-filter-bar" style="justify-content: space-between; margin-top: 10px;">
+                            @if (Model.RunsPage > 1)
+                            {
+                                <a class="btn btn-secondary btn-sm" asp-page="/Backtests" asp-route-wishlistId="@Model.WishlistId" asp-route-runsPage="@(Model.RunsPage - 1)" asp-route-runsStatus="@Model.RunsStatus" asp-route-runsSearch="@Model.RunsSearch">← Newer</a>
+                            }
+                            else
+                            {
+                                <span></span>
+                            }
+                            <span class="muted" style="font-size: 0.78rem;">Page @Model.RunsPage of @Model.RecentRunsTotalPages</span>
+                            @if (Model.RunsPage < Model.RecentRunsTotalPages)
+                            {
+                                <a class="btn btn-secondary btn-sm" asp-page="/Backtests" asp-route-wishlistId="@Model.WishlistId" asp-route-runsPage="@(Model.RunsPage + 1)" asp-route-runsStatus="@Model.RunsStatus" asp-route-runsSearch="@Model.RunsSearch">Older →</a>
+                            }
+                            else
+                            {
+                                <span></span>
+                            }
+                        </div>
+                    }
                 }
             </section>
         }

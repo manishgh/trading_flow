@@ -19,6 +19,8 @@ public sealed class PaperModel : PageModel
     private readonly IWishlistRepository wishlistRepository;
     private readonly ScreenerPresetService screenerPresets;
     private readonly IPaperRunUniverseSnapshotResolver universeSnapshots;
+    private readonly StrategyCatalogViewService? strategyCatalogView;
+    private readonly ExperimentSleeveReadService? experimentSleeves;
     private readonly ILogger<PaperModel> logger;
 
     public PaperModel(
@@ -29,7 +31,9 @@ public sealed class PaperModel : PageModel
         IWishlistRepository wishlistRepository,
         ScreenerPresetService screenerPresets,
         IPaperRunUniverseSnapshotResolver universeSnapshots,
-        ILogger<PaperModel> logger)
+        ILogger<PaperModel> logger,
+        StrategyCatalogViewService? strategyCatalogView = null,
+        ExperimentSleeveReadService? experimentSleeves = null)
     {
         this.catalog = catalog;
         this.paperEnvironment = paperEnvironment;
@@ -39,6 +43,8 @@ public sealed class PaperModel : PageModel
         this.screenerPresets = screenerPresets;
         this.universeSnapshots = universeSnapshots;
         this.logger = logger;
+        this.strategyCatalogView = strategyCatalogView;
+        this.experimentSleeves = experimentSleeves;
     }
 
     [BindProperty] public string ConfigPath { get; set; } = String.Empty;
@@ -72,6 +78,9 @@ public sealed class PaperModel : PageModel
     public IReadOnlyList<StrategyOption> Strategies { get; private set; } = [];
     public IReadOnlyList<Wishlist> Wishlists { get; private set; } = [];
     public IReadOnlyList<BacktestJobSnapshot> LiveJobs { get; private set; } = [];
+    public IReadOnlyList<PaperSleeveConfigSummary> DiskPaperSleeves { get; private set; } = [];
+    public ExperimentSleeveOverview ExternalSleeves { get; private set; } =
+        new([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
     public RunConfigSummary Selected { get; private set; } = null!;
     public Wishlist? SelectedWishlist { get; private set; }
     public PaperEnvironmentSnapshot? PaperSnapshot { get; private set; }
@@ -207,6 +216,9 @@ public sealed class PaperModel : PageModel
             ResolvePaperSelectionMode(),
             cancellationToken);
         LiveJobs = paperJobs.List().Take(10).ToArray();
+        DiskPaperSleeves = strategyCatalogView?.ReadPaperSleeveConfigs() ?? [];
+        ExternalSleeves = experimentSleeves?.ReadOverview()
+            ?? new ExperimentSleeveOverview([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
 
         if (Configs.Count == 0)
         {

@@ -12,26 +12,38 @@
     var envSlug = Context.Request.Query["env"].ToString();
     var environment = Environments.GetState(Environments.Parse(envSlug));
     var signedIn = User.Identity?.IsAuthenticated == true;
-    // Lean production workspaces: Desk, Trading, Strategy Lab, and Catalysts, with System in Settings.
+    // Streamlined 5-workspace architecture: Desk, Trading, Research, Catalysts, and System.
     var destination = IsCurrent("/Desk", "/Wishlists", "/Chart") ? "Desk"
-        : IsCurrent("/Orders", "/OrderTicket", "/Paper", "/PaperJob", "/Audit") ? "Trading"
-        : IsCurrent("/Backtests") ? "Strategy Lab"
+        : IsCurrent("/Orders", "/OrderTicket", "/Paper", "/PaperJob") ? "Trading"
+        : IsCurrent("/Strategies", "/Backtests", "/Audit") ? "Research"
         : IsCurrent("/Earnings", "/News") ? "Catalysts"
         : IsCurrent("/Operations", "/AccountLossReview") ? "System" : "Desk";
-    var destinations = new[] { ("Desk", "/Desk", "columns-3"), ("Trading", "/Orders", "briefcase"),
-        ("Strategy Lab", "/Backtests", "layers"), ("Catalysts", "/Earnings", "newspaper") };
+    var destinations = new[] {
+        ("Desk", "/Desk", "columns-3"),
+        ("Trading", "/Orders", "briefcase"),
+        ("Research", "/Strategies", "layers"),
+        ("Catalysts", "/Earnings", "newspaper"),
+        ("System", "/Operations", "activity")
+    };
     // Local sub-tabs per workspace: (label, page, pages that mark the tab current).
+    var isAdmin = User.IsInRole(TradingFlow.Data.Identity.TradingFlowRoles.Administrator);
     var subTabs = destination switch
     {
         "Desk" => new[] { ("Desk", "/Desk", new[] { "/Desk", "/Chart" }), ("Stock groups", "/Wishlists", new[] { "/Wishlists" }) },
         "Trading" => new[] { ("Positions & Orders", "/Orders", new[] { "/Orders", "/OrderTicket" }),
-            ("Strategy runs", "/Paper", new[] { "/Paper", "/PaperJob", "/Audit" }) },
+            ("Strategy runs", "/Paper", new[] { "/Paper", "/PaperJob" }) },
+        "Research" => new[] { ("Strategies", "/Strategies", new[] { "/Strategies" }),
+            ("Backtest Lab", "/Backtests", new[] { "/Backtests" }),
+            ("Decision Audit", "/Audit", new[] { "/Audit" }) },
         "Catalysts" => new[] { ("Earnings", "/Earnings", new[] { "/Earnings" }), ("News", "/News", new[] { "/News" }) },
+        "System" => isAdmin
+            ? new[] { ("Health & Evidence", "/Operations", new[] { "/Operations" }), ("Account loss review", "/AccountLossReview", new[] { "/AccountLossReview" }) }
+            : new[] { ("Health & Evidence", "/Operations", new[] { "/Operations" }) },
         _ => Array.Empty<(string, string, string[])>()
     };
-    var systemPages = User.IsInRole(TradingFlow.Data.Identity.TradingFlowRoles.Administrator)
-        ? new[] { ("Health", "/Operations"), ("Account loss review", "/AccountLossReview") }
-        : new[] { ("Health", "/Operations") };
+    var systemPages = isAdmin
+        ? new[] { ("Health & Evidence", "/Operations"), ("Account loss review", "/AccountLossReview") }
+        : new[] { ("Health & Evidence", "/Operations") };
     // Preserve the current screen and filters when changing the account environment.
     string EnvironmentUrl(string slug) {
         var query = Context.Request.Query.ToDictionary(x => x.Key, x => (string?)x.Value.ToString(), StringComparer.OrdinalIgnoreCase);
@@ -66,7 +78,7 @@
             <nav class="primary-nav" aria-label="Primary navigation">
                 @foreach (var item in destinations)
                 {
-                    <a asp-page="@item.Item2" class="@(destination == item.Item1 ? "active" : null)" aria-current="@(destination == item.Item1 ? "page" : null)"><partial name="_Icon" model="new IconModel(item.Item3, 18)" /><span>@item.Item1</span></a>
+                    <a asp-page="@item.Item2" class="@(destination == item.Item1 ? "active" : null)" title="@item.Item1" aria-label="@item.Item1" aria-current="@(destination == item.Item1 ? "page" : null)"><partial name="_Icon" model="new IconModel(item.Item3, 18)" /><span>@item.Item1</span></a>
                 }
             </nav>
             <p class="workspace-sidebar-note">A clear view of the market.<br />Every decision in context.</p>
@@ -165,7 +177,7 @@
                 </div>
             </details>
             <div class="identity-control">
-                @if (!signedIn)
+                @if (!signedIn && !IsCurrent("/Login"))
                 {
                     <a class="btn btn-secondary btn-md" asp-page="/Login">Sign in</a>
                 }

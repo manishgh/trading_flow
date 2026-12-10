@@ -68,51 +68,55 @@
     }
     else
     {
-        <form method="get">
-            <input type="hidden" name="jobId" value="@Model.Job.JobId" />
-            <input type="hidden" name="wishlistId" value="@lab.WishlistId" />
-            <input type="hidden" name="drill" value="@lab.Drill" />
-            <label for="resultMonth">Source-session month</label>
-            <select class="input" id="resultMonth" name="month">
-            @foreach(var month in lab.MonthlyRows.Select(row=>row.Month).Distinct().OrderDescending())
-            {<option value="@month" selected="@(month==lab.SelectedMonth)">@month</option>}
-            </select>
-            <button class="btn btn-secondary" type="submit">Show month</button>
-        </form>
-        <div class="table-scroll"><table class="grid-table">
-            <thead><tr><th>Strategy / version / group</th><th>Month / valuation</th><th class="num">Opening / closing equity</th><th class="num">Monthly return</th>
-                @if (showBenchmark)
-                {
-                    <th class="num">Monthly benchmark</th>
-                }
-                <th class="num">Monthly drawdown</th><th class="num">Monthly realized net / unrealized at month end</th><th class="num">Monthly fees / exposure at month end</th><th class="num">Closed / open / fills</th></tr></thead>
-            <tbody>
-            @foreach(var row in lab.MonthlyRows.Where(row=>row.Month==lab.SelectedMonth).OrderBy(row=>row.StrategyName ?? row.Strategy.StrategyId))
-            {
-                <tr aria-selected="@((row.StrategyAlias ?? row.Strategy.StrategyId)==drilled.StrategyId?"true":null)">
-                    <td><a asp-page="/Backtests" asp-route-jobId="@Model.Job.JobId" asp-route-wishlistId="@lab.WishlistId" asp-route-drill="@(row.StrategyAlias ?? row.Strategy.StrategyId)" asp-route-month="@lab.SelectedMonth">@(row.StrategyName ?? row.Strategy.StrategyId) · @row.Strategy.SemanticVersion</a><span class="note">@row.CohortName · @row.Strategy.ContentSha256</span></td>
-                    <td>@row.Month @(row.PartialMonth?"(partial month)":"")<span class="note" title="@row.ValuationBasis">@(row.ValuationBasis.StartsWith("marked_to_market_", StringComparison.Ordinal) ? "Daily close equity, including open positions" : row.ValuationBasis == "realized_closed_trade_equity" ? "Realized closed-trade equity" : "Valuation unavailable")</span></td>
-                    <td class="num">@(row.OpeningEquity?.ToString("N2") ?? "unavailable") / @(row.ClosingEquity?.ToString("N2") ?? "unavailable")</td>
-                    <td class="num">@(row.ReturnPct is { } value?Signed(value):"unavailable")<span class="note">@row.UnavailableReason</span></td>
+        <partial name="_MonthlyResultsMatrix" model="lab.MonthlyRows" />
+        <details style="margin-top: 10px;">
+            <summary style="cursor: pointer; font-weight: 600; font-size: 0.85rem;">Inspect single month trades &amp; drill-down (@lab.SelectedMonth)</summary>
+            <form method="get" style="margin-top: 8px;">
+                <input type="hidden" name="jobId" value="@Model.Job.JobId" />
+                <input type="hidden" name="wishlistId" value="@lab.WishlistId" />
+                <input type="hidden" name="drill" value="@lab.Drill" />
+                <label for="resultMonth">Source-session month</label>
+                <select class="input" id="resultMonth" name="month">
+                @foreach(var month in lab.MonthlyRows.Select(row=>row.Month).Distinct().OrderDescending())
+                {<option value="@month" selected="@(month==lab.SelectedMonth)">@month</option>}
+                </select>
+                <button class="btn btn-secondary" type="submit">Show month</button>
+            </form>
+            <div class="table-scroll" style="margin-top: 8px;"><table class="grid-table">
+                <thead><tr><th>Strategy / version / group</th><th>Month / valuation</th><th class="num">Opening / closing equity</th><th class="num">Monthly return</th>
                     @if (showBenchmark)
                     {
-                        var benchmarkLines = MonthlyBenchmarkPresentation.Lines(row.Benchmark);
-                        <td class="num">
-                            <span>@(benchmarkLines.Count > 0 ? benchmarkLines[0] : "—")</span>
-                            @foreach (var line in benchmarkLines.Skip(1))
-                            {
-                                <span class="note">@line</span>
-                            }
-                        </td>
+                        <th class="num">Monthly benchmark</th>
                     }
-                    <td class="num">@(row.MaxDrawdownPct is { } drawdown ? drawdown.ToString("0.00") + "%" : "unavailable")</td>
-                    <td class="num">@(row.RealizedNetProfit?.ToString("N2") ?? "unavailable") / @(row.UnrealizedProfit?.ToString("N2") ?? "unavailable")</td>
-                    <td class="num">@(row.Fees?.ToString("N2") ?? "unavailable") / @(row.GrossExposurePct?.ToString("0.00") ?? "unavailable")%</td>
-                    <td class="num">@(row.ClosedTrades?.ToString() ?? "unavailable") / @(row.OpenPositions?.ToString() ?? "unavailable") / @(row.FillCount?.ToString() ?? "unavailable")</td>
-                </tr>
-            }
-            </tbody>
-        </table></div>
+                    <th class="num">Monthly drawdown</th><th class="num">Monthly realized net / unrealized at month end</th><th class="num">Monthly fees / exposure at month end</th><th class="num">Closed / open / fills</th></tr></thead>
+                <tbody>
+                @foreach(var row in lab.MonthlyRows.Where(row=>row.Month==lab.SelectedMonth).OrderBy(row=>row.StrategyName ?? row.Strategy.StrategyId))
+                {
+                    <tr aria-selected="@((row.StrategyAlias ?? row.Strategy.StrategyId)==drilled.StrategyId?"true":null)">
+                        <td><a asp-page="/Backtests" asp-route-jobId="@Model.Job.JobId" asp-route-wishlistId="@lab.WishlistId" asp-route-drill="@(row.StrategyAlias ?? row.Strategy.StrategyId)" asp-route-month="@lab.SelectedMonth">@(row.StrategyName ?? row.Strategy.StrategyId) · @row.Strategy.SemanticVersion</a><span class="note">@row.CohortName · @row.Strategy.ContentSha256</span></td>
+                        <td>@row.Month @(row.PartialMonth?"(partial month)":"")<span class="note" title="@row.ValuationBasis">@(row.ValuationBasis.StartsWith("marked_to_market_", StringComparison.Ordinal) ? "Daily close equity, including open positions" : row.ValuationBasis == "realized_closed_trade_equity" ? "Realized closed-trade equity" : "Valuation unavailable")</span></td>
+                        <td class="num">@(row.OpeningEquity?.ToString("N2") ?? "unavailable") / @(row.ClosingEquity?.ToString("N2") ?? "unavailable")</td>
+                        <td class="num">@(row.ReturnPct is { } value?Signed(value):"unavailable")<span class="note">@row.UnavailableReason</span></td>
+                        @if (showBenchmark)
+                        {
+                            var benchmarkLines = MonthlyBenchmarkPresentation.Lines(row.Benchmark);
+                            <td class="num">
+                                <span>@(benchmarkLines.Count > 0 ? benchmarkLines[0] : "—")</span>
+                                @foreach (var line in benchmarkLines.Skip(1))
+                                {
+                                    <span class="note">@line</span>
+                                }
+                            </td>
+                        }
+                        <td class="num">@(row.MaxDrawdownPct is { } drawdown ? drawdown.ToString("0.00") + "%" : "unavailable")</td>
+                        <td class="num">@(row.RealizedNetProfit?.ToString("N2") ?? "unavailable") / @(row.UnrealizedProfit?.ToString("N2") ?? "unavailable")</td>
+                        <td class="num">@(row.Fees?.ToString("N2") ?? "unavailable") / @(row.GrossExposurePct?.ToString("0.00") ?? "unavailable")%</td>
+                        <td class="num">@(row.ClosedTrades?.ToString() ?? "unavailable") / @(row.OpenPositions?.ToString() ?? "unavailable") / @(row.FillCount?.ToString() ?? "unavailable")</td>
+                    </tr>
+                }
+                </tbody>
+            </table></div>
+        </details>
     }
 </section>
 

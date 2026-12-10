@@ -265,6 +265,56 @@ public sealed partial class BacktestJobService : IDurableJobHandler
         (await repository.GetJobsAsync(JobType, token)).OrderByDescending(job => job.CreatedAt).Take(count)
             .Select(job => MutableBacktestJob.FromPersisted(job, JsonOptions).ToSnapshot()).ToArray();
 
+    /// <summary>
+    /// Lists persisted backtest executions with server-side status/search filtering and paging.
+    /// Pre-filters persisted job status before payload hydration, and when no search term is active,
+    /// hydrates only the requested page slice instead of deserializing every stored backtest result.
+    /// </summary>
+    public async Task<(IReadOnlyList<BacktestJobSnapshot> Items, int TotalCount)> RecentSnapshotsAsync(
+        int limit,
+        int offset,
+        string? status,
+        string? search,
+        CancellationToken token = default)
+    {
+        var boundedLimit = Math.Clamp(limit, 1, 50);
+        var boundedOffset = Math.Max(offset, 0);
+        var statusFilter = String.IsNullOrWhiteSpace(status) || status.Equals("all", StringComparison.OrdinalIgnoreCase)
+            ? null
+            : status.Trim();
+        var searchFilter = String.IsNullOrWhiteSpace(search) ? null : search.Trim();
+
+        IEnumerable<PersistedJob> persisted = (await repository.GetJobsAsync(JobType, token))
+            .OrderByDescending(job => job.CreatedAt);
+
+        if (statusFilter is not null)
+        {
+            persisted = persisted.Where(job => job.Status.Equals(statusFilter, StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (searchFilter is null)
+        {
+            var matchedPersisted = persisted.ToArray();
+            var pageSnapshots = matchedPersisted
+                .Skip(boundedOffset)
+                .Take(boundedLimit)
+                .Select(job => MutableBacktestJob.FromPersisted(job, JsonOptions).ToSnapshot())
+                .ToArray();
+            return (pageSnapshots, matchedPersisted.Length);
+        }
+
+        var filteredSnapshots = persisted
+            .Select(job => MutableBacktestJob.FromPersisted(job, JsonOptions).ToSnapshot())
+            .Where(job =>
+                job.RunName.Contains(searchFilter, StringComparison.OrdinalIgnoreCase) ||
+                job.Status.Contains(searchFilter, StringComparison.OrdinalIgnoreCase) ||
+                (job.Cohort?.CohortName?.Contains(searchFilter, StringComparison.OrdinalIgnoreCase) ?? false) ||
+                job.JobId.ToString("D").Contains(searchFilter, StringComparison.OrdinalIgnoreCase))
+            .ToArray();
+
+        return (filteredSnapshots.Skip(boundedOffset).Take(boundedLimit).ToArray(), filteredSnapshots.Length);
+    }
+
     /// <summary>Reads all persisted backtest job snapshots belonging to one saved plan, newest first; the repository does the
     /// only plan-number match, so unrelated job snapshots are never loaded.</summary>
     public async Task<IReadOnlyList<BacktestJobSnapshot>> GetSnapshotsForPlanAsync(long planId, CancellationToken token = default)

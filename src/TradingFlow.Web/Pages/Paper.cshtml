@@ -190,34 +190,93 @@
 </form>
 
 <div class="paper-side">
-    <section class="paper-card" aria-labelledby="paper-runs-title">
+    <section class="paper-card panel" aria-labelledby="paper-runs-title">
         <div class="paper-card-head">
             <h2 id="paper-runs-title">Running and recent</h2>
-            <a class="button secondary" asp-page="/Paper" asp-route-wishlistId="@Model.SelectedWishlist?.Id" asp-route-strategyPath="@Model.SelectedStrategyPath" asp-route-paperExecutionMode="@Model.PaperExecutionMode" asp-route-preparationKey="@Request.Query["preparationKey"]">Refresh</a>
+            <a class="btn btn-secondary btn-sm" asp-page="/Paper" asp-route-wishlistId="@Model.SelectedWishlist?.Id" asp-route-strategyPath="@Model.SelectedStrategyPath" asp-route-paperExecutionMode="@Model.PaperExecutionMode" asp-route-preparationKey="@Request.Query["preparationKey"]">Refresh</a>
         </div>
         @if (Model.LiveJobs.Count == 0)
         {
-            <p class="muted">No paper runs yet. Started runs appear here with their status.</p>
+            <p class="muted">No Web-launched paper runs yet. Started runs appear here with their status.</p>
         }
         else
         {
-            <table class="data-table">
-                <thead>
-                    <tr><th scope="col">Run</th><th scope="col">Status</th><th scope="col">Started</th></tr>
-                </thead>
-                <tbody>
-                    @foreach (var job in Model.LiveJobs)
-                    {
-                        <tr>
-                            <td><a asp-page="/PaperJob" asp-route-id="@job.JobId">@job.RunName</a></td>
-                            <td><span class="status @job.Status">@job.Status</span></td>
-                            <td>@(job.StartedAt is null ? "–" : Model.FormatLocalTime(job.StartedAt.Value))</td>
-                        </tr>
-                    }
-                </tbody>
-            </table>
+            <div class="table-scroll">
+                <table class="grid-table data-table">
+                    <thead>
+                        <tr><th scope="col">Run</th><th scope="col">Status</th><th scope="col">Started</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var job in Model.LiveJobs)
+                        {
+                            <tr>
+                                <td><a asp-page="/PaperJob" asp-route-id="@job.JobId">@job.RunName</a></td>
+                                <td><span class="status @job.Status">@job.Status</span></td>
+                                <td>@(job.StartedAt is null ? "–" : Model.FormatLocalTime(job.StartedAt.Value))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
         }
     </section>
+
+    @if (Model.DiskPaperSleeves.Count > 0)
+    {
+        <section class="paper-card panel" aria-labelledby="disk-sleeves-title">
+            <div class="paper-card-head">
+                <h2 id="disk-sleeves-title">Configured disk sleeves</h2>
+                <a class="btn btn-secondary btn-sm" asp-page="/Strategies" asp-route-filter="paper_ready">Catalog</a>
+            </div>
+            <p class="muted paper-note">On-disk profiles in <code>configs/paper/</code>. Dry-run configs cannot send orders until authorized.</p>
+            <div class="table-scroll" style="margin-top: 8px;">
+                <table class="grid-table">
+                    <thead>
+                        <tr><th scope="col">Profile</th><th scope="col">Mode</th><th scope="col" class="num">Capital / Slots</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var sleeve in Model.DiskPaperSleeves)
+                        {
+                            <tr>
+                                <td><strong>@sleeve.RunName</strong><br /><small class="muted">@sleeve.FileName</small></td>
+                                <td>
+                                    <span class="tf-pill @(sleeve.DryRun || !sleeve.AllowLiveOrders ? "tf-pill--warn" : "tf-pill--accent")">
+                                        @(sleeve.DryRun || !sleeve.AllowLiveOrders ? "DRY-RUN" : "PAPER")
+                                    </span>
+                                </td>
+                                <td class="num">@sleeve.StartingCapital.ToString("C0") · @sleeve.MaxConcurrentPositions</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
+
+    @if (Model.ExternalSleeves.Sleeves.Count > 0)
+    {
+        <section class="paper-card panel" aria-labelledby="external-sleeves-title">
+            <h2 id="external-sleeves-title">External PaperExperiment workers</h2>
+            <p class="muted paper-note">Read-only status from separate CLI <code>TradingFlow.PaperExperiment</code> state directories.</p>
+            <div class="table-scroll" style="margin-top: 8px;">
+                <table class="grid-table">
+                    <thead>
+                        <tr><th scope="col">Sleeve</th><th scope="col">State</th><th scope="col">Symbols</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var ext in Model.ExternalSleeves.Sleeves)
+                        {
+                            <tr>
+                                <td><strong>@ext.SleeveName</strong></td>
+                                <td><span class="tf-pill @(ext.HasError ? "tf-pill--bad" : ext.IsCompleted ? "tf-pill--muted" : "tf-pill--good")">@ext.StatusText</span></td>
+                                <td>@(ext.TrackedSymbols.Count == 0 ? "—" : String.Join(", ", ext.TrackedSymbols))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        </section>
+    }
 
     <details class="paper-card paper-broker-check" open="@(Model.PaperSnapshot is not null)">
         <summary>Check the paper broker connection</summary>
@@ -250,7 +309,9 @@
 </div>
 </div>
 </div>
-<link rel="stylesheet" href="~/css/execution-workspace.css" asp-append-version="true" />
+@section Styles {
+    <link rel="stylesheet" href="~/css/execution-workspace.css" asp-append-version="true" />
+}
 
 @section Scripts {
     <script src="~/js/trading-limits.js" asp-append-version="true" defer></script>

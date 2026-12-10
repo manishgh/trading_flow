@@ -24,7 +24,9 @@ public sealed class OrdersModel(
     MobileAutomationService automation,
     IPositionProtectionReader protectionReader,
     TradingLimitsService limits,
-    RuntimeHostedServiceOptions runtime) : PageModel
+    RuntimeHostedServiceOptions runtime,
+    ExperimentSleeveReadService? externalSleeves = null,
+    StrategyCatalogViewService? strategyCatalogView = null) : PageModel
 {
     public static IReadOnlyList<(string Key, string Label)> Filters { get; } =
     [
@@ -106,6 +108,14 @@ public sealed class OrdersModel(
     public DateTimeOffset? PositionAccountReadAtUtc { get; private set; }
     public IReadOnlyDictionary<string, PositionProtection> PositionProtection { get; private set; } =
         new Dictionary<string, PositionProtection>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Read-only view of CLI PaperExperiment sleeves discovered on disk for position attribution.</summary>
+    public ExperimentSleeveOverview ExternalSleeves { get; private set; } =
+        new([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+
+    /// <summary>Count of active Web PaperJob runs and configured on-disk paper sleeve YAMLs for the Morning Check strip.</summary>
+    public int ActiveWebPaperRunsCount { get; private set; }
+    public int ConfiguredPaperSleeveCount { get; private set; }
 
     /// <summary>True when open positions exceed the saved paper account's concurrent-position cap.</summary>
     public bool PositionSlotsOverCap =>
@@ -222,6 +232,12 @@ public sealed class OrdersModel(
             item => item.Ticker,
             item => new PositionProtection(item.Ticker, item.HasBrokerStop, item.ProtectionKnown, item.ProtectionSummary),
             StringComparer.OrdinalIgnoreCase);
+        ExternalSleeves = externalSleeves?.ReadOverview()
+            ?? new ExperimentSleeveOverview([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+        ActiveWebPaperRunsCount = paperJobs.List().Count(job =>
+            job.Status.Equals("running", StringComparison.OrdinalIgnoreCase) ||
+            job.Status.Equals("queued", StringComparison.OrdinalIgnoreCase));
+        ConfiguredPaperSleeveCount = strategyCatalogView?.ReadPaperSleeveConfigs().Count ?? 0;
 
         OperationalStatus = await operationalStatus.GetAsync(
             feed,

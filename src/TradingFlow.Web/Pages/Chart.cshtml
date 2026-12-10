@@ -5,7 +5,9 @@
     ViewData["Title"] = valid ? $"{symbol} chart" : "Stock chart";
     ViewData["MainClass"] = "stock-chart-page";
 }
-<link rel="stylesheet" href="~/css/stock-chart.css" asp-append-version="true" />
+@section Styles {
+    <link rel="stylesheet" href="~/css/stock-chart.css" asp-append-version="true" />
+}
 <header class="stock-chart-page-head">
     <h1>@(valid ? $"{symbol} chart" : "Stock chart")</h1>
     <a asp-page="/Desk" asp-route-env="@(Request.Query["env"].ToString())" class="btn btn-secondary" data-desk-return>← Back to Desk</a>

@@ -1,0 +1,177 @@
+@page "/Strategies"
+@model TradingFlow.Web.Pages.StrategiesModel
+@{
+    ViewData["Title"] = "Strategy Catalog";
+    ViewData["MainClass"] = "shell-flush strategies-page";
+    var catalog = Model.Catalog;
+}
+
+<div class="page-head">
+    <div>
+        <span class="eyebrow">Research · Immutable strategy registry</span>
+        <h1>Strategy Catalog</h1>
+        <p class="standfirst">
+            Active research recipes, paper-ready sleeve candidates, and exact content-addressed grants.
+            Running a backtest never grants authority to trade a strategy.
+        </p>
+    </div>
+    <div class="orders-head-actions">
+        <a class="btn btn-primary btn-md" asp-page="/Backtests">Open Backtest Lab</a>
+        <a class="btn btn-secondary btn-md" asp-page="/Paper">Paper Strategy Runs</a>
+    </div>
+</div>
+
+<section class="tf-guardrail-bar" aria-label="Strategy catalog summary">
+    <article class="tf-guardrail-card">
+        <span class="tf-guardrail-label">Active Catalog</span>
+        <strong class="tf-guardrail-value">@catalog.TotalActiveCount</strong>
+        <span class="tf-guardrail-sub">Enabled recipes in <code>configs/strategy-catalog.json</code></span>
+    </article>
+    <article class="tf-guardrail-card @(catalog.PaperReadyCount > 0 ? "is-good" : null)">
+        <span class="tf-guardrail-label">Paper-Ready Candidates</span>
+        <strong class="tf-guardrail-value">@catalog.PaperReadyCount</strong>
+        <span class="tf-guardrail-sub">Referenced by a paper sleeve profile or active grant</span>
+    </article>
+    <article class="tf-guardrail-card @(catalog.AuthorizedCount > 0 ? "is-good" : "is-warn")">
+        <span class="tf-guardrail-label">Authorized Grants</span>
+        <strong class="tf-guardrail-value">@catalog.AuthorizedCount</strong>
+        <span class="tf-guardrail-sub">Exact-SHA paper experiment, shadow, or validated grants</span>
+    </article>
+    <article class="tf-guardrail-card">
+        <span class="tf-guardrail-label">Paper Sleeve Profiles</span>
+        <strong class="tf-guardrail-value">@catalog.PaperSleeves.Count</strong>
+        <span class="tf-guardrail-sub">On-disk YAML configs under <code>configs/paper/</code></span>
+    </article>
+</section>
+
+<nav class="tf-filter-bar" aria-label="Filter strategy catalog">
+    <a class="tf-filter-tab" asp-page="/Strategies" asp-route-filter="active"
+       aria-current="@(Model.Filter == "active" ? "true" : null)">Active (@catalog.TotalActiveCount)</a>
+    <a class="tf-filter-tab" asp-page="/Strategies" asp-route-filter="paper_ready"
+       aria-current="@(Model.Filter == "paper_ready" ? "true" : null)">Paper-Ready &amp; Authorized (@catalog.PaperReadyCount)</a>
+    <a class="tf-filter-tab" asp-page="/Strategies" asp-route-filter="all"
+       aria-current="@(Model.Filter == "all" ? "true" : null)">All (@catalog.Strategies.Count)</a>
+    @if (catalog.DisabledCount > 0)
+    {
+        <a class="tf-filter-tab" asp-page="/Strategies" asp-route-filter="disabled"
+           aria-current="@(Model.Filter == "disabled" ? "true" : null)">Disabled (@catalog.DisabledCount)</a>
+    }
+</nav>
+
+@if (Model.VisibleStrategies.Count == 0)
+{
+    <p class="empty-state">No strategies match the selected filter.</p>
+}
+else
+{
+    <section class="tf-catalog-grid" aria-label="Registered strategies">
+        @foreach (var item in Model.VisibleStrategies)
+        {
+            var pillClass = item.IsDisabled ? "tf-pill tf-pill--muted"
+                : item.ActiveAuthorizations.Count > 0 ? "tf-pill tf-pill--good"
+                : item.HasPaperSleeveConfig ? "tf-pill tf-pill--accent"
+                : "tf-pill tf-pill--muted";
+            <article class="tf-strategy-card @(item.HasPaperSleeveConfig || item.ActiveAuthorizations.Count > 0 ? "is-winner" : null) @(item.IsDisabled ? "is-disabled" : null)"
+                     data-strategy-id="@item.StrategyId" data-strategy-version="@item.SemanticVersion">
+                <div class="tf-strategy-card-head">
+                    <div>
+                        <h2 class="tf-strategy-card-title">@item.DisplayName</h2>
+                        <small class="muted"><code>@item.StrategyId@@@item.SemanticVersion</code></small>
+                    </div>
+                    <span class="@pillClass">@item.LifecycleBadge</span>
+                </div>
+
+                <div class="tf-strategy-card-meta">
+                    <span class="tf-pill @(item.Direction == "short" ? "tf-pill--warn" : "tf-pill--accent")">@item.Direction.ToUpperInvariant()</span>
+                    <span class="tf-pill tf-pill--muted">@item.Horizon</span>
+                    <span class="tf-pill tf-pill--muted">@item.Timeframe / @item.ExecutionTimeframe</span>
+                    @foreach (var sleeve in item.PaperSleeveNames)
+                    {
+                        <span class="tf-pill tf-pill--good">Sleeve: @sleeve</span>
+                    }
+                    @foreach (var grant in item.ActiveAuthorizations)
+                    {
+                        <span class="tf-pill tf-pill--good">Grant: @grant</span>
+                    }
+                </div>
+
+                @if (!String.IsNullOrWhiteSpace(item.DisabledReason))
+                {
+                    <p class="muted">@item.DisabledReason</p>
+                }
+
+                <details class="lab-strategy-details">
+                    <summary>Lineage &amp; SHA-256 identity</summary>
+                    <div class="lab-strategy-exact">
+                        <span class="lab-strategy-meta">File: <code>@item.RelativeSourcePath</code></span>
+                        <span class="lab-strategy-meta" style="overflow-wrap:anywhere">SHA-256: <code>@item.ContentSha256</code></span>
+                        @if (item.ParentIdentity is not null)
+                        {
+                            <span class="lab-strategy-meta">Derived from: <code>@item.ParentIdentity</code></span>
+                        }
+                        <span class="lab-strategy-meta">Admission: @item.AdmissionProfile · @item.ExecutionTimingPolicy</span>
+                    </div>
+                </details>
+
+                <div class="tf-strategy-card-actions">
+                    @if (!item.IsDisabled)
+                    {
+                        <a class="btn btn-secondary btn-sm" asp-page="/Backtests" asp-route-strategyPath="@item.SourcePath">Test in Backtest Lab</a>
+                        <a class="btn btn-secondary btn-sm" asp-page="/Backtests" asp-route-runsSearch="@item.StrategyId">Recent Runs</a>
+                    }
+                </div>
+            </article>
+        }
+    </section>
+}
+
+@if (catalog.PaperSleeves.Count > 0)
+{
+    <section class="panel" style="margin-top: 18px; padding: 16px;" aria-labelledby="PaperSleevesHeading">
+        <div class="tf-monthly-matrix-head">
+            <div>
+                <h2 id="PaperSleevesHeading" style="margin: 0;">On-Disk Paper Sleeve Profiles</h2>
+                <p class="muted" style="margin: 4px 0 0;">Read-only view of <code>configs/paper/*.yaml</code>. Live order submission remains blocked until explicitly enabled and authorized.</p>
+            </div>
+            <a class="btn btn-secondary btn-sm" asp-page="/Paper">Open Strategy Runs</a>
+        </div>
+        <div class="table-scroll" style="margin-top: 10px;">
+            <table class="grid-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Profile</th>
+                        <th scope="col">Execution Safety</th>
+                        <th scope="col" class="num">Capital</th>
+                        <th scope="col" class="num">Risk / Trade</th>
+                        <th scope="col" class="num">Max Slots</th>
+                        <th scope="col" class="num">Cash Reserve</th>
+                        <th scope="col">Strategies Linked</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var sleeve in catalog.PaperSleeves)
+                    {
+                        <tr>
+                            <td><strong>@sleeve.RunName</strong><br /><small class="muted">@sleeve.FileName</small></td>
+                            <td>
+                                @if (sleeve.DryRun || !sleeve.AllowLiveOrders)
+                                {
+                                    <span class="tf-pill tf-pill--warn">DRY-RUN · ORDERS LOCKED</span>
+                                }
+                                else
+                                {
+                                    <span class="tf-pill tf-pill--accent">PAPER BROKER ROUTING</span>
+                                }
+                            </td>
+                            <td class="num">@sleeve.StartingCapital.ToString("C0")</td>
+                            <td class="num">@sleeve.AccountRiskBudgetPct.ToString("0.##")%</td>
+                            <td class="num">@sleeve.MaxConcurrentPositions</td>
+                            <td class="num">@sleeve.CashReservePct.ToString("0.##")%</td>
+                            <td>@(sleeve.ReferencedStrategyPaths.Count == 0 ? "Selected at launch" : $"{sleeve.ReferencedStrategyPaths.Count} pinned")</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    </section>
+}

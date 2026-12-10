@@ -3,18 +3,17 @@ import { signIn } from "./sign-in.js";
 
 const coreRoutes = [
   "/Desk",
-  "/RunningTrades",
   "/Orders",
+  "/Strategies",
+  "/Backtests",
+  "/Audit",
   "/Earnings",
+  "/News",
   "/Paper",
   "/Wishlists",
-  "/Backtests",
-  "/Warmup",
+  "/Operations",
   "/OrderTicket?ticker=MSFT&limitPrice=100",
-  "/Audit/ui-release-audit",
-  "/Job/00000000-0000-0000-0000-000000000000",
-  "/PaperJob/00000000-0000-0000-0000-000000000000",
-  "/OptimizationJob/00000000-0000-0000-0000-000000000000"
+  "/PaperJob/00000000-0000-0000-0000-000000000000"
 ];
 
 const viewports = [
@@ -49,16 +48,16 @@ test.describe("approved UI baseline", () => {
 
     const primaryLabels = await page.locator(".primary-nav a").evaluateAll(nodes =>
       nodes.map(node => node.textContent.trim()));
-    // Preparation and the other six destinations stay visible across the signed-in workspace.
-    expect(primaryLabels).toEqual(["Desk", "Preparation", "Trading", "Strategies", "Earnings", "News", "Stock groups"]);
+    // Streamlined 5-workspace primary rail across the signed-in workspace.
+    expect(primaryLabels).toEqual(["Desk", "Trading", "Research", "Catalysts", "System"]);
 
-    await page.goto("/RunningTrades");
+    await page.goto("/Orders");
     await expect(page.locator('.primary-nav [aria-current="page"]')).toHaveText("Trading");
     await expect(page.locator(".section-nav")).toHaveCount(0);
   });
 
   test("positions use reviewed exits and never auto-reload the document", async ({ page }) => {
-    await page.goto("/RunningTrades");
+    await page.goto("/Orders");
     await expect(page.locator("#ExitReviewDialog")).toHaveCount(1);
     await expect(page.locator('button[data-review-exit][type="submit"]')).toHaveCount(0);
     const hasDocumentReloadTimer = await page.evaluate(() =>

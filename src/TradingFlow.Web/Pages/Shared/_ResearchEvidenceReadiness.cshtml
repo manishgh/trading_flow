@@ -1,0 +1,118 @@
+@*
+    Research Evidence & 5m Bar Builder Panel (hosted in System -> /Operations).
+    Binds to /api/v1/backtests/research-screens/{options,build,plan-5m,collect-5m,jobs/{id}}
+    backed by ResearchEvidenceJobService. Never mutates existing screens or downloads bars
+    without Step 1 dry-run planning + Step 2 SHA-256 confirmation.
+*@
+<section class="panel" style="margin-top: 18px; padding: 16px;" id="ResearchEvidencePanel" data-research-evidence aria-labelledby="ResearchEvidenceHeading">
+    <div class="tf-monthly-matrix-head">
+        <div>
+            <span class="eyebrow">Offline evidence catalog &amp; 5m bar builder</span>
+            <h2 id="ResearchEvidenceHeading" style="margin: 2px 0 0;">Research Evidence Readiness</h2>
+            <p class="muted" style="margin: 4px 0 0;">
+                Inspect published point-in-time research screens, queue new offline daily screens, and run two-step dry-run + confirmed 5-minute bar collections.
+            </p>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" id="RefreshEvidenceBtn">Refresh catalog</button>
+    </div>
+
+    <div id="EvidenceStatusBanner" class="status-banner" role="status" hidden style="margin-top: 10px;"></div>
+
+    <div style="margin-top: 12px;">
+        <h3 style="margin: 0 0 6px; font-size: 0.9rem;">Published Research Screens</h3>
+        <div class="table-scroll">
+            <table class="grid-table" id="PublishedScreensTable">
+                <thead>
+                    <tr>
+                        <th scope="col">Screen</th>
+                        <th scope="col">Date Window (NY)</th>
+                        <th scope="col">Context</th>
+                        <th scope="col">5m Datasets</th>
+                        <th scope="col">Manifest SHA-256</th>
+                    </tr>
+                </thead>
+                <tbody id="PublishedScreensBody">
+                    <tr><td colspan="5" class="muted">Loading published research screens…</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="tf-evidence-grid">
+        <form class="tf-evidence-card" id="BuildScreenForm">
+            <h3 style="margin: 0; font-size: 0.95rem;">1 · Build Point-in-Time Daily Screen</h3>
+            <p class="muted" style="margin: 0; font-size: 0.78rem;">Computes offline daily eligibility from immutable catalog datasets without overwriting existing screens.</p>
+            <div class="tf-form-grid">
+                <label>Screen name
+                    <input class="input" name="screenName" required placeholder="swing-adr25-2026" />
+                </label>
+                <label>Daily bars dataset
+                    <select class="input" name="dailyBarsDatasetId" id="EvidenceDailyBarsSelect" required></select>
+                </label>
+                <label>Corporate actions dataset
+                    <select class="input" name="corporateActionsDatasetId" id="EvidenceCorpActionsSelect" required></select>
+                </label>
+                <label>Exchange sessions dataset
+                    <select class="input" name="exchangeSessionsDatasetId" id="EvidenceSessionsSelect"></select>
+                </label>
+                <label>From date
+                    <input class="input" type="date" name="from" value="2026-05-01" required />
+                </label>
+                <label>To date
+                    <input class="input" type="date" name="to" value="2026-10-31" required />
+                </label>
+                <label>Min price ($)
+                    <input class="input" type="number" step="0.5" name="minPrice" value="5" />
+                </label>
+                <label>Min avg dollar volume ($)
+                    <input class="input" type="number" step="1000000" name="minAverageDollarVolume" value="20000000" />
+                </label>
+            </div>
+            <button type="submit" class="btn btn-primary btn-md" style="align-self: flex-start;">Queue screen build</button>
+        </form>
+
+        <div class="tf-evidence-card">
+            <h3 style="margin: 0; font-size: 0.95rem;">2 · Two-Step 5-Minute Bar Collection</h3>
+            <p class="muted" style="margin: 0; font-size: 0.78rem;">Step 1 builds a dry-run request plan with SHA-256 fingerprint. Step 2 confirms collection against Alpaca SIP.</p>
+            <form id="PlanFiveMinuteForm" class="tf-form-grid">
+                <label>Published screen
+                    <select class="input" name="screenName" id="EvidenceScreenSelect" required></select>
+                </label>
+                <label>Prior warmup sessions
+                    <input class="input" type="number" name="priorSessions" value="21" min="1" max="120" />
+                </label>
+                <label>Optional from date
+                    <input class="input" type="date" name="from" />
+                </label>
+                <label>Optional to date
+                    <input class="input" type="date" name="to" />
+                </label>
+                <div style="grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button type="submit" class="btn btn-secondary btn-md">Step 1: Dry-run 5m plan</button>
+                    <button type="button" class="btn btn-primary btn-md" id="ConfirmCollectFiveMinuteBtn" disabled>Step 2: Confirm &amp; collect 5m bars</button>
+                </div>
+            </form>
+            <div id="FiveMinutePlanPreview" class="muted" style="font-size: 0.78rem;"></div>
+        </div>
+    </div>
+
+    <div style="margin-top: 14px;">
+        <h3 style="margin: 0 0 6px; font-size: 0.9rem;">Recent Evidence Jobs</h3>
+        <div class="table-scroll">
+            <table class="grid-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Job</th>
+                        <th scope="col">Kind</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Stage / Message</th>
+                        <th scope="col">Created (UTC)</th>
+                    </tr>
+                </thead>
+                <tbody id="EvidenceJobsBody">
+                    <tr><td colspan="5" class="muted">No recent evidence jobs.</td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+</section>

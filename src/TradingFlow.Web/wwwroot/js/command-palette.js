@@ -17,12 +17,14 @@
     { label: "Desk", hint: "Live quotes, signals, holdings and news", path: "/Desk" },
     { label: "Trading · Positions & Orders", hint: "Open positions, risk KPIs, working and completed orders", path: "/Orders#TradingPositions" },
     { label: "Orders", hint: "Working and completed orders", path: "/Orders" },
-    { label: "Strategy Lab", hint: "Backtests, saved plans and monthly results", path: "/Backtests" },
+    { label: "Strategy Catalog", hint: "Active strategies, paper-ready sleeves and authorization grants", path: "/Strategies" },
+    { label: "Backtest Lab", hint: "Backtests, saved plans and strictly-monthly results", path: "/Backtests" },
+    { label: "Decision Audit", hint: "Decision tree and rejection funnel audit", path: "/Audit" },
     { label: "Strategy runs", hint: "Paper strategy run setup and monitoring", path: "/Paper" },
     { label: "Earnings", hint: "Reporting calendar and surprises", path: "/Earnings" },
     { label: "News", hint: "News feed with sentiment and evidence", path: "/News" },
     { label: "Stock groups", hint: "Followed stocks and saved screens", path: "/Wishlists" },
-    { label: "System health", hint: "Connections and entry restrictions", path: "/Operations" },
+    { label: "System · Health & Evidence", hint: "Subsystems, entry restrictions, screens and 5m builder", path: "/Operations" },
     { label: "Account loss review", hint: "Paper account loss limit review", path: "/AccountLossReview" }
   ];
 

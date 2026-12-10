@@ -54,12 +54,7 @@
 
 @if (User.IsInRole(TradingFlow.Data.Identity.TradingFlowRoles.Administrator))
 {
-    <p><a asp-page="/AccountLossReview">Review paper account loss limits</a></p>
-}
-
-@if (Model.ScreenCapture is { } captureStatus)
-{
-    <partial name="_FinvizCaptureStatus" model="captureStatus" />
+    <p style="margin: 6px 0 10px;"><a class="btn btn-secondary btn-sm" asp-page="/AccountLossReview">Review paper account loss limits</a></p>
 }
 
 @if (report is null)
@@ -244,11 +239,24 @@ else
             <section aria-labelledby="ElsewhereHeading">
                 <h2 id="ElsewhereHeading" class="section-heading">Elsewhere</h2>
                 <div class="operations-links">
+                    <a class="btn btn-secondary btn-md" asp-page="/Strategies">Strategy catalog</a>
                     <a class="btn btn-secondary btn-md" asp-page="/Paper" asp-route-env="@Model.Env">Strategy runs</a>
-                    <a class="btn btn-secondary btn-md" asp-page="/Wishlists" asp-route-env="@Model.Env">Stock groups</a>
                     <a class="btn btn-secondary btn-md" asp-page="/Orders" asp-route-env="@Model.Env">Trading</a>
                 </div>
             </section>
         </div>
     </div>
+}
+
+@if (Model.ScreenCapture is { } captureStatus)
+{
+    <div style="margin-top: 18px;">
+        <partial name="_FinvizCaptureStatus" model="captureStatus" />
+    </div>
+}
+
+<partial name="_ResearchEvidenceReadiness" />
+
+@section Scripts {
+    <script src="~/js/research-evidence.js" asp-append-version="true" defer></script>
 }

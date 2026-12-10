@@ -117,6 +117,47 @@
 @* The desk's account cells, so an order is placed knowing the session, the entry
    gate, the book and the buying power. Separate from the order counts, which
    orders.js keeps current in place. *@
+@if (Model.EnvironmentState.IsEnabled && Model.EnvironmentState.Environment == TradingFlow.Web.Services.TradingEnvironment.Paper)
+{
+    var unprotected = Model.PositionUnprotectedCount ?? 0;
+    var slotsUsed = Model.PositionSlotsUsed ?? 0;
+    var maxSlots = Model.PositionMaxConcurrentPositions ?? 0;
+    var slotPct = maxSlots > 0 ? Math.Min(100, (int)Math.Round(slotsUsed * 100.0 / maxSlots)) : 0;
+    var activeExternalCount = Model.ExternalSleeves.Sleeves.Count(sleeve => !sleeve.IsCompleted);
+    <section class="tf-guardrail-bar" aria-label="30-second morning check guard rails">
+        <article class="tf-guardrail-card @(unprotected > 0 ? "is-bad" : Model.PositionAccountAvailable ? "is-good" : "is-warn")">
+            <span class="tf-guardrail-label">Broker Stop Protection</span>
+            <strong class="tf-guardrail-value">@(Model.PositionUnprotectedCount is null ? "Unknown" : unprotected == 0 ? "All protected" : $"{unprotected} unprotected")</strong>
+            <span class="tf-guardrail-sub">
+                @(Model.PositionUnknownProtectionCount is > 0 ? $"{Model.PositionUnknownProtectionCount} unknown · " : String.Empty)
+                Entry gate: <strong>@status.AdmissionStatus</strong>
+            </span>
+        </article>
+        <article class="tf-guardrail-card @(Model.PositionSlotsOverCap ? "is-bad" : slotPct >= 80 ? "is-warn" : null)">
+            <span class="tf-guardrail-label">Position Slots</span>
+            <strong class="tf-guardrail-value">@(Model.PositionSlotsUsed is null ? "Unknown" : maxSlots > 0 ? $"{slotsUsed} / {maxSlots}" : $"{slotsUsed}")</strong>
+            <span class="tf-guardrail-sub">@(Model.PositionSlotsOverCap ? "Over configured account cap" : "Concurrent paper account limit")</span>
+            @if (maxSlots > 0)
+            {
+                <div class="tf-meter @(Model.PositionSlotsOverCap ? "is-bad" : slotPct >= 80 ? "is-warn" : "is-good")"><span style="width: @(slotPct)%"></span></div>
+            }
+        </article>
+        <article class="tf-guardrail-card">
+            <span class="tf-guardrail-label">Gross Exposure &amp; Open P/L</span>
+            <strong class="tf-guardrail-value">@(Model.PositionGrossExposure?.ToString("C0") ?? "Unavailable")</strong>
+            <span class="tf-guardrail-sub">
+                Open P/L: <span class="@SignedClass(Model.PositionTotalPl)">@(Model.PositionTotalPl is null ? "Unavailable" : SignedMoney(Model.PositionTotalPl))</span> · Cash: @Money(status.BuyingPower)
+            </span>
+        </article>
+        <article class="tf-guardrail-card">
+            <span class="tf-guardrail-label">Active Sleeves &amp; Profiles</span>
+            <strong class="tf-guardrail-value">@Model.ActiveWebPaperRunsCount web · @activeExternalCount CLI</strong>
+            <span class="tf-guardrail-sub">
+                @Model.ConfiguredPaperSleeveCount disk profiles · <a asp-page="/Paper">Strategy runs</a> · <a asp-page="/Strategies">Catalog</a>
+            </span>
+        </article>
+    </section>
+}
 <section class="metric-strip orders-account" aria-label="Session and account">
     <div>
         <span class="micro-label">Market session</span>
@@ -143,7 +184,7 @@
 <div class="orders-body">
     @if (Model.EnvironmentState.IsEnabled && Model.EnvironmentState.Environment == TradingFlow.Web.Services.TradingEnvironment.Paper)
     {
-    <section id="TradingPositions" class="trading-positions" data-trading-positions data-source="@Model.Source" data-read-at="@(Model.PositionAccountAvailable ? Model.PositionAccountReadAtUtc?.ToUniversalTime().ToString("O") : null)" data-env="@Model.Env" data-can-review="@mutationsAllowed.ToString().ToLowerInvariant()" aria-labelledby="TradingPositionsTitle">
+    <section id="TradingPositions" class="trading-positions" data-trading-positions data-source="@Model.Source" data-read-at="@(Model.PositionAccountAvailable ? Model.PositionAccountReadAtUtc?.ToUniversalTime().ToString("O") : null)" data-env="@Model.Env" data-can-review="@mutationsAllowed.ToString().ToLowerInvariant()" data-external-sleeves="@System.Text.Json.JsonSerializer.Serialize(Model.ExternalSleeves.SymbolToSleeve)" aria-labelledby="TradingPositionsTitle">
         <div class="execution-section-head">
             <div><span class="eyebrow">Account holdings</span><h2 id="TradingPositionsTitle">Positions <span class="execution-count" data-position-count>@(Model.PositionSlotsUsed?.ToString() ?? "Unknown")</span></h2></div>
             <p class="note" data-position-status role="status" aria-live="polite" data-state="@(Model.PositionAccountAvailable ? "loading" : "stale")">@Model.PositionAccountDetail · @(Model.PositionAccountReadAtUtc?.ToUniversalTime().ToString("dd MMM HH:mm:ss") ?? "Read time unavailable") UTC</p>
@@ -200,7 +241,7 @@
             <a class="btn btn-secondary btn-md positions-empty-action" hidden="@(!Model.PositionAccountAvailable || Model.PositionTrades.Count > 0)" asp-page="/Orders" asp-all-route-data='Model.RouteWith(("source", null))' asp-fragment="TradingPositions">Show all sources</a>
         }
         <div class="table-scroll" role="region" aria-label="Account positions" tabindex="0" hidden="@(!Model.PositionAccountAvailable || Model.PositionTrades.Count == 0)">
-            <table class="grid-table trading-position-table">
+            <table class="grid-table trading-position-table positions-table">
                 <thead>
                     <tr>
                         <th scope="col">Symbol</th>
@@ -235,7 +276,25 @@
                             <td class="num" data-trade-value>@Money(trade.Holding.MarketValue)</td>
                             <td class="num @SignedClass(trade.UnrealizedPl)" data-trade-pl>@SignedMoney(trade.UnrealizedPl)</td>
                             <td class="num @SignedClass(trade.UnrealizedPl)" data-trade-pl-pct>@SignedPercent(trade.UnrealizedPlPct)</td>
-                            <td data-trade-strategy>@(String.IsNullOrEmpty(trade.StrategyName) ? "Not linked to a strategy" : trade.StrategyName)</td>
+                            @{
+                                var attributedSleeve = String.IsNullOrEmpty(trade.StrategyName)
+                                    ? Model.ExternalSleeves.FindSleeveForSymbol(trade.Ticker)
+                                    : null;
+                            }
+                            <td data-trade-strategy>
+                                @if (!String.IsNullOrEmpty(trade.StrategyName))
+                                {
+                                    @trade.StrategyName
+                                }
+                                else if (attributedSleeve is not null)
+                                {
+                                    <span class="tf-pill tf-pill--accent" title="Attributed from TradingFlow.PaperExperiment state on disk">PaperExperiment · @attributedSleeve</span>
+                                }
+                                else
+                                {
+                                    <span class="muted">Manual / external</span>
+                                }
+                            </td>
                             <td data-trade-protection class="@(guard.IsKnown && !guard.HasBrokerStop ? "accent-note" : guard.IsKnown ? "protection-known" : "unknown")" title="@trade.ProtectionSummary">@guard.Detail</td>
                             <td class="cell-sub" data-trade-reference>@trade.Reference</td>
                             <td data-trade-actions>
@@ -467,7 +526,9 @@ else if (mutationsAllowed)
 }
 
 
-<link rel="stylesheet" href="~/css/execution-workspace.css" asp-append-version="true" />
+@section Styles {
+    <link rel="stylesheet" href="~/css/execution-workspace.css" asp-append-version="true" />
+}
 
 @section Scripts {
     <script src="~/js/trading-positions.js" asp-append-version="true" defer></script>

@@ -1276,6 +1276,7 @@ public sealed class WorkspacePagesTests
         app.UseAuthorization();
         app.MapTradingFlowAuthApi();
         app.MapTradingFlowApiV1();
+        app.MapResearchEvidenceEndpoints();
         app.MapDeskEndpoints();
         app.MapChartEndpoints();
         app.MapAccountLossReviewEndpoints();
@@ -1291,7 +1292,6 @@ public sealed class WorkspacePagesTests
                 "/api/finviz-screen-capture/status",
                 "/api/v1/desk/options-sentiment",
                 "/api/v1/catalysts/options-adr",
-                "/api/v1/backtests/research-screens/options",
                 "/api/operations/chart-acceptance",
                 "/api/v1/pulse",
                 "/api/v1/desk/activity/stream"
@@ -1307,7 +1307,8 @@ public sealed class WorkspacePagesTests
             {
                 "/api/v1/orders",
                 "/api/v1/running-trades",
-                "/api/v1/news/company-assessments"
+                "/api/v1/news/company-assessments",
+                "/api/v1/backtests/research-screens/options"
             };
             foreach (var route in preservedApiRoutes)
             {

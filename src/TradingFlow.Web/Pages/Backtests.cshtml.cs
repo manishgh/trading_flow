@@ -62,6 +62,12 @@ public sealed class BacktestsModel : PageModel
     [BindProperty(SupportsGet = true)] public string? Drill { get; set; }
 
     [BindProperty(SupportsGet = true)] public string? Month { get; set; }
+    [BindProperty(SupportsGet = true)] public int RunsPage { get; set; } = 1;
+    [BindProperty(SupportsGet = true)] public string? RunsStatus { get; set; }
+    [BindProperty(SupportsGet = true)] public string? RunsSearch { get; set; }
+    public int RecentRunsTotalCount { get; private set; }
+    public int RecentRunsPageSize => 10;
+    public int RecentRunsTotalPages => Math.Max(1, (int)Math.Ceiling(RecentRunsTotalCount / (double)RecentRunsPageSize));
 
     public BacktestJobSnapshot? SelectedJob { get; private set; }
     public BacktestResultAvailability? SelectedResultAvailability { get; private set; }
@@ -206,7 +212,25 @@ public sealed class BacktestsModel : PageModel
         Strategies = await catalog.GetStrategiesAsync(
             StrategySelectionMode.Backtest,
             cancellationToken);
-        BacktestJobs = await backtestJobs.RecentSnapshotsAsync(5, cancellationToken);
+        RunsPage = Math.Max(RunsPage, 1);
+        var pagedRecent = await backtestJobs.RecentSnapshotsAsync(
+            RecentRunsPageSize,
+            (RunsPage - 1) * RecentRunsPageSize,
+            RunsStatus,
+            RunsSearch,
+            cancellationToken);
+        RecentRunsTotalCount = pagedRecent.TotalCount;
+        if (RunsPage > RecentRunsTotalPages && RecentRunsTotalCount > 0)
+        {
+            RunsPage = RecentRunsTotalPages;
+            pagedRecent = await backtestJobs.RecentSnapshotsAsync(
+                RecentRunsPageSize,
+                (RunsPage - 1) * RecentRunsPageSize,
+                RunsStatus,
+                RunsSearch,
+                cancellationToken);
+        }
+        BacktestJobs = pagedRecent.Items;
         RecentResultAvailability = BacktestJobs.ToDictionary(job => job.JobId, job => BacktestResultAvailability.Observe(job, paths));
         await LoadHeldBackPeriodsAsync(cancellationToken);
 

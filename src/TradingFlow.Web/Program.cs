@@ -208,6 +208,8 @@ builder.Services.AddSingleton<ICandleStore>(sp =>
     return new LocalFileCandleStore(Path.Combine(paths.CacheRoot, "candles"));
 });
 builder.Services.AddSingleton<ConfigCatalogService>();
+builder.Services.AddSingleton<StrategyCatalogViewService>();
+builder.Services.AddSingleton<ExperimentSleeveReadService>();
 builder.Services.AddSingleton<RunConfigWriter>();
 // Web supplies its own configuration; shared research code never searches Web's local settings.
 builder.Services.AddSingleton(services => new TradingFlow.Backtesting.ConfiguredDataProviders(
@@ -913,6 +915,7 @@ app.Use(async (context, next) => {
 app.MapRazorPages();
 app.MapTradingFlowAuthApi();
 app.MapTradingFlowApiV1();
+app.MapResearchEvidenceEndpoints();
 app.MapDeskEndpoints();
 app.MapChartEndpoints();
 app.MapAccountLossReviewEndpoints();

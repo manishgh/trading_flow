@@ -260,14 +260,17 @@
             applyCurrentAssessments();
             const returned=restore;
             if(returned&&!snapshot.selection.error){restoreDeskSelection(returned);restore=null;}
-            render();observeCurrentStrategy(version);
-            if(returned&&!restore)restoreDeskScroll(returned,version);
+            // Apply pending deep-link order selection before fallback auto-select so we never render the wrong symbol first.
+            let openPendingSide=null;
             if(pendingOrder&&snapshot.rows.some(x=>x.membership.symbol===pendingOrder.symbol)){
-                selected=pendingOrder.symbol;newsForAll=false;render();openOrder(pendingOrder.side);pendingOrder=null;
+                selected=pendingOrder.symbol;newsForAll=false;openPendingSide=pendingOrder.side;pendingOrder=null;
                 const consumed=new URL(location.href);
                 consumed.searchParams.delete('order');
                 history.replaceState({...history.state,deskObserved:true,deskOperator:operator},'',consumed);
             }
+            render();observeCurrentStrategy(version);
+            if(returned&&!restore)restoreDeskScroll(returned,version);
+            if(openPendingSide){openOrder(openPendingSide);}
         });
         const unavailable=()=>{if(version!==generation)return;connected=false;el('retry').hidden=false;text('connection','Disconnected · reconnecting; displayed observations may be stale');if(!snapshot){el('empty').querySelector('strong').textContent='Market view unavailable';el('empty').querySelector('p').textContent='Check your connection or select another source. Reconnecting automatically.';}ageRows();renderFocus();};
         stream.onerror=unavailable;stream.addEventListener('unavailable',unavailable);
@@ -415,6 +418,9 @@
         for(const [name,test] of [['signals',isSignal],['held',r=>!!r.holding],['rejected',isRejected]]){const count=document.querySelector('[data-view-count="'+name+'"]');if(count)count.textContent=String(snapshot.rows.filter(test).length);}
         let rows=snapshot.rows.filter(row=>inView(row)&&matchesSearch(row,filter));
         rows.sort((a,b)=>el('sort').value==='held'?(Number(!!b.holding)-Number(!!a.holding)||a.membership.symbol.localeCompare(b.membership.symbol)):el('sort').value==='news'?(Date.parse(b.news[0]?.publishedAtUtc||0)-Date.parse(a.news[0]?.publishedAtUtc||0)||a.membership.symbol.localeCompare(b.membership.symbol)):a.membership.symbol.localeCompare(b.membership.symbol));
+        // Auto-select the first visible sorted row only when nothing visible is selected yet, avoiding hidden-row selection.
+        if((!selected||!rows.some(row=>row.membership.symbol===selected))&&rows.length>0){selected=rows[0].membership.symbol;}
+        else if(!rows.length){selected=null;}
         text('count',`${snapshot.selection.matchedCount??snapshot.selection.totalCount} stocks · ${rows.length} on this page`);
         const visible=new Set(rows.map(x=>x.membership.symbol));
         for(const [symbol,node]of rowNodes)if(!visible.has(symbol)){node.remove();rowNodes.delete(symbol);}
