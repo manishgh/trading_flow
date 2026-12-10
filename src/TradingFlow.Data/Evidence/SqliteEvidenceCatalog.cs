@@ -60,8 +60,8 @@ public sealed class SqliteEvidenceCatalog :
         {
             DataSource = options.DatabasePath,
             Mode = openMode == EvidenceCatalogOpenMode.ReadOnly ? SqliteOpenMode.ReadOnly : SqliteOpenMode.ReadWrite,
-            // A read-only reader keeps a private cache so it never shares a cache (and its locks) with another process's writer.
-            Cache = openMode == EvidenceCatalogOpenMode.ReadOnly ? SqliteCacheMode.Private : SqliteCacheMode.Shared,
+            // Private cache avoids SQLite shared-cache table-lock contention under WAL across concurrent readers and writers.
+            Cache = SqliteCacheMode.Private,
             Pooling = true
         }.ToString();
     }
@@ -1122,7 +1122,9 @@ public sealed class SqliteEvidenceCatalog :
         await using var transaction = connection.BeginTransaction(
             IsolationLevel.Serializable,
             deferred: false);
-        await RequireDatasetLineageAsync(connection, transaction, manifest, cancellationToken);
+        // Re-verify lineage and tombstone rows atomically inside the short write lock; immutable artifact bytes were
+        // already SHA-256 verified once outside any SQLite transaction by ValidateDatasetPrerequisitesAsync.
+        await ResolveDatasetLineageArtifactsAsync(connection, transaction, manifest, cancellationToken);
         var existingLogical = await ReadRowAsync(
             connection,
             transaction,
@@ -1293,7 +1295,9 @@ public sealed class SqliteEvidenceCatalog :
         foreach (var item in prepared)
         {
             var manifest = item.Manifest;
-            await RequireDatasetLineageAsync(
+            // Re-verify lineage and tombstone rows atomically inside the short write lock; immutable artifact bytes
+            // were already SHA-256 verified once outside any SQLite transaction by ValidateDatasetPrerequisitesAsync.
+            await ResolveDatasetLineageArtifactsAsync(
                 connection,
                 transaction,
                 manifest,
@@ -2737,20 +2741,28 @@ public sealed class SqliteEvidenceCatalog :
         }
     }
 
+    /// <summary>
+    /// Validates plan/observation lineage in SQLite under a plain read connection (holding no write lock), then
+    /// SHA-256 verifies each distinct immutable source-observation artifact on disk once outside any SQLite transaction.
+    /// </summary>
     private async Task ValidateDatasetPrerequisitesAsync(
         EvidenceDatasetManifest manifest,
         CancellationToken cancellationToken)
     {
-        await using var connection = await OpenAsync(cancellationToken);
-        await using var transaction = connection.BeginTransaction(
-            IsolationLevel.Serializable,
-            deferred: false);
-        await RequireDatasetLineageAsync(
-            connection,
-            transaction,
-            manifest,
-            cancellationToken);
-        transaction.Commit();
+        IReadOnlyList<EvidenceArtifactReference> sourceArtifacts;
+        await using (var connection = await OpenAsync(cancellationToken))
+        {
+            sourceArtifacts = await ResolveDatasetLineageArtifactsAsync(
+                connection,
+                transaction: null,
+                manifest,
+                cancellationToken);
+        }
+
+        foreach (var artifact in sourceArtifacts)
+        {
+            await RequireValidArtifactAsync(artifact, cancellationToken);
+        }
     }
 
     private async Task ValidateResearchRunPrerequisitesAsync(
@@ -2800,9 +2812,13 @@ public sealed class SqliteEvidenceCatalog :
         }
     }
 
-    private async Task RequireDatasetLineageAsync(
+    /// <summary>
+    /// Validates the collection plan and every referenced source-observation row (including tombstone absence) in
+    /// SQLite without performing disk artifact reads, returning the deduplicated observation artifacts to verify.
+    /// </summary>
+    private async Task<IReadOnlyList<EvidenceArtifactReference>> ResolveDatasetLineageArtifactsAsync(
         SqliteConnection connection,
-        SqliteTransaction transaction,
+        SqliteTransaction? transaction,
         EvidenceDatasetManifest manifest,
         CancellationToken cancellationToken)
     {
@@ -2816,8 +2832,22 @@ public sealed class SqliteEvidenceCatalog :
             throw new InvalidOperationException("Dataset collection plan hash does not match its run.");
         }
 
+        var verifiedById = new Dictionary<string, EvidenceSourceReference>(StringComparer.Ordinal);
+        var artifacts = new HashSet<EvidenceArtifactReference>();
+        var orderedArtifacts = new List<EvidenceArtifactReference>();
         foreach (var source in manifest.Partitions.SelectMany(partition => partition.SourceObservations))
         {
+            if (verifiedById.TryGetValue(source.ObservationId, out var alreadyVerified))
+            {
+                if (alreadyVerified != source)
+                {
+                    throw new InvalidOperationException(
+                        $"Dataset source observation '{source.ObservationId}' is missing or inconsistent.");
+                }
+
+                continue;
+            }
+
             var observation = Deserialize<EvidenceSourceObservation>(await ScalarStringAsync(
                 connection,
                 transaction,
@@ -2833,8 +2863,9 @@ public sealed class SqliteEvidenceCatalog :
                 """,
                 cancellationToken,
                 ("$id", source.ObservationId)));
+            var authoritativeRef = observation?.ToReference();
             if (observation is null ||
-                observation.ToReference() != source)
+                authoritativeRef != source)
             {
                 throw new InvalidOperationException(
                     $"Dataset source observation '{source.ObservationId}' is missing or inconsistent.");
@@ -2847,8 +2878,14 @@ public sealed class SqliteEvidenceCatalog :
                     $"Dataset source observation '{source.ObservationId}' belongs to a different collection attempt.");
             }
 
-            await RequireValidArtifactAsync(observation.Artifact, cancellationToken);
+            verifiedById[source.ObservationId] = authoritativeRef;
+            if (artifacts.Add(observation.Artifact))
+            {
+                orderedArtifacts.Add(observation.Artifact);
+            }
         }
+
+        return orderedArtifacts;
     }
 
     private async Task RequireDatasetReferenceAsync(

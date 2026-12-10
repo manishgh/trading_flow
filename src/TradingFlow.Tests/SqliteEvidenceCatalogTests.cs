@@ -4,6 +4,7 @@ using Microsoft.Data.Sqlite;
 using TradingFlow.Data.Evidence;
 using TradingFlow.Domain.Research;
 using TradingFlow.Engine.Research;
+using TradingFlow.Engine.Storage;
 
 namespace TradingFlow.Tests;
 
@@ -955,6 +956,107 @@ public sealed class SqliteEvidenceCatalogTests : IAsyncLifetime
 
         await Assert.ThrowsAsync<InvalidDataException>(() =>
             catalog.CommitDatasetAsync(manifest));
+    }
+
+    /// <summary>
+    /// Verifies CommitDatasetAsync hashes each unique source-observation artifact exactly once (never twice and
+    /// deduplicated across partitions) and never holds a SQLite write lock while verifying files on disk.
+    /// </summary>
+    [Fact]
+    public async Task DatasetCommit_VerifiesEachUniqueSourceObservationOnceOutsideWriteLock()
+    {
+        var verifyCounts = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var probingCommit = false;
+        var concurrentWriteSucceededDuringVerify = false;
+        var dbPath = Path.Combine(rootPath, "evidence-counted.db");
+        var countingStore = new CountingVerifyArtifactStore(store, async (artifact, ct) =>
+        {
+            if (!probingCommit) return;
+            verifyCounts.AddOrUpdate(artifact.Content.Sha256, 1, (_, existing) => existing + 1);
+            if (artifact.ObjectNamespace.Value == "raw/alpaca")
+            {
+                // Prove no SQLite write lock is held while raw observation files are hashed on disk.
+                await using var probeConn = new SqliteConnection(new SqliteConnectionStringBuilder
+                {
+                    DataSource = dbPath,
+                    Mode = SqliteOpenMode.ReadWrite,
+                    Cache = SqliteCacheMode.Private
+                }.ToString());
+                await probeConn.OpenAsync(ct);
+                await using var tx = probeConn.BeginTransaction(System.Data.IsolationLevel.Serializable, deferred: false);
+                tx.Rollback();
+                concurrentWriteSucceededDuringVerify = true;
+            }
+        });
+        var countedCatalog = new SqliteEvidenceCatalog(
+            new EvidenceCatalogOptions(dbPath, EvidenceCatalogOpenMode.BootstrapNew),
+            countingStore);
+
+        var plan = Plan(Now, "run-single-verify");
+        await countedCatalog.RegisterCollectionPlanAsync(plan);
+        var raw = await PutAsync("raw-shared", "raw/alpaca", "application/json");
+        var observation = Observation(plan, raw, "observation-shared");
+        await countedCatalog.RegisterSourceObservationAsync(observation);
+        var part1 = await PutAsync("norm-1", "partitions/bars", "application/x-parquet");
+        var part2 = await PutAsync("norm-2", "partitions/bars", "application/x-parquet");
+        var baseManifest = Dataset(plan, part1, observation.ToReference(), Now.AddMinutes(1));
+        var firstPartition = baseManifest.Partitions[0];
+        var secondPartition = new EvidenceDatasetPartitionManifest(
+            "aapl-2026-07-part2",
+            baseManifest.Kind,
+            firstPartition.SchemaVersion,
+            firstPartition.Provenance,
+            firstPartition.MinimumSourceTimestampUtc,
+            firstPartition.MaximumSourceTimestampUtc,
+            firstPartition.RowCount,
+            part2,
+            [observation.ToReference()],
+            firstPartition.NormalizerVersion,
+            firstPartition.CodeVersion,
+            firstPartition.Quality);
+        var multiPartitionManifest = new EvidenceDatasetManifest(
+            baseManifest.Kind,
+            baseManifest.SchemaVersion,
+            baseManifest.CreatedAtUtc,
+            baseManifest.CollectionJobId,
+            baseManifest.CollectionPlanHash,
+            baseManifest.ConfigHash,
+            baseManifest.CodeVersion,
+            baseManifest.NormalizerVersion,
+            baseManifest.DataFeed,
+            [firstPartition, secondPartition],
+            baseManifest.Quality);
+
+        verifyCounts.Clear();
+        probingCommit = true;
+        var commit = await countedCatalog.CommitDatasetAsync(multiPartitionManifest);
+        Assert.False(commit.AlreadyCommitted);
+        Assert.True(concurrentWriteSucceededDuringVerify);
+        Assert.Equal(1, verifyCounts.GetValueOrDefault(raw.Content.Sha256));
+    }
+
+    private sealed class CountingVerifyArtifactStore(
+        IImmutableArtifactStore inner,
+        Func<EvidenceArtifactReference, CancellationToken, Task> onVerify) : IImmutableArtifactStore
+    {
+        public Task<ImmutableArtifactReceipt> PutIfAbsentAsync(
+            ImmutableArtifactWriteRequest request,
+            ReadOnlyMemory<byte> content,
+            CancellationToken cancellationToken = default) =>
+            inner.PutIfAbsentAsync(request, content, cancellationToken);
+
+        public Task<Stream> OpenReadAsync(
+            EvidenceArtifactReference artifact,
+            CancellationToken cancellationToken = default) =>
+            inner.OpenReadAsync(artifact, cancellationToken);
+
+        public async Task<ImmutableArtifactVerification> VerifyAsync(
+            EvidenceArtifactReference artifact,
+            CancellationToken cancellationToken = default)
+        {
+            await onVerify(artifact, cancellationToken);
+            return await inner.VerifyAsync(artifact, cancellationToken);
+        }
     }
 
     [Fact]
