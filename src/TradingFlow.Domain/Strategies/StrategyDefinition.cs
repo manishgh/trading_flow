@@ -665,7 +665,7 @@ public sealed record ExecutionRules(
     /// closed before a split's ex-date and their screens must leave out stock-days with a split in the look-back.
     /// </summary>
     public static bool IsAsTradedResearchTiming(string policy) =>
-        policy is KeptGapAsTradedTimingPolicy or DecisionHourAsTradedTimingPolicy;
+        policy is KeptGapAsTradedTimingPolicy or DecisionHourAsTradedTimingPolicy or OpeningRangeBreakoutRules.AsTradedExecutionTimingPolicy;
 
     public ExecutionConfirmationRules EffectiveConfirmation =>
         Confirmation ?? ExecutionConfirmationRules.Disabled;

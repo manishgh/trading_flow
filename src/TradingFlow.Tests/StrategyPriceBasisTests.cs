@@ -13,6 +13,8 @@ public sealed class StrategyPriceBasisTests
     [InlineData("completed-bar-precommitted-terminal-open-v4", "all", false)]
     [InlineData("completed-bar-precommitted-terminal-owned-v5", "raw", true)]
     [InlineData("completed-bar-precommitted-terminal-owned-v5", "all", false)]
+    [InlineData("completed-bar-pending-stop-market-session-deadline-as-traded-v1", "raw", true)]
+    [InlineData("completed-bar-pending-stop-market-session-deadline-as-traded-v1", "all", false)]
     public void ExactAdmission_RequiresMatchingActualPriceBasis(string policy, string basis, bool accepted)
     {
         var request = StrategyDecisionKernelTests.CreateRequest();

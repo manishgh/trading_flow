@@ -20,10 +20,15 @@ public sealed record OpeningRangeBreakoutRules(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool StopFromFill = false,
     // Published recipe only: keep the entry order live until 16:00 and exit at the session's official close (daily close)
     // instead of the opening of the last five-minute bar.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitAtSessionClose = false)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitAtSessionClose = false,
+    // Published recipe only: minimum directional opening gap relative to prior-session daily ATR(14) aligned with the opening bar.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinOpeningGapAtr = null,
+    // Published recipe only: require the opening range close to sit on the trade's side of opening-range typical-price VWAP.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireOpeningCloseAlignedWithVwap = false)
 {
     public const string SetupType = "opening_range_breakout";
     public const string ExecutionTimingPolicy = "completed-bar-pending-stop-market-session-deadline-v1";
+    public const string AsTradedExecutionTimingPolicy = "completed-bar-pending-stop-market-session-deadline-as-traded-v1";
     public const string OutwardOrderRoundingPolicyId = "opening-range-breakout-outward-rounding-v1";
 
     public const string CompletedBreakoutPolicyId = "opening-range-breakout-completed-candle-v1";
@@ -51,8 +56,10 @@ public sealed record OpeningRangeBreakoutRules(
             strategy.Direction != "long_short" || !strategy.EntryRules.EnableShort ||
             strategy.EntryRules.ShortSetupType != SetupType)
             throw new InvalidOperationException("Opening-range breakout requires its exclusive long/short research policy and a positive filled-parent session limit.");
-        if (!IsPublishedRecipe && (StopFromFill || ExitAtSessionClose))
-            throw new InvalidOperationException("stop_from_fill and exit_at_session_close belong only to the published recipe policy.");
+        if (!IsPublishedRecipe && (StopFromFill || ExitAtSessionClose || MinOpeningGapAtr is not null || RequireOpeningCloseAlignedWithVwap))
+            throw new InvalidOperationException("stop_from_fill, exit_at_session_close, min_opening_gap_atr and require_opening_close_aligned_with_vwap belong only to the published recipe policy.");
+        if (MinOpeningGapAtr is <= 0m or > 5m)
+            throw new InvalidOperationException("min_opening_gap_atr must be strictly positive and at most 5.0.");
         var recipeParameters = new object?[] { RangeMinutes, VolumeLookbackSessions, MinRelativeVolume, AtrSessions };
         if (IsPublishedRecipe
                 ? RangeMinutes is not (> 0 and <= 60) || RangeMinutes % 5 != 0 || VolumeLookbackSessions is not (> 0 and <= 20) ||

@@ -1,0 +1,60 @@
+# Intraday Stocks-in-Play ORB V6 (as-traded sip/raw research diagnostic, approved 10 December 2026).
+# Upgrades V5 for high-beta leaders: 2.0x opening 5m RVOL, >= 0.25 ATR(14) directional opening gap,
+# opening-range VWAP close alignment, 0.40x ATR(14) fill-measured stop, 1 entry/stock/day, official-close exit.
+# Paired in backtest runs with universe.daily_ranking (top 3 stocks at 09:35 NY by 5m RVOL) and 1x cash sizing.
+strategy_id: technical.opening-range-breakout
+strategy_name: RESEARCH Stocks-in-Play Opening Range Breakout V6 (as-traded, gap+VWAP, 0.40 ATR stop)
+source: stocks_in_play_intraday_beta_2026_12_10
+version: 6
+timeframe: 5m
+direction: long_short
+entry_rules:
+  setup_type: opening_range_breakout
+  opening_range_breakout:
+    policy_id: opening-range-breakout-recipe-v1
+    max_filled_parent_trades_per_session: 1
+    range_minutes: 5
+    volume_lookback_sessions: 14
+    min_relative_volume: 2.0
+    atr_sessions: 14
+    stop_from_fill: true
+    exit_at_session_close: true
+    min_opening_gap_atr: 0.25
+    require_opening_close_aligned_with_vwap: true
+  enable_short: true
+  short_setup_type: opening_range_breakout
+  min_volume_spike: 0
+  volume_confirmation_mode: none
+  min_entry_rsi: 0
+  max_entry_rsi: 100
+  trend_filter: none
+  macd_filter: none
+  require_price_above_bb_middle: false
+  require_macd_histogram_positive: false
+  require_price_below_vwap_for_short: false
+  require_macd_bearish_for_short: false
+  require_positive_news: false
+confluence:
+  enabled: false
+  timeframe: 5m
+  ema_period: 20
+  macd_filter: none
+exit_rules:
+  stop_atr_multiple: 0.40
+  target_r_multiple: 0
+  max_hold_hours: 6.5
+  enable_atr_trailing_stop: false
+  initial_stop_mode: daily_atr_fraction
+  profit_target_mode: none
+  allow_same_bar_stop_target: true
+execution:
+  timeframe: 5m
+  slippage_bps: 10
+session:
+  exchange_timezone: America/New_York
+  quiet_minutes_after_open: 0
+  close_buffer_minutes: 5
+  friday_close_buffer_minutes: 5
+research:
+  horizon: intraday
+  warmup_sessions: 20

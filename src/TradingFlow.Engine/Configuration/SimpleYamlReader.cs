@@ -1247,7 +1247,9 @@ public sealed class SimpleYamlReader
             OptionalDecimal(map, section + ".min_relative_volume"),
             OptionalNullableInt(map, section + ".atr_sessions"),
             OptionalBool(map, section + ".stop_from_fill", false),
-            OptionalBool(map, section + ".exit_at_session_close", false));
+            OptionalBool(map, section + ".exit_at_session_close", false),
+            OptionalDecimal(map, section + ".min_opening_gap_atr"),
+            OptionalBool(map, section + ".require_opening_close_aligned_with_vwap", false));
     }
 
     // A present mapping opts in; absent mappings leave all existing strategy behavior unchanged.

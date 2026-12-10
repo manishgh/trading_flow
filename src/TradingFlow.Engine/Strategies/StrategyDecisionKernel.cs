@@ -550,7 +550,8 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
              "completed-bar-next-slice-market-exits-v3" or ExecutionRules.KeptGapTimingPolicy or ExecutionRules.KeptGapAsTradedTimingPolicy or
              ExecutionRules.DecisionHourAsTradedTimingPolicy or
              "completed-bar-precommitted-terminal-open-v4" or "completed-bar-precommitted-terminal-owned-v5" or
-             OpeningRangeBreakoutRules.ExecutionTimingPolicy or OpeningRangeBreakoutRules.NextBarMarketTimingPolicy))
+             OpeningRangeBreakoutRules.ExecutionTimingPolicy or OpeningRangeBreakoutRules.AsTradedExecutionTimingPolicy or
+             OpeningRangeBreakoutRules.NextBarMarketTimingPolicy))
         {
             throw new InvalidOperationException(
                 $"Unsupported execution timing policy '{request.AdmissionProfile.ExecutionTimingPolicy}'.");

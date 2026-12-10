@@ -32,6 +32,7 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
+                "technical.opening-range-breakout@3.0.0",
                 "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
@@ -61,7 +62,7 @@ public sealed class StrategyArtifactCatalogTests
             item.Identity.StrategyId == "swing.minervini-vcp" &&
             item.Identity.SemanticVersion == "10.0.0");
         // Checkpoint 5 cleanup: failed/superseded swing recipes and temporary gate variants are disabled for selection while remaining in ExecutableArtifacts for immutable hash resolution.
-        Assert.Equal(3, artifacts.Count(item => item.Identity.StrategyId == "technical.opening-range-breakout"));
+        Assert.Equal(4, artifacts.Count(item => item.Identity.StrategyId == "technical.opening-range-breakout"));
         Assert.DoesNotContain(artifacts, item => IsTemporaryVariant(item.Identity));
         Assert.Equal(
             new[]
@@ -81,6 +82,7 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
+                "technical.opening-range-breakout@3.0.0",
                 "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },

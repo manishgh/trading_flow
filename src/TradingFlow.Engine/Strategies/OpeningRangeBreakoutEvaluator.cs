@@ -108,6 +108,12 @@ public sealed class OpeningRangeBreakoutEvaluator
         var openingClose = opening[^1].Close;
         if (openingClose == openingOpen) return Reject("opening_range_doji");
         var isLong = openingClose > openingOpen;
+        if (policy.MinOpeningGapAtr is { } minGapAtr &&
+            !PassesDirectionalOpeningGap(openingOpen, prior.Close, atr, isLong, minGapAtr))
+            return Reject("opening_range_gap_below_minimum");
+        if (policy.RequireOpeningCloseAlignedWithVwap &&
+            !PassesOpeningVwapAlignment(opening, openingClose, isLong))
+            return Reject("opening_range_close_not_aligned_with_vwap");
         var high = opening.Max(bar => bar.High);
         var low = opening.Min(bar => bar.Low);
         var tick = context.TickSize;
@@ -272,6 +278,40 @@ public sealed class OpeningRangeBreakoutEvaluator
             baselineMedian <= 0m || snapshot.CumulativeSameTimeMedianVolume != baselineMedian || snapshot.RelativeVolume is null)
             return false;
         return snapshot.RelativeVolume == opening.Sum(bar => bar.Volume) / snapshot.CumulativeSameTimeMedianVolume;
+    }
+
+    // Verifies the session opening gap relative to prior-session daily ATR(14) meets the required threshold in the trade's direction.
+    private static bool PassesDirectionalOpeningGap(
+        decimal openingOpen,
+        decimal priorClose,
+        decimal dailyAtr,
+        bool isLong,
+        decimal minOpeningGapAtr)
+    {
+        if (dailyAtr <= 0m || priorClose <= 0m) return false;
+        var directionalGap = isLong ? openingOpen - priorClose : priorClose - openingOpen;
+        return directionalGap / dailyAtr >= minOpeningGapAtr;
+    }
+
+    // Verifies the completed opening-range close sits strictly on the trade's side of volume-weighted typical-price VWAP.
+    private static bool PassesOpeningVwapAlignment(
+        IReadOnlyList<OhlcvBar> opening,
+        decimal openingClose,
+        bool isLong)
+    {
+        decimal weightedSum = 0m;
+        decimal volumeSum = 0m;
+        for (var i = 0; i < opening.Count; i++)
+        {
+            var bar = opening[i];
+            if (bar.Volume <= 0m) continue;
+            var typicalPrice = (bar.High + bar.Low + bar.Close) / 3m;
+            weightedSum += typicalPrice * bar.Volume;
+            volumeSum += bar.Volume;
+        }
+        if (volumeSum <= 0m) return false;
+        var openingVwap = weightedSum / volumeSum;
+        return isLong ? openingClose > openingVwap : openingClose < openingVwap;
     }
 
     // Preserve a concrete missing/filter reason without manufacturing a trade or zero-volume observation.

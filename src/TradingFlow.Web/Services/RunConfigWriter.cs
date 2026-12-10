@@ -907,6 +907,8 @@ public sealed class RunConfigWriter
             // Written only when switched on, so snapshots of strategies without them keep their exact identity.
             if (openingRange.StopFromFill) yaml.AppendLine("    stop_from_fill: true");
             if (openingRange.ExitAtSessionClose) yaml.AppendLine("    exit_at_session_close: true");
+            AppendOptionalDecimal(yaml, "    min_opening_gap_atr", openingRange.MinOpeningGapAtr);
+            if (openingRange.RequireOpeningCloseAlignedWithVwap) yaml.AppendLine("    require_opening_close_aligned_with_vwap: true");
         }
         if (strategy.EntryRules.DrawdownQualification is { } drawdown)
         {

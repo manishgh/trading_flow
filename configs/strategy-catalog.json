@@ -24,6 +24,17 @@
       "executionTimingPolicy": "completed-bar-pending-stop-market-session-deadline-v1"
     },
     {
+      "profileId": "opening-range-breakout-recipe-as-traded-research-v1",
+      "profileVersion": "1.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.3.0",
+      "riskPolicy": "account-risk-budget-v1",
+      "executionTimingPolicy": "completed-bar-pending-stop-market-session-deadline-as-traded-v1"
+    },
+    {
       "profileId": "bollinger-squeeze-as-traded-research-v1",
       "profileVersion": "1.0.0",
       "parserProfile": "simple-yaml-strict-v2",
@@ -97,6 +108,24 @@
         "horizon": "intraday",
         "warmupSessions": 20,
         "legacyContentSha256": "b71cf7b8a017004937efb28d6d25c57d931061c522a7444067d2463e6ac33750"
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v6.yaml",
+      "strategyId": "technical.opening-range-breakout",
+      "semanticVersion": "3.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "opening-range-breakout-recipe-as-traded-research-v1",
+      "reason": "Approved 10 December 2026 (intraday-stocks-in-play-orb-v6-design.md): Derived from technical.opening-range-breakout@2.1.0 for high-beta stocks-in-play on as-traded sip/raw 5m evidence: 5-minute opening range, RVOL >= 2.0 vs 14-session mean, directional opening gap >= 0.25 * ATR(14), opening-range close aligned with opening typical-price VWAP, 0.40 * ATR(14) fill-measured stop, 1 entry/stock/day, official-close exit. Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.opening-range-breakout",
+        "semanticVersion": "2.1.0",
+        "contentSha256": "b71cf7b8a017004937efb28d6d25c57d931061c522a7444067d2463e6ac33750"
+      },
+      "research": {
+        "horizon": "intraday",
+        "warmupSessions": 20
       }
     },
     {

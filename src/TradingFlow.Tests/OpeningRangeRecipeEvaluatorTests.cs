@@ -113,6 +113,78 @@ public sealed class OpeningRangeRecipeEvaluatorTests
         var other = new OpeningRangeBreakoutRules(StopFromFill: true);
 
         Assert.Throws<InvalidOperationException>(() => other.Validate(strategy));
+        Assert.Throws<InvalidOperationException>(() => new OpeningRangeBreakoutRules(MinOpeningGapAtr: 0.25m).Validate(strategy));
+        Assert.Throws<InvalidOperationException>(() => new OpeningRangeBreakoutRules(RequireOpeningCloseAlignedWithVwap: true).Validate(strategy));
+        Assert.Throws<InvalidOperationException>(() =>
+            (strategy.EntryRules.OpeningRangeBreakout! with { MinOpeningGapAtr = 0m }).Validate(strategy));
+        Assert.Throws<InvalidOperationException>(() =>
+            (strategy.EntryRules.OpeningRangeBreakout! with { MinOpeningGapAtr = 5.5m }).Validate(strategy));
+    }
+
+    // Stocks-in-Play V6 directional opening gap and opening-range VWAP close alignment accept aligned high-beta opens
+    // and reject flat/counter-gap or weak-close setups for both long and short directions.
+    [Fact]
+    public void StocksInPlayV6_EnforcesDirectionalGapAndOpeningVwapAlignment()
+    {
+        OpeningRangeBreakoutRules WithV6(OpeningRangeBreakoutRules r) => r with
+        {
+            MinRelativeVolume = 2.0m,
+            MinOpeningGapAtr = 0.25m,
+            RequireOpeningCloseAlignedWithVwap = true
+        };
+
+        // Long pass: prior close 99, ATR 5, open 100.5 (gap +0.30 ATR >= 0.25), typical VWAP = (102.5+100+102)/3 = 101.5 < close 102.
+        var longPass = Assert.IsType<IntradayBreakoutSignal>(
+            Evaluate(Bar(Open, 100.5m, 102.5m, 100m, 102m, 250_000m), rules: WithV6).Signal);
+        Assert.Equal("long", longPass.Direction);
+
+        // Long fail (gap too small: +0.20 ATR < 0.25).
+        var longFlatGap = Evaluate(Bar(Open, 100m, 102m, 99.8m, 101.8m, 250_000m), rules: WithV6);
+        Assert.Null(longFlatGap.Signal);
+        Assert.Equal("opening_range_gap_below_minimum", longFlatGap.RejectionReason);
+
+        // Long fail (green candle with upper wick: typical VWAP = (104+100.5+101)/3 = 101.833 > close 101).
+        var longWeakVwap = Evaluate(Bar(Open, 100.5m, 104m, 100.5m, 101m, 250_000m), rules: WithV6);
+        Assert.Null(longWeakVwap.Signal);
+        Assert.Equal("opening_range_close_not_aligned_with_vwap", longWeakVwap.RejectionReason);
+
+        // Short pass: prior close 99, ATR 5, open 97.5 (gap -0.30 ATR >= 0.25), typical VWAP = (98+96+96.2)/3 = 96.733 > close 96.2.
+        var shortPass = Assert.IsType<IntradayBreakoutSignal>(
+            Evaluate(Bar(Open, 97.5m, 98m, 96m, 96.2m, 250_000m), rules: WithV6).Signal);
+        Assert.Equal("short", shortPass.Direction);
+
+        // Short fail (counter-gap up on a red candle).
+        var shortCounterGap = Evaluate(Bar(Open, 100.5m, 100.5m, 98.5m, 98.7m, 250_000m), rules: WithV6);
+        Assert.Null(shortCounterGap.Signal);
+        Assert.Equal("opening_range_gap_below_minimum", shortCounterGap.RejectionReason);
+    }
+
+    // V6 binds to the as-traded sip/raw admission profile without altering the canonical hashes of kept V3/V4/V5 recipes.
+    [Fact]
+    public void StocksInPlayV6_AsTradedProfileAndKeptHashesArePreserved()
+    {
+        var repoRoot = TestRepository.FindRoot();
+        var reader = new SimpleYamlReader();
+        var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
+        var artifacts = catalog.GetSnapshot().ExecutableArtifacts;
+
+        var v6 = Assert.Single(artifacts, a =>
+            a.Identity.StrategyId == "technical.opening-range-breakout" && a.Identity.SemanticVersion == "3.0.0");
+        Assert.Equal(OpeningRangeBreakoutRules.AsTradedExecutionTimingPolicy, v6.AdmissionProfile.ExecutionTimingPolicy);
+        Assert.True(ExecutionRules.IsAsTradedResearchTiming(v6.AdmissionProfile.ExecutionTimingPolicy));
+        Assert.Equal("raw", TradingFlow.Engine.Indicators.MarketEvidenceOperationalRules
+            .ForExecutionTimingPolicy(v6.AdmissionProfile.ExecutionTimingPolicy).RequiredAdjustmentPolicy);
+        Assert.Equal(0.25m, v6.ResolvedStrategy.EntryRules.OpeningRangeBreakout!.MinOpeningGapAtr);
+        Assert.True(v6.ResolvedStrategy.EntryRules.OpeningRangeBreakout!.RequireOpeningCloseAlignedWithVwap);
+        Assert.Equal(0.40m, v6.ResolvedStrategy.ExitRules.StopAtrMultiple);
+
+        // Existing ORB versions keep their exact legacy hashes and adjusted sip/all policy.
+        var v5 = Assert.Single(artifacts, a =>
+            a.Identity.StrategyId == "technical.opening-range-breakout" && a.Identity.SemanticVersion == "2.1.0");
+        Assert.Equal("b71cf7b8a017004937efb28d6d25c57d931061c522a7444067d2463e6ac33750", v5.Identity.ContentSha256);
+        var keptRulesJson = System.Text.Json.JsonSerializer.Serialize(KeptStrategy().EntryRules.OpeningRangeBreakout);
+        Assert.DoesNotContain("MinOpeningGapAtr", keptRulesJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("RequireOpeningCloseAlignedWithVwap", keptRulesJson, StringComparison.Ordinal);
     }
 
     // Evaluate the kept ORB 2.0.0 file at the close of the last supplied current-session bar.
