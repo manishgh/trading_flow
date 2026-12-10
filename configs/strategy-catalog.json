@@ -805,7 +805,7 @@
       "strategyId": "technical.bollinger-squeeze-breakdown",
       "semanticVersion": "1.1.0",
       "lifecycle": "research",
-      "enabled": true,
+      "enabled": false,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
       "reason": "Approved 9 December 2026 (path-a-cleanup-and-paper-readiness-design.md Checkpoint 5): Derived from technical.bollinger-squeeze-breakdown@1.0.0 preserving 1.0 ATR stop, 2.5R target, 10-bar max hold, 1.0% borrow APR, SEC Rule 201, and bearish SPY/QQQ/VIX gate while adding relative_volume_descending ranking, 5-session pre-earnings protection, fill-day stop-only protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R). Diagnostic backtest research only.",
       "derivedFromIdentity": {
@@ -816,7 +816,8 @@
       "research": {
         "horizon": "swing",
         "warmupSessions": 260
-      }
+      },
+      "disabledReason": "Retired by Checkpoint 5 audit (10 Dec 2026): 0.50R opening-gap guard rejected 4 large bear gap-down winners (CLF/FCX/AAL/DAL), underperforming @1.0.0 ($105,188 / 2.55% DD vs $108,783 / 2.49% DD)."
     },
     {
       "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml",

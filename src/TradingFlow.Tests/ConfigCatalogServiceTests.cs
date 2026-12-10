@@ -28,7 +28,6 @@ public sealed class ConfigCatalogServiceTests
             new[]
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
-                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
@@ -52,7 +51,8 @@ public sealed class ConfigCatalogServiceTests
         var disabledIds = catalog.GetDisabledResearchStrategies()
             .Select(item => $"{item.Artifact.Identity.StrategyId}@{item.Artifact.Identity.SemanticVersion}")
             .ToHashSet(StringComparer.Ordinal);
-        Assert.Equal(25, disabledIds.Count);
+        Assert.Equal(26, disabledIds.Count);
+        Assert.Contains("technical.bollinger-squeeze-breakdown@1.1.0", disabledIds);
         Assert.Contains("technical.bollinger-squeeze-breakout@2.0.0", disabledIds);
         Assert.Contains("technical.ema21-trend-pullback@2.0.0", disabledIds);
         Assert.Contains("technical.ema21-rejection-short@1.0.0", disabledIds);

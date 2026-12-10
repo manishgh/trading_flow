@@ -73,7 +73,6 @@ public sealed class StrategyArtifactCatalogTests
             new[]
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
-                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
