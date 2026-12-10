@@ -245,6 +245,89 @@ public sealed class TechnicalExecutionEngineTests
         Assert.Equal(10m, result.ExitPrice);
     }
 
+    [Fact]
+    public void EvaluateShortBarForExit_ChecksTrailingStopTargetAndLowestLowWatermark()
+    {
+        var strategy = CreateStrategy() with
+        {
+            ExitRules = CreateStrategy().ExitRules with
+            {
+                EnableAtrTrailingStop = true,
+                TrailingActivationR = 1.0m,
+                TrailingStopAtrMultiple = 1.0m,
+                MaxHoldHours = 10_000m,
+                ExitOnLogPriceFade = false,
+                ExitOnMacdHistogramNegative = false
+            }
+        };
+        var engine = new TechnicalExecutionEngine();
+        var snapshot = CreateSnapshot(currentPrice: 9.2m, vwap: 10m) with { Atr = 0.5m };
+        var openBar = new OhlcvBar("TEST", DateTimeOffset.UtcNow, "1d", 9.4m, 9.5m, 8.8m, 9.2m, 1000m);
+        var stop = 11m;
+        var lowestLow = 9.0m; // profitR = (10 - 9) / 1 = 1.0R -> trailingStop = 9.0 + 0.5 = 9.5 (tightens stop from 11 to 9.5)
+
+        var stopped = engine.EvaluateShortBarForExit(
+            strategy,
+            openBar,
+            snapshot,
+            entryPrice: 10m,
+            initialStopLossPrice: 11m,
+            takeProfitPrice: 7m,
+            entryTimestamp: openBar.Timestamp.AddDays(-1),
+            stopDistance: 1m,
+            barsHeld: 2,
+            ref stop,
+            ref lowestLow);
+
+        Assert.Equal(9.5m, stop);
+        Assert.Equal("trailing_stop", stopped.ExitReason);
+        Assert.Equal(9.5m, stopped.ExitPrice);
+
+        // When price stays below the stop and above take-profit, lowestLow updates downward.
+        var holdingBar = new OhlcvBar("TEST", DateTimeOffset.UtcNow, "1d", 9.3m, 9.4m, 8.7m, 9.0m, 1000m);
+        var holdStop = 11m;
+        var holdLowest = 9.0m;
+        var held = engine.EvaluateShortBarForExit(
+            strategy,
+            holdingBar,
+            snapshot,
+            entryPrice: 10m,
+            initialStopLossPrice: 11m,
+            takeProfitPrice: 7m,
+            entryTimestamp: holdingBar.Timestamp.AddDays(-1),
+            stopDistance: 1m,
+            barsHeld: 2,
+            ref holdStop,
+            ref holdLowest);
+
+        Assert.Null(held.ExitReason);
+        Assert.Equal(8.7m, holdLowest);
+    }
+
+    [Fact]
+    public void ShouldExitShortOnConfirmedVwapReclaim_WhenConsecutiveBufferedReclaims_ReturnsTrue()
+    {
+        var strategy = CreateStrategy(enableConfirmedVwapExit: true);
+        var snapshots = new[]
+        {
+            CreateSnapshot(currentPrice: 9.80m, vwap: 10.00m) with { Atr = 1.0m },
+            CreateSnapshot(currentPrice: 10.20m, vwap: 10.00m) with { Atr = 1.0m },
+            CreateSnapshot(currentPrice: 10.18m, vwap: 10.00m) with { Atr = 1.0m }
+        };
+
+        var shouldExit = new TechnicalExecutionEngine().ShouldExitShortOnConfirmedVwapReclaim(
+            strategy,
+            snapshots,
+            index: 2,
+            entryIndex: 0,
+            entryPrice: 10.0m,
+            stopDistance: 1.0m,
+            lowestLowSinceEntry: 9.5m,
+            barsHeld: 6);
+
+        Assert.True(shouldExit);
+    }
+
     private static IndicatorSnapshot CreateSnapshot(decimal currentPrice, decimal vwap)
     {
         return new IndicatorSnapshot(

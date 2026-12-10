@@ -324,52 +324,39 @@ public sealed partial class BacktestRunner
 
             if (exitPrice.HasValue && exitReason is not null)
             {
-                // In backtest, for technical exit, we exit on next bar open
-                if (!IsPriceTriggeredExitReason(exitReason))
-                {
-                    var observations = new List<BacktestExitCondition>();
-                    if (confirmedVwapFailure) observations.Add(BacktestExitCondition.ConfirmedVwapFailure);
-                    technicalEngine.GetTechnicalOrTimeExitReason(strategy, snapshots[i], barsHeld, bar.Timestamp,
-                        entryTimestamp, exitPriceLogTrend?.Slope, exitVolumeLogTrend?.Slope, previousSnapshot, observations);
-                    ObserveLongScheduledExits(strategy, bars, snapshots, i, membership, exitReason, observations);
-                    if (exitReason == TechnicalExecutionEngine.PreEarningsExitReason)
-                    {
-                        observations.Add(BacktestExitCondition.PreEarningsExit);
-                        RecordBacktestPreEarningsExit();
-                    }
-                    else if (exitReason == TechnicalExecutionEngine.AdverseNewsReversalExitReason)
-                    {
-                        observations.Add(BacktestExitCondition.AdverseNewsReversalExit);
-                    }
-                    var evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, strategy, observations, candidateSessionSchedules);
-                    var nextExitIndex = FindNextValidExecutionBarIndex(
+                var finalized = TryFinalizeCompletedBarExit(
+                    new CandidateReplayContext(
+                        run,
+                        candidateId,
+                        strategy,
+                        signal,
+                        IsShort: false,
+                        entryTimestamp,
+                        entryPrice,
+                        initialStopLossPrice,
+                        takeProfitPrice,
+                        stopDistance,
+                        relativeVolume,
+                        approximateTradeAmount,
                         bars,
-                        i + 1,
-                        strategy);
-                    if (nextExitIndex >= bars.Count)
-                    {
-                        pendingExit ??= PendingExitDecision(run, exitReason, evidence);
-                        continue;
-                    }
-
-                    var nextBar = bars[nextExitIndex];
-                    var nextRelativeVolume = run.Engine.PrecommittedLiquidationSourceUtc == nextBar.Timestamp
-                        ? snapshots[i].RelativeVolume ?? relativeVolume
-                        : snapshots[nextExitIndex].RelativeVolume ?? relativeVolume;
-                    var nextExitPrice = ApplyLongExitSlippage(nextBar.Open, nextRelativeVolume, strategy, approximateTradeAmount);
-                    auditor.LogEvent(signal.Ticker, strategy.StrategyName, nextBar.Timestamp, TradingFlow.Engine.Execution.ExecutionState.PositionClosed, $"Exit via {exitReason} at {nextExitPrice}", candidateId);
-                    return (BuildCandidate(candidateId, strategy, signal, "long", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice, nextBar.Timestamp, nextExitPrice, exitReason, stopDistance, bars[entryIndex - 1].Volume)
-                        with { ExitEvidence = evidence }, nextExitIndex);
-                }
-
-                var isProtectiveExit = IsPriceTriggeredExitReason(exitReason);
-                var slippedExitPrice = ApplyLongExitSlippage(
+                        snapshots,
+                        entryIndex,
+                        technicalEngine,
+                        membership,
+                        auditor),
+                    i,
                     exitPrice.Value,
-                    snapshots[i].RelativeVolume ?? relativeVolume,
-                    strategy,
-                    approximateTradeAmount);
-                auditor.LogEvent(signal.Ticker, strategy.StrategyName, bar.Timestamp, TradingFlow.Engine.Execution.ExecutionState.PositionClosed, $"Exit via {exitReason} at {slippedExitPrice}", candidateId);
-                return (BuildCandidate(candidateId, strategy, signal, "long", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice, bar.Timestamp, isProtectiveExit ? exitPrice.Value : slippedExitPrice, exitReason, stopDistance, bars[entryIndex - 1].Volume), i);
+                    exitReason,
+                    confirmedVwapFailure,
+                    barsHeld,
+                    previousSnapshot,
+                    exitPriceLogTrend?.Slope,
+                    exitVolumeLogTrend?.Slope,
+                    ref pendingExit);
+                if (finalized is not null)
+                {
+                    return finalized;
+                }
             }
         }
 
@@ -537,7 +524,7 @@ public sealed partial class BacktestRunner
                 return (BuildCandidate(candidateId, strategy, signal, "short", entryTimestamp, entryPrice, initialStopLossPrice, takeProfitPrice, bar.Timestamp, takeProfitPrice, "take_profit", stopDistance, bars[entryIndex - 1].Volume), i);
             }
 
-            var confirmedVwapReclaim = ShouldExitShortOnConfirmedVwapReclaim(strategy, snapshots, i, entryIndex,
+            var confirmedVwapReclaim = technicalEngine.ShouldExitShortOnConfirmedVwapReclaim(strategy, snapshots, i, entryIndex,
                 entryPrice, stopDistance, Math.Min(lowestLowSinceEntry, bar.Low), barsHeld);
             var strategyWithoutTrailing = strategy with
             {
@@ -546,7 +533,7 @@ public sealed partial class BacktestRunner
             var previousSnapshot = previousEligibleIndex >= 0 ? snapshots[previousEligibleIndex] : null;
             var (exitPrice, exitReason) = confirmedVwapReclaim
                 ? ((decimal?)bar.Close, "confirmed_vwap_reclaim")
-                : EvaluateShortBarForExit(
+                : technicalEngine.EvaluateShortBarForExit(
                 strategyWithoutTrailing,
                 bar,
                 snapshots[i],
@@ -578,91 +565,39 @@ public sealed partial class BacktestRunner
 
             if (exitPrice.HasValue && exitReason is not null)
             {
-                if (!IsPriceTriggeredExitReason(exitReason))
-                {
-                    var observations = new List<BacktestExitCondition>();
-                    if (confirmedVwapReclaim) observations.Add(BacktestExitCondition.ConfirmedVwapReclaim);
-                    TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(strategy, snapshots[i], barsHeld,
-                        bar.Timestamp, entryTimestamp, previousSnapshot, observations);
-                    if (exitReason == TechnicalExecutionEngine.PreEarningsExitReason)
-                    {
-                        observations.Add(BacktestExitCondition.PreEarningsExit);
-                        RecordBacktestPreEarningsExit();
-                    }
-                    else if (exitReason == TechnicalExecutionEngine.AdverseNewsReversalExitReason)
-                    {
-                        observations.Add(BacktestExitCondition.AdverseNewsReversalExit);
-                    }
-                    var evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, strategy, observations, candidateSessionSchedules);
-                    var nextExitIndex = FindNextValidExecutionBarIndex(
-                        bars,
-                        i + 1,
-                        strategy);
-                    if (nextExitIndex >= bars.Count)
-                    {
-                        pendingExit ??= PendingExitDecision(run, exitReason, evidence);
-                        continue;
-                    }
-
-                    var nextBar = bars[nextExitIndex];
-                    var nextRelativeVolume = run.Engine.PrecommittedLiquidationSourceUtc == nextBar.Timestamp
-                        ? snapshots[i].RelativeVolume ?? relativeVolume
-                        : snapshots[nextExitIndex].RelativeVolume ?? relativeVolume;
-                    var nextExitPrice = ApplyShortExitSlippage(
-                        nextBar.Open,
-                        nextRelativeVolume,
-                        strategy,
-                        approximateTradeAmount);
-                    auditor.LogEvent(
-                        signal.Ticker,
-                        strategy.StrategyName,
-                        nextBar.Timestamp,
-                        TradingFlow.Engine.Execution.ExecutionState.PositionClosed,
-                        $"Short exit via {exitReason} at {nextExitPrice}",
-                        candidateId);
-                    return (BuildCandidate(
+                var finalized = TryFinalizeCompletedBarExit(
+                    new CandidateReplayContext(
+                        run,
                         candidateId,
                         strategy,
                         signal,
-                        "short",
+                        IsShort: true,
                         entryTimestamp,
                         entryPrice,
                         initialStopLossPrice,
                         takeProfitPrice,
-                        nextBar.Timestamp,
-                        nextExitPrice,
-                        exitReason,
                         stopDistance,
-                        bars[entryIndex - 1].Volume) with { ExitEvidence = evidence }, nextExitIndex);
-                }
-
-                var isProtectiveExit = IsPriceTriggeredExitReason(exitReason);
-                var slippedExitPrice = ApplyShortExitSlippage(
+                        relativeVolume,
+                        approximateTradeAmount,
+                        bars,
+                        snapshots,
+                        entryIndex,
+                        technicalEngine,
+                        Membership: null,
+                        auditor),
+                    i,
                     exitPrice.Value,
-                    snapshots[i].RelativeVolume ?? relativeVolume,
-                    strategy,
-                    approximateTradeAmount);
-                auditor.LogEvent(
-                    signal.Ticker,
-                    strategy.StrategyName,
-                    bar.Timestamp,
-                    TradingFlow.Engine.Execution.ExecutionState.PositionClosed,
-                    $"Short exit via {exitReason} at {slippedExitPrice}",
-                    candidateId);
-                return (BuildCandidate(
-                    candidateId,
-                    strategy,
-                    signal,
-                    "short",
-                    entryTimestamp,
-                    entryPrice,
-                    initialStopLossPrice,
-                    takeProfitPrice,
-                    bar.Timestamp,
-                    isProtectiveExit ? exitPrice.Value : slippedExitPrice,
                     exitReason,
-                    stopDistance,
-                    bars[entryIndex - 1].Volume), i);
+                    confirmedVwapReclaim,
+                    barsHeld,
+                    previousSnapshot,
+                    exitPriceLogSlope: null,
+                    exitVolumeLogSlope: null,
+                    ref pendingExit);
+                if (finalized is not null)
+                {
+                    return finalized;
+                }
             }
         }
 
@@ -671,155 +606,181 @@ public sealed partial class BacktestRunner
             with { PendingExitDecision = pendingExit }, bars.Count - 1);
     }
 
-    // Decide whether a completed bar closes the short: stop and target only when those orders exist, then the short technical
-    // exits (returned at the bar close and filled by the caller at the next open), then the bar-count limit.
-    private static (decimal? ExitPrice, string? ExitReason) EvaluateShortBarForExit(
-        StrategyDefinition strategy,
-        OhlcvBar bar,
-        IndicatorSnapshot snapshot,
-        decimal entryPrice,
-        decimal initialStopLossPrice,
-        decimal takeProfitPrice,
-        DateTimeOffset entryTimestamp,
-        decimal stopDistance,
+    // Immutable per-candidate replay state shared across exit finalization helpers to prevent positional parameter mixups.
+    private readonly record struct CandidateReplayContext(
+        BacktestRunConfig Run,
+        string CandidateId,
+        StrategyDefinition Strategy,
+        TradeSignal Signal,
+        bool IsShort,
+        DateTimeOffset EntryTimestamp,
+        decimal EntryPrice,
+        decimal InitialStopLossPrice,
+        decimal TakeProfitPrice,
+        decimal StopDistance,
+        decimal RelativeVolume,
+        decimal ApproximateTradeAmount,
+        IReadOnlyList<OhlcvBar> Bars,
+        IReadOnlyList<IndicatorSnapshot> Snapshots,
+        int EntryIndex,
+        TechnicalExecutionEngine TechnicalEngine,
+        TradingFlow.Engine.Abstractions.UniverseMembership? Membership,
+        ExecutionAuditor Auditor);
+
+    // Finalizes a completed-bar exit for either long or short replay: non-price exits record causal evidence and fill at the
+    // next executable session open (or store a pending decision when no next bar exists), while price-triggered exits close
+    // on the current bar. Returns null only when a scheduled exit falls beyond the loaded bar horizon.
+    private (BacktestCandidateTrade Candidate, int ExitIndex)? TryFinalizeCompletedBarExit(
+        CandidateReplayContext context,
+        int barIndex,
+        decimal exitPrice,
+        string exitReason,
+        bool confirmedVwapExit,
         int barsHeld,
-        ref decimal currentStopLossPrice,
-        ref decimal lowestLowSinceEntry,
-        IndicatorSnapshot? previousSnapshot = null)
+        IndicatorSnapshot? previousSnapshot,
+        decimal? exitPriceLogSlope,
+        decimal? exitVolumeLogSlope,
+        ref BacktestPendingExitDecision? pendingExit)
     {
-        if (strategy.ExitRules.EnableAtrTrailingStop &&
-            strategy.ExitRules.ResolveVolatilityUnit(snapshot) is { } atr &&
-            atr > 0)
+        var bar = context.Bars[barIndex];
+        var direction = context.IsShort ? "short" : "long";
+        var auditPrefix = context.IsShort ? "Short exit via" : "Exit via";
+        var entryBarVolume = context.Bars[context.EntryIndex - 1].Volume;
+
+        if (!IsPriceTriggeredExitReason(exitReason))
         {
-            var profitR = (entryPrice - lowestLowSinceEntry) / stopDistance;
-            if (profitR >= strategy.ExitRules.TrailingActivationR)
+            var observations = CollectCompletedExitObservations(
+                context,
+                barIndex,
+                barsHeld,
+                previousSnapshot,
+                confirmedVwapExit,
+                exitPriceLogSlope,
+                exitVolumeLogSlope,
+                exitReason);
+            var evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, context.Strategy, observations, candidateSessionSchedules);
+            var nextExitIndex = FindNextValidExecutionBarIndex(context.Bars, barIndex + 1, context.Strategy);
+            if (nextExitIndex >= context.Bars.Count)
             {
-                var trailingStop = lowestLowSinceEntry + (strategy.ExitRules.TrailingStopAtrMultiple * atr);
-                currentStopLossPrice = Math.Min(initialStopLossPrice, Math.Min(currentStopLossPrice, trailingStop));
+                pendingExit ??= PendingExitDecision(context.Run, exitReason, evidence);
+                return null;
             }
+
+            var nextBar = context.Bars[nextExitIndex];
+            var nextRelativeVolume = context.Run.Engine.PrecommittedLiquidationSourceUtc == nextBar.Timestamp
+                ? context.Snapshots[barIndex].RelativeVolume ?? context.RelativeVolume
+                : context.Snapshots[nextExitIndex].RelativeVolume ?? context.RelativeVolume;
+            var nextExitPrice = context.IsShort
+                ? ApplyShortExitSlippage(nextBar.Open, nextRelativeVolume, context.Strategy, context.ApproximateTradeAmount)
+                : ApplyLongExitSlippage(nextBar.Open, nextRelativeVolume, context.Strategy, context.ApproximateTradeAmount);
+            context.Auditor.LogEvent(
+                context.Signal.Ticker,
+                context.Strategy.StrategyName,
+                nextBar.Timestamp,
+                ExecutionState.PositionClosed,
+                $"{auditPrefix} {exitReason} at {nextExitPrice}",
+                context.CandidateId);
+            return (BuildCandidate(
+                context.CandidateId,
+                context.Strategy,
+                context.Signal,
+                direction,
+                context.EntryTimestamp,
+                context.EntryPrice,
+                context.InitialStopLossPrice,
+                context.TakeProfitPrice,
+                nextBar.Timestamp,
+                nextExitPrice,
+                exitReason,
+                context.StopDistance,
+                entryBarVolume) with { ExitEvidence = evidence }, nextExitIndex);
         }
 
-        if (strategy.ExitRules.HasProtectiveStop && bar.High >= currentStopLossPrice)
-        {
-            var exitReason = currentStopLossPrice < initialStopLossPrice ? "trailing_stop" : "stop_loss";
-            return (currentStopLossPrice, exitReason);
-        }
-
-        if (strategy.ExitRules.HasProfitTarget && bar.Low <= takeProfitPrice)
-        {
-            return (takeProfitPrice, "take_profit");
-        }
-
-        var scheduledReason = TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(strategy, snapshot, barsHeld, bar.Timestamp, entryTimestamp, previousSnapshot);
-        if (scheduledReason is not null)
-        {
-            return (bar.Close, scheduledReason);
-        }
-
-        lowestLowSinceEntry = Math.Min(lowestLowSinceEntry, bar.Low);
-        return (null, null);
+        var barRelativeVolume = context.Snapshots[barIndex].RelativeVolume ?? context.RelativeVolume;
+        var slippedExitPrice = context.IsShort
+            ? ApplyShortExitSlippage(exitPrice, barRelativeVolume, context.Strategy, context.ApproximateTradeAmount)
+            : ApplyLongExitSlippage(exitPrice, barRelativeVolume, context.Strategy, context.ApproximateTradeAmount);
+        context.Auditor.LogEvent(
+            context.Signal.Ticker,
+            context.Strategy.StrategyName,
+            bar.Timestamp,
+            ExecutionState.PositionClosed,
+            $"{auditPrefix} {exitReason} at {slippedExitPrice}",
+            context.CandidateId);
+        return (BuildCandidate(
+            context.CandidateId,
+            context.Strategy,
+            context.Signal,
+            direction,
+            context.EntryTimestamp,
+            context.EntryPrice,
+            context.InitialStopLossPrice,
+            context.TakeProfitPrice,
+            bar.Timestamp,
+            exitPrice,
+            exitReason,
+            context.StopDistance,
+            entryBarVolume), barIndex);
     }
 
+    // Gathers all true completed-bar exit predicates in evaluation precedence so causal exit evidence records every
+    // simultaneous scheduled condition (VWAP confirmation, technical/time rules, entry-factor/off-list, pre-earnings, news).
+    private List<BacktestExitCondition> CollectCompletedExitObservations(
+        CandidateReplayContext context,
+        int barIndex,
+        int barsHeld,
+        IndicatorSnapshot? previousSnapshot,
+        bool confirmedVwapExit,
+        decimal? exitPriceLogSlope,
+        decimal? exitVolumeLogSlope,
+        string exitReason)
+    {
+        var observations = new List<BacktestExitCondition>();
+        if (context.IsShort)
+        {
+            if (confirmedVwapExit) observations.Add(BacktestExitCondition.ConfirmedVwapReclaim);
+            TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(
+                context.Strategy,
+                context.Snapshots[barIndex],
+                barsHeld,
+                context.Bars[barIndex].Timestamp,
+                context.EntryTimestamp,
+                previousSnapshot,
+                observations);
+        }
+        else
+        {
+            if (confirmedVwapExit) observations.Add(BacktestExitCondition.ConfirmedVwapFailure);
+            context.TechnicalEngine.GetTechnicalOrTimeExitReason(
+                context.Strategy,
+                context.Snapshots[barIndex],
+                barsHeld,
+                context.Bars[barIndex].Timestamp,
+                context.EntryTimestamp,
+                exitPriceLogSlope,
+                exitVolumeLogSlope,
+                previousSnapshot,
+                observations);
+            ObserveLongScheduledExits(context.Strategy, context.Bars, context.Snapshots, barIndex, context.Membership, exitReason, observations);
+        }
 
+        if (exitReason == TechnicalExecutionEngine.PreEarningsExitReason)
+        {
+            observations.Add(BacktestExitCondition.PreEarningsExit);
+            RecordBacktestPreEarningsExit();
+        }
+        else if (exitReason == TechnicalExecutionEngine.AdverseNewsReversalExitReason)
+        {
+            observations.Add(BacktestExitCondition.AdverseNewsReversalExit);
+        }
+
+        return observations;
+    }
 
     private static bool IsPriceTriggeredExitReason(string exitReason) =>
         exitReason.Equals("take_profit", StringComparison.OrdinalIgnoreCase) ||
         exitReason.Equals("trailing_stop", StringComparison.OrdinalIgnoreCase) ||
         exitReason.StartsWith("stop_loss", StringComparison.OrdinalIgnoreCase);
-
-    private static bool ShouldExitLongOnConfirmedVwapFailure(
-        StrategyDefinition strategy,
-        IReadOnlyList<IndicatorSnapshot> snapshots,
-        int index,
-        int entryIndex,
-        decimal entryPrice,
-        decimal stopDistance,
-        decimal highestHighSinceEntry,
-        int barsHeld)
-    {
-        if (!strategy.ExitRules.EnableConfirmedVwapExit ||
-            barsHeld < strategy.ExitRules.MinHoldBarsBeforeTechnicalExit ||
-            stopDistance <= 0)
-        {
-            return false;
-        }
-
-        if (strategy.ExitRules.DisableConfirmedVwapExitAfterR is { } disableAfterR &&
-            ((highestHighSinceEntry - entryPrice) / stopDistance) >= disableAfterR)
-        {
-            return false;
-        }
-
-        var confirmationBars = Math.Max(strategy.ExitRules.ConfirmedVwapExitBars, 1);
-        if (index - confirmationBars + 1 < entryIndex)
-        {
-            return false;
-        }
-
-        for (var i = index - confirmationBars + 1; i <= index; i++)
-        {
-            var snapshot = snapshots[i];
-            if (snapshot.Vwap is null || snapshot.Atr is null)
-            {
-                return false;
-            }
-
-            var failureLevel = snapshot.Vwap.Value - (snapshot.Atr.Value * strategy.ExitRules.ConfirmedVwapExitAtrBuffer);
-            if (snapshot.CurrentPrice >= failureLevel)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
-
-    private static bool ShouldExitShortOnConfirmedVwapReclaim(
-        StrategyDefinition strategy,
-        IReadOnlyList<IndicatorSnapshot> snapshots,
-        int index,
-        int entryIndex,
-        decimal entryPrice,
-        decimal stopDistance,
-        decimal lowestLowSinceEntry,
-        int barsHeld)
-    {
-        if (!strategy.ExitRules.EnableConfirmedVwapExit ||
-            barsHeld < strategy.ExitRules.MinHoldBarsBeforeTechnicalExit ||
-            stopDistance <= 0)
-        {
-            return false;
-        }
-
-        if (strategy.ExitRules.DisableConfirmedVwapExitAfterR is { } disableAfterR &&
-            ((entryPrice - lowestLowSinceEntry) / stopDistance) >= disableAfterR)
-        {
-            return false;
-        }
-
-        var confirmationBars = Math.Max(strategy.ExitRules.ConfirmedVwapExitBars, 1);
-        if (index - confirmationBars + 1 < entryIndex)
-        {
-            return false;
-        }
-
-        for (var i = index - confirmationBars + 1; i <= index; i++)
-        {
-            var snapshot = snapshots[i];
-            if (snapshot.Vwap is null || snapshot.Atr is null)
-            {
-                return false;
-            }
-
-            var reclaimLevel = snapshot.Vwap.Value + (snapshot.Atr.Value * strategy.ExitRules.ConfirmedVwapExitAtrBuffer);
-            if (snapshot.CurrentPrice <= reclaimLevel)
-            {
-                return false;
-            }
-        }
-
-        return true;
-    }
 
     private static decimal ApplyLongExitSlippage(
         decimal price,

@@ -1171,6 +1171,7 @@ public sealed class WorkspacePagesTests
         var warmupQueue = WebFile("WarmupQueueEndpoints.cs");
         var preparation = WebFile("PreparationEndpoints.cs");
         var candidates = WebFile("CandidateWorkflowEndpoints.cs");
+        var operationalStreams = WebFile("OperationalStreamEndpoints.cs");
 
         foreach (var route in new[]
                  {
@@ -1183,10 +1184,11 @@ public sealed class WorkspacePagesTests
         {
             Assert.Contains(route, apiV1);
         }
-        Assert.Contains("/api/v1/wishlists/{wishlistId:guid}/quotes/stream", program);
-        Assert.Contains("/api/v1/wishlists/{wishlistId:guid}/activity/stream", program);
-        Assert.Contains("/health", program);
-        Assert.Contains("/api/operations/reconciliations/{reconciliationId:guid}/ack", program);
+        Assert.Contains("MapOperationalStreamEndpoints()", program);
+        Assert.Contains("/api/v1/wishlists/{wishlistId:guid}/quotes/stream", operationalStreams);
+        Assert.Contains("/api/v1/wishlists/{wishlistId:guid}/activity/stream", operationalStreams);
+        Assert.Contains("/health", operationalStreams);
+        Assert.Contains("/api/operations/reconciliations/{reconciliationId:guid}/ack", operationalStreams);
         Assert.Contains("/login", auth);
         Assert.Contains("/me", auth);
         Assert.Contains("/logout", auth);

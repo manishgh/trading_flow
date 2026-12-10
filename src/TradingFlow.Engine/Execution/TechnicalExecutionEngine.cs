@@ -317,6 +317,63 @@ public sealed class TechnicalExecutionEngine
         return (null, null);
     }
 
+    /// <summary>
+    /// Evaluates supported short exits on one completed bar with existing protection before technical or time exits,
+    /// mirroring <see cref="EvaluateBarForExit"/> so backtest and live short execution share identical precedence.
+    /// Updates <paramref name="currentStopLossPrice"/> when ATR trailing is active and <paramref name="lowestLowSinceEntry"/>
+    /// when the position remains open.
+    /// </summary>
+    public (decimal? ExitPrice, string? ExitReason) EvaluateShortBarForExit(
+        StrategyDefinition strategy,
+        OhlcvBar bar,
+        IndicatorSnapshot snapshot,
+        decimal entryPrice,
+        decimal initialStopLossPrice,
+        decimal takeProfitPrice,
+        DateTimeOffset entryTimestamp,
+        decimal stopDistance,
+        int barsHeld,
+        ref decimal currentStopLossPrice,
+        ref decimal lowestLowSinceEntry,
+        IndicatorSnapshot? previousSnapshot = null)
+    {
+        RequireSupportedExitPolicy(strategy);
+        currentStopLossPrice = CalculateEffectiveShortStopLoss(
+            strategy,
+            snapshot,
+            entryPrice,
+            stopDistance,
+            initialStopLossPrice,
+            currentStopLossPrice,
+            lowestLowSinceEntry);
+
+        if (strategy.ExitRules.HasProtectiveStop && bar.High >= currentStopLossPrice)
+        {
+            var exitReason = currentStopLossPrice < initialStopLossPrice ? "trailing_stop" : "stop_loss";
+            return (currentStopLossPrice, exitReason);
+        }
+
+        if (strategy.ExitRules.HasProfitTarget && bar.Low <= takeProfitPrice)
+        {
+            return (takeProfitPrice, "take_profit");
+        }
+
+        var scheduledReason = GetShortTechnicalOrTimeExitReason(
+            strategy,
+            snapshot,
+            barsHeld,
+            bar.Timestamp,
+            entryTimestamp,
+            previousSnapshot);
+        if (scheduledReason is not null)
+        {
+            return (bar.Close, scheduledReason);
+        }
+
+        lowestLowSinceEntry = Math.Min(lowestLowSinceEntry, bar.Low);
+        return (null, null);
+    }
+
     // The short side's technical exits (after the minimum hold), then the bar-count and hour limits, read from one observation:
     // shared by the daily and decision-hour backtest builders and research signal studies. Returns
     // the first exit reason or null; optional observations retain all true conditions in the same precedence.
@@ -602,6 +659,58 @@ public sealed class TechnicalExecutionEngine
 
             var failureLevel = snapshot.Vwap.Value - (snapshot.Atr.Value * strategy.ExitRules.ConfirmedVwapExitAtrBuffer);
             if (snapshot.CurrentPrice >= failureLevel)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// Evaluates whether a short position must cover on confirmed VWAP reclaim after consecutive closes above
+    /// session VWAP plus the configured ATR buffer, honoring <see cref="ExitRules.MinHoldBarsBeforeTechnicalExit"/>
+    /// and <see cref="ExitRules.DisableConfirmedVwapExitAfterR"/>.
+    /// </summary>
+    public bool ShouldExitShortOnConfirmedVwapReclaim(
+        StrategyDefinition strategy,
+        IReadOnlyList<IndicatorSnapshot> snapshots,
+        int index,
+        int entryIndex,
+        decimal entryPrice,
+        decimal stopDistance,
+        decimal lowestLowSinceEntry,
+        int barsHeld)
+    {
+        if (!strategy.ExitRules.EnableConfirmedVwapExit ||
+            barsHeld < strategy.ExitRules.MinHoldBarsBeforeTechnicalExit ||
+            stopDistance <= 0)
+        {
+            return false;
+        }
+
+        if (strategy.ExitRules.DisableConfirmedVwapExitAfterR is { } disableAfterR &&
+            ((entryPrice - lowestLowSinceEntry) / stopDistance) >= disableAfterR)
+        {
+            return false;
+        }
+
+        var confirmationBars = Math.Max(strategy.ExitRules.ConfirmedVwapExitBars, 1);
+        if (index - confirmationBars + 1 < entryIndex)
+        {
+            return false;
+        }
+
+        for (var i = index - confirmationBars + 1; i <= index; i++)
+        {
+            var snapshot = snapshots[i];
+            if (snapshot.Vwap is null || snapshot.Atr is null)
+            {
+                return false;
+            }
+
+            var reclaimLevel = snapshot.Vwap.Value + (snapshot.Atr.Value * strategy.ExitRules.ConfirmedVwapExitAtrBuffer);
+            if (snapshot.CurrentPrice <= reclaimLevel)
             {
                 return false;
             }

@@ -214,6 +214,133 @@ public sealed class RunConfigParsingTests
         Assert.Empty(run.Strategies);
     }
 
+    /// <summary>
+    /// Verifies that structured <see cref="RunConfigWriter.SaveTempConfig"/> round-trips portfolio, execution,
+    /// custom <c>universe.rank</c>, discovery (<c>FixedAtLaunch</c>), and news settings, rejects commented-out
+    /// <c>max_concurrent_positions</c> profiles, and blocks unsafe YAML scalars.
+    /// </summary>
+    [Fact]
+    public void SaveTempConfig_RoundTripsStructuredPaperProfileAndRejectsUnsafeScalarsOrCommentedLimits()
+    {
+        var repository = FindRepositoryRoot();
+        var root = Path.Combine(Path.GetTempPath(), $"tradingflow-save-temp-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var reader = new SimpleYamlReader();
+            var (catalog, sourcePath) = CreateEntryWindowCatalog(root, repository, reader, window: null);
+            var experiments = new StrategyExperimentArtifactStore(
+                Path.Combine(root, "experiments"),
+                catalog,
+                reader,
+                AtomicFileArtifactWriter.Instance);
+            var writer = new RunConfigWriter(
+                new ProjectPaths(root),
+                reader,
+                AtomicFileArtifactWriter.Instance,
+                catalog,
+                experiments,
+                new StrategyAuthorizationTestRegistry());
+            var experiment = writer.RegisterPaperExperiment(
+                sourcePath,
+                "1.0.2",
+                "test-fixture",
+                Guid.NewGuid(),
+                new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero));
+
+            var baseProfile = File.ReadAllText(Path.Combine(repository, "configs", "paper", "alpaca-paper.yaml"))
+                .Replace("\r\n", "\n", StringComparison.Ordinal);
+            var customRankProfilePath = Path.Combine(root, "paper-custom-rank.yaml");
+            File.WriteAllText(customRankProfilePath, baseProfile + """
+
+  rank:
+    weights_version: custom-v2
+    swing:
+      model_edge: 0.40
+      market_structure: 0.25
+      catalyst: 0.15
+      technical_state: 0.15
+      liquidity: 0.05
+    catalyst_weights:
+      er: 1.35
+    veto_penalty: 0.55
+    liquidity_spread_ceiling_bps: 42
+""");
+
+            var wishlistId = Guid.NewGuid();
+            var generatedPath = writer.SaveTempConfig(
+                customRankProfilePath,
+                ["AAPL", "MSFT"],
+                experiment,
+                StrategySelectionMode.RunPaperExperiment,
+                orderExpiration: "day",
+                entryOrderType: "market",
+                allowExtendedHoursTrading: false,
+                resolvedScreenerQuery: "sh_price_o10",
+                runName: "structured-roundtrip",
+                newsEnabled: true,
+                wishlistId: wishlistId,
+                wishlistName: "Core Swing",
+                universeSource: "wishlist",
+                selectedSourceTickers: ["AAPL", "MSFT"],
+                resolvedScreenerTickers: ["NVDA"],
+                maxConcurrentPositions: 4,
+                paperMembershipMode: TradingFlow.Contracts.V1.PaperMembershipModes.FixedAtLaunch);
+
+            var parsed = reader.ReadBacktestRun(generatedPath);
+            Assert.Equal("paper", parsed.Mode);
+            Assert.Equal(4, parsed.Portfolio.MaxConcurrentPositions);
+            Assert.Equal("day", parsed.Execution.OrderExpiration);
+            Assert.Equal("market", parsed.Execution.EntryOrderType);
+            Assert.NotNull(parsed.Universe);
+            Assert.Equal("resolved_snapshot", parsed.Universe!.Mode);
+            Assert.Equal("Core Swing", parsed.Universe.WishlistName);
+            Assert.Equal("sh_price_o10", parsed.Universe.ResolvedScreenerQuery);
+            Assert.NotNull(parsed.Rank);
+            Assert.Equal("custom-v2", parsed.Rank!.WeightsVersion);
+            Assert.Equal(0.40m, parsed.Rank.Swing.ModelEdge);
+            Assert.Equal(1.35m, parsed.Rank.CatalystWeights[UniverseRankConfig.EarningsCatalyst]);
+            Assert.Equal(0.55m, parsed.Rank.VetoPenalty);
+            Assert.Equal(42m, parsed.Rank.LiquiditySpreadCeilingBps);
+            Assert.NotNull(parsed.Discovery);
+            Assert.Null(parsed.Discovery!.WishlistId);
+            Assert.True(String.IsNullOrEmpty(parsed.Discovery.FinvizQuery));
+            Assert.Equal(120, parsed.News.MaxArticlesPerTicker);
+            Assert.Equal(3, parsed.News.SentimentTimeoutSeconds);
+
+            // Commented-out max_concurrent_positions must not bypass the profile guard.
+            var commentedLimitPath = Path.Combine(root, "paper-commented-limit.yaml");
+            File.WriteAllText(
+                commentedLimitPath,
+                baseProfile.Replace("  max_concurrent_positions: 5", "  # max_concurrent_positions: 5", StringComparison.Ordinal));
+            Assert.Throws<InvalidOperationException>(() => writer.SaveTempConfig(
+                commentedLimitPath,
+                ["AAPL"],
+                experiment,
+                StrategySelectionMode.RunPaperExperiment,
+                maxConcurrentPositions: 3));
+
+            // Unsafe YAML control characters or '#' comment injection must be rejected.
+            Assert.Throws<InvalidDataException>(() => writer.SaveTempConfig(
+                customRankProfilePath,
+                ["AAPL"],
+                experiment,
+                StrategySelectionMode.RunPaperExperiment,
+                wishlistName: "Momentum #1"));
+            Assert.Throws<InvalidDataException>(() => writer.SaveTempConfig(
+                customRankProfilePath,
+                ["AAPL"],
+                experiment,
+                StrategySelectionMode.RunPaperExperiment,
+                wishlistName: "Line1\nmode: live"));
+        }
+        finally
+        {
+            Assert.Equal(Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar), Path.GetDirectoryName(root), ignoreCase: true);
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string FindRepositoryRoot()
     {
         var directory = new DirectoryInfo(AppContext.BaseDirectory);

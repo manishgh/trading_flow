@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Configuration;
-using TradingFlow.Contracts.Transport;
 using TradingFlow.Web.Services;
 
 namespace TradingFlow.Tests;
@@ -14,7 +13,6 @@ public sealed class AlpacaCredentialProviderTests
             new Dictionary<string, string?> { ["Alpaca:KeyId"] = "private-present-value" }).Build(), _ => null);
         var error = Assert.Throws<InvalidOperationException>(credentials.RequireProductionConfiguration);
         Assert.Contains("ALPACA_SECRET_KEY", error.Message);
-        Assert.Contains(WarmupServiceAuthentication.EnvironmentKey, error.Message);
         Assert.DoesNotContain("private-present-value", error.Message);
         Assert.DoesNotContain("Alpaca:KeyId", error.Message);
     }
@@ -28,7 +26,6 @@ public sealed class AlpacaCredentialProviderTests
         var error = Assert.Throws<InvalidOperationException>(credentials.RequireProductionConfiguration);
         Assert.Contains("ALPACA_KEY_ID", error.Message);
         Assert.Contains("ALPACA_SECRET_KEY", error.Message);
-        Assert.Contains(WarmupServiceAuthentication.EnvironmentKey, error.Message);
     }
 
     /// <summary>Explicit current-host environment values and current-host configuration both satisfy the required inputs.</summary>
@@ -46,7 +43,6 @@ public sealed class AlpacaCredentialProviderTests
 
     /// <summary>Builds an isolated host configuration without environment or repository settings providers.</summary>
     private static IConfiguration Configuration() => new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
-        ["Alpaca:KeyId"] = "fixture-host-key", ["Alpaca:SecretKey"] = "fixture-host-secret",
-        [WarmupServiceAuthentication.ConfigurationKey] = "fixture-service-key"
+        ["Alpaca:KeyId"] = "fixture-host-key", ["Alpaca:SecretKey"] = "fixture-host-secret"
     }).Build();
 }

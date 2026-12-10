@@ -396,6 +396,12 @@ public sealed class RunConfigWriter
             orderExpiration,
             allowExtendedHoursTrading);
         var rawYaml = File.ReadAllText(baseConfigPath);
+        if (maxConcurrentPositions is not null &&
+            !HasPortfolioMaxConcurrentPositionsDeclaration(rawYaml))
+        {
+            throw new InvalidOperationException("The paper profile must declare portfolio.max_concurrent_positions before applying the common account limit.");
+        }
+
         var baseConfig = yamlReader.ReadBacktestRun(baseConfigPath);
         var effectiveNewsEnabled = newsEnabled ?? baseConfig.News.Enabled;
         var tempName = SanitizeRunName(
@@ -412,177 +418,101 @@ public sealed class RunConfigWriter
             "web-paper-operator",
             EmptyOverrideDiff);
 
-        // Replace run_name
-        var lines = rawYaml.Split(new[] { "\r\n", "\r", "\n" }, StringSplitOptions.None).ToList();
-        for (var i = 0; i < lines.Count; i++)
-        {
-            if (lines[i].StartsWith("run_name:"))
-            {
-                lines[i] = $"run_name: {tempName}";
-                break;
-            }
-        }
+        var effectivePortfolio = maxConcurrentPositions is { } limit
+            ? baseConfig.Portfolio with { MaxConcurrentPositions = limit }
+            : baseConfig.Portfolio;
+        var effectiveOrderExpiration = !String.IsNullOrEmpty(orderExpiration)
+            ? orderExpiration
+            : baseConfig.Execution.OrderExpiration;
+        var effectiveEntryOrderType = !String.IsNullOrEmpty(entryOrderType)
+            ? entryOrderType
+            : baseConfig.Execution.EntryOrderType;
 
-        // Replace tickers and strategies blocks
         var newYaml = new StringBuilder();
-        var inTickers = false;
-        var inStrategies = false;
-        var skipScreenerBlock = false;
-        var skipNewsBlock = false;
-        var skipDiscoveryBlock = false;
-        var wrotePositionLimit = false;
-
-        foreach (var line in lines)
+        newYaml.AppendLine($"run_name: {tempName}");
+        newYaml.AppendLine($"mode: {baseConfig.Mode}");
+        newYaml.AppendLine();
+        AppendEngine(newYaml, baseConfig.Engine);
+        newYaml.AppendLine();
+        newYaml.AppendLine("time_window:");
+        newYaml.AppendLine($"  type: {baseConfig.TimeWindow.Type}");
+        newYaml.AppendLine($"  lookback_days: {baseConfig.TimeWindow.LookbackDays}");
+        newYaml.AppendLine($"  warmup_lookback_days: {baseConfig.TimeWindow.WarmupLookbackDays}");
+        if (baseConfig.TimeWindow.WarmupSessions is { } warmupSessions)
         {
-            if (maxConcurrentPositions is { } limit && line.StartsWith("  max_concurrent_positions:", StringComparison.Ordinal))
-            {
-                newYaml.AppendLine($"  max_concurrent_positions: {limit}");
-                wrotePositionLimit = true;
-                continue;
-            }
-            if (skipNewsBlock)
-            {
-                if (line.StartsWith("  ", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
-
-                skipNewsBlock = false;
-            }
-
-            if (skipScreenerBlock)
-            {
-                if (line.StartsWith("  ", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
-
-                skipScreenerBlock = false;
-            }
-
-            if (skipDiscoveryBlock)
-            {
-                if (line.StartsWith("  ", StringComparison.Ordinal) || string.IsNullOrWhiteSpace(line))
-                {
-                    continue;
-                }
-
-                skipDiscoveryBlock = false;
-            }
-
-            if (line.StartsWith("  order_expiration:"))
-            {
-                continue; // Skip existing order_expiration to avoid duplicates, we write it below
-            }
-
-            if (line.StartsWith("  entry_order_type:"))
-            {
-                continue; // Skip existing entry_order_type to avoid duplicates, we write it below
-            }
-
-            if (line.StartsWith("  allow_extended_hours_trading:"))
-            {
-                continue;
-            }
-
-            if (line.Trim().Equals("mode: unresolved_wishlist", StringComparison.OrdinalIgnoreCase))
-            {
-                newYaml.AppendLine("  mode: resolved_snapshot");
-                if (universeSnapshotId is { } snapshotId) newYaml.AppendLine($"  snapshot_id: {snapshotId}");
-                if (paperMembershipMode is not null) newYaml.AppendLine($"  membership_mode: {QuoteYaml(paperMembershipMode)}");
-                newYaml.AppendLine($"  source: {universeSource}");
-                if (wishlistId is not null)
-                {
-                    newYaml.AppendLine($"  wishlist_id: {wishlistId}");
-                }
-
-                if (!String.IsNullOrWhiteSpace(wishlistName))
-                {
-                    newYaml.AppendLine($"  wishlist_name: {wishlistName}");
-                }
-
-                AppendTickerList(newYaml, "selected_source_tickers", selectedSourceTickers);
-                AppendTickerList(newYaml, "screener_tickers", resolvedScreenerTickers);
-
-                if (!String.IsNullOrWhiteSpace(resolvedScreenerQuery))
-                {
-                    newYaml.AppendLine($"  resolved_screener_query: {QuoteYaml(resolvedScreenerQuery)}");
-                }
-
-                newYaml.AppendLine("  resolved_at_utc: " +
-                    (universeResolvedAtUtc ?? DateTimeOffset.UtcNow).ToString("O", CultureInfo.InvariantCulture));
-                continue;
-            }
-
-            if (line.StartsWith("  order_type:"))
-            {
-                newYaml.AppendLine(line);
-                if (!string.IsNullOrEmpty(orderExpiration))
-                {
-                    newYaml.AppendLine($"  order_expiration: {orderExpiration}");
-                }
-                if (!string.IsNullOrEmpty(entryOrderType))
-                {
-                    newYaml.AppendLine($"  entry_order_type: {entryOrderType}");
-                }
-                newYaml.AppendLine($"  allow_extended_hours_trading: {allowExtendedHoursTrading.ToString().ToLowerInvariant()}");
-                continue;
-            }
-
-            if (line.StartsWith("tickers:"))
-            {
-                inTickers = true;
-                newYaml.AppendLine("tickers:");
-                foreach (var ticker in tickers.Select(x => x.Trim().ToUpperInvariant()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
-                {
-                    newYaml.AppendLine($"  - {ticker}");
-                }
-                continue;
-            }
-
-            if (line.StartsWith("strategies:"))
-            {
-                inStrategies = true;
-                newYaml.AppendLine("strategies:");
-                var relative = Path.GetRelativePath(Path.GetDirectoryName(outputPath)!, snapshotPath).Replace('\\', '/');
-                newYaml.AppendLine($"  - {relative}");
-                continue;
-            }
-
-            if (inTickers)
-            {
-                if (line.StartsWith("  - ") || string.IsNullOrWhiteSpace(line)) continue;
-                inTickers = false;
-            }
-
-            if (inStrategies)
-            {
-                if (line.StartsWith("  - ") || string.IsNullOrWhiteSpace(line)) continue;
-                inStrategies = false;
-            }
-
-            // Remove existing screener block if any, because we will rewrite it at the end
-            if (line.StartsWith("screener:"))
-            {
-                skipScreenerBlock = true;
-                continue;
-            }
-
-            if (line.StartsWith("news:"))
-            {
-                skipNewsBlock = true;
-                continue;
-            }
-
-            if (line.StartsWith("discovery:"))
-            {
-                skipDiscoveryBlock = true;
-                continue;
-            }
-
-            newYaml.AppendLine(line);
+            newYaml.AppendLine($"  warmup_sessions: {warmupSessions}");
+        }
+        newYaml.AppendLine("  start: " + baseConfig.TimeWindow.Start?.ToString("O", CultureInfo.InvariantCulture));
+        newYaml.AppendLine("  end: " + baseConfig.TimeWindow.End?.ToString("O", CultureInfo.InvariantCulture));
+        newYaml.AppendLine();
+        newYaml.AppendLine("tickers:");
+        foreach (var ticker in tickers.Select(x => x.Trim().ToUpperInvariant()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            newYaml.AppendLine($"  - {ticker}");
         }
 
+        newYaml.AppendLine();
+        newYaml.AppendLine("market_data:");
+        newYaml.AppendLine($"  provider: {baseConfig.Provider}");
+        newYaml.AppendLine("  download_timeframes:");
+        foreach (var interval in baseConfig.Intervals)
+        {
+            newYaml.AppendLine($"    - {interval}");
+        }
+        newYaml.AppendLine($"  derive_from: {baseConfig.DerivedTimeframes.Source}");
+        newYaml.AppendLine($"  raw_root: {RunYamlScalar(baseConfig.RawRoot.Replace('\\', '/'), "market_data.raw_root")}");
+        newYaml.AppendLine($"  normalized_root: {RunYamlScalar(baseConfig.NormalizedRoot.Replace('\\', '/'), "market_data.normalized_root")}");
+        newYaml.AppendLine($"  results_root: {RunYamlScalar(baseConfig.ResultsRoot.Replace('\\', '/'), "market_data.results_root")}");
+        newYaml.AppendLine($"  cache_policy: {baseConfig.CachePolicy}");
+        newYaml.AppendLine();
+        AppendProviders(newYaml, baseConfig);
+        newYaml.AppendLine();
+        AppendPortfolio(newYaml, effectivePortfolio);
+        newYaml.AppendLine();
+        newYaml.AppendLine("signal_source:");
+        newYaml.AppendLine($"  type: {baseConfig.SignalSource.Type}");
+        newYaml.AppendLine($"  require_signature: {baseConfig.SignalSource.RequireSignature.ToString().ToLowerInvariant()}");
+        newYaml.AppendLine("  secret_env:" + (String.IsNullOrWhiteSpace(baseConfig.SignalSource.SecretEnv) ? String.Empty : $" {baseConfig.SignalSource.SecretEnv}"));
+        newYaml.AppendLine($"  dedupe_window_seconds: {baseConfig.SignalSource.DedupeWindowSeconds}");
+        newYaml.AppendLine($"  reject_stale_after_seconds: {baseConfig.SignalSource.RejectStaleAfterSeconds}");
+        newYaml.AppendLine();
+        AppendValidation(newYaml, baseConfig);
+        newYaml.AppendLine();
+        newYaml.AppendLine("execution:");
+        newYaml.AppendLine($"  router: {baseConfig.Execution.Router}");
+        newYaml.AppendLine($"  broker: {baseConfig.Execution.Broker}");
+        newYaml.AppendLine($"  dry_run: {baseConfig.Execution.DryRun.ToString().ToLowerInvariant()}");
+        newYaml.AppendLine($"  allow_live_orders: {baseConfig.Execution.AllowLiveOrders.ToString().ToLowerInvariant()}");
+        newYaml.AppendLine($"  order_type: {baseConfig.Execution.OrderType}");
+        if (!String.IsNullOrEmpty(effectiveOrderExpiration))
+        {
+            newYaml.AppendLine($"  order_expiration: {effectiveOrderExpiration}");
+        }
+        if (!String.IsNullOrEmpty(effectiveEntryOrderType))
+        {
+            newYaml.AppendLine($"  entry_order_type: {effectiveEntryOrderType}");
+        }
+        newYaml.AppendLine($"  allow_extended_hours_trading: {allowExtendedHoursTrading.ToString().ToLowerInvariant()}");
+        newYaml.AppendLine();
+        newYaml.AppendLine("artifacts:");
+        newYaml.AppendLine($"  retention_mode: {baseConfig.Artifacts.RetentionMode}");
+        newYaml.AppendLine();
+        newYaml.AppendLine("strategies:");
+        var relative = Path.GetRelativePath(Path.GetDirectoryName(outputPath)!, snapshotPath).Replace('\\', '/');
+        newYaml.AppendLine($"  - {relative}");
+        newYaml.AppendLine();
+        AppendResolvedPaperUniverse(
+            newYaml,
+            universeSnapshotId,
+            paperMembershipMode,
+            universeSource,
+            wishlistId,
+            wishlistName,
+            selectedSourceTickers,
+            resolvedScreenerTickers,
+            resolvedScreenerQuery,
+            universeResolvedAtUtc,
+            baseConfig.Rank);
         newYaml.AppendLine();
         newYaml.AppendLine("screener:");
         // The configured screener is separate from the durable run-scoped source refresh below.
@@ -599,29 +529,127 @@ public sealed class RunConfigWriter
             resolvedScreenerTickers ?? []);
 
         newYaml.AppendLine();
-        newYaml.AppendLine("news:");
-        newYaml.AppendLine($"  enabled: {effectiveNewsEnabled.ToString().ToLowerInvariant()}");
+        AppendPaperNews(newYaml, baseConfig, effectiveNewsEnabled);
+
+        WriteExclusive(outputPath, newYaml.ToString());
+        return outputPath;
+    }
+
+    // Verifies the raw paper profile declares an uncommented max_concurrent_positions key inside the portfolio section.
+    private static bool HasPortfolioMaxConcurrentPositionsDeclaration(string rawYaml)
+    {
+        var inPortfolioSection = false;
+        foreach (var rawLine in rawYaml.Split(["\r\n", "\r", "\n"], StringSplitOptions.None))
+        {
+            var uncommented = rawLine.Split('#', 2)[0];
+            if (String.IsNullOrWhiteSpace(uncommented))
+            {
+                continue;
+            }
+
+            var trimmed = uncommented.TrimStart();
+            var indent = uncommented.Length - trimmed.Length;
+            if (indent == 0)
+            {
+                inPortfolioSection = trimmed.TrimEnd().Equals("portfolio:", StringComparison.Ordinal);
+                continue;
+            }
+
+            if (inPortfolioSection && trimmed.StartsWith("max_concurrent_positions:", StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    // Writes the frozen resolved_snapshot universe block (including base profile universe.rank weights) for a generated paper run.
+    private static void AppendResolvedPaperUniverse(
+        StringBuilder yaml,
+        Guid? universeSnapshotId,
+        string? paperMembershipMode,
+        string universeSource,
+        Guid? wishlistId,
+        string? wishlistName,
+        IEnumerable<string>? selectedSourceTickers,
+        IEnumerable<string>? resolvedScreenerTickers,
+        string? resolvedScreenerQuery,
+        DateTimeOffset? universeResolvedAtUtc,
+        UniverseRankConfig? rank)
+    {
+        yaml.AppendLine("universe:");
+        yaml.AppendLine("  mode: resolved_snapshot");
+        if (universeSnapshotId is { } snapshotId) yaml.AppendLine($"  snapshot_id: {snapshotId}");
+        if (paperMembershipMode is not null)
+        {
+            yaml.AppendLine($"  membership_mode: {RunYamlScalar(paperMembershipMode, "universe.membership_mode")}");
+        }
+        yaml.AppendLine($"  source: {RunYamlScalar(universeSource, "universe.source")}");
+        if (wishlistId is not null) yaml.AppendLine($"  wishlist_id: {wishlistId}");
+        if (!String.IsNullOrWhiteSpace(wishlistName))
+        {
+            yaml.AppendLine($"  wishlist_name: {RunYamlScalar(wishlistName, "universe.wishlist_name")}");
+        }
+        AppendTickerList(yaml, "selected_source_tickers", selectedSourceTickers);
+        AppendTickerList(yaml, "screener_tickers", resolvedScreenerTickers);
+        if (!String.IsNullOrWhiteSpace(resolvedScreenerQuery))
+        {
+            yaml.AppendLine($"  resolved_screener_query: {RunYamlScalar(resolvedScreenerQuery, "universe.resolved_screener_query")}");
+        }
+        yaml.AppendLine("  resolved_at_utc: " +
+            (universeResolvedAtUtc ?? DateTimeOffset.UtcNow).ToString("O", CultureInfo.InvariantCulture));
+        AppendUniverseRank(yaml, rank);
+    }
+
+    // Preserves explicit universe.rank weights from the base paper profile so custom ranking configurations round-trip losslessly.
+    private static void AppendUniverseRank(StringBuilder yaml, UniverseRankConfig? rank)
+    {
+        if (rank is null)
+        {
+            return;
+        }
+
+        yaml.AppendLine("  rank:");
+        yaml.AppendLine($"    weights_version: {RunYamlScalar(rank.WeightsVersion, "universe.rank.weights_version")}");
+        yaml.AppendLine("    swing:");
+        yaml.AppendLine($"      model_edge: {rank.Swing.ModelEdge.ToString(CultureInfo.InvariantCulture)}");
+        yaml.AppendLine($"      market_structure: {rank.Swing.MarketStructure.ToString(CultureInfo.InvariantCulture)}");
+        yaml.AppendLine($"      catalyst: {rank.Swing.Catalyst.ToString(CultureInfo.InvariantCulture)}");
+        yaml.AppendLine($"      technical_state: {rank.Swing.TechnicalState.ToString(CultureInfo.InvariantCulture)}");
+        yaml.AppendLine($"      liquidity: {rank.Swing.Liquidity.ToString(CultureInfo.InvariantCulture)}");
+        yaml.AppendLine("    catalyst_weights:");
+        foreach (var pair in rank.CatalystWeights.OrderBy(entry => entry.Key, StringComparer.OrdinalIgnoreCase))
+        {
+            yaml.AppendLine($"      {pair.Key.ToLowerInvariant()}: {pair.Value.ToString(CultureInfo.InvariantCulture)}");
+        }
+        yaml.AppendLine($"    veto_penalty: {rank.VetoPenalty.ToString(CultureInfo.InvariantCulture)}");
+        yaml.AppendLine($"    liquidity_spread_ceiling_bps: {rank.LiquiditySpreadCeilingBps.ToString(CultureInfo.InvariantCulture)}");
+    }
+
+    // Writes the paper run's news block from the parsed base profile and operator toggle without mutating raw YAML lines.
+    private static void AppendPaperNews(StringBuilder yaml, BacktestRunConfig baseConfig, bool effectiveNewsEnabled)
+    {
+        yaml.AppendLine("news:");
+        yaml.AppendLine($"  enabled: {effectiveNewsEnabled.ToString().ToLowerInvariant()}");
         if (effectiveNewsEnabled)
         {
             var providerName = !String.IsNullOrWhiteSpace(baseConfig.News.ProviderName) &&
                 !baseConfig.News.ProviderName.Equals("none", StringComparison.OrdinalIgnoreCase)
                     ? baseConfig.News.ProviderName
                     : baseConfig.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase) ? "alpaca" : "none";
-            newYaml.AppendLine("  provider:");
-            newYaml.AppendLine($"    name: {providerName}");
-            newYaml.AppendLine("  veto:");
-            newYaml.AppendLine($"    ttl_minutes: {baseConfig.News.VetoTtlMinutes}");
-            newYaml.AppendLine($"    negative_threshold: {baseConfig.News.VetoNegativeThreshold.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine("  provider:");
+            yaml.AppendLine($"    name: {providerName}");
+            yaml.AppendLine("  veto:");
+            yaml.AppendLine($"    ttl_minutes: {baseConfig.News.VetoTtlMinutes}");
+            yaml.AppendLine($"    negative_threshold: {baseConfig.News.VetoNegativeThreshold.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"  max_articles_per_ticker: {baseConfig.News.MaxArticlesPerTicker}");
+            yaml.AppendLine($"  sentiment_timeout_seconds: {baseConfig.News.SentimentTimeoutSeconds}");
         }
         if (!String.IsNullOrWhiteSpace(baseConfig.News.EarningsCalendarPath))
         {
-            newYaml.AppendLine($"  earnings_calendar_path: {RunYamlScalar(NormalizePath(baseConfig.News.EarningsCalendarPath), "news.earnings_calendar_path")}");
+            yaml.AppendLine($"  earnings_calendar_path: {RunYamlScalar(NormalizePath(baseConfig.News.EarningsCalendarPath), "news.earnings_calendar_path")}");
         }
-
-        if (maxConcurrentPositions is not null && !wrotePositionLimit)
-            throw new InvalidOperationException("The paper profile must declare portfolio.max_concurrent_positions before applying the common account limit.");
-        WriteExclusive(outputPath, newYaml.ToString());
-        return outputPath;
     }
 
     private static void AppendDiscoveryRuntime(
@@ -647,7 +675,7 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"  source_expiry_seconds: {TradingFlow.Domain.Backtesting.DiscoveryRuntimeConfig.DefaultSourceExpirySeconds}");
         yaml.AppendLine($"  wishlist_id: {wishlistId?.ToString() ?? String.Empty}");
         AppendTickerList(yaml, "wishlist_tickers", normalizedSource.Contains("wishlist", StringComparison.Ordinal) ? selected : []);
-        yaml.AppendLine($"  finviz_query: {QuoteYaml(finvizQuery ?? String.Empty)}");
+        yaml.AppendLine($"  finviz_query: {RunYamlScalar(finvizQuery ?? String.Empty, "discovery.finviz_query")}");
         AppendTickerList(yaml, "finviz_tickers", finvizTickers);
         AppendTickerList(yaml, "operator_tickers", normalizedSource is "operator" or "ephemeral" ? selected : []);
         AppendTickerList(yaml, "alert_tickers", normalizedSource.Contains("alert", StringComparison.Ordinal) ? selected : []);
@@ -757,9 +785,6 @@ public sealed class RunConfigWriter
         return new string(value.Select(character => invalid.Contains(character) ? '-' : character).ToArray())
             .Replace('.', '-');
     }
-
-    private static string QuoteYaml(string value) =>
-        $"\"{value.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal).Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal)}\"";
 
     /// <summary>
     /// Writes a saved plan's per-day eligibility rules under the resolved stock list, so each stock trades only on days it

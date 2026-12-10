@@ -11,29 +11,6 @@ namespace TradingFlow.Engine.Strategies;
 // Swing setup and trigger detectors for SignalGenerator.
 public sealed partial class SignalGenerator
 {
-    private static (decimal? PriceVsLowPct, decimal? PriceVsHighPct) Get52WeekPriceContext(
-        IReadOnlyList<OhlcvBar> bars,
-        int index)
-    {
-        const int tradingSessions = 252;
-        if (index < tradingSessions - 1)
-        {
-            return (null, null);
-        }
-
-        var window = bars
-            .Skip(index - tradingSessions + 1)
-            .Take(tradingSessions)
-            .ToArray();
-        var high = window.Max(bar => bar.High);
-        var low = window.Min(bar => bar.Low);
-        var price = bars[index].Close;
-
-        return (
-            low <= 0m ? null : ((price / low) - 1m) * 100m,
-            high <= 0m ? null : ((price / high) - 1m) * 100m);
-    }
-
     // Archetype C / Rubber-Band Reclaim: the L4 trigger is today's close back above the prior day's high,
     // and the L3 setup is an oversold "stretch" within the lookback ending at the prior bar. When
     // RequireCombinedBollingerAndRsi2Stretch is true, at least one bar in the lookback must satisfy BOTH

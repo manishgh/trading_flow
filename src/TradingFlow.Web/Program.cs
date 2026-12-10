@@ -255,26 +255,6 @@ builder.Services.AddSingleton<TradingFlow.Data.Evidence.Collection.IEvidenceData
 builder.Services.AddSingleton<ResearchEvidenceJobService>();
 builder.Services.AddSingleton<TradingFlow.Application.Jobs.IDurableJobHandler>(serviceProvider =>
     serviceProvider.GetRequiredService<ResearchEvidenceJobService>());
-builder.Services.AddSingleton(new OptimizationJobServiceOptions(
-    MaximumConcurrentJobs: ParsePositiveInteger(
-        builder.Configuration["Optimizations:MaxConcurrentJobs"]
-            ?? Environment.GetEnvironmentVariable("TRADINGFLOW_MAX_CONCURRENT_OPTIMIZATIONS"),
-        OptimizationJobServiceOptions.Default.MaximumConcurrentJobs),
-    MaximumPendingJobs: ParsePositiveInteger(
-        builder.Configuration["Optimizations:MaximumPendingJobs"]
-            ?? Environment.GetEnvironmentVariable("TRADINGFLOW_MAX_PENDING_OPTIMIZATIONS"),
-        OptimizationJobServiceOptions.Default.MaximumPendingJobs),
-    RetainedTerminalJobs: ParseNonNegativeInteger(
-        builder.Configuration["Optimizations:RetainedTerminalJobs"]
-            ?? Environment.GetEnvironmentVariable("TRADINGFLOW_RETAINED_OPTIMIZATION_JOBS"),
-        OptimizationJobServiceOptions.Default.RetainedTerminalJobs),
-    SnapshotInterval: TimeSpan.FromMilliseconds(ParsePositiveInteger(
-        builder.Configuration["Optimizations:SnapshotIntervalMilliseconds"]
-            ?? Environment.GetEnvironmentVariable("TRADINGFLOW_OPTIMIZATION_SNAPSHOT_INTERVAL_MS"),
-        (int)OptimizationJobServiceOptions.Default.SnapshotInterval.TotalMilliseconds))));
-builder.Services.AddSingleton<OptimizationJobService>();
-builder.Services.AddSingleton<TradingFlow.Application.Jobs.IDurableJobHandler>(serviceProvider =>
-    serviceProvider.GetRequiredService<OptimizationJobService>());
 builder.Services.AddSingleton<AlpacaCredentialProvider>();
 builder.Services.AddSingleton<PaperRuntimeFactory>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.WorkspacePulseService>();
@@ -812,12 +792,6 @@ builder.Services.AddSingleton<IReadOnlyDictionary<string, TradingFlow.Applicatio
             MaximumConcurrentWorkers = backtests.MaxConcurrentJobs,
             ProjectionRefreshInterval = backtests.SnapshotInterval
         },
-        ["optimization"] = TradingFlow.Application.Jobs.DurableJobWorkerOptions.Default with
-        {
-            MaximumPendingJobs = services.GetRequiredService<OptimizationJobServiceOptions>().MaximumPendingJobs,
-            MaximumConcurrentWorkers = services.GetRequiredService<OptimizationJobServiceOptions>().MaximumConcurrentJobs,
-            ProjectionRefreshInterval = services.GetRequiredService<OptimizationJobServiceOptions>().SnapshotInterval
-        },
         ["paper"] = TradingFlow.Application.Jobs.DurableJobWorkerOptions.Default with
         {
             MaximumPendingJobs = services.GetRequiredService<PaperJobServiceOptions>().MaximumPendingJobs,
@@ -892,62 +866,10 @@ if (await LocalUserProvisioningCommand.TryExecuteAsync(args, app.Services))
 
 // UI test mode seeds one operator account into the isolated test database so the
 // browser suite signs in through the real login form rather than bypassing
-// authorisation. Testing the authenticated screens by disabling authentication
-// would test a shell the operator never sees.
-//
-// This runs only under TRADINGFLOW_UI_TEST_MODE, which also points the data root
-// at .tmp/ui-tests. It cannot touch a real journal.
+// authorisation. This runs only under TRADINGFLOW_UI_TEST_MODE (.tmp/ui-tests).
 if (uiTestMode)
 {
-    var testUserName = Environment.GetEnvironmentVariable("TRADINGFLOW_UI_TEST_USER") ?? "ui-operator";
-    var testPassword = Environment.GetEnvironmentVariable("TRADINGFLOW_UI_TEST_PASSWORD")
-        ?? "Ui-Test-Operator-1!";
-    using var seedScope = app.Services.CreateScope();
-    var userManager = seedScope.ServiceProvider.GetRequiredService<UserManager<TradingFlowUser>>();
-    if (await userManager.FindByNameAsync(testUserName) is null)
-    {
-        var seeded = new TradingFlowUser
-        {
-            Id = Guid.NewGuid(),
-            UserName = testUserName,
-            DisplayName = "UI test operator",
-            CreatedAtUtc = DateTimeOffset.UtcNow
-        };
-        var seedResult = await userManager.CreateAsync(seeded, testPassword);
-        if (!seedResult.Succeeded)
-        {
-            throw new InvalidOperationException(
-                "The UI test operator could not be seeded: " +
-                String.Join("; ", seedResult.Errors.Select(error => error.Description)));
-        }
-    }
-
-    // A second, administrator test login covers the operator-override screens real administrators use.
-    var testAdminName = Environment.GetEnvironmentVariable("TRADINGFLOW_UI_TEST_ADMIN") ?? "ui-admin";
-    if (await userManager.FindByNameAsync(testAdminName) is null)
-    {
-        var roleManager = seedScope.ServiceProvider.GetRequiredService<RoleManager<IdentityRole<Guid>>>();
-        if (!await roleManager.RoleExistsAsync(TradingFlowRoles.Administrator))
-        {
-            await roleManager.CreateAsync(new IdentityRole<Guid>(TradingFlowRoles.Administrator));
-        }
-
-        var admin = new TradingFlowUser
-        {
-            Id = Guid.NewGuid(),
-            UserName = testAdminName,
-            DisplayName = "UI test administrator",
-            CreatedAtUtc = DateTimeOffset.UtcNow
-        };
-        var adminResult = await userManager.CreateAsync(admin, testPassword);
-        if (adminResult.Succeeded) adminResult = await userManager.AddToRoleAsync(admin, TradingFlowRoles.Administrator);
-        if (!adminResult.Succeeded)
-        {
-            throw new InvalidOperationException(
-                "The UI test administrator could not be seeded: " +
-                String.Join("; ", adminResult.Errors.Select(error => error.Description)));
-        }
-    }
+    await UiTestUserSeeder.SeedAsync(app.Services);
 }
 
 if (runtimeEnabled)
@@ -995,113 +917,7 @@ app.MapDeskEndpoints();
 app.MapChartEndpoints();
 app.MapAccountLossReviewEndpoints();
 app.MapTradingFlowEarningsApi();
-// Health probes stay open: a readiness check that needs a session cannot tell a
-// load balancer or a container runtime whether the process is alive. Neither
-// reveals operator data.
-app.MapGet("/health", () => Results.Ok(new { status = "ok", service = "TradingFlow.Web" }))
-    .AllowAnonymous();
-app.MapGet("/health/trading-readiness", (
-    IOrderSynchronizationCoordinator synchronization,
-    IAccountReconciliationService reconciliation,
-    IOrderDispatchRecoveryHealth dispatchRecovery,
-    IEntryAdmissionControl admission) =>
-{
-    var synchronizationHealth = synchronization.GetHealth();
-    var dispatchRecoveryHealth = dispatchRecovery.GetHealth();
-    var admissionSnapshot = admission.GetSnapshot();
-    var ready = admissionSnapshot.EntriesAllowed &&
-        dispatchRecoveryHealth.InitialCycleCompleted &&
-        dispatchRecoveryHealth.Healthy;
-    var response = new
-    {
-        status = ready ? "ready" : "blocked",
-        entriesAllowed = admissionSnapshot.EntriesAllowed,
-        orderSynchronization = synchronizationHealth,
-        orderDispatchRecovery = dispatchRecoveryHealth,
-        accountReconciliation = reconciliation.GetHealth(),
-        blocks = admissionSnapshot.Blocks
-    };
-    return ready
-        ? Results.Ok(response)
-        : Results.Json(response, statusCode: StatusCodes.Status503ServiceUnavailable);
-}).AllowAnonymous();
-app.MapPost("/api/operations/reconciliations/{reconciliationId:guid}/ack", async (
-    Guid reconciliationId,
-    ReconciliationAcknowledgementRequest request,
-    IAccountReconciliationService reconciliation,
-    CancellationToken cancellationToken) =>
-{
-    await reconciliation.AcknowledgeAsync(
-        reconciliationId,
-        request.Actor,
-        request.Reason,
-        cancellationToken);
-    return Results.Ok(reconciliation.GetHealth());
-});
-app.MapGet("/api/v1/wishlists/{wishlistId:guid}/quotes/stream", async (
-    Guid wishlistId,
-    IWishlistRepository wishlists,
-    AlpacaQuoteService quoteService,
-    ConfigCatalogService catalog,
-    HttpContext httpContext,
-    CancellationToken cancellationToken) =>
-{
-    var wishlist = await wishlists.GetByIdAsync(wishlistId, cancellationToken);
-    if (wishlist is null)
-    {
-        httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
-        return;
-    }
-
-    var tickers = wishlist.Items
-        .Where(item => item.Active)
-        .Select(item => item.Ticker)
-        .Distinct(StringComparer.OrdinalIgnoreCase)
-        .ToArray();
-
-    await WriteQuoteStreamAsync(tickers, quoteService, ResolveDefaultQuoteFeed(catalog), httpContext, cancellationToken);
-}).RequireAuthorization();
-app.MapGet("/api/v1/wishlists/{wishlistId:guid}/activity/stream", async (
-    Guid wishlistId,
-    IWishlistRepository wishlists,
-    NewsFeedService newsFeed,
-    HttpContext httpContext,
-    CancellationToken cancellationToken) =>
-{
-    var wishlist = await wishlists.GetByIdAsync(wishlistId, cancellationToken);
-    if (wishlist is null)
-    {
-        httpContext.Response.StatusCode = StatusCodes.Status404NotFound;
-        return;
-    }
-
-    var tickerSet = wishlist.Items
-        .Where(item => item.Active)
-        .Select(item => item.Ticker.Trim().ToUpperInvariant())
-        .Where(ticker => ticker.Length > 0)
-        .ToHashSet(StringComparer.OrdinalIgnoreCase);
-
-    await WriteActivityStreamAsync(wishlistId, tickerSet, wishlists, newsFeed, httpContext, cancellationToken);
-}).RequireAuthorization();
-// The desk's universe is not always one wishlist - it can be every wishlist plus
-// held positions, or a screener result - so the desk streams by the exact symbol
-// set it rendered. Same payloads as the wishlist streams above.
-app.MapGet("/api/v1/desk/quotes/stream", async (
-    string? tickers,
-    AlpacaQuoteService quoteService,
-    ConfigCatalogService catalog,
-    HttpContext httpContext,
-    CancellationToken cancellationToken) =>
-{
-    var tickerSet = DeskStreamTickers.Parse(tickers);
-    if (tickerSet.Count == 0)
-    {
-        httpContext.Response.StatusCode = StatusCodes.Status400BadRequest;
-        return;
-    }
-
-    await WriteQuoteStreamAsync(tickerSet.ToArray(), quoteService, ResolveDefaultQuoteFeed(catalog), httpContext, cancellationToken);
-}).RequireAuthorization();
+app.MapOperationalStreamEndpoints();
 app.Run();
 
 static string ResolveRepositoryRoot(string contentRoot)
@@ -1192,145 +1008,6 @@ static string ResolveWebRootPath(string webContentRoot, string? configuredWebRoo
         : configuredWebRoot.Trim();
 }
 
-
-static async Task<IReadOnlyDictionary<string, AlpacaLatestQuote>> GetLiveQuotesWithExtendedFallbackAsync(
-    AlpacaQuoteService quoteService,
-    IReadOnlyCollection<string> tickers,
-    string feed,
-    CancellationToken cancellationToken) =>
-    feed.Equals("sip", StringComparison.OrdinalIgnoreCase)
-        ? await quoteService.GetNewestQuotesAsync(tickers, cancellationToken)
-        : await quoteService.GetLatestQuotesAsync(tickers, feed, cancellationToken);
-
-static string ResolveDefaultQuoteFeed(ConfigCatalogService catalog) => catalog.DefaultQuoteFeed();
-
-static void PrepareEventStream(HttpContext httpContext)
-{
-    httpContext.Response.Headers.CacheControl = "no-cache";
-    httpContext.Response.Headers.Connection = "keep-alive";
-    httpContext.Response.Headers["X-Accel-Buffering"] = "no";
-    httpContext.Response.ContentType = "text/event-stream";
-}
-
-static async Task WriteQuoteStreamAsync(
-    IReadOnlyList<string> tickers,
-    AlpacaQuoteService quoteService,
-    string feed,
-    HttpContext httpContext,
-    CancellationToken cancellationToken)
-{
-    PrepareEventStream(httpContext);
-    // The streamed symbols join the shared Alpaca SIP connection for as long as this view is open.
-    var subscriptions = httpContext.RequestServices.GetRequiredService<TradingFlow.Web.Services.IDisplayQuoteSubscriptions>();
-    var streamed = httpContext.RequestServices.GetRequiredService<TradingFlow.Web.Services.LiveQuoteBook>();
-    var scope = Guid.NewGuid();
-    await subscriptions.ReplaceDisplayQuotesAsync(scope, tickers, cancellationToken);
-    try
-    {
-        IReadOnlyDictionary<string, AlpacaLatestQuote> quotes = new Dictionary<string, AlpacaLatestQuote>(StringComparer.OrdinalIgnoreCase);
-        for (var tick = 0; !cancellationToken.IsCancellationRequested; tick++)
-        {
-            // Every second from the stream; every fifth second the shared service also fills,
-            // over REST, only the symbols the stream has not quoted.
-            quotes = tick % 5 == 0
-                ? await GetLiveQuotesWithExtendedFallbackAsync(quoteService, tickers, feed, cancellationToken)
-                : quotes.Values.Select(quote => streamed.Newest(quote.Ticker, quote)!)
-                    .ToDictionary(quote => quote.Ticker, StringComparer.OrdinalIgnoreCase);
-            await WriteQuotesEventAsync(quotes, httpContext, cancellationToken);
-            await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken);
-        }
-    }
-    finally
-    {
-        await subscriptions.RemoveDisplayQuotesAsync(scope, CancellationToken.None);
-    }
-}
-
-static async Task WriteQuotesEventAsync(
-    IReadOnlyDictionary<string, AlpacaLatestQuote> quotes,
-    HttpContext httpContext,
-    CancellationToken cancellationToken)
-{
-    var payload = quotes.Values
-        .OrderBy(quote => quote.Ticker)
-        .Select(quote => new
-        {
-            ticker = quote.Ticker,
-            bidPrice = quote.BidPrice,
-            askPrice = quote.AskPrice,
-            midPrice = quote.MidPrice,
-            bidText = quote.DisplayBid,
-            askText = quote.DisplayAsk,
-            midText = quote.DisplayPrice,
-            buyCaption = quote.BuyCaption,
-            sellCaption = quote.SellCaption,
-            timestamp = quote.Timestamp
-        });
-
-    await httpContext.Response.WriteAsync("event: quotes\n", cancellationToken);
-    await httpContext.Response.WriteAsync($"data: {JsonSerializer.Serialize(payload)}\n\n", cancellationToken);
-    await httpContext.Response.Body.FlushAsync(cancellationToken);
-}
-
-// Signals are read for the one wishlist when there is one, otherwise across all
-// lists; either way only the streamed symbols reach the client.
-static async Task WriteActivityStreamAsync(
-    Guid? wishlistId,
-    IReadOnlySet<string> tickerSet,
-    IWishlistRepository wishlists,
-    NewsFeedService newsFeed,
-    HttpContext httpContext,
-    CancellationToken cancellationToken)
-{
-    PrepareEventStream(httpContext);
-    while (!cancellationToken.IsCancellationRequested)
-    {
-        var signalSince = DateTimeOffset.UtcNow.AddMinutes(-20);
-        var newsSince = DateTimeOffset.UtcNow.AddHours(-4);
-        var signals = (await wishlists.GetSignalsAsync(wishlistId, null, signalSince, wishlistId is null ? 200 : 30, cancellationToken))
-            .Where(signal => tickerSet.Contains(signal.Ticker))
-            .Take(30)
-            .Select(signal => new
-            {
-                id = signal.Id,
-                ticker = signal.Ticker,
-                signalType = signal.SignalType,
-                reason = signal.Reason,
-                detectedAt = signal.DetectedAtUtc,
-                detectedAtText = signal.DetectedAtUtc.ToLocalTime().ToString("dd/MM HH:mm")
-            });
-        var rollingNews = await newsFeed.GetRollingAsync(4, null, cancellationToken);
-        var news = rollingNews.Items
-            .Where(item => SplitTickerDisplay(item.Ticker).Any(tickerSet.Contains))
-            .Where(item => item.Timestamp >= newsSince)
-            .OrderByDescending(item => item.Timestamp)
-            .Take(80)
-            .Select(item => new
-            {
-                ticker = item.Ticker,
-                headline = item.Headline,
-                summary = item.Summary,
-                provider = item.Provider,
-                source = item.Source,
-                url = item.Url,
-                timestamp = item.Timestamp,
-                timestampText = item.Timestamp.ToLocalTime().ToString("dd/MM HH:mm")
-            });
-
-        await httpContext.Response.WriteAsync("event: activity\n", cancellationToken);
-        await httpContext.Response.WriteAsync($"data: {JsonSerializer.Serialize(new { signals, news })}\n\n", cancellationToken);
-        await httpContext.Response.Body.FlushAsync(cancellationToken);
-        await Task.Delay(TimeSpan.FromSeconds(20), cancellationToken);
-    }
-}
-
-static IEnumerable<string> SplitTickerDisplay(string tickerDisplay)
-{
-    return tickerDisplay
-        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-        .Select(ticker => ticker.Trim().ToUpperInvariant())
-        .Where(ticker => ticker.Length > 0);
-}
 
 static int ParsePositiveInteger(string? value, int defaultValue)
 {

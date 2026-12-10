@@ -188,11 +188,11 @@ pre-listing observations.
 Strategy files are classified explicitly by `configs/strategy-catalog.json`:
 
 ```text
-configs/strategies/
-  canonical strategy artifacts; folder membership does not imply promotion
+configs/strategy-catalog.json
+  explicit lifecycle & identity manifest; folder membership never implies promotion
 
 configs/backtest/strategies/
-  research-only strategies used for experiments and audits
+  versioned strategy YAML recipes (canonical baselines and research variants)
 ```
 
 Do not mutate a canonical strategy for experiments. Copy it into the

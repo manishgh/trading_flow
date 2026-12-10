@@ -1,5 +1,4 @@
 using Microsoft.Extensions.Configuration;
-using TradingFlow.Contracts.Transport;
 
 namespace TradingFlow.Web.Services;
 
@@ -23,14 +22,12 @@ public sealed class AlpacaCredentialProvider
         !String.IsNullOrWhiteSpace(KeyId) &&
         !String.IsNullOrWhiteSpace(SecretKey);
 
-    /// <summary>Fails production startup with setting names only when the host cannot contact required data or preparation services.</summary>
+    /// <summary>Fails production startup with setting names only when required Alpaca credentials are missing.</summary>
     public void RequireProductionConfiguration()
     {
         var missing = new List<string>();
         if (String.IsNullOrWhiteSpace(KeyId)) missing.Add("ALPACA_KEY_ID / Alpaca:KeyId");
         if (String.IsNullOrWhiteSpace(SecretKey)) missing.Add("ALPACA_SECRET_KEY / Alpaca:SecretKey");
-        if (String.IsNullOrWhiteSpace(GetSecret(WarmupServiceAuthentication.ConfigurationKey, WarmupServiceAuthentication.EnvironmentKey)))
-            missing.Add($"{WarmupServiceAuthentication.EnvironmentKey} / {WarmupServiceAuthentication.ConfigurationKey}");
         if (missing.Count > 0)
             throw new InvalidOperationException("Production host configuration is missing: " + String.Join(", ", missing) + ".");
     }
