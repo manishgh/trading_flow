@@ -421,6 +421,248 @@ public sealed class MarketPredictorHttpClientTests
         Assert.Equal("available", results["AA100"].AvailabilityStatus);
     }
 
+    [Fact]
+    public async Task GetLatestShadowAsync_ReadsVerifiedShortlistWithBearerAndKeepsNullsAsNull()
+    {
+        var fake = new FakeMarketPredictor();
+        fake.Shortlists["sp500"] = ["nvda", "MSFT"];
+        fake.Cohorts["sp500"] = new() { ["MSFT"] = new(DaysToCover: null, OvernightBinary: null, CatalystState: null, AtrPct: null) };
+
+        var shortlist = await fake.CreateClient().GetLatestShadowAsync("sp500", 2, CancellationToken.None);
+
+        Assert.True(shortlist.IsAvailable, shortlist.AvailabilityReason);
+        Assert.True(shortlist.ResearchOnly);
+        Assert.False(shortlist.Actionable);
+        Assert.Equal(["NVDA", "MSFT"], shortlist.Candidates!.Select(candidate => candidate.Ticker));
+        var msft = shortlist.Candidates![1];
+        Assert.Null(msft.FinraDaysToCover);
+        Assert.Null(msft.OvernightEarningsBinary);
+        Assert.Null(msft.CatalystNewsSignal);
+        Assert.Null(msft.Atr14Pct);
+        Assert.Equal(-0.05m, msft.MaxUnfavorableGapPct);
+        Assert.Equal(0.04m, msft.MaxChaseGapPct);
+        var request = Assert.Single(fake.Requests);
+        Assert.Equal(HttpMethod.Get, request.Method);
+        Assert.Equal("/v1/research/cohorts/latest-shadow?cohort=sp500&top_k=2", request.PathAndQuery);
+        Assert.Equal("Bearer test-token", request.Authorization);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, "unauthorized", "HTTP 401")]
+    [InlineData(HttpStatusCode.Forbidden, "unauthorized", "HTTP 403")]
+    [InlineData(HttpStatusCode.Conflict, "unavailable", "HTTP 409")]
+    [InlineData(HttpStatusCode.ServiceUnavailable, "unavailable", "HTTP 503")]
+    public async Task GetLatestShadowAsync_FailsClosedOnHttpErrors(HttpStatusCode status, string expectedStatus, string reason)
+    {
+        var fake = new FakeMarketPredictor();
+        fake.Failures["latest-shadow"] = status;
+
+        var shortlist = await fake.CreateClient().GetLatestShadowAsync("midcap_liquid", 5, CancellationToken.None);
+
+        Assert.False(shortlist.IsAvailable);
+        Assert.Equal(expectedStatus, shortlist.AvailabilityStatus);
+        Assert.Contains(reason, shortlist.AvailabilityReason);
+        Assert.Empty(shortlist.Candidates!);
+    }
+
+    [Theory]
+    [InlineData("\"actionable\":false,\"bundle", "\"actionable\":true,\"bundle", "research_only=true and actionable=false")]
+    [InlineData("\"research_only\":true", "\"research_only\":false", "research_only=true and actionable=false")]
+    [InlineData("\"recorded_at_utc\":\"2026-12-09T21:30:00Z\"", "\"recorded_at_utc\":\"2026-12-10T15:00:00Z\"", "not a pre-entry snapshot")]
+    [InlineData("\"cohort\":\"sp500\"", "\"cohort\":\"midcap_liquid\"", "not the requested")]
+    [InlineData("\"snapshot_manifest_sha256\":\"aaaa", "\"snapshot_manifest_sha256\":\"zzzz", "SHA-256")]
+    public async Task GetLatestShadowAsync_RejectsResponsesOutsideTheResearchContract(string find, string replace, string reason)
+    {
+        var payload = FakeMarketPredictor.ShortlistJson("sp500", ("NVDA", new FakeMarketPredictor.MonitorSpec()));
+        Assert.Contains(find, payload);
+        var client = CreateClient(new StubHandler(_ => JsonResponse(payload.Replace(find, replace, StringComparison.Ordinal))), now: new DateTimeOffset(2026, 12, 10, 16, 0, 0, TimeSpan.Zero));
+
+        var shortlist = await client.GetLatestShadowAsync("sp500", 5, CancellationToken.None);
+
+        Assert.Equal("incompatible", shortlist.AvailabilityStatus);
+        Assert.Contains(reason, shortlist.AvailabilityReason);
+    }
+
+    [Fact]
+    public async Task GetLatestShadowAsync_MalformedJsonAndTimeoutAreUnavailableNotEmpty()
+    {
+        var malformed = await CreateClient(new StubHandler(_ => JsonResponse("{\"cohort\": [")))
+            .GetLatestShadowAsync("sp500", 5, CancellationToken.None);
+        Assert.Equal("incompatible", malformed.AvailabilityStatus);
+
+        var timedOut = await new MarketPredictorHttpClient(
+                new HttpClient(new DelayHandler()) { BaseAddress = new Uri("http://predictor.test/") },
+                new MarketPredictorOptions(new Uri("http://predictor.test/"), TimeSpan.FromMilliseconds(50), TimeSpan.FromMinutes(15)),
+                new FixedTimeProvider(Now), NullLogger<MarketPredictorHttpClient>.Instance)
+            .GetLatestShadowAsync("catalyst_earnings", 5, CancellationToken.None);
+        Assert.Equal("unavailable", timedOut.AvailabilityStatus);
+        Assert.Contains("did not answer", timedOut.AvailabilityReason);
+        Assert.Empty(timedOut.Candidates!);
+    }
+
+    [Fact]
+    public async Task GetLatestShadowAsync_RefusesUnknownCohortAndUnconfiguredEndpointWithoutRequest()
+    {
+        var handler = new StubHandler(_ => throw new InvalidOperationException("Request was not expected."));
+        Assert.Equal("invalid_request", (await CreateClient(handler).GetLatestShadowAsync("nasdaq", 5, CancellationToken.None)).AvailabilityStatus);
+        Assert.Equal("invalid_request", (await CreateClient(handler).GetLatestShadowAsync("sp500", 101, CancellationToken.None)).AvailabilityStatus);
+        Assert.Equal("not_configured", (await CreateClient(handler, configured: false).GetLatestShadowAsync("sp500", 5, CancellationToken.None)).AvailabilityStatus);
+        Assert.Equal(0, handler.RequestCount);
+    }
+
+    [Fact]
+    public async Task MonitorAsync_BatchesAtOneHundredUniqueTickersHeldFirstAndKeepsEveryTicker()
+    {
+        var fake = new FakeMarketPredictor();
+        var watch = Enumerable.Range(0, 150).Select(index => $"W{index:D3}").ToArray();
+        fake.Cohorts["sp500"] = watch.Concat(["HELD"]).ToDictionary(ticker => ticker, _ => new FakeMarketPredictor.MonitorSpec());
+
+        var result = await fake.CreateClient().MonitorAsync("sp500",
+            [new CohortMonitorPosition("held", new DateOnly(2026, 12, 1))], [.. watch, "HELD", "W000", "bad symbol"], CancellationToken.None);
+
+        Assert.True(result.IsAvailable, result.AvailabilityReason);
+        Assert.True(result.IsLive);
+        Assert.Equal(2, fake.Requests.Count);
+        var first = System.Text.Json.Nodes.JsonNode.Parse(fake.Requests[0].Body!)!;
+        Assert.Equal("HELD", first["positions"]![0]!["ticker"]!.GetValue<string>());
+        Assert.Equal("2026-12-01", first["positions"]![0]!["entry_date"]!.GetValue<string>());
+        Assert.Equal(99, first["watchlist"]!.AsArray().Count);
+        Assert.True(first["exclude_binary_biotech"]!.GetValue<bool>());
+        Assert.Equal(51, System.Text.Json.Nodes.JsonNode.Parse(fake.Requests[1].Body!)!["watchlist"]!.AsArray().Count);
+        Assert.Equal(152, result.Items.Count);
+        Assert.True(result.Items.Single(item => item.Ticker == "HELD").CurrentlyHeld);
+        Assert.Equal("invalid_ticker", result.Items.Single(item => item.Ticker == "BAD SYMBOL").Status);
+        Assert.All(fake.Requests, request => Assert.Equal("Bearer test-token", request.Authorization));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Conflict)]
+    [InlineData(HttpStatusCode.ServiceUnavailable)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    public async Task MonitorAsync_AnyFailedBatchMakesTheWholeResultUnavailable(HttpStatusCode status)
+    {
+        var calls = 0;
+        StubHandler handler = null!;
+        handler = new StubHandler(_ =>
+        {
+            if (++calls == 2) return new HttpResponseMessage(status);
+            var body = System.Text.Json.Nodes.JsonNode.Parse(handler.RequestBodies[^1])!;
+            return JsonResponse(MonitorBody(body["watchlist"]!.AsArray().Select(node => node!.GetValue<string>())));
+        });
+        var client = CreateClient(handler);
+
+        var result = await client.MonitorAsync("sp500", [], Enumerable.Range(0, 120).Select(index => $"T{index:D3}").ToArray(), CancellationToken.None);
+
+        Assert.False(result.IsAvailable);
+        Assert.Contains($"HTTP {(int)status}", result.AvailabilityReason);
+        Assert.Empty(result.Items);
+    }
+
+    [Fact]
+    public async Task MonitorAsync_RejectsBatchesFromDifferentSnapshotsAndMarksOmittedTickers()
+    {
+        var calls = 0;
+        StubHandler mixedHandler = null!;
+        mixedHandler = new StubHandler(_ =>
+        {
+            var body = System.Text.Json.Nodes.JsonNode.Parse(mixedHandler.RequestBodies[^1])!;
+            var json = MonitorBody(body["watchlist"]!.AsArray().Select(node => node!.GetValue<string>()));
+            return JsonResponse(++calls == 2 ? json.Replace("2026-12-09", "2026-12-10", StringComparison.Ordinal) : json);
+        });
+        var mixed = await CreateClient(mixedHandler).MonitorAsync("sp500", [], Enumerable.Range(0, 101).Select(index => $"T{index:D3}").ToArray(), CancellationToken.None);
+        Assert.Equal("incompatible", mixed.AvailabilityStatus);
+        Assert.Contains("different sessions or snapshots", mixed.AvailabilityReason);
+
+        var omitted = await CreateClient(new StubHandler(_ => JsonResponse(MonitorBody(["AAPL"]))))
+            .MonitorAsync("sp500", [], ["AAPL", "MSFT"], CancellationToken.None);
+        Assert.True(omitted.IsAvailable);
+        var missing = omitted.Items.Single(item => item.Ticker == "MSFT");
+        Assert.Equal("not_returned", missing.Status);
+        Assert.Null(missing.FinraDaysToCover);
+        Assert.Null(missing.OvernightEarningsBinary);
+
+        var unverifiedSha = await CreateClient(new StubHandler(_ => JsonResponse(
+                MonitorBody(["AAPL"]).Replace(FakeMarketPredictor.SnapshotSha, "not-a-sha256", StringComparison.Ordinal))))
+            .MonitorAsync("sp500", [], ["AAPL"], CancellationToken.None);
+        Assert.Equal("incompatible", unverifiedSha.AvailabilityStatus);
+        Assert.Contains("SHA-256", unverifiedSha.AvailabilityReason);
+
+        var unconfiguredEmpty = await CreateClient(new StubHandler(_ => throw new InvalidOperationException("No call expected.")), configured: false)
+            .MonitorAsync("sp500", [], [], CancellationToken.None);
+        Assert.Equal("not_configured", unconfiguredEmpty.AvailabilityStatus);
+    }
+
+    [Fact]
+    public async Task ClientFactoryCtor_RotatesPerCallWrappersAndAttachesBearerHeader()
+    {
+        var fake = new FakeMarketPredictor();
+        fake.Shortlists["sp500"] = ["NVDA"];
+        var created = 0;
+        var baseUri = new Uri("http://predictor.test/");
+        var client = new MarketPredictorHttpClient(
+            () => { created++; return new HttpClient(fake, disposeHandler: false); },
+            new MarketPredictorOptions(baseUri, TimeSpan.FromSeconds(2), TimeSpan.FromMinutes(15), "rotating-token"),
+            new FixedTimeProvider(new DateTimeOffset(2026, 12, 10, 12, 0, 0, TimeSpan.Zero)),
+            NullLogger<MarketPredictorHttpClient>.Instance);
+
+        var first = await client.GetLatestShadowAsync("sp500", 1, CancellationToken.None);
+        var second = await client.GetLatestShadowAsync("sp500", 1, CancellationToken.None);
+        Assert.True(first.IsAvailable);
+        Assert.True(second.IsAvailable);
+        Assert.Equal(2, created);
+        Assert.All(fake.Requests, req => Assert.Equal("Bearer rotating-token", req.Authorization));
+    }
+
+    [Fact]
+    public void Options_ToStringNeverPrintsTheBearerToken()
+    {
+        var options = new MarketPredictorOptions(new Uri("http://127.0.0.1:8000/"), TimeSpan.FromSeconds(5), TimeSpan.FromMinutes(15), "super-secret-token");
+        Assert.DoesNotContain("super-secret-token", options.ToString());
+        Assert.Contains("BearerToken = (set)", options.ToString());
+    }
+
+    [Fact]
+    public async Task MonitorAsync_SendsExactPydanticExtraForbidKeys_AndRejectsMissingActionableOrAllInvalid()
+    {
+        var fake = new FakeMarketPredictor();
+        fake.Cohorts["sp500"] = new() { ["NVDA"] = new(), ["AAPL"] = new() };
+        var ok = await fake.CreateClient().MonitorAsync("sp500",
+            [new CohortMonitorPosition("NVDA", new DateOnly(2026, 12, 1))], ["AAPL"], CancellationToken.None);
+        Assert.True(ok.IsAvailable);
+
+        using var doc = System.Text.Json.JsonDocument.Parse(fake.Requests.Single().Body!);
+        var rootKeys = doc.RootElement.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(["cohort", "exclude_binary_biotech", "positions", "watchlist"], rootKeys);
+        var posKeys = doc.RootElement.GetProperty("positions")[0].EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(["entry_date", "ticker"], posKeys);
+
+        var allInvalid = await fake.CreateClient().MonitorAsync("sp500", [], ["bad symbol"], CancellationToken.None);
+        Assert.Equal("invalid_request", allInvalid.AvailabilityStatus);
+        Assert.Single(allInvalid.Items);
+
+        var missingActionable = MonitorBody(["AAPL"]).Replace("\"actionable\":false}]}", "}]}", StringComparison.Ordinal);
+        var rejected = await CreateClient(new StubHandler(_ => JsonResponse(missingActionable)))
+            .MonitorAsync("sp500", [], ["AAPL"], CancellationToken.None);
+        Assert.Equal("incompatible", rejected.AvailabilityStatus);
+    }
+
+    private static string MonitorBody(IEnumerable<string> watchlist) =>
+        $$"""
+        {"cohort":"sp500","session_date":"2026-12-09","intended_entry_date":"2026-12-10","source_mode":"live_shadow_snapshot",
+         "research_only":true,"actionable":false,"snapshot_manifest_sha256":"{{FakeMarketPredictor.SnapshotSha}}",
+         "macro_regime_summary":null,"monitored_positions":[],
+         "monitored_watchlist":[{{String.Join(",", watchlist.Select(ticker => $$"""{"ticker":"{{ticker}}","status":"monitored","currently_held":false,"combined_signal_action":"HOLD","finra_days_to_cover":null,"actionable":false}"""))}}]}
+        """;
+
+    private sealed class DelayHandler : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
+    }
+
     private static MarketPredictorHttpClient CreateClient(StubHandler handler, bool configured = true, DateTimeOffset? now = null)
     {
         var resolvedBaseUri = new Uri("http://predictor.test/");

@@ -5,8 +5,36 @@ namespace TradingFlow.Web.Services;
 
 /// <summary>Shared web/mobile projection of exact strategy prices, without broker writes.</summary>
 public sealed class OrderTicketPlanService(ConfigCatalogService catalog, AlpacaQuoteService quotes,
-    OperationalStatusService status, DeskTicketPlanService planner)
+    OperationalStatusService status, DeskTicketPlanService planner, MarketPredictorGuardrailService? guardrails = null,
+    ILogger<OrderTicketPlanService>? logger = null)
 {
+    /// <summary>
+    /// Advisory Market Predictor gap and landmine check for a long ticket on one symbol, using the same SIP
+    /// quote source as the price plan. Quote failures degrade only the gap check so active landmine vetoes
+    /// remain visible; DeskTicketPlanService remains the sole limit/stop/1R calculator.
+    /// </summary>
+    public async Task<TicketGuardrailWarning> GuardrailAsync(string? symbol, CancellationToken ct)
+    {
+        if (String.IsNullOrWhiteSpace(symbol) || DeskStreamTickers.Parse(symbol).Count != 1 || symbol.Contains(','))
+            throw new InvalidOperationException("One equity symbol is required.");
+        var normalized = symbol.Trim().ToUpperInvariant();
+        if (guardrails is null || !guardrails.IsConfigured)
+            return TicketGuardrailWarning.NotConfigured(normalized);
+        AlpacaLatestQuote? quote = null;
+        if (quotes is not null)
+        {
+            try
+            {
+                quote = (await quotes.GetLatestQuotesAsync([normalized], "sip", ct, allowStreamed: false)).GetValueOrDefault(normalized);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger?.LogWarning(ex, "Latest SIP quote read failed for {Symbol} ticket guardrail; evaluating landmines without live midpoint.", normalized);
+            }
+        }
+        return await guardrails.EvaluateTicketAsync(normalized, quote?.MidPrice, quote?.Timestamp, ct);
+    }
+
     public async Task<OrderTicketPlanResponse> PlanAsync(OrderTicketPlanRequest request, CancellationToken ct)
     {
         if (request.ContractVersion != ContractVersions.VersionOne ||

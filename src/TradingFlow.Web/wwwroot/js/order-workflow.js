@@ -93,6 +93,16 @@
         }
         if (riskRrEl) riskRrEl.textContent = rr !== null ? rr.toFixed(2) + " : 1" : "—";
     }
+    const guardrailEl = document.querySelector("[data-order-guardrail]");
+    let guardrailSymbol = "";
+    // Hides any prior symbol's Market Predictor guardrail banner during symbol edits or resets.
+    function clearGuardrail() {
+        guardrailSymbol = "";
+        if (!guardrailEl) return;
+        guardrailEl.hidden = true;
+        guardrailEl.replaceChildren();
+        delete guardrailEl.dataset.tone;
+    }
     // Editing creates a new draft identity and clears plan/1R-sizing authority while preserving lastRiskBudget for display unless symbol or strategy changed.
     function invalidate(clearBudget = false) {
         draftRequest = undefined; key = crypto.randomUUID(); plan = undefined; riskButton.disabled = true;
@@ -100,11 +110,14 @@
         refreshRiskStrip();
     }
     // Explicit Edit releases a reviewed preview only before confirmation has started.
-    function reset() { if (busy || confirmationStarted) return; preview = command = undefined; completed = false; invalidate(true); review.hidden = true; form.hidden = false; }
+    function reset() { if (busy || confirmationStarted) return; preview = command = undefined; completed = false; invalidate(true); clearGuardrail(); review.hidden = true; form.hidden = false; refreshGuardrail(); }
     document.querySelector("[data-order-edit]").onclick = reset;
     // Symbol edits update the popup heading without changing the retained command lifecycle.
     form.addEventListener("input", event => {
-        if (!busy) invalidate(event.target === form.elements.symbol || event.target === form.elements.strategy);
+        if (!busy) {
+            if (event.target === form.elements.symbol) clearGuardrail();
+            invalidate(event.target === form.elements.symbol || event.target === form.elements.strategy);
+        }
         if (parent !== window) parent.postMessage({type:'tradingflow:order-title',title:(exit ? 'Sell ' : 'Buy ') + form.elements.symbol.value.trim().toUpperCase()},location.origin);
     });
     form.addEventListener("change", event => { if (!busy) invalidate(event.target === form.elements.symbol || event.target === form.elements.strategy); });
@@ -127,6 +140,33 @@
     }
     // Candidate identity always wins over a manually selected strategy.
     const identity = () => candidate?.strategy || (form.elements.strategy.value ? JSON.parse(form.elements.strategy.value) : null);
+    // Shows Market Predictor's advisory gap/landmine warning for a long ticket. The server composes every sentence;
+    // this only renders it, and it never fills prices, disables review or changes the order request.
+    async function refreshGuardrail(force = false) {
+        if (!guardrailEl || exit) return;
+        const symbol = form.elements.symbol.value.trim().toUpperCase();
+        if (!symbol) { clearGuardrail(); return; }
+        if (!force && symbol === guardrailSymbol) return;
+        let summaryText, warnings = [], tone;
+        try {
+            const result = await api("orders/guardrail?symbol=" + encodeURIComponent(symbol));
+            if (lifetime.signal.aborted || form.elements.symbol.value.trim().toUpperCase() !== symbol) return;
+            guardrailSymbol = symbol;
+            if (result.status === "not_configured") { guardrailEl.hidden = true; return; }
+            summaryText = result.summary; warnings = result.warnings || []; tone = result.status;
+        } catch (error) {
+            if (error.name === "AbortError" || form.elements.symbol.value.trim().toUpperCase() !== symbol) return;
+            summaryText = "Market Predictor advisory check unavailable: " + error.message; tone = "unavailable";
+        }
+        const heading = document.createElement("strong");
+        heading.textContent = summaryText;
+        const list = document.createElement("ul");
+        list.replaceChildren(...warnings.map(text => { const item = document.createElement("li"); item.textContent = text; return item; }));
+        guardrailEl.replaceChildren(heading, ...(warnings.length ? [list] : []));
+        guardrailEl.dataset.tone = tone;
+        guardrailEl.hidden = false;
+    }
+    form.elements.symbol.addEventListener("change", () => { refreshGuardrail(); });
     // Request advisory prices through the shared planner without submitting an order.
     planButton.onclick = async () => {
         if (busy) return; busy = true; form.inert = true;
@@ -155,6 +195,7 @@
             riskButton.disabled = !(plan.riskBudget > 0 && plan.limit > plan.stop && plan.stop > 0);
             lastRiskBudget = typeof plan.riskBudget === "number" && Number.isFinite(plan.riskBudget) && plan.riskBudget > 0 ? plan.riskBudget : null;
             refreshRiskStrip();
+            refreshGuardrail(true);
             status.textContent = "Strategy prices loaded. Review before confirming.";
         } catch (error) { if (error.name !== "AbortError") status.textContent = error.message; }
         finally { busy = false; form.inert = false; }
@@ -246,6 +287,7 @@
             }
         }
         status.textContent = exit ? "Review an exit from an existing position." : candidate ? "Paper strategy candidate " + candidate.readiness : "Administrator operator override; normal risk checks still apply.";
+        refreshGuardrail();
         refreshRiskStrip();
         form.inert = false;
     } catch (error) { form.hidden = true; if (error.name !== "AbortError") status.textContent = error.message; }

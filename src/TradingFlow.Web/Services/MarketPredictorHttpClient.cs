@@ -1,45 +1,122 @@
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 
 namespace TradingFlow.Web.Services;
 
+/// <param name="BearerToken">
+/// Optional token for the service's Bearer authentication (scope predictions.read), bound from
+/// MarketPredictor:BearerToken in local configuration. It is never logged or printed.
+/// </param>
 public sealed record MarketPredictorOptions(
     Uri? BaseUri,
     TimeSpan RequestTimeout,
-    TimeSpan MaximumEvidenceAge)
+    TimeSpan MaximumEvidenceAge,
+    string? BearerToken = null)
 {
     public bool IsConfigured => BaseUri is not null;
+
+    /// <summary>True when a non-blank bearer token is configured.</summary>
+    public bool HasBearerToken => !String.IsNullOrWhiteSpace(BearerToken);
+
+    /// <summary>
+    /// Replaces the record's generated member printing so ToString (and any log that formats the
+    /// options) shows whether a token is set but never its value.
+    /// </summary>
+    private bool PrintMembers(StringBuilder builder)
+    {
+        builder.Append("BaseUri = ").Append(BaseUri)
+            .Append(", RequestTimeout = ").Append(RequestTimeout)
+            .Append(", MaximumEvidenceAge = ").Append(MaximumEvidenceAge)
+            .Append(", BearerToken = ").Append(HasBearerToken ? "(set)" : "(not set)");
+        return true;
+    }
 }
 
 /// <summary>
 /// Reads prediction evidence from Market Predictor. The adapter never converts
 /// model output into a trade signal and never participates in order submission.
+/// The research-cohort reads live in MarketPredictorHttpClient.Cohorts.cs.
 /// </summary>
-public sealed class MarketPredictorHttpClient
+public sealed partial class MarketPredictorHttpClient
 {
     /// <summary>
     /// The service caps a request at 100 symbols (PredictionRequest.tickers).
     /// Batching to that cap keeps a full universe to as few round trips as the
     /// contract allows; exceeding it is a 422, not a truncation.
     /// </summary>
+    public const string HttpClientName = "MarketPredictor";
     internal const int MaximumTickersPerRequest = 100;
     internal const string SupportedContract = "market_predictor.prediction.v1";
 
-    private readonly HttpClient httpClient;
+    private readonly HttpClient? pinnedClient;
+    private readonly Func<HttpClient>? clientFactory;
     private readonly MarketPredictorOptions options;
     private readonly TimeProvider timeProvider;
     private readonly ILogger<MarketPredictorHttpClient> logger;
 
+    /// <summary>
+    /// Creates an adapter bound to a caller-supplied <see cref="HttpClient"/> (used by unit tests),
+    /// attaching the configured Bearer authorization header once when absent.
+    /// </summary>
     public MarketPredictorHttpClient(
         HttpClient httpClient,
         MarketPredictorOptions options,
         TimeProvider timeProvider,
         ILogger<MarketPredictorHttpClient> logger)
     {
-        this.httpClient = httpClient;
+        this.pinnedClient = ConfigureClient(httpClient, options);
         this.options = options;
         this.timeProvider = timeProvider;
         this.logger = logger;
+    }
+
+    /// <summary>
+    /// Creates a singleton-safe adapter that obtains short-lived <see cref="HttpClient"/> wrappers from
+    /// <see cref="IHttpClientFactory"/> per request so pooled handlers rotate cleanly without socket exhaustion.
+    /// </summary>
+    public MarketPredictorHttpClient(
+        Func<HttpClient> createHttpClient,
+        MarketPredictorOptions options,
+        TimeProvider timeProvider,
+        ILogger<MarketPredictorHttpClient> logger)
+    {
+        this.clientFactory = createHttpClient ?? throw new ArgumentNullException(nameof(createHttpClient));
+        this.options = options;
+        this.timeProvider = timeProvider;
+        this.logger = logger;
+    }
+
+    /// <summary>Whether a Market Predictor endpoint is configured; callers use it to skip optional evidence.</summary>
+    public bool IsConfigured => options.IsConfigured;
+
+    /// <summary>Rents an <see cref="HttpClient"/> for one request, disposing only factory-created wrappers.</summary>
+    internal ClientLease RentClient() => clientFactory is not null
+        ? new ClientLease(ConfigureClient(clientFactory(), options), ShouldDispose: true)
+        : new ClientLease(pinnedClient!, ShouldDispose: false);
+
+    /// <summary>Applies base address, infinite client timeout (per-call CTS enforces timeout) and Bearer header.</summary>
+    private static HttpClient ConfigureClient(HttpClient client, MarketPredictorOptions options)
+    {
+        if (options.BaseUri is not null && client.BaseAddress is null)
+        {
+            client.BaseAddress = options.BaseUri;
+        }
+        if (options.HasBearerToken && client.DefaultRequestHeaders.Authorization is null)
+        {
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", options.BearerToken!.Trim());
+        }
+        return client;
+    }
+
+    /// <summary>Holds a rented <see cref="HttpClient"/> and disposes it only when created per request by the factory.</summary>
+    internal readonly record struct ClientLease(HttpClient Client, bool ShouldDispose) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (ShouldDispose) Client.Dispose();
+        }
     }
 
     public async Task<MarketPredictorResult> GetAsync(
@@ -66,7 +143,8 @@ public sealed class MarketPredictorHttpClient
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(options.RequestTimeout);
-            using var response = await httpClient.PostAsJsonAsync(
+            using var lease = RentClient();
+            using var response = await lease.Client.PostAsJsonAsync(
                 $"v1/predictions/{normalizedMode}",
                 request,
                 PredictorJsonContext.Default.PredictorRequest,
@@ -231,7 +309,8 @@ public sealed class MarketPredictorHttpClient
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(options.RequestTimeout);
-            using var response = await httpClient.PostAsJsonAsync(
+            using var lease = RentClient();
+            using var response = await lease.Client.PostAsJsonAsync(
                 $"v1/predictions/{mode}",
                 request,
                 PredictorJsonContext.Default.PredictorRequest,
@@ -272,7 +351,8 @@ public sealed class MarketPredictorHttpClient
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(options.RequestTimeout);
-            using var response = await httpClient.GetAsync("v1/health/ready", timeout.Token);
+            using var lease = RentClient();
+            using var response = await lease.Client.GetAsync("v1/health/ready", timeout.Token);
             var payload = await response.Content.ReadFromJsonAsync(
                 PredictorJsonContext.Default.PredictorHealthResponse,
                 timeout.Token);

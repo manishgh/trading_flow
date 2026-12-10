@@ -14,13 +14,17 @@ public sealed record DeskNewsSentiment(int Positive, int Negative, int Neutral, 
     DateTimeOffset WindowStartUtc, DateTimeOffset AsOfUtc, bool Available);
 public sealed record DeskRow(DeskMembership Membership, AlpacaLatestQuote? Quote, string QuoteFreshness,
     IndicatorSnapshot? Technical, DeskHolding? Holding, bool HoldingsKnown, IReadOnlyList<DeskArticle> News, DailyObservationResult Observation, AlpacaPreviousClose? PreviousClose = null,
-    StockStrategyAssessment? StrategyAssessment = null, DeskNewsSentiment? NewsSentiment = null, AlpacaSessionVolume? SessionVolume = null);
+    StockStrategyAssessment? StrategyAssessment = null, DeskNewsSentiment? NewsSentiment = null, AlpacaSessionVolume? SessionVolume = null,
+    TickerGuardrail? Guardrail = null);
+/// <param name="MacroPosture">Market Predictor's Macro 2-of-3 banner; null when Market Predictor is not configured.</param>
 public sealed record DeskSnapshot(DeskSelection Selection, IReadOnlyList<DeskRow> Rows, DeskAccount Account,
-    IReadOnlyList<DeskArticle> News, string NewsCoverage, string Session, DateTimeOffset ReadAtUtc, string Feed);
+    IReadOnlyList<DeskArticle> News, string NewsCoverage, string Session, DateTimeOffset ReadAtUtc, string Feed,
+    MacroPosture? MacroPosture = null);
 
 public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReader account,
     IDailyObservationService daily, NewsFeedService newsFeed, OperationalStatusService operations,
-    IMemoryCache cache, TimeProvider clock, ILogger<DeskReadService> logger)
+    IMemoryCache cache, TimeProvider clock, ILogger<DeskReadService> logger,
+    MarketPredictorGuardrailService? guardrails = null)
 {
     /// <summary>Joins observations and account facts with separately dated provider volume; daily indicators never substitute for session volume.</summary>
     public async Task<DeskSnapshot> ReadAsync(DeskSelection selection, CancellationToken ct)
@@ -31,11 +35,13 @@ public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReade
         var displayTask = quotes.GetDisplaySnapshotsAsync(symbols, "sip", clock.GetUtcNow(), ct);
         var sessionTask = operations.GetTradingSessionAsync(ct);
         var newsTask = ReadNewsAsync(symbols, ct);
-        await Task.WhenAll(quoteTask, accountTask, sessionTask, newsTask, displayTask);
+        var guardrailTask = ReadGuardrailsAsync(selection.Source.Key, symbols, accountTask, ct);
+        await Task.WhenAll(quoteTask, accountTask, sessionTask, newsTask, displayTask, guardrailTask);
         var holdings = (await accountTask).Holdings.ToDictionary(x => x.Symbol, StringComparer.OrdinalIgnoreCase);
         var quoteMap = await quoteTask;
         var displayMap = await displayTask;
         var newsResult = await newsTask;
+        var guardrailView = await guardrailTask;
         var readAt = clock.GetUtcNow();
         var sentiments = SummarizeNews(newsResult.Items, symbols, readAt, newsResult.Available);
         var newsBySymbol = newsResult.Items.Where(article => article.PublishedAtUtc <= readAt)
@@ -51,10 +57,38 @@ public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReade
             rows.Add(new(member, quote, Freshness(quote?.Timestamp, clock.GetUtcNow()), technical,
                 holdings.GetValueOrDefault(member.Symbol), (await accountTask).Available,
                 newsBySymbol[member.Symbol].Take(5).ToArray(), observation, display?.PreviousClose,
-                NewsSentiment: sentiments[member.Symbol], SessionVolume: display?.SessionVolume));
+                NewsSentiment: sentiments[member.Symbol], SessionVolume: display?.SessionVolume,
+                Guardrail: guardrailView.ByTicker.GetValueOrDefault(member.Symbol)));
         }
         return new(selection, rows, await accountTask, newsResult.Items.Where(article => article.PublishedAtUtc <= readAt).Take(40).ToArray(), newsResult.Detail,
-            (await sessionTask)?.Session.ToString() ?? "Unknown", readAt, "SIP");
+            (await sessionTask)?.Session.ToString() ?? "Unknown", readAt, "SIP", guardrailView.Posture);
+    }
+
+    /// <summary>
+    /// Market Predictor guardrails for the page's stocks: held stocks are monitored as positions, the rest as
+    /// watchlist symbols, and a selected mp: cohort is asked first. Any unexpected failure leaves the Desk
+    /// readable with an explicit unavailable banner; advisory badges never block quotes or orders.
+    /// </summary>
+    private async Task<GuardrailView> ReadGuardrailsAsync(string sourceKey, string[] symbols, Task<DeskAccount> accountTask, CancellationToken ct)
+    {
+        if (guardrails is null || !guardrails.IsConfigured || symbols.Length == 0) return GuardrailView.NotConfigured;
+        try
+        {
+            var held = (await accountTask).Holdings.Where(holding => holding.Quantity != 0).Select(holding => holding.Symbol).ToArray();
+            IReadOnlyList<string> order = sourceKey.StartsWith(DeskSources.MarketPredictorKeyPrefix, StringComparison.Ordinal)
+                ? [sourceKey[DeskSources.MarketPredictorKeyPrefix.Length..]]
+                : [];
+            return await guardrails.ReadAsync(symbols, held, order, ct);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Desk Market Predictor guardrail read failed.");
+            return GuardrailView.NotConfigured with
+            {
+                Posture = new MacroPosture("Macro 2-of-3: unavailable", "muted", "Market Predictor guardrails could not be read; the site log has the details.", null, null, null),
+                Error = "Market Predictor guardrails could not be read."
+            };
+        }
     }
 
     public static string Freshness(DateTimeOffset? timestamp, DateTimeOffset now) => timestamp is null ? "unavailable"

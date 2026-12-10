@@ -7,6 +7,7 @@ namespace TradingFlow.Web;
 
 public static class OrderWorkflowEndpoints
 {
+    /// <summary>Maps authenticated order planning, advisory guardrail, preview, confirmation, replacement and position-close routes.</summary>
     public static RouteGroupBuilder MapOrderWorkflowEndpoints(this RouteGroupBuilder group)
     {
         group.MapGet("/portfolio", async ([FromServices] TradingFlow.Web.Services.Desk.IDeskAccountReader reader, CancellationToken ct) =>
@@ -32,6 +33,9 @@ public static class OrderWorkflowEndpoints
         });
         group.MapPost("/orders/plan", (OrderTicketPlanRequest request, [FromServices] OrderTicketPlanService planner, CancellationToken cancellationToken) =>
             ExecuteAsync(() => planner.PlanAsync(request, cancellationToken)));
+        // Advisory Market Predictor gap/landmine warning for the ticket; read-only and never part of order admission.
+        group.MapGet("/orders/guardrail", (string? symbol, [FromServices] OrderTicketPlanService planner, CancellationToken cancellationToken) =>
+            ExecuteAsync(() => planner.GuardrailAsync(symbol, cancellationToken)));
         group.MapPost("/orders/preview", (PreviewOrderRequest request, IOrderWorkflowService workflow, CancellationToken cancellationToken) =>
             ExecuteAsync(() => workflow.PreviewAsync(request, cancellationToken)));
         group.MapPost("/orders/confirm", (ConfirmOrderRequest request, IOrderWorkflowService workflow, CancellationToken cancellationToken) =>

@@ -403,8 +403,12 @@ builder.Services.AddSingleton(serviceProvider => new FinvizClient(
     serviceProvider.GetRequiredService<IRawArchiveWriter>()));
 builder.Services.AddSingleton<FinvizSectorDirectory>();
 builder.Services.AddSingleton<EarningsMonitor>();
-var predictorBaseUrlText = builder.Configuration["MarketPredictor:BaseUrl"]
-    ?? Environment.GetEnvironmentVariable("TRADINGFLOW_MARKET_PREDICTOR_URL");
+static string? FirstNonBlank(params string?[] candidates) =>
+    candidates.FirstOrDefault(value => !String.IsNullOrWhiteSpace(value));
+
+var predictorBaseUrlText = FirstNonBlank(
+    builder.Configuration["MarketPredictor:BaseUrl"],
+    Environment.GetEnvironmentVariable("TRADINGFLOW_MARKET_PREDICTOR_URL"));
 var predictorBaseUri = Uri.TryCreate(predictorBaseUrlText, UriKind.Absolute, out var configuredPredictorUri)
     ? configuredPredictorUri
     : null;
@@ -419,9 +423,13 @@ var predictorMaximumAgeMinutes = ParsePositiveInteger(
 var predictorOptions = new MarketPredictorOptions(
     predictorBaseUri,
     TimeSpan.FromSeconds(predictorTimeoutSeconds),
-    TimeSpan.FromMinutes(predictorMaximumAgeMinutes));
+    TimeSpan.FromMinutes(predictorMaximumAgeMinutes),
+    // Local secret only (appsettings.local.json or environment); never committed or logged.
+    FirstNonBlank(
+        builder.Configuration["MarketPredictor:BearerToken"],
+        Environment.GetEnvironmentVariable("TRADINGFLOW_MARKET_PREDICTOR_TOKEN")));
 builder.Services.AddSingleton(predictorOptions);
-builder.Services.AddHttpClient<MarketPredictorHttpClient>(client =>
+builder.Services.AddHttpClient(MarketPredictorHttpClient.HttpClientName, client =>
 {
     if (predictorOptions.BaseUri is not null)
     {
@@ -429,6 +437,20 @@ builder.Services.AddHttpClient<MarketPredictorHttpClient>(client =>
     }
     client.Timeout = Timeout.InfiniteTimeSpan;
 });
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var clients = serviceProvider.GetRequiredService<IHttpClientFactory>();
+    return new MarketPredictorHttpClient(
+        () => clients.CreateClient(MarketPredictorHttpClient.HttpClientName),
+        serviceProvider.GetRequiredService<MarketPredictorOptions>(),
+        serviceProvider.GetRequiredService<TimeProvider>(),
+        serviceProvider.GetRequiredService<ILogger<MarketPredictorHttpClient>>());
+});
+builder.Services.AddSingleton<MarketPredictorGuardrailService>();
+// Desk picker: generic built-in Finviz presets stay hidden unless Desk:ShowBuiltInFinvizSignals is true.
+builder.Services.AddSingleton(new TradingFlow.Web.Services.Desk.DeskOptions(
+    ShowBuiltInFinvizSignals: Boolean.TryParse(builder.Configuration["Desk:ShowBuiltInFinvizSignals"], out var showBuiltInSignals) && showBuiltInSignals,
+    MarketPredictorTopK: ParsePositiveInteger(builder.Configuration["Desk:MarketPredictorTopK"], 25)));
 builder.Services.AddSingleton<TradingFlow.Web.Services.Wishlists.StockPulseReceiverService>();
 
 builder.Services.AddSingleton<TradingFlow.Engine.Execution.IBrokerClient>(serviceProvider =>

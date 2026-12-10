@@ -224,7 +224,7 @@
         clearChartTradePlan();
         syncChart(null);
         el('focus-content').hidden=true;if(el('focus-info'))el('focus-info').hidden=true;if(el('focus-trade'))el('focus-trade').hidden=true;if(el('focus-controls'))el('focus-controls').hidden=true;if(el('inspector-body'))el('inspector-body').hidden=true;if(el('inspector-empty'))el('inspector-empty').hidden=false;text('symbol','Choose a stock');text('name','Select a row to inspect its news, technicals and holding.');
-        el('retry').hidden=true;text('connection','Connecting · live quotes');el('warning').hidden=true;el('empty').hidden=false;el('empty').querySelector('strong').textContent='Loading stocks…';
+        el('retry').hidden=true;text('connection','Connecting · live quotes');el('warning').hidden=true;renderMacroPosture(null);el('empty').hidden=false;el('empty').querySelector('strong').textContent='Loading stocks…';
         text('count','— stocks');el('news-list').replaceChildren();
         const source=catalog.find(x=>x.key===el('source').value);text('title',source?.name||'All followed stocks');text('description',source?.description||'');
         const url=new URL(location.href);
@@ -254,6 +254,7 @@
             el('prev').disabled=page===0;el('next').disabled=page+1>=pageCount;
             if(!snapshot.account.available)warnings.push(snapshot.account.detail);
             text('warning',warnings.join(' '));el('warning').hidden=!warnings.length;
+            renderMacroPosture(snapshot.macroPosture);
             const screened=snapshot.selection.screenedAtUtc?' · Finviz snapshot '+when(snapshot.selection.screenedAtUtc)+' · refreshes each minute':'';
             text('description',snapshot.selection.source.description+screened);
             if(selected&&!snapshot.rows.some(x=>x.membership.symbol===selected)) selected=null;
@@ -289,10 +290,14 @@
     // Starts once per explicit strategy/source/page selection, then polls the existing durable job with quote updates.
     async function observeCurrentStrategy(version) {
         const choice=selectedStrategyChoice();
-        const prepared=el('source').value==='prepared';
-        const current=choice&&!choice.candidateRunId&&!prepared;
+        const sourceKey=el('source').value;
+        const prepared=sourceKey==='prepared';
+        const predictorList=sourceKey.startsWith('mp:');
+        const current=choice&&!choice.candidateRunId&&!prepared&&!predictorList;
         if(prepared&&choice&&!choice.candidateRunId)
             text('strategy-status','Select a recorded run to review strategy checks for this frozen list.');
+        if(predictorList&&choice&&!choice.candidateRunId)
+            text('strategy-status','Market Predictor shortlists are research lists. Follow a stock into one of your groups, or select a stock group or saved screen, to run strategy checks.');
         el('strategy-refresh').hidden=!current;el('strategy-cancel').hidden=!current||!currentJob||!['queued','running'].includes(currentJob.status);
         if(!current||restoredView||!snapshot?.rows.length||currentSubmitting)return;
         const symbols=snapshot.rows.map(row=>row.membership.symbol).sort();
@@ -440,7 +445,7 @@
     function createStockRow(symbol){
         const row=document.createElement('tr');
         row.dataset.symbol=symbol;
-        row.innerHTML=`<td class="watch-col-stock"><button type="button" class="watch-symbol-button"></button></td>
+        row.innerHTML=`<td class="watch-col-stock"><button type="button" class="watch-symbol-button"></button><span class="watch-guardrails" aria-label="Market Predictor guardrails"></span></td>
             <td class="watch-col-price watch-row-price"><strong></strong> <span class="watch-day-change"></span></td>
             <td class="watch-col-trend watch-row-trend"></td>
             <td class="watch-col-strategy watch-row-strategy"><strong></strong><small></small></td>
@@ -509,6 +514,31 @@
         strategy.title=signalReason(row);
         renderDailyCells(node,row);
         renderTrendCell(node,row);
+        renderGuardrailBadges(node,row);
+    }
+    // Shows Market Predictor's server-written guardrail badges (action, landmines, DTC, ATR%) for one row.
+    // Labels, tones and explanations come from the server; nothing here decides or blocks an order.
+    function renderGuardrailBadges(node,row){
+        const host=node.querySelector('.watch-guardrails');if(!host)return;
+        const badges=row.guardrail?.badges||[];
+        const signature=JSON.stringify(badges);
+        if(host.dataset.signature===signature)return;
+        host.dataset.signature=signature;
+        host.replaceChildren(...badges.map(badge=>{
+            const chip=document.createElement('span');
+            chip.className='watch-guardrail-badge';chip.dataset.tone=badge.tone||'muted';chip.dataset.code=badge.code||'';
+            chip.textContent=badge.label;chip.title=badge.detail||'';
+            return chip;
+        }));
+        host.hidden=!badges.length;
+    }
+    // Writes the snapshot's Macro 2-of-3 banner; it stays hidden when Market Predictor is not configured.
+    function renderMacroPosture(posture){
+        const node=el('macro-posture');if(!node)return;
+        if(!posture){node.hidden=true;node.textContent='';return;}
+        node.textContent=posture.label+' · '+posture.detail;
+        node.dataset.tone=posture.tone||'muted';
+        node.hidden=false;
     }
     // Shows one server check with the server's own sentence; an older record without one shows its readable code.
     function humanizeCheck(check) {

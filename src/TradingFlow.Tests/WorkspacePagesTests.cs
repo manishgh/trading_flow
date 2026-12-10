@@ -1568,6 +1568,151 @@ public sealed class WorkspacePagesTests
     };
 
     // Reads a source file from src/TradingFlow.Web relative to the active worktree root.
+    [Fact]
+    public async Task DeskSources_HideBuiltInFinvizPresetsByDefault_KeepSavedScreens_AndLeadWithMarketPredictorCohorts()
+    {
+        await using var db = new CandidateWorkflowTestDatabase(); await db.InitializeAsync();
+        var presets = new ScreenerPresetService(db, TimeProvider.System);
+        var saved = await presets.SaveAsync("Mean revision snapback", ScreenerScope.Swing, "cap_midover,ta_rsi_os30", default);
+        var fake = new FakeMarketPredictor();
+        fake.Shortlists["sp500"] = ["NVDA", "AAPL"];
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var screener = new Mock<IScreenerSnapshotSource>(MockBehavior.Strict);
+        DeskSources Sources(DeskOptions? options) => new(db, new TradingFlow.Data.Wishlists.SqliteWishlistRepository(db), presets,
+            screener.Object, cache, marketPredictor: fake.CreateClient(), options: options);
+
+        var catalog = await Sources(null).CatalogAsync(default);
+        Assert.Equal(["mp:sp500", "mp:midcap_liquid", "mp:catalyst_earnings", "all"], catalog.Take(4).Select(source => source.Key));
+        Assert.All(catalog.Take(3), source => Assert.Equal("Market Predictor", source.Group));
+        Assert.Contains(catalog, source => source.Key == "saved:" + saved.Id && source.Group == "Saved screens");
+        Assert.DoesNotContain(catalog, source => source.Key.StartsWith("signal:", StringComparison.Ordinal) || source.Key.StartsWith("swing:", StringComparison.Ordinal));
+        var enabled = await Sources(new DeskOptions(ShowBuiltInFinvizSignals: true)).CatalogAsync(default);
+        Assert.Contains(enabled, source => source.Key == "swing:trend");
+        Assert.Equal(TradingFlow.Finviz.FinvizSignalCatalog.All.Count, enabled.Count(source => source.Key.StartsWith("signal:", StringComparison.Ordinal)));
+
+        var shortlist = await Sources(null).ResolveAsync("mp:sp500", default);
+        Assert.Null(shortlist.Error);
+        Assert.Equal(["NVDA", "AAPL"], shortlist.Members.Select(member => member.Symbol));
+        Assert.Contains("decision 2026-12-09", shortlist.Source.Description);
+        Assert.Contains("not an order signal", shortlist.Source.Description);
+        Assert.StartsWith("#1 · BUY · weight 10%", shortlist.Members[0].Name);
+        fake.Failures["latest-shadow?cohort=midcap_liquid"] = HttpStatusCode.ServiceUnavailable;
+        var failed = await Sources(null).ResolveAsync("mp:midcap_liquid", default);
+        Assert.Empty(failed.Members);
+        Assert.Contains("HTTP 503", failed.Error);
+        screener.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    public void GuardrailBadges_ShowActionLandminesDtcAndAtr_AndSayNaInsteadOfZero()
+    {
+        var crowded = Item("MSFT", action: "VETO_HIGH_DTC", dtc: 12.4m, dtcVeto: true, overnight: true, catalyst: "NEGATIVE_VETO", atr: 0.0213m);
+        var badges = MarketPredictorGuardrails.Badges(crowded);
+        Assert.Equal(["VETO_HIGH_DTC", "AVOID_OVERNIGHT_BINARY", "VETO_NEGATIVE_CATALYST", "DTC", "ATR_PCT"], badges.Select(badge => badge.Code));
+        Assert.Equal("DTC 12.4d", badges.Single(badge => badge.Code == "DTC").Label);
+        Assert.Equal("warn", badges.Single(badge => badge.Code == "DTC").Tone);
+        Assert.Equal("ATR 2.1%", badges.Single(badge => badge.Code == "ATR_PCT").Label);
+        Assert.All(badges.Take(3), badge => Assert.Equal("bad", badge.Tone));
+
+        var unknown = MarketPredictorGuardrails.Badges(Item("NVDA", action: "BUY", dtc: null, dtcVeto: null, overnight: null, catalyst: null, atr: null));
+        Assert.Equal(["BUY", "DTC", "ATR_PCT"], unknown.Select(badge => badge.Code));
+        Assert.Equal("DTC n/a", unknown[1].Label);
+        Assert.Equal("ATR% n/a", unknown[2].Label);
+        Assert.Equal(["finra_days_to_cover", "overnight_earnings_binary", "catalyst_news_signal", "atr_14_pct"],
+            MarketPredictorGuardrails.MissingFields(Item("NVDA", "BUY", null, null, null, null, null)).Where(field => field != "ref_close_usd" && field != "macro_2of3_stress"));
+        Assert.Empty(MarketPredictorGuardrails.LongVetoes(Item("NVDA", "BUY", null, null, null, null, null)));
+
+        var stress = MarketPredictorGuardrails.Posture(new CohortMacroRegime("2026-12-09", true, false, true, null), null, "2026-12-09", isLive: true);
+        Assert.Equal(("Macro 2-of-3: STRESS", "bad"), (stress.Label, stress.Tone));
+        Assert.Equal("Macro 2-of-3: unavailable", MarketPredictorGuardrails.Posture(new CohortMacroRegime("2026-12-09", null, null, false, "inputs missing"), null, null, true).Label);
+        Assert.Equal("Macro 2-of-3: no live snapshot", MarketPredictorGuardrails.Posture(null, false, "2019-07-09", isLive: false).Label);
+    }
+
+    [Theory]
+    [InlineData(106, "outside", "above the chase bound")]
+    [InlineData(94, "outside", "below the unfavourable-gap bound")]
+    [InlineData(101, "inside", "inside")]
+    public void TicketGapGuard_ComparesLiveMidWithReferenceCloseBounds(double mid, string status, string message)
+    {
+        var gap = MarketPredictorGuardrails.EvaluateGap((decimal)mid, 100m, -0.05m, 0.04m);
+        Assert.Equal(status, gap.Status);
+        Assert.Contains(message, gap.Message);
+        Assert.Equal((decimal)mid / 100m - 1m, gap.GapPct);
+        Assert.Equal("unavailable", MarketPredictorGuardrails.EvaluateGap((decimal)mid, null, -0.05m, 0.04m).Status);
+        Assert.Equal("unavailable", MarketPredictorGuardrails.EvaluateGap(null, 100m, -0.05m, 0.04m).Status);
+    }
+
+    [Fact]
+    public async Task TicketGuardrail_WarnsOnGapAndLongLandmines_AndNeverClaimsClearWithoutEvidence()
+    {
+        var fake = new FakeMarketPredictor();
+        fake.Cohorts["sp500"] = new()
+        {
+            ["AAPL"] = new(Action: "AVOID_OVERNIGHT_BINARY", OvernightBinary: true, EarningsDate: "2026-12-10"),
+            ["CLEAN"] = new(Action: "BUY", DaysToCover: 2.0m, DtcVeto: false, OvernightBinary: false, CatalystState: "NEUTRAL", RefClose: 100m),
+            ["NODTC"] = new(Action: "BUY", DaysToCover: null, DtcVeto: null, OvernightBinary: false, CatalystState: "NEUTRAL", RefClose: 100m)
+        };
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var service = new MarketPredictorGuardrailService(fake.CreateClient(), cache, NullLogger<MarketPredictorGuardrailService>.Instance);
+
+        var warning = await service.EvaluateTicketAsync("AAPL", 105m, null, default);
+        Assert.Equal("warning", warning.Status);
+        Assert.Equal("outside", warning.Gap!.Status);
+        Assert.Contains(warning.Warnings, text => text.StartsWith("Gap guard:", StringComparison.Ordinal));
+        Assert.Contains(warning.Warnings, text => text.StartsWith("AVOID_OVERNIGHT_BINARY:", StringComparison.Ordinal) && text.Contains("2026-12-10"));
+        Assert.Contains("Ticket prices and the server review are unchanged", warning.Summary);
+
+        var clear = await service.EvaluateTicketAsync("CLEAN", 101m, null, default);
+        Assert.Equal("clear", clear.Status);
+        Assert.Empty(clear.Warnings);
+
+        var noQuote = await service.EvaluateTicketAsync("CLEAN", null, null, default);
+        Assert.Equal("unavailable", noQuote.Status);
+        Assert.Contains("No live midpoint", noQuote.Summary);
+
+        var missingDtc = await service.EvaluateTicketAsync("NODTC", 101m, null, default);
+        Assert.Equal("unavailable", missingDtc.Status);
+        Assert.Contains("finra_days_to_cover", missingDtc.Summary);
+
+        var absent = await service.EvaluateTicketAsync("ZZZZ", 50m, null, default);
+        Assert.Equal("unavailable", absent.Status);
+        Assert.Empty(absent.Warnings);
+        Assert.Contains("No gap or landmine check was made", absent.Summary);
+
+        using var otherCache = new MemoryCache(new MemoryCacheOptions());
+        var unconfigured = new MarketPredictorGuardrailService(new MarketPredictorHttpClient(new HttpClient(),
+            new MarketPredictorOptions(null, TimeSpan.FromSeconds(1), TimeSpan.FromMinutes(1)), TimeProvider.System,
+            NullLogger<MarketPredictorHttpClient>.Instance), otherCache, NullLogger<MarketPredictorGuardrailService>.Instance);
+        Assert.Equal("not_configured", (await unconfigured.EvaluateTicketAsync("AAPL", 100m, null, default)).Status);
+    }
+
+    [Fact]
+    public void DeskAndTicket_RenderServerWrittenGuardrailsWithoutClientRules()
+    {
+        Assert.Contains("id=\"watch-macro-posture\"", WebFile("Pages/Desk.cshtml"));
+        var desk = DeskScripts();
+        foreach (var token in new[] { "function renderGuardrailBadges(", "row.guardrail?.badges", "renderMacroPosture(snapshot.macroPosture)", "chip.title=badge.detail", "sourceKey.startsWith('mp:')" })
+            Assert.Contains(token, desk);
+        Assert.DoesNotContain("finraDaysToCover>", desk);
+        Assert.Contains("data-order-guardrail", WebFile("Pages/OrderTicket.cshtml"));
+        var ticket = WebFile("wwwroot/js/order-workflow.js");
+        Assert.Contains("orders/guardrail?symbol=", ticket);
+        Assert.Contains("function clearGuardrail()", ticket);
+        Assert.DoesNotContain("refClose", ticket);
+        Assert.Contains(".watch-guardrail-badge[data-tone=\"bad\"]", WebFile("wwwroot/css/watch-desk.css"));
+        var baseCss = WebFile("wwwroot/css/base.css");
+        Assert.Contains(".status-banner[data-tone=\"warning\"]", baseCss);
+        Assert.Contains(".status-banner[data-tone=\"unavailable\"]", baseCss);
+    }
+
+    private static CohortMonitorItem Item(string ticker, string action, decimal? dtc, bool? dtcVeto, bool? overnight, string? catalyst, decimal? atr) =>
+        CohortMonitorItem.Missing(ticker, false, "monitored", "fixture") with
+        {
+            CombinedSignalAction = action, FinraDaysToCover = dtc, FinraDtcVeto = dtcVeto, OvernightEarningsBinary = overnight,
+            CatalystNewsSignal = catalyst is null ? null : new CohortCatalystSignal(catalyst, null, null, null, null, false, []),
+            Atr14Pct = atr, RefCloseUsd = 100m, Macro2Of3Stress = false
+        };
+
     private static string WebFile(string relativePath) =>
         File.ReadAllText(Path.Combine(TestRepository.FindRoot(), "src", "TradingFlow.Web", relativePath));
 

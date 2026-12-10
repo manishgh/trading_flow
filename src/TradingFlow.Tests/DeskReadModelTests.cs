@@ -30,7 +30,7 @@ public sealed class DeskReadModelTests
         reader.Setup(x => x.ReadAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new DeskAccount(available, "fixture", Now,
             [new("AAPL", 2, 100, 200, 220, 20), new("HELD", 1, 10, 10, 11, 1), new("ZERO", 0, null, null, null, null)]));
         using var cache = new MemoryCache(new MemoryCacheOptions());
-        var sources = new DeskSources(db, repository, new ScreenerPresetService(db, TimeProvider.System), Mock.Of<IScreenerSnapshotSource>(), cache);
+        var sources = new DeskSources(db, repository, new ScreenerPresetService(db, TimeProvider.System), Mock.Of<IScreenerSnapshotSource>(), cache, options: new DeskOptions(ShowBuiltInFinvizSignals: true));
         var all = await sources.ResolveAsync("all", default);
         Assert.Equal(new[] { "AAPL" }, all.Members.Select(x => x.Symbol));
         reader.VerifyNoOtherCalls();
@@ -66,7 +66,7 @@ public sealed class DeskReadModelTests
         using var cache=new MemoryCache(new MemoryCacheOptions());
         var presets=new ScreenerPresetService(db,new CandidateWorkflowTestClock(Now));
         await presets.SaveAsync("My saved screen",ScreenerScope.Swing,"ta_sma50_pa",default);
-        var sources=new DeskSources(db,repository,presets,screener.Object,cache);
+        var sources=new DeskSources(db,repository,presets,screener.Object,cache,options:new DeskOptions(ShowBuiltInFinvizSignals:true));
         var catalog=await sources.CatalogAsync(default);
         Assert.Equal("All followed stocks",catalog.Single(source=>source.Key=="all").Name);
         Assert.Contains(catalog,source=>source.Key=="wishlist:"+first.Id&&source.Group=="My groups");
@@ -213,7 +213,7 @@ public sealed class DeskReadModelTests
         var screener=new Mock<IScreenerSnapshotSource>();screener.Setup(x=>x.PreviewAsync(It.IsAny<string>(),ScreenerScope.Swing,null,It.IsAny<CancellationToken>()))
             .ReturnsAsync(ScreenerSyncResult.Failed(ScreenerScope.Swing,"screen","query","credential-related provider detail"));
         using var cache=new MemoryCache(new MemoryCacheOptions());
-        var sources=new DeskSources(db,new SqliteWishlistRepository(db),new ScreenerPresetService(db,TimeProvider.System),screener.Object,cache);
+        var sources=new DeskSources(db,new SqliteWishlistRepository(db),new ScreenerPresetService(db,TimeProvider.System),screener.Object,cache,options:new DeskOptions(ShowBuiltInFinvizSignals:true));
         var result=await sources.ResolveAsync("swing:highs",default);Assert.NotNull(result.Error);Assert.Empty(result.Members);Assert.DoesNotContain("credential-related",result.Error);
     }
     [Fact]

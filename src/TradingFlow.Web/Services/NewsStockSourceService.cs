@@ -12,13 +12,16 @@ public sealed record NewsStockPage(IReadOnlyList<NewsStockMember> Items, int Tot
 /// <summary>Observational stock membership for stored news; it never collects news or admits a trade.</summary>
 public sealed class NewsStockSourceService(DeskSources desk)
 {
+    /// <summary>Lists news stock sources (aggregates, wishlists, earnings, saved screens), excluding Desk-only Market Predictor shortlists.</summary>
     public async Task<IReadOnlyList<DeskSource>> CatalogAsync(CancellationToken token) =>
         new[] {
             new DeskSource("all", "All news / all stocks", "", "All stored stock and market news."),
             new DeskSource("wishlists", "All wishlist stocks", "", "All active ordinary-wishlist stocks, without duplicates."),
             new DeskSource("finviz", "All Finviz stocks", "", "All stocks returned by the Finviz all-stocks screen."),
             new DeskSource("wishlists-finviz", "All wishlist + Finviz stocks", "", "Union of all wishlist stocks and Finviz all-stocks results.")
-        }.Concat((await desk.CatalogAsync(token)).Where(x => x.Key != "all")).ToArray();
+        }.Concat((await desk.CatalogAsync(token)).Where(x => x.Key != "all" &&
+            // Market Predictor shortlists are Desk-only research lists; news scopes stay wishlist/Finviz/earnings based.
+            !x.Key.StartsWith(DeskSources.MarketPredictorKeyPrefix, StringComparison.Ordinal))).ToArray();
 
     public async Task<NewsStockSelection> ResolveAsync(string key, CancellationToken token)
     {

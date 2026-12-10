@@ -578,6 +578,15 @@ a:focus-visible,
   background: var(--bad-surface);
   color: var(--bad);
 }
+.status-banner[data-tone="warning"] {
+  border-color: var(--bad-border);
+  background: var(--bad-surface);
+  color: var(--bad);
+}
+.status-banner[data-tone="unavailable"] {
+  background: var(--panel-inset);
+  color: var(--muted);
+}
 .tf-grid-form {
   display: grid;
   gap: 12px;

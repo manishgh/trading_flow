@@ -70,7 +70,7 @@ public sealed class OperatorAccessTests
                 using var response = await raw.PostAsJsonAsync("/api/v1/" + route, new { });
                 Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
             }
-            foreach (var route in new[] { "portfolio", "orders/journal", "orders/replacement/review?clientOrderId=missing" })
+            foreach (var route in new[] { "portfolio", "orders/journal", "orders/replacement/review?clientOrderId=missing", "orders/guardrail?symbol=AAPL" })
             {
                 using var response = await raw.GetAsync("/api/v1/" + route);
                 Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);

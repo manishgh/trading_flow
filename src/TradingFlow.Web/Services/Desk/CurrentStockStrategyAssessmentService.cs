@@ -202,6 +202,9 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
         }
         var source = (await sources.CatalogAsync(token)).SingleOrDefault(item => item.Key == key)
             ?? throw new InvalidOperationException("This stock source no longer exists. Select another source.");
+        // Paper and strategy universes come from wishlists and Finviz only (docs/operating-boundaries.md).
+        if (key.StartsWith(DeskSources.MarketPredictorKeyPrefix, StringComparison.Ordinal))
+            throw new InvalidOperationException("Market Predictor shortlists are research lists. Follow a stock into one of your groups, or select a wishlist or Finviz screen, to run strategy checks.");
         return source.Query is not null ? [new("finviz", source.Key, null, source.Query)] :
             Guid.TryParse(source.Key.Replace("wishlist:", "", StringComparison.Ordinal), out var id)
                 ? [new("wishlist", id.ToString(), id)] : throw new InvalidOperationException("Select a wishlist or Finviz source.");

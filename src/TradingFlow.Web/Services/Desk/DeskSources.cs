@@ -10,6 +10,16 @@ using TradingFlow.Web.Services.Wishlists;
 namespace TradingFlow.Web.Services.Desk;
 
 public sealed record DeskSource(string Key, string Name, string Group, string Description, string? Query = null);
+
+/// <summary>
+/// Desk source catalogue settings, bound from the "Desk" configuration section.
+/// </summary>
+/// <param name="ShowBuiltInFinvizSignals">
+/// When false (the default) the generic built-in Finviz presets and the Finviz signal catalogue are left out of the
+/// Desk picker. Operator saved screens and stock groups are always listed; nothing is deleted.
+/// </param>
+/// <param name="MarketPredictorTopK">How many ranked candidates a Market Predictor cohort source lists (1..100).</param>
+public sealed record DeskOptions(bool ShowBuiltInFinvizSignals = false, int MarketPredictorTopK = 25);
 public sealed record DeskMembership(string Symbol, string? Name, IReadOnlyList<DeskWishlist> Wishlists);
 public sealed record DeskWishlist(Guid Id, string Name, bool Observed);
 public enum DeskStockAddStatus { Added, AlreadyInGroup, Refused, Unavailable }
@@ -27,8 +37,23 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
     IWishlistRepository wishlists, ScreenerPresetService presets, IScreenerSnapshotSource screener,
     IMemoryCache cache, EarningsMonitor? earnings = null, ResearchScreenSources? researchScreens = null,
     TradingFlow.Engine.Execution.IAssetTradingEligibilityProvider? assets = null, ILogger<DeskSources>? logger = null,
-    AlpacaCredentialProvider? alpacaCredentials = null)
+    AlpacaCredentialProvider? alpacaCredentials = null, MarketPredictorHttpClient? marketPredictor = null,
+    DeskOptions? options = null)
 {
+    private readonly DeskOptions deskOptions = options ?? new DeskOptions();
+
+    /// <summary>Key prefix of the Market Predictor cohort sources; the remainder is the cohort name.</summary>
+    public const string MarketPredictorKeyPrefix = "mp:";
+
+    // Market Predictor's nightly research shortlists. Membership is advisory evidence, never an order signal.
+    public static readonly IReadOnlyList<DeskSource> MarketPredictorSources = [
+        new(MarketPredictorKeyPrefix + MarketPredictorCohorts.Sp500, "S&P 500 Two-Signal Momentum", "Market Predictor",
+            "Market Predictor's nightly S&P 500 shortlist (technical momentum plus catalyst/news signal). Research only; membership is not an order signal."),
+        new(MarketPredictorKeyPrefix + MarketPredictorCohorts.MidcapLiquid, "Mid-Cap Liquid + Macro 2-of-3 + FINRA DTC", "Market Predictor",
+            "Market Predictor's nightly liquid mid-cap shortlist, screened by the Macro 2-of-3 stress shield and FINRA days to cover. Research only; membership is not an order signal."),
+        new(MarketPredictorKeyPrefix + MarketPredictorCohorts.CatalystEarnings, "Post-Earnings Drift & Confirmation", "Market Predictor",
+            "Market Predictor's nightly post-earnings drift and confirmation shortlist. Research only; membership is not an order signal.")
+    ];
     /// <summary>How long "Add stock" waits for Alpaca's asset record before answering that the check is unavailable.</summary>
     public TimeSpan AssetLookupTimeout { get; init; } = TimeSpan.FromSeconds(10);
     // Earnings groups come from the live earnings monitor. Membership is advisory: reporting is not an entry signal.
@@ -39,6 +64,7 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
     ];
 
     private readonly SemaphoreSlim screenReadGate = new(1, 1);
+    private readonly SemaphoreSlim shortlistReadGate = new(1, 1);
     public const int DisplayLimit = 50;
     public static readonly IReadOnlyList<DeskSource> BuiltIns = [
         new("swing:trend", "Established trends", "Finviz signals", "Above the 50- and 200-day averages; price above $10; average volume above 500K.",
@@ -56,19 +82,26 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
         return (await wishlists.ListAsync(ct)).Where(x => !revisions.Contains(x.Id)).ToArray();
     }
 
-    // Publish operator labels with an explicit optgroup label on every source while retaining persisted source keys and identities.
+    /// <summary>
+    /// Lists every active Desk stock source with an explicit optgroup label while retaining persisted source keys.
+    /// Market Predictor cohorts lead when the client is registered; generic Finviz presets appear only when enabled.
+    /// </summary>
     public async Task<IReadOnlyList<DeskSource>> CatalogAsync(CancellationToken ct)
     {
         var lists = await FollowedListsAsync(ct);
         var saved = await presets.ListAsync(ScreenerScope.Swing, ct);
-        return new[] { new DeskSource("all", "All followed stocks", "Overview", "All active stocks across your stock groups, without duplicates.") }
+        return (marketPredictor is { IsConfigured: true } ? MarketPredictorSources : [])
+            .Append(new DeskSource("all", "All followed stocks", "Overview", "All active stocks across your stock groups, without duplicates."))
             .Concat(lists.Select(x => new DeskSource("wishlist:" + x.Id, x.Name, "My groups", "Stock group stocks. Select a strategy to collect and evaluate its conditions.")))
             .Concat(earnings is null ? [] : EarningsSources)
             .Concat(saved.Select(x => new DeskSource("saved:" + x.Id, x.Name, "Saved screens", "Locally saved/imported filters; not automatically synced with Finviz.", x.FilterQuery)))
-            .Concat(BuiltIns)
-            .Concat(TradingFlow.Finviz.FinvizSignalCatalog.All.Select(x => new DeskSource("signal:" + x.Code, x.Label, "Finviz signals", "Finviz discovery only; normal strategy admission is still required.", x.Query)))
+            .Concat(deskOptions.ShowBuiltInFinvizSignals ? BuiltInFinvizSources() : [])
             .ToArray();
     }
+
+    /// <summary>The generic built-in presets plus the Finviz signal catalogue; kept in code, listed only when enabled.</summary>
+    private static IEnumerable<DeskSource> BuiltInFinvizSources() => BuiltIns
+        .Concat(TradingFlow.Finviz.FinvizSignalCatalog.All.Select(x => new DeskSource("signal:" + x.Code, x.Label, "Finviz signals", "Finviz discovery only; normal strategy admission is still required.", x.Query)));
 
     /// <summary>
     /// Offers real operator wishlists and saved Finviz filters to both research clients, excluding diagnostic and built-in
@@ -93,12 +126,15 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
             group.Select(x => new DeskWishlist(x.List.Id, x.List.Name, x.List.IsObserved)).DistinctBy(x => x.Id).OrderBy(x => x.Name).ToArray()))
         .ToArray();
 
+    /// <summary>Resolves one paginated, searched Desk source page from Market Predictor, earnings, wishlists or Finviz.</summary>
     public async Task<DeskSelection> ResolveAsync(string key, CancellationToken ct, int page = 0, string search = "")
     {
         var source = (await CatalogAsync(ct)).SingleOrDefault(x => x.Key == key)
             ?? throw new ArgumentException("This source no longer exists. Select another source.");
         var lists = await FollowedListsAsync(ct);
         var all = Merge(lists);
+        if (key.StartsWith(MarketPredictorKeyPrefix, StringComparison.Ordinal))
+            return await ResolveMarketPredictorAsync(source, all, page, search, ct);
         if (key.StartsWith("earnings:", StringComparison.Ordinal))
         {
             var reporting = await EarningsMembersAsync(key, all, ct);
@@ -116,6 +152,61 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
             .Select(x => bySymbol.GetValueOrDefault(x) ?? new DeskMembership(x, null, [])).ToArray();
         return Window(source, membersForScreen, screen.TotalCount, screen.SyncedAtUtc,
             screen.Error is null ? null : "Finviz is unavailable. Check the provider connection or saved filters, then retry.", page, search);
+    }
+
+    /// <summary>
+    /// Lists one cohort's latest verified Market Predictor shortlist in rank order without touching Finviz.
+    /// A failed read is shown as an error with its reason, never as an empty shortlist. Followed-group
+    /// membership is attached exactly as for screens, so following still requires the operator's own group.
+    /// </summary>
+    private async Task<DeskSelection> ResolveMarketPredictorAsync(DeskSource source, IReadOnlyList<DeskMembership> followed,
+        int page, string search, CancellationToken ct)
+    {
+        var cohort = source.Key[MarketPredictorKeyPrefix.Length..];
+        var shortlist = await ReadShortlistAsync(cohort, ct);
+        if (!shortlist.IsAvailable)
+            return Window(source, [], 0, null, $"Market Predictor shortlist unavailable: {shortlist.AvailabilityReason}", page, search);
+        var bySymbol = followed.ToDictionary(x => x.Symbol, StringComparer.OrdinalIgnoreCase);
+        var members = shortlist.Candidates!
+            .OrderBy(candidate => candidate.Rank ?? Int32.MaxValue)
+            .Select(candidate => new DeskMembership(candidate.Ticker, CandidateLabel(candidate),
+                bySymbol.GetValueOrDefault(candidate.Ticker)?.Wishlists ?? []))
+            .ToArray();
+        return Window(source with { Description = ShortlistDescription(source, shortlist) }, members, members.Length, null, null, page, search);
+    }
+
+    /// <summary>One single-flight shortlist read per cohort per two minutes (15 seconds after a failure); the snapshot changes nightly.</summary>
+    private async Task<CohortShadowShortlist> ReadShortlistAsync(string cohort, CancellationToken ct)
+    {
+        var topK = Math.Clamp(deskOptions.MarketPredictorTopK, 1, MarketPredictorHttpClient.MaximumShadowTopK);
+        var key = $"desk-mp:{cohort}:{topK}";
+        if (cache.TryGetValue<CohortShadowShortlist>(key, out var cached) && cached is not null) return cached;
+        await shortlistReadGate.WaitAsync(ct);
+        try
+        {
+            if (cache.TryGetValue<CohortShadowShortlist>(key, out cached) && cached is not null) return cached;
+            var shortlist = await marketPredictor!.GetLatestShadowAsync(cohort, topK, ct);
+            cache.Set(key, shortlist, shortlist.IsAvailable ? TimeSpan.FromMinutes(2) : TimeSpan.FromSeconds(15));
+            return shortlist;
+        }
+        finally { shortlistReadGate.Release(); }
+    }
+
+    /// <summary>Row label: rank, combined action and target weight; missing values say "n/a", never zero.</summary>
+    private static string CandidateLabel(CohortShadowCandidate candidate) =>
+        $"#{candidate.Rank?.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "n/a"} · " +
+        $"{candidate.CombinedSignalAction ?? "action n/a"} · weight " +
+        (candidate.TargetWeight is { } weight ? (weight * 100m).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "%" : "n/a");
+
+    /// <summary>States the snapshot's decision and entry dates, recording time and identity next to the advisory boundary.</summary>
+    private static string ShortlistDescription(DeskSource source, CohortShadowShortlist shortlist)
+    {
+        var shortHash = shortlist.SnapshotManifestSha256 is { Length: >= 12 } sha
+            ? sha[..12]
+            : String.IsNullOrWhiteSpace(shortlist.SnapshotManifestSha256) ? "n/a" : shortlist.SnapshotManifestSha256;
+        return $"{source.Name} · decision {shortlist.DecisionDate ?? "n/a"} · intended entry {shortlist.IntendedEntryDate ?? "n/a"} · " +
+            $"recorded {shortlist.RecordedAtUtc:yyyy-MM-dd HH:mm} UTC · snapshot {shortHash} · " +
+            $"{shortlist.Candidates?.Count ?? 0} ranked. Research only; membership is not an order signal.";
     }
 
     // Display a verified owner's frozen symbols. Only independent followed groups count as membership for orders.

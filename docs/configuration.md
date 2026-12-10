@@ -198,6 +198,38 @@ News is optional per run and sourced from Alpaca when enabled. Point-in-time cat
 evidence uses provider timestamps plus first local receipt time. A strategy without a
 declared catalyst rule must not acquire a hidden news gate.
 
+## Market Predictor Research Cohorts And Desk Sources
+
+Market Predictor's research cohort routes (`/v1/research/cohorts/latest-shadow` and
+`/v1/research/cohorts/monitor`) are read only when an endpoint is configured. Put the
+values in `src/TradingFlow.Web/appsettings.local.json` (never committed):
+
+```json
+{
+  "MarketPredictor": { "BaseUrl": "http://127.0.0.1:8000/", "BearerToken": "<predictions.read token>" },
+  "Desk": { "ShowBuiltInFinvizSignals": false, "MarketPredictorTopK": 25 }
+}
+```
+
+- The token may instead come from `TRADINGFLOW_MARKET_PREDICTOR_TOKEN`. It is attached
+  as a Bearer header and is never logged; `MarketPredictorOptions.ToString()` prints
+  only whether it is set.
+- Every answer must say `research_only: true` and `actionable: false`. HTTP 401/403/409/503,
+  a timeout, malformed JSON, a post-entry recording clock or a missing SHA-256 snapshot
+  identity is shown as unavailable with that reason, never as an empty or clean result.
+- The Desk lists `mp:sp500`, `mp:midcap_liquid` and `mp:catalyst_earnings` first. They
+  are research lists: strategy checks and paper universes still use wishlists and Finviz
+  (`docs/operating-boundaries.md`). Generic built-in Finviz presets are hidden unless
+  `Desk:ShowBuiltInFinvizSignals` is `true`; saved screens and stock groups always show.
+- Desk rows and the order ticket show advisory guardrails (combined action, landmine
+  flags, FINRA days to cover, ATR%, Macro 2-of-3 posture, live gap versus
+  `ref_close_usd`). They never change ticket prices, which `DeskTicketPlanService` alone
+  computes from live quotes, and never admit, block or size an order.
+- `PaperRunUniverseSnapshotResolver.AttachMarketPredictorEodAsync` records an end-of-day
+  audit (shortlist ∪ Finviz screen, provenance, long vetoes for overnight binary,
+  negative catalyst and DTC above 10 days, short vetoes for overnight binary and DTC above
+  15 days). It leaves the snapshot's `Tickers` unchanged.
+
 ## Generated Artifacts
 
 ORB five-minute runs without a benchmark evaluate indicators one stock at a time,

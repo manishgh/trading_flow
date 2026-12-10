@@ -47,6 +47,8 @@
     <label>Screen name<input name="name" required maxlength="120" placeholder="My momentum screen" /></label><label>Finviz URL or filters<input name="url" required maxlength="4000" placeholder="https://elite.finviz.com/screener.ashx?f=…" /></label><button class="btn btn-primary" type="submit">Save screen</button><button class="btn btn-secondary" type="button" id="watch-import-close">Close</button><p role="status" id="watch-import-status"></p>
   </form>
   <p id="watch-warning" class="watch-warning" role="status" hidden></p>
+  @* Market Predictor's Macro 2-of-3 posture: server-written label, tone and explanation; advisory only. *@
+  <p id="watch-macro-posture" class="watch-macro-posture" role="status" data-tone="muted" hidden></p>
   <div class="watch-grid" data-active-pane="chart">
     <section class="watch-stocks" aria-label="Followed stocks">
       <div class="watch-table-scroll" role="region" aria-label="Stock table" tabindex="0"><table class="watch-table" data-has-strategy="false"><caption class="sr-only">Stocks: current midpoint and change, daily indicators, strategy status, relative volume and ATR, sell and buy</caption>

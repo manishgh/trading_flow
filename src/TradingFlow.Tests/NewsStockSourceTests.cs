@@ -244,7 +244,7 @@ public sealed class NewsStockSourceTests
             var presets = new ScreenerPresetService(f.db, TimeProvider.System);
             f.SavedId = (await presets.SaveAsync("Saved filter", ScreenerScope.Swing, "ta_sma50_pa", default)).Id;
             f.Provider.Setup(x => x.PreviewAsync(It.IsAny<string>(), ScreenerScope.Swing, null, It.IsAny<CancellationToken>())).Returns(() => Task.FromResult(f.Result));
-            f.Desk = new(f.db, lists, presets, f.Provider.Object, f.cache);
+            f.Desk = new(f.db, lists, presets, f.Provider.Object, f.cache, options: new DeskOptions(ShowBuiltInFinvizSignals: true));
             f.Sources = new(f.Desk);
             f.Query = new(new SqliteNewsFeedRepository(f.db), lists, f.Account.Object, TimeProvider.System, f.Sources);
             return f;
