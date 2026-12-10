@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
+using Moq;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Storage;
@@ -233,7 +234,7 @@ public sealed class UiRevampTests
             // Every page stylesheet link must sit inside @section Styles so tokens/components/workspaces win the cascade.
             Assert.Contains("@section Styles", content);
             var sectionStart = content.IndexOf("@section Styles", StringComparison.Ordinal);
-            foreach (Match match in matches)
+            foreach (System.Text.RegularExpressions.Match match in matches)
             {
                 Assert.True(match.Index > sectionStart,
                     $"Stylesheet link in {Path.GetFileName(file)} appears outside @section Styles (cascade inversion).");
@@ -252,5 +253,56 @@ public sealed class UiRevampTests
 
         var apiV1 = WebFile("TradingApiV1Endpoints.cs");
         Assert.DoesNotContain("Open Preparation to retry", apiV1);
+    }
+
+    /// <summary>
+    /// Verifies ResearchEvidenceJobService caches catalog/screen discovery across repeated GetOptionsAsync calls,
+    /// keeps RecentJobs live on every request, bypasses cache on forceRefresh=true, and invalidates after terminal jobs.
+    /// </summary>
+    [Fact]
+    public async Task ResearchEvidenceJobService_CachesCatalogOptionsAndRefreshesOnDemandOrTerminalJob()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"tf-res-ev-cache-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+        try
+        {
+            var jobsRepo = new Moq.Mock<TradingFlow.Domain.Jobs.IDurableJobRepository>();
+            jobsRepo.Setup(r => r.GetJobsAsync(ResearchEvidenceJobService.Type, Moq.It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<TradingFlow.Domain.Jobs.PersistedJob>());
+
+            var catalog = new Mock<TradingFlow.Engine.Research.IEvidenceCatalog>();
+            catalog.Setup(c => c.FindDatasetsAsync(It.IsAny<TradingFlow.Engine.Research.EvidenceDatasetQuery>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(Array.Empty<TradingFlow.Domain.Research.EvidenceDatasetManifest>());
+
+            var artifactStore = new Mock<IImmutableArtifactStore>();
+            var runner = new Mock<TradingFlow.Data.Evidence.Collection.IEvidenceDatasetCollectionRunner>();
+            var credentials = new AlpacaCredentialProvider(new ConfigurationBuilder().Build());
+            var service = new ResearchEvidenceJobService(
+                jobsRepo.Object,
+                new ProjectPaths(tempRoot),
+                catalog.Object,
+                artifactStore.Object,
+                credentials,
+                runner.Object);
+
+            // First call populates the 10-minute cache (4 FindDatasetsAsync queries); second call reuses cache.
+            await service.GetOptionsAsync(CancellationToken.None);
+            await service.GetOptionsAsync(CancellationToken.None);
+            catalog.Verify(c => c.FindDatasetsAsync(It.IsAny<TradingFlow.Engine.Research.EvidenceDatasetQuery>(), It.IsAny<CancellationToken>()), Times.Exactly(4));
+            jobsRepo.Verify(r => r.GetJobsAsync(ResearchEvidenceJobService.Type, It.IsAny<CancellationToken>()), Times.Exactly(2));
+
+            // forceRefresh=true bypasses the cache and reloads catalog datasets (+4 queries).
+            await service.GetOptionsAsync(CancellationToken.None, forceRefresh: true);
+            catalog.Verify(c => c.FindDatasetsAsync(It.IsAny<TradingFlow.Engine.Research.EvidenceDatasetQuery>(), It.IsAny<CancellationToken>()), Times.Exactly(8));
+
+            // Terminal job completion invalidates the cache so the next default call reloads (+4 queries).
+            await service.OnTerminalPublishedAsync(new TradingFlow.Domain.Jobs.PersistedJob { Id = Guid.NewGuid(), JobType = ResearchEvidenceJobService.Type, Status = "completed" }, CancellationToken.None);
+            await service.GetOptionsAsync(CancellationToken.None);
+            catalog.Verify(c => c.FindDatasetsAsync(It.IsAny<TradingFlow.Engine.Research.EvidenceDatasetQuery>(), It.IsAny<CancellationToken>()), Times.Exactly(12));
+        }
+        finally
+        {
+            Directory.Delete(tempRoot, recursive: true);
+        }
     }
 }

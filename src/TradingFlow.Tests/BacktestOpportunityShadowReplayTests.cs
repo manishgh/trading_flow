@@ -68,7 +68,7 @@ public sealed class BacktestOpportunityShadowReplayTests
         var method = typeof(BacktestRunner).GetMethod("BuildUnifiedPortfolioResult", BindingFlags.Static | BindingFlags.NonPublic)!;
 
         var combined = (UnifiedPortfolioBacktestResult)method.Invoke(null, new object?[] { Portfolio(), new[] { strategy },
-            new[] { candidate }, new[] { Bar(0, 9), Bar(5, 9), Bar(10, 9) }, null, null, null, null })!;
+            new[] { candidate }, new[] { Bar(0, 9), Bar(5, 9), Bar(10, 9) }, null, null, null, null, null })!;
 
         var trade = Assert.Single(combined.CompletedTrades);
         // One percent of 10,000 at 0.50 risk per share allows at most 200 shares, whatever the open turned out to be.
@@ -86,7 +86,7 @@ public sealed class BacktestOpportunityShadowReplayTests
         Assert.All(outcomes, item => Assert.InRange(item.CompletedTrade!.ShareQuantity, 1, 250));
         var method = typeof(BacktestRunner).GetMethod("BuildUnifiedPortfolioResult", BindingFlags.Static | BindingFlags.NonPublic)!;
         var combined = (UnifiedPortfolioBacktestResult)method.Invoke(null,
-            new object?[] { snapshot.Portfolio, snapshot.Strategies, snapshot.Candidates, snapshot.MarketBars, null, null, null, null })!;
+            new object?[] { snapshot.Portfolio, snapshot.Strategies, snapshot.Candidates, snapshot.MarketBars, null, null, null, null, null })!;
         Assert.Single(combined.CompletedTrades);
         Assert.Contains("portfolio_overlapping_ticker_position", combined.AdmissionRejectionCounts!.Keys);
     }

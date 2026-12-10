@@ -115,9 +115,12 @@
     }
 
     // Fetches catalog dataset choices, published screens, and recent evidence jobs from the server.
-    async function loadOptions() {
+    async function loadOptions(forceRefresh = false) {
         try {
-            const res = await apiFetch('/api/v1/backtests/research-screens/options');
+            const url = forceRefresh
+                ? '/api/v1/backtests/research-screens/options?refresh=true'
+                : '/api/v1/backtests/research-screens/options';
+            const res = await apiFetch(url);
             const data = await readJsonAndError(res);
             populateSelect(dailySelect, data.dailyBars, false);
             populateSelect(corpSelect, data.corporateActions, false);
@@ -232,7 +235,7 @@
     }
 
     if (refreshBtn) {
-        refreshBtn.addEventListener('click', () => loadOptions());
+        refreshBtn.addEventListener('click', () => loadOptions(true));
     }
 
     loadOptions();

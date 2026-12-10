@@ -80,9 +80,9 @@ public sealed class CandleCloseFanoutTests
         Assert.All(first.Zip(second), pair => Assert.Same(pair.First, pair.Second));
     }
 
-    // Every enabled indicator flag matches the full IndicatorEngine bit-for-bit across all 15 active strategy masks while disabled outputs remain null.
+    // Every enabled indicator flag matches the full IndicatorEngine bit-for-bit across all 17 active curated strategy masks while disabled outputs remain null.
     [Fact]
-    public void FeatureMaskSubsets_MatchBatchIndicatorEngineBitForBitAcrossAllFifteenVariants()
+    public void FeatureMaskSubsets_MatchBatchIndicatorEngineBitForBitAcrossAllActiveVariants()
     {
         var root = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
@@ -90,7 +90,7 @@ public sealed class CandleCloseFanoutTests
         var active = catalog.GetSnapshot().ExecutableArtifacts
             .Where(artifact => !artifact.Identity.SemanticVersion.Contains("-gate-", StringComparison.Ordinal))
             .ToArray();
-        Assert.Equal(15, active.Length);
+        Assert.Equal(17, active.Length);
 
         var schedules = BuildSchedules(new DateOnly(2025, 1, 1), new DateOnly(2026, 6, 30));
         var profile = new MarketEvidenceProfile(MarketEvidenceProfile.ProductionVersion, 20, 10, "America/New_York", schedules,

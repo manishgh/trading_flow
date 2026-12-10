@@ -15,10 +15,11 @@ public static class ResearchEvidenceEndpoints
             .RequireAuthorization();
 
         group.MapGet("/options", async (
+            bool? refresh,
             ResearchEvidenceJobService evidence,
             CancellationToken cancellationToken) =>
         {
-            var options = await evidence.GetOptionsAsync(cancellationToken);
+            var options = await evidence.GetOptionsAsync(cancellationToken, forceRefresh: refresh == true);
             return Results.Ok(options);
         });
 

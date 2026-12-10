@@ -23,8 +23,18 @@ public sealed class StrategyResearchWarmupTests
         foreach (var artifact in catalog.GetSnapshot().ExecutableArtifacts)
         {
             var settings = Assert.IsType<StrategyResearchSettings>(artifact.ResolvedStrategy.CatalogResearch);
-            Assert.Null(artifact.ResolvedStrategy.Research);
-            Assert.Equal(artifact.Identity.ContentSha256, settings.LegacyContentSha256);
+            if (artifact.ResolvedStrategy.Research is { } declared)
+            {
+                // Newer strategies declare research settings in YAML as part of their canonical hash.
+                Assert.Equal(settings.Horizon, declared.Horizon);
+                Assert.Equal(settings.WarmupSessions, declared.WarmupSessions);
+                Assert.True(String.IsNullOrEmpty(settings.LegacyContentSha256));
+            }
+            else
+            {
+                // Legacy strategies omit YAML research settings and pin their canonical hash via LegacyContentSha256.
+                Assert.Equal(artifact.Identity.ContentSha256, settings.LegacyContentSha256);
+            }
             var historical = reader.ReadStrategy(catalog.ResolveSourcePath(artifact));
             Assert.Equal(artifact.Identity.ContentSha256, EvidenceCanonicalJson.ComputeSha256(new CanonicalStrategyDocument(
                 artifact.Identity.StrategyId, artifact.Identity.SemanticVersion, historical, artifact.AdmissionProfile)));

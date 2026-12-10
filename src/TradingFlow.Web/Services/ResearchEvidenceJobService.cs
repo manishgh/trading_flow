@@ -146,6 +146,7 @@ public sealed class ResearchEvidenceJobService : IDurableJobHandler
     public const string BuildScreenKind = "build_screen";
     public const string CollectFiveMinuteBarsKind = "collect_5m_bars";
     private const int MaximumPendingJobs = 8;
+    private static readonly TimeSpan OptionsCacheTtl = TimeSpan.FromMinutes(10);
 
     private static readonly Regex SafeScreenNamePattern = new("^[A-Za-z0-9][A-Za-z0-9_-]{1,95}$", RegexOptions.Compiled);
     private static readonly Regex SafePlanFileNamePattern = new(@"^[A-Za-z0-9][A-Za-z0-9._-]{1,180}\.json$", RegexOptions.Compiled);
@@ -164,6 +165,17 @@ public sealed class ResearchEvidenceJobService : IDurableJobHandler
     private readonly Func<HttpClient>? fredHttpClientFactory;
     private readonly TimeProvider clock;
     private readonly ILogger<ResearchEvidenceJobService> logger;
+    private readonly SemaphoreSlim optionsCacheGate = new(1, 1);
+    private CachedCatalogOptions? cachedOptions;
+
+    private sealed record CachedCatalogOptions(
+        IReadOnlyList<ResearchEvidenceDatasetOption> DailyBars,
+        IReadOnlyList<ResearchEvidenceDatasetOption> CorporateActions,
+        IReadOnlyList<ResearchEvidenceDatasetOption> ExchangeSessions,
+        IReadOnlyList<ResearchEvidenceDatasetOption> SecurityMasters,
+        IReadOnlyList<ResearchExclusionListOption> ExclusionLists,
+        IReadOnlyList<PublishedResearchScreenOption> PublishedScreens,
+        DateTimeOffset CachedAtUtc);
 
     private sealed record WorkPayload(
         string Kind,
@@ -236,27 +248,25 @@ public sealed class ResearchEvidenceJobService : IDurableJobHandler
 
     public Task InitializeAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public Task RecoverAsync(PersistedJob job, CancellationToken cancellationToken) => Task.CompletedTask;
-    public Task OnTerminalPublishedAsync(PersistedJob job, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>Invalidates the cached catalog/screen scan when a research-evidence job reaches a terminal state.</summary>
+    public Task OnTerminalPublishedAsync(PersistedJob job, CancellationToken cancellationToken)
+    {
+        Volatile.Write(ref cachedOptions, null);
+        return Task.CompletedTask;
+    }
 
     /// <summary>
     /// Lists cataloged input datasets, discovered symbol-exclusion files, published research screens with their bound
     /// 5-minute dataset IDs, credential availability, and recent <c>research_evidence</c> jobs.
+    /// Catalog and screen metadata are cached for 10 minutes under a single-flight gate (bypassed when
+    /// <paramref name="forceRefresh"/> is true), while <c>RecentJobs</c> is always queried live.
     /// </summary>
-    public async Task<ResearchScreensOptionsResponse> GetOptionsAsync(CancellationToken cancellationToken)
+    public async Task<ResearchScreensOptionsResponse> GetOptionsAsync(
+        CancellationToken cancellationToken,
+        bool forceRefresh = false)
     {
-        var barDatasets = await catalog.FindDatasetsAsync(new EvidenceDatasetQuery(EvidenceDatasetKind.MarketBarsAsTraded), cancellationToken);
-        var corporateActions = await catalog.FindDatasetsAsync(new EvidenceDatasetQuery(EvidenceDatasetKind.CorporateActions), cancellationToken);
-        var sessions = await catalog.FindDatasetsAsync(new EvidenceDatasetQuery(EvidenceDatasetKind.ExchangeSessions), cancellationToken);
-        var securityMasters = await catalog.FindDatasetsAsync(new EvidenceDatasetQuery(EvidenceDatasetKind.SecurityMaster), cancellationToken);
-
-        var dailyBars = barDatasets
-            .Where(dataset => dataset.Partitions.Count > 0 && dataset.Partitions.All(p => String.Equals(p.Provenance.Timeframe, "1d", StringComparison.OrdinalIgnoreCase)))
-            .OrderByDescending(dataset => dataset.CreatedAtUtc)
-            .Select(ToDatasetOption)
-            .ToArray();
-
-        var publishedScreens = DiscoverPublishedScreens(barDatasets);
-        var exclusionLists = DiscoverExclusionLists().Select(item => item.Option).ToArray();
+        var metadata = await GetOrLoadCatalogOptionsAsync(forceRefresh, cancellationToken);
         var recentJobs = (await jobs.GetJobsAsync(Type, cancellationToken))
             .OrderByDescending(job => job.CreatedAt)
             .Take(10)
@@ -264,14 +274,67 @@ public sealed class ResearchEvidenceJobService : IDurableJobHandler
             .ToArray();
 
         return new ResearchScreensOptionsResponse(
-            dailyBars,
-            corporateActions.OrderByDescending(d => d.CreatedAtUtc).Select(ToDatasetOption).ToArray(),
-            sessions.OrderByDescending(d => d.CreatedAtUtc).Select(ToDatasetOption).ToArray(),
-            securityMasters.OrderByDescending(d => d.CreatedAtUtc).Select(ToDatasetOption).ToArray(),
-            exclusionLists,
-            publishedScreens,
+            metadata.DailyBars,
+            metadata.CorporateActions,
+            metadata.ExchangeSessions,
+            metadata.SecurityMasters,
+            metadata.ExclusionLists,
+            metadata.PublishedScreens,
             credentials.IsConfigured,
             recentJobs);
+    }
+
+    // Loads catalog datasets, published screens, and exclusion lists under a single-flight gate with a 10-minute TTL.
+    private async Task<CachedCatalogOptions> GetOrLoadCatalogOptionsAsync(
+        bool forceRefresh,
+        CancellationToken cancellationToken)
+    {
+        var now = clock.GetUtcNow();
+        var snapshot = Volatile.Read(ref cachedOptions);
+        if (!forceRefresh && snapshot is not null && now - snapshot.CachedAtUtc < OptionsCacheTtl)
+        {
+            return snapshot;
+        }
+
+        await optionsCacheGate.WaitAsync(cancellationToken);
+        try
+        {
+            now = clock.GetUtcNow();
+            snapshot = Volatile.Read(ref cachedOptions);
+            if (!forceRefresh && snapshot is not null && now - snapshot.CachedAtUtc < OptionsCacheTtl)
+            {
+                return snapshot;
+            }
+
+            var barDatasets = await catalog.FindDatasetsAsync(new EvidenceDatasetQuery(EvidenceDatasetKind.MarketBarsAsTraded), cancellationToken);
+            var corporateActions = await catalog.FindDatasetsAsync(new EvidenceDatasetQuery(EvidenceDatasetKind.CorporateActions), cancellationToken);
+            var sessions = await catalog.FindDatasetsAsync(new EvidenceDatasetQuery(EvidenceDatasetKind.ExchangeSessions), cancellationToken);
+            var securityMasters = await catalog.FindDatasetsAsync(new EvidenceDatasetQuery(EvidenceDatasetKind.SecurityMaster), cancellationToken);
+
+            var dailyBars = barDatasets
+                .Where(dataset => dataset.Partitions.Count > 0 && dataset.Partitions.All(p => String.Equals(p.Provenance.Timeframe, "1d", StringComparison.OrdinalIgnoreCase)))
+                .OrderByDescending(dataset => dataset.CreatedAtUtc)
+                .Select(ToDatasetOption)
+                .ToArray();
+
+            var publishedScreens = DiscoverPublishedScreens(barDatasets);
+            var exclusionLists = DiscoverExclusionLists().Select(item => item.Option).ToArray();
+
+            var fresh = new CachedCatalogOptions(
+                dailyBars,
+                corporateActions.OrderByDescending(d => d.CreatedAtUtc).Select(ToDatasetOption).ToArray(),
+                sessions.OrderByDescending(d => d.CreatedAtUtc).Select(ToDatasetOption).ToArray(),
+                securityMasters.OrderByDescending(d => d.CreatedAtUtc).Select(ToDatasetOption).ToArray(),
+                exclusionLists,
+                publishedScreens,
+                clock.GetUtcNow());
+            Volatile.Write(ref cachedOptions, fresh);
+            return fresh;
+        }
+        finally
+        {
+            optionsCacheGate.Release();
+        }
     }
 
     /// <summary>

@@ -285,11 +285,11 @@ public sealed class WorkspacePulseTests : IDisposable
     }
 
     [Fact]
-    public void ShellExposesFourWorkspacesRegimeStripAndAskButton()
+    public void ShellExposesFiveWorkspacesRegimeStripAndAskButton()
     {
         var layout = File.ReadAllText(Path.Combine(TestRepository.FindRoot(), "src", "TradingFlow.Web", "Pages", "Shared", "_Layout.cshtml"));
         Assert.DoesNotContain('\uFFFD', layout);
-        foreach (var expected in new[] { "\"Desk\"", "\"Trading\"", "\"Strategy Lab\"", "\"Catalysts\"",
+        foreach (var expected in new[] { "\"Desk\"", "\"Trading\"", "\"Research\"", "\"Catalysts\"", "\"System\"",
                      "\"/AccountLossReview\"", "loading&hellip;", "data-regime-pulse", "id=\"OpenCommandPalette\"", "tokens.css", "components.css", "workspaces.css", "regime-pulse.js" })
         {
             Assert.Contains(expected, layout);
