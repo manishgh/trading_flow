@@ -1,9 +1,9 @@
 
 ## Shared workflow acceptance
 
-The app uses shared catalog, run, candidate, reviewed-order and anti-forgery contracts. See ../../docs/application-workflows.md for backend semantics.
+The app uses shared catalog, run, candidate, reviewed-order and anti-forgery contracts. See [Architecture](../../docs/architecture.md) and [UI Operator Runbook](../../docs/ui-operator-runbook.md) for backend and operator semantics.
 
-Broader device acceptance checklist (navigation/notification subset executed on Android 35 emulator; remaining items are listed in ../../docs/verification/android-external-paper-acceptance.md):
+Broader device acceptance checklist (navigation/notification subset executed on Android 35 emulator):
 
 - Sign in, capture a universe, start an explicitly authorized run and open its candidate list.
 - Change selected jobs while requests are pending; confirm old results do not replace the new selection.

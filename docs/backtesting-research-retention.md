@@ -23,7 +23,7 @@ data request and selected-version manifest beside its retained run parameters.
 Rejected admissions remove only their uniquely owned unpublished request files after
 checking durable job ownership. Local CSV diagnostics retain their existing
 file-declared source without a verified provider-history snapshot claim.
-See [prepared-candle design](design-review/2026-10-19/08-prepared-candle-reuse-2026-10-21.md).
+See [Architecture](architecture.md) and [Configuration](configuration.md) for prepared-candle reuse boundaries.
 
 The runner and optimizer release prepared-data handles in `finally` after success,
 failure or cancellation, but retain generated projections, candle spills and
@@ -45,8 +45,7 @@ This approval permits intermediate cleanup only, not trading or strategy promoti
 Original responses, outside read-only CSV/frozen sources, published manifests,
 monthly/trade/audit results and immutable parameters remain. Tests use isolated
 synthetic storage, remove their disposable fixtures after tests stop, and must
-never add lists or screens to the operator source. See the earlier
-[implementation and verification receipt](verification/data-isolation-and-run-cleanup-2026-10-06.md).
+never add lists or screens to the operator source (enforced by automated data-isolation and cleanup tests in `src/TradingFlow.Tests/`).
 
 New normalized catalyst assessments are archived as exact UTF8 payloads under the
 existing `RawRoot` before a cache copy is published. The cache proof must reference
@@ -92,7 +91,7 @@ Canonical and backtest strategy files remain research artifacts until an explici
 authorization binds strategy ID, semantic version, content hash, dataset evidence,
 and a human decision. Folder location and a run-local winner label are not promotion.
 
-The current catalog has 8 research artifacts and no archived artifacts; removed artifacts are listed in `docs/research/retired-strategy-artifacts-2026-11-07.md`. The integrated decision is `RETAIN_RESEARCH`; none is authorized for a new
+`configs/strategy-catalog.json` is the authoritative catalog for research artifacts and their availability (`enabled` / `disabledReason`); see [Checkpoint 5 Audit](research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md) for the current strategy retirement and retention ledger. The integrated decision is `RETAIN_RESEARCH`; none is authorized for a new
 paper-shadow or live run.
 
 ## Runtime State

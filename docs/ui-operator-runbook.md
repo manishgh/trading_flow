@@ -5,13 +5,11 @@ incident, kill-switch, or disaster-recovery procedures.
 
 ## Web
 
-- **Desk**: monitor the selected wishlist, prices, eligibility, signals, and wishlist-wide news.
-  Selecting a symbol adds its decision, model, and news evidence without hiding the wishlist feed.
-- **Positions**: inspect broker positions and protection state. A close is a separate reviewed action.
-- **Orders**: inspect durable working, filled, rejected, cancelled, and expired order lifecycle state.
-- **Research**: run and inspect wishlist-backed backtests, optimization jobs, decision audits, and the
-  earnings calendar.
-- **Operations**: start and monitor paper runs, inspect paper jobs, warm data, and administer wishlists.
+- **Desk (`/Desk`, `/Wishlists`)**: monitor the selected stock group, prices, eligibility, signals, and watchlist-wide news, and manage watchlists and Finviz screen presets. Selecting a symbol adds its decision, model, and news evidence without hiding the watchlist feed.
+- **Trading (`/Orders`, `/OrderTicket`, `/Paper`, `/PaperJob`, `/AccountLossReview`)**: inspect broker positions, protection state, durable order lifecycle state, authorized paper runs, and admin account-loss guard reviews. Closing or opening a position is always a separate reviewed action.
+- **Strategy Lab / Research (`/Backtests`, `/Audit`)**: configure and run wishlist-backed or frozen-screen backtests, inspect strictly monthly MTM/Realized performance results, and inspect decision-tree audits.
+- **Catalysts (`/Earnings`, `/News`)**: monitor today/tomorrow earnings schedules, post-release reactions, and news sentiment assessments.
+- **System / Operations (`/Operations`)**: inspect subsystem health (Alpaca, FinBERT, entry blocks), scheduled Finviz captures, and data readiness.
 
 Trade Desk rows do not submit orders. To buy, select a symbol, open **Review protected buy**, review
 the server-calculated quantity, quote, spread, session, stop, target, and expiry, then confirm only if

@@ -40,6 +40,8 @@ flowchart LR
 
 ## Assembly Map
 
+*(For detailed namespace, CLI subcommand, Web route, and test-pinned asset locations, see [Code Map](code-map.md). Standalone `TradingFlow.WarmupService` is no longer part of the repository; candle warming runs via `TradingFlow.Cli` and the hosted Alpaca stream in `TradingFlow.Web`.)*
+
 | Project | Responsibility |
 |---|---|
 | `TradingFlow.Domain` | Pure records and enums: strategies, run config, backtest results, orders, wishlists, news. No I/O. |

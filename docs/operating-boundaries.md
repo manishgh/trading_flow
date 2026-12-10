@@ -214,7 +214,6 @@ The worker must reconcile all prior orders and verify the sleeve is flat before 
 
 ## Related Research Documents
 
-- [Non-ML Strategy Research Program](research/non-ml-strategy-research-program.md) -
-  binding research rules, evidence requirements, validation, and promotion gates.
-- [Research Implementation Status](research/non-ml-strategy-research-implementation-status.md) -
-  current implementation decision, verified coverage, and unresolved evidence.
+- [Documentation Index](README.md) — entry point for living architecture, code map, configuration, and retention docs.
+- [Checkpoint 5 Research Audit](research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md) — latest verified development evidence, strategy catalog cleanup, and paper readiness status.
+- [Latest Consolidated Strategy Audit](research/latest-strategy-audit.md) — historical benchmark ledger.
