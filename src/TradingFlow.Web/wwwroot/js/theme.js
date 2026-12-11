@@ -9,9 +9,9 @@
     function stored() {
         try {
             const value = window.localStorage.getItem(STORAGE_KEY);
-            return SCHEMES.includes(value) ? value : "dark";
+            return SCHEMES.includes(value) ? value : "light";
         } catch {
-            return "dark";
+            return "light";
         }
     }
 
@@ -46,10 +46,10 @@
     };
 
     document.addEventListener("DOMContentLoaded", () => {
-        // One-click header toggle: cycles dark -> light -> colour-blind -> dark.
+        // One-click header toggle: cycles light -> dark -> colour-blind -> light.
         const toggle = document.getElementById("ThemeToggle");
         if (toggle) {
-            const order = ["dark", "light", "cvd"];
+            const order = ["light", "dark", "cvd"];
             const labels = { dark: "Dark", light: "Light", cvd: "Colour-blind", system: "System" };
             const refresh = () => {
                 const current = stored();

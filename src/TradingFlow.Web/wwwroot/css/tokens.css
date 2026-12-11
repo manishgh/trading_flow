@@ -23,24 +23,44 @@
   --focus-ring: #8bb8fa; --desk-canvas: #0b111b; --desk-panel: #131c2b;
 }
 
-/* ---- Calm Daylight (light) ----------------------------------------------- */
+/* ---- Crisp Modern Light (default) ---------------------------------------- */
 :root[data-theme="light"] {
   color-scheme: light;
   --color-bg: #f8fafc; --color-surface: #ffffff; --color-text: #0f172a;
-  --color-accent: #2563eb; --color-divider: #94a3b8;
+  --color-accent: #2563eb; --color-divider: #cbd5e1;
   --color-neutral-100: #f8fafc; --color-neutral-200: #f1f5f9; --color-neutral-300: #e2e8f0;
   --color-neutral-400: #cbd5e1; --color-neutral-500: #94a3b8; --color-neutral-600: #64748b;
   --color-neutral-700: #475569; --color-neutral-800: #334155; --color-neutral-900: #0f172a;
   --color-accent-100: #eff6ff; --color-accent-200: #dbeafe; --color-accent-300: #bfdbfe;
   --color-accent-400: #93c5fd; --color-accent-500: #3b82f6; --color-accent-600: #2563eb;
   --color-accent-700: #1d4ed8; --color-accent-800: #1e40af; --color-accent-900: #1e3a8a;
-  --color-gain: #0f766e; --color-gain-surface: #ecfdf5; --color-loss: #be123c; --color-loss-surface: #fff1f2;
+  --color-gain: #047857; --color-gain-surface: #ecfdf5; --color-loss: #b91c1c; --color-loss-surface: #fef2f2;
   --panel: #ffffff; --panel-raised: #ffffff; --panel-subtle: #f8fafc; --panel-inset: #f1f5f9;
-  --line: #e2e8f0; --line-control: #94a3b8; --on-accent: #ffffff;
-  --good-border: #5eaaa2; --good-fill: #0f766e; --on-good: #ffffff;
-  --bad-border: #e58aa2; --bad-fill: #be123c; --on-bad: #ffffff;
-  --warn: #b45309; --warn-ink: #92400e; --warn-surface: #fffbeb; --warn-border: #f1c36b; --warn-fill: #f59e0b;
-  --focus-ring: #1d4ed8; --desk-canvas: #f8fafc; --desk-panel: #ffffff;
+  --line: #e2e8f0; --line-control: #cbd5e1; --on-accent: #ffffff;
+  --good-border: #6ee7b7; --good-fill: #047857; --on-good: #ffffff;
+  --bad-border: #fca5a5; --bad-fill: #dc2626; --on-bad: #ffffff;
+  --warn: #b45309; --warn-ink: #92400e; --warn-surface: #fffbeb; --warn-border: #fcd34d; --warn-fill: #f59e0b;
+  --focus-ring: #2563eb; --desk-canvas: #f8fafc; --desk-panel: #ffffff;
+}
+:root[data-theme="light"] .panel,
+:root[data-theme="light"] .card,
+:root[data-theme="light"] .metric-strip,
+:root[data-theme="light"] .stock-chart,
+:root[data-theme="light"] .earnings-card,
+:root[data-theme="light"] .watch-table-wrap,
+:root[data-theme="light"] .watch-detail-panel {
+  border-radius: 8px;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+}
+:root[data-theme="light"] .btn,
+:root[data-theme="light"] input.input,
+:root[data-theme="light"] select.input {
+  border-radius: 6px;
+}
+:root[data-theme="light"] .topbar,
+:root[data-theme="light"] .workspace-sidebar {
+  background: #ffffff;
+  border-color: #e2e8f0;
 }
 
 /* ---- Colour-blind safe: blue (up) / orange (down) on the dark ground ------ */

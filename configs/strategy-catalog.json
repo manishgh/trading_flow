@@ -358,6 +358,19 @@
         "horizon": "swing",
         "warmupSessions": 260
       }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/post-earnings-drift.bt-v1.yaml",
+      "strategyId": "technical.post-earnings-drift",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 11 December 2026: Dedicated Post-Earnings Announcement Drift (PEAD) swing long strategy capturing T+1 to T+10 institutional drift after prior-session (post-market / pre-market) earnings beats without holding overnight binary risk. Strict earnings-only catalyst window since prior trading close (+5m receipt delay), contradictory forward-guidance veto, FinBERT negative veto (<= -0.15), opening gap >= 0.50 * ATR(14), first-15m RVOL >= 1.5, daily close above opening-15m high and session VWAP with CLV >= 0.60, ADR% >= 2.0%, dollar volume >= $20M, close_vs_52w_high_descending rank, SPY/QQQ rising 50-day SMA and VIXCLS sizing gate, 1.5 * MTR-14 stop, 3.0R target, 10-bar max hold, fill-day stop protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R). Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
     }
   ]
 }

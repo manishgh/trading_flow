@@ -1,0 +1,98 @@
+# Post-Earnings Announcement Drift (PEAD) V1 (swing, long, research backtest only).
+# Approved 11 December 2026: Captures T+1 -> T+10 institutional drift after verified prior-session
+# (post-market / pre-market) earnings beats without holding overnight binary risk.
+# Rules:
+# - Strict earnings-only catalyst window since prior trading-session close (captures Friday AMC on Monday)
+#   with +5m conservative receipt delay, contradictory forward-guidance veto, and FinBERT negative veto (<= -0.15).
+# - Positive opening confirmation: gap up >= 0.50 * ATR(14)_{D-1}, first-15m RVOL >= 1.5 vs prior 20-session median,
+#   daily close above both 09:30-09:45 NY opening range high and session VWAP with CLV >= 0.60.
+# - Liquidity & ranking: 20-session ADR% >= 2.0%, avg daily dollar volume >= $20M, ranked by close_vs_52w_high_descending.
+# - Regime & execution guards: SPY/QQQ rising 50-day SMA, FRED VIXCLS sizing gate (< 18 full, 18-22 half, > 22 none),
+#   1.5 * MTR-14 initial stop, 3.0R target, 10-session max hold, fill-day protective stop checks,
+#   opening-gap entry guards (max chase 0.50R, max adverse 0.35R), next-open entry on as-traded daily bars.
+strategy_id: research.post-earnings-drift.bt-v1
+strategy_name: RESEARCH Post-Earnings Drift V1 (PEAD swing, prev-close earnings window, guidance-cut veto, 15m ORB + RVOL >= 1.5, CLV >= 0.60, 1.5x MTR-14 stop, 3.0R target, 10-bar hold)
+source: post_earnings_drift_pead_v1_2026_12_11
+version: 1
+timeframe: 1d
+direction: long
+entry_rules:
+  setup_type: news_orb_swing
+  min_gap_up_atr: 0.50
+  opening_range_minutes: 15
+  min_opening_relative_volume: 1.5
+  require_daily_close_above_opening_range_high: true
+  require_daily_close_above_session_vwap: true
+  min_close_location_value: 0.60
+  catalyst_receipt_delay_minutes: 5
+  max_news_age_hours: 18.0
+  allowed_catalyst_categories: earnings
+  use_previous_session_close_news_window: true
+  veto_contradictory_guidance: true
+  veto_news_sentiment_below: -0.15
+  min_average_range_pct: 2.0
+  min_average_dollar_volume: 20000000
+  min_volume_spike: 0.0
+  volume_confirmation_mode: none
+  min_entry_rsi: 0.0
+  max_entry_rsi: 100.0
+  trend_filter: none
+  macd_filter: none
+  require_price_above_bb_middle: false
+  require_macd_histogram_positive: false
+  require_price_above_vwap: false
+  require_price_above_ema20: false
+  require_price_above_ema50: false
+  require_ema20_above_ema50: false
+  require_price_above_sma200: false
+  portfolio_rank_mode: close_vs_52w_high_descending
+  max_vwap_extension_atr:
+  require_positive_news: false
+regime:
+  benchmark: SPY
+  rule: price_above_sma
+  sma_period: 50
+  sma_rising_lookback_bars: 20
+  nasdaq_listing_benchmark: QQQ
+  vix_series: VIXCLS
+  vix_full_risk_below: 18
+  vix_no_new_longs_above: 22
+  vix_reduced_risk_scale: 0.5
+confluence:
+  enabled: false
+  timeframe: 1d
+  ema_period: 200
+  macd_filter: none
+exit_rules:
+  stop_atr_multiple: 1.5
+  target_r_multiple: 3.0
+  max_hold_hours: 10000.0
+  max_hold_bars: 10
+  exit_on_rsi2_above:
+  exit_on_close_above_sma5: false
+  enable_atr_trailing_stop: false
+  trailing_stop_atr_multiple: 2.0
+  trailing_activation_r: 1.0
+  check_protective_stops_on_fill_day: true
+  exit_on_close_below_ema20: false
+  exit_on_close_below_vwap: false
+  exit_on_macd_histogram_negative: false
+  min_hold_bars_before_technical_exit: 1
+  initial_stop_mode: atr
+  volatility_unit: mtr14
+  profit_target_mode: r_multiple
+  allow_same_bar_stop_target: false
+execution:
+  timeframe: 1d
+  slippage_bps: 5.0
+  opening_gap_policy: keep_and_exit_next_open
+  max_chase_open_gap_r: 0.50
+  max_adverse_open_gap_r: 0.35
+session:
+  exchange_timezone: America/New_York
+  quiet_minutes_after_open: 0
+  close_buffer_minutes: 30
+  friday_close_buffer_minutes: 30
+research:
+  horizon: swing
+  warmup_sessions: 260

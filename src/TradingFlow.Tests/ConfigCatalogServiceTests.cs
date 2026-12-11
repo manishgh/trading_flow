@@ -43,6 +43,7 @@ public sealed class ConfigCatalogServiceTests
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
                 "technical.opening-range-breakout@3.0.0",
+                "technical.post-earnings-drift@1.0.0",
                 "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },

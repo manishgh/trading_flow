@@ -428,6 +428,19 @@ p.stock-chart-context, p.stock-chart-source, p.stock-chart-note {
     text-align: right;
 }
 
+.stock-chart-preset-pills {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.stock-chart-preset-pills .btn[aria-pressed="true"] {
+    background: var(--accent);
+    color: var(--on-accent);
+    border-color: var(--accent);
+}
+
 @media (max-width: 600px) {
     .stock-chart-controls label,
     .stock-chart-study-toolbar label { flex-basis: 100px; max-width: none; }

@@ -995,9 +995,17 @@
                     ? settings.indicators
                     : (Array.isArray(defaultStudies) ? defaultStudies : undefined);
             studies.restore(indicators, query.get('preset') ?? settings.preset);
+            syncQuickPresets();
         }
 
+        const syncQuickPresets = () => {
+            const active = get('preset')?.value || 'custom';
+            for (const btn of root.querySelectorAll('[data-quick-preset]')) {
+                btn.setAttribute('aria-pressed', String(btn.dataset.quickPreset === active));
+            }
+        };
         const studies = indicatorLibrary.mount(get, on, element, timestamp, preset => {
+            syncQuickPresets();
             const intervalChanged = key?.interval !== get('interval').value;
             if (preset && preset !== 'custom') {
                 const label = get('preset').selectedOptions[0]?.textContent || preset;
@@ -1015,6 +1023,18 @@
             shownPane = pane;
             plot?.setShownPane(pane);
         });
+        const quickPresetHost = root.querySelector('[data-chart-quick-presets]');
+        if (quickPresetHost) {
+            on(quickPresetHost, 'click', event => {
+                const btn = event.target.closest('[data-quick-preset]');
+                if (!btn || acceptance) return;
+                const presetSelect = get('preset');
+                if (!presetSelect) return;
+                presetSelect.value = btn.dataset.quickPreset;
+                presetSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                syncQuickPresets();
+            });
+        }
 
         if (acceptance) {
             root.dataset.symbol = 'AAPL';
