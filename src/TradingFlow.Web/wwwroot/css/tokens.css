@@ -23,24 +23,31 @@
   --focus-ring: #8bb8fa; --desk-canvas: #0b111b; --desk-panel: #131c2b;
 }
 
-/* ---- Crisp Modern Light (default) ---------------------------------------- */
+/* ---- Soft Low-Glare Crisp Light (default) -------------------------------- */
 :root[data-theme="light"] {
   color-scheme: light;
-  --color-bg: #f8fafc; --color-surface: #ffffff; --color-text: #0f172a;
-  --color-accent: #2563eb; --color-divider: #cbd5e1;
-  --color-neutral-100: #f8fafc; --color-neutral-200: #f1f5f9; --color-neutral-300: #e2e8f0;
-  --color-neutral-400: #cbd5e1; --color-neutral-500: #94a3b8; --color-neutral-600: #64748b;
-  --color-neutral-700: #475569; --color-neutral-800: #334155; --color-neutral-900: #0f172a;
-  --color-accent-100: #eff6ff; --color-accent-200: #dbeafe; --color-accent-300: #bfdbfe;
-  --color-accent-400: #93c5fd; --color-accent-500: #3b82f6; --color-accent-600: #2563eb;
-  --color-accent-700: #1d4ed8; --color-accent-800: #1e40af; --color-accent-900: #1e3a8a;
-  --color-gain: #047857; --color-gain-surface: #ecfdf5; --color-loss: #b91c1c; --color-loss-surface: #fef2f2;
-  --panel: #ffffff; --panel-raised: #ffffff; --panel-subtle: #f8fafc; --panel-inset: #f1f5f9;
-  --line: #e2e8f0; --line-control: #cbd5e1; --on-accent: #ffffff;
-  --good-border: #6ee7b7; --good-fill: #047857; --on-good: #ffffff;
-  --bad-border: #fca5a5; --bad-fill: #dc2626; --on-bad: #ffffff;
-  --warn: #b45309; --warn-ink: #92400e; --warn-surface: #fffbeb; --warn-border: #fcd34d; --warn-fill: #f59e0b;
-  --focus-ring: #2563eb; --desk-canvas: #f8fafc; --desk-panel: #ffffff;
+  --color-bg: #e4e8ee; --color-surface: #f1f3f6; --color-text: #05070c;
+  --ink: #05070c; --muted: #2d3748; --bg: #e4e8ee;
+  --color-accent: #1d4ed8; --color-divider: #9fb0c5;
+  --color-neutral-100: #e8ecf1; --color-neutral-200: #dde3ec; --color-neutral-300: #c4cdd9;
+  --color-neutral-400: #9fb0c5; --color-neutral-500: #6b7b90; --color-neutral-600: #374151;
+  --color-neutral-700: #1f2937; --color-neutral-800: #111827; --color-neutral-900: #05070c;
+  --color-accent-100: #e0ecff; --color-accent-200: #c7dffe; --color-accent-300: #9ec5fe;
+  --color-accent-400: #60a5fa; --color-accent-500: #2563eb; --color-accent-600: #1d4ed8;
+  --color-accent-700: #1e40af; --color-accent-800: #1e3a8a; --color-accent-900: #172554;
+  --color-gain: #046c4e; --color-gain-surface: #dff5ec; --color-loss: #b91c1c; --color-loss-surface: #fce8e8;
+  --panel: #f1f3f6; --panel-raised: #f4f6f8; --panel-subtle: #e8ecf1; --panel-inset: #dde3ec;
+  --line: #c4cdd9; --line-control: #9fb0c5; --on-accent: #ffffff;
+  --good-border: #34d399; --good-fill: #046c4e; --on-good: #ffffff;
+  --bad-border: #f87171; --bad-fill: #dc2626; --on-bad: #ffffff;
+  --warn: #b45309; --warn-ink: #78350f; --warn-surface: #fef3c7; --warn-border: #f59e0b; --warn-fill: #d97706;
+  --focus-ring: #1d4ed8; --desk-canvas: #e4e8ee; --desk-panel: #f1f3f6;
+}
+:root[data-theme="light"] body {
+  font-size: 15px;
+  line-height: 1.5;
+  color: #05070c;
+  background: #e4e8ee;
 }
 :root[data-theme="light"] .panel,
 :root[data-theme="light"] .card,
@@ -48,19 +55,117 @@
 :root[data-theme="light"] .stock-chart,
 :root[data-theme="light"] .earnings-card,
 :root[data-theme="light"] .watch-table-wrap,
-:root[data-theme="light"] .watch-detail-panel {
+:root[data-theme="light"] .watch-detail-panel,
+:root[data-theme="light"] .audit-panel,
+:root[data-theme="light"] .paper-card,
+:root[data-theme="light"] .lab-rail,
+:root[data-theme="light"] .lab-panel {
+  background: #f1f3f6;
+  border-color: #c4cdd9;
   border-radius: 8px;
-  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 1px 3px rgba(15, 23, 42, 0.04);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
 }
-:root[data-theme="light"] .btn,
+:root[data-theme="light"] .btn:not(.btn-sm),
 :root[data-theme="light"] input.input,
 :root[data-theme="light"] select.input {
   border-radius: 6px;
+  font-size: 0.9375rem;
+}
+:root[data-theme="light"] .btn.btn-sm {
+  border-radius: 6px;
+}
+:root[data-theme="light"] input.input,
+:root[data-theme="light"] select.input {
+  background: #f6f7f9;
+  color: #05070c;
+  border-color: #9fb0c5;
+}
+:root[data-theme="light"] label,
+:root[data-theme="light"] .section-heading {
+  color: #111827;
 }
 :root[data-theme="light"] .topbar,
 :root[data-theme="light"] .workspace-sidebar {
-  background: #ffffff;
-  border-color: #e2e8f0;
+  background: #edf0f4;
+  border-color: #c4cdd9;
+}
+/* Dark black, larger, high-contrast table typography across all Light-mode screens */
+:root[data-theme="light"] table th,
+:root[data-theme="light"] .grid-table th,
+:root[data-theme="light"] .data-table th,
+:root[data-theme="light"] .data-grid-table th,
+:root[data-theme="light"] .orders-table th,
+:root[data-theme="light"] .audit-records-table th {
+  color: #111827;
+  font-size: 0.84rem;
+  font-weight: 700;
+  background: #e5e9f0;
+}
+:root[data-theme="light"] table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
+:root[data-theme="light"] .grid-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
+:root[data-theme="light"] .data-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
+:root[data-theme="light"] .data-grid-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
+:root[data-theme="light"] .orders-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
+:root[data-theme="light"] .trade-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
+:root[data-theme="light"] .audit-records-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
+:root[data-theme="light"] .audit-cell:not(.muted) {
+  color: #05070c;
+  font-size: 0.95rem;
+  font-weight: 500;
+}
+:root[data-theme="light"] table td.muted,
+:root[data-theme="light"] .audit-cell.muted {
+  color: #2d3748;
+  font-size: 0.9rem;
+}
+:root[data-theme="light"] .grid-table td a:not(.btn),
+:root[data-theme="light"] .data-table td a:not(.btn),
+:root[data-theme="light"] .audit-records-table td a:not(.btn) {
+  color: #05070c;
+  font-weight: 600;
+}
+:root[data-theme="light"] .grid-table td a:not(.btn):hover,
+:root[data-theme="light"] .data-table td a:not(.btn):hover {
+  color: #1d4ed8;
+}
+:root[data-theme="light"] .workspace-app .watch-desk .watch-table tbody tr {
+  height: 38px;
+}
+:root[data-theme="light"] .workspace-app .watch-desk .watch-table th {
+  color: #111827;
+  font-size: 0.8rem;
+  font-weight: 700;
+  background: #e5e9f0;
+}
+:root[data-theme="light"] .workspace-app .watch-desk .watch-table td {
+  color: #05070c;
+  font-size: 0.92rem;
+  font-weight: 500;
+  height: 38px;
+  line-height: 38px;
+}
+:root[data-theme="light"] .workspace-app .watch-desk .watch-table .watch-symbol-button {
+  color: #05070c;
+  font-size: 0.96rem;
+  font-weight: 700;
+  height: 38px;
+}
+:root[data-theme="light"] .workspace-app .watch-desk .watch-table .watch-day-change,
+:root[data-theme="light"] .workspace-app .watch-desk .watch-table .watch-rvol small,
+:root[data-theme="light"] .watch-trend-chip {
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+:root[data-theme="light"] .workspace-app .watch-desk .watch-table .watch-row-trade {
+  background: #e8ecf1;
+  border-color: #9fb0c5;
+  color: #111827;
+  height: 33px;
+  min-height: 33px;
+}
+:root[data-theme="light"] .workspace-app .watch-desk .watch-table .watch-row-trade b {
+  color: #05070c;
+  font-size: 0.76rem;
 }
 
 /* ---- Colour-blind safe: blue (up) / orange (down) on the dark ground ------ */
