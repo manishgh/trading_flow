@@ -108,6 +108,15 @@
                 </div>
             }
 
+            @if (signedIn)
+            {
+                <div class="topbar-session-badge" data-topbar-market-badge data-session-state="unknown" role="status"
+                     title="US Equity Market Session (America/New_York)">
+                    <span class="topbar-session-dot" aria-hidden="true"></span>
+                    <strong data-topbar-market-label>SESSION…</strong>
+                </div>
+            }
+
             @* Clocks tick client-side every second. The market zone is the exchange
                zone, not the browser's, so a European operator reads the session in
                the time the session is defined in. *@

@@ -287,14 +287,21 @@ public sealed partial class ChartSeriesService(
         var bars = new Dictionary<DateTimeOffset, ChartSourceBar>(history.Bars);
         var quiet = new Dictionary<DateTimeOffset, DateTimeOffset>(history.Quiet);
         var breaks = history.BasisBreaks.ToHashSet();
-        // Legacy versions without a receipt can still appear via bounded
-        // reconstruction. The request clock cannot serve as a live acceptance clock.
+        // Legacy versions without a receipt or verified backfill coverage stay excluded.
+        // Verified REST-backfilled canonical bars carry CoverageVerifiedThroughUtc so they bridge
+        // the history settlement window to live WebSocket bars on the same verified price basis.
         var incoming = canonical?.Bars.Where(bar => bar.KnownAtUtc is not null &&
             ChartHistorySource.Compatible(bar, symbol, "1m")).ToArray() ?? [];
-        if (incoming.Length > 0)
+        var backfilled = canonical?.Bars.Where(bar => bar.KnownAtUtc is null &&
+            bar.CoverageVerifiedThroughUtc is not null &&
+            ChartHistorySource.Compatible(bar, symbol, "1m")).ToArray() ?? [];
+        var combined = backfilled.Length == 0 ? incoming
+            : incoming.Length == 0 ? backfilled
+            : backfilled.Concat(incoming).OrderBy(bar => bar.Timestamp).ToArray();
+        if (combined.Length > 0)
         {
-            var first = incoming[0].Timestamp;
-            var overlap = incoming.Where(bar => bars.ContainsKey(bar.Timestamp)).ToArray();
+            var first = combined[0].Timestamp;
+            var overlap = combined.Where(bar => bars.ContainsKey(bar.Timestamp)).ToArray();
             var verified = overlap.Length > 0 && overlap.All(bar => ChartHistorySource.SamePrices(bar, bars[bar.Timestamp].Bar));
             if (bars.Count > 0 && !verified)
             {
@@ -302,7 +309,7 @@ public sealed partial class ChartSeriesService(
                 {
                     breaks.Add(first);
                 }
-                var end = incoming[^1].Timestamp;
+                var end = combined[^1].Timestamp;
                 var after = bars.Keys.Where(utc => utc > end).Order().FirstOrDefault();
                 if (after != default)
                 {
@@ -316,6 +323,14 @@ public sealed partial class ChartSeriesService(
                 {
                     bars.Remove(stamp);
                     quiet.Remove(stamp);
+                }
+            }
+            foreach (var bar in backfilled)
+            {
+                if (!bars.ContainsKey(bar.Timestamp))
+                {
+                    bars[bar.Timestamp] = ChartHistorySource.Source(bar, "canonical_backfill", bar.CoverageVerifiedThroughUtc!.Value, TimeSpan.Zero);
+                    quiet.Remove(bar.Timestamp);
                 }
             }
             foreach (var bar in incoming)

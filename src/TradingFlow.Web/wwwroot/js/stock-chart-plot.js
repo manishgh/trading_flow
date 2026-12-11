@@ -1,10 +1,13 @@
 (() => {
     'use strict';
 
-    const localDate = new Intl.DateTimeFormat(undefined, {
+    const localDate = new Intl.DateTimeFormat('en-US', {
         timeZone: 'America/New_York', month: 'short', day: 'numeric'
     });
-    const localTime = new Intl.DateTimeFormat(undefined, {
+    const nyClock = new Intl.DateTimeFormat('en-GB', {
+        timeZone: 'America/New_York', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+    });
+    const localTime = new Intl.DateTimeFormat('en-US', {
         timeZone: 'America/New_York', month: 'short', day: 'numeric',
         hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
     });
@@ -483,12 +486,11 @@
             timeScale: {
                 borderColor: colors.grid, timeVisible: true, secondsVisible: false, rightOffset: 3,
                 lockVisibleTimeRangeOnResize: true,
-                // Preserve UTC as the time key and label ticks in New York exchange time.
+                // Preserve UTC as the time key and label ticks deterministically in New York exchange time.
                 tickMarkFormatter(time, type) {
                     const date = new Date(time * 1000);
                     if (type > library.TickMarkType.DayOfMonth) {
-                        return localTime.formatToParts(date).filter(part => ['hour', 'minute', 'literal'].includes(part.type))
-                            .slice(-3).map(part => part.value).join('');
+                        return nyClock.format(date);
                     }
                     return localDate.format(date);
                 }
@@ -891,6 +893,7 @@
             }));
             suppressingRangeEvents = true;
             try {
+                scale.applyOptions({ timeVisible: !['1d', '1w'].includes(data.interval) });
                 if (!sameBars) {
                     clearCrosshair();
                     candles.setData(model.timeline.map(bar => ({

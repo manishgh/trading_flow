@@ -18,12 +18,26 @@
     const advisoryNote = 'Discovery and preparation are advisory. Pre- and post-market monitoring does not enable extended-hours orders.';
     const time = value => value ? new Date(value).toLocaleString() : 'not observed';
 
+    // Maps the authoritative server market session string into a prominent topbar badge state, label, and status tone.
+    function resolveMarketSessionBadge(sessionText) {
+        const lower = String(sessionText || '').toLowerCase();
+        if (lower.includes('regular')) return { state: 'open', label: 'MARKET OPEN', tone: 'good', detail: 'Regular US market session (09:30–16:00 NY)' };
+        if (lower.includes('premarket') || lower.includes('pre-market')) return { state: 'premarket', label: 'PRE-MARKET', tone: 'warn', detail: 'US Pre-market extended hours (04:00–09:30 NY)' };
+        if (lower.includes('after') || lower.includes('post')) return { state: 'postmarket', label: 'POST-MARKET', tone: 'warn', detail: 'US Post-market extended hours (16:00–20:00 NY)' };
+        if (lower.includes('overnight')) return { state: 'overnight', label: 'OVERNIGHT', tone: 'muted', detail: 'US Overnight session (20:00–04:00 NY)' };
+        if (lower.includes('closed')) return { state: 'closed', label: 'MARKET CLOSED', tone: 'muted', detail: 'US equity exchanges are closed' };
+        return { state: 'unknown', label: 'SESSION UNKNOWN', tone: 'muted', detail: 'Market session could not be verified' };
+    }
+
     // Publish one observation for Desk and Preparation and expose the source's own timestamps and advisory tooltip.
     function show(status, message) {
         window.tradingFlowWorkspaceStatus = status;
         const runtimeEl = field('runtime');
         const runtimeChip = strip.querySelector('[data-workspace-runtime-chip]');
         const marketEl = field('market');
+        const topbarBadge = document.querySelector('[data-topbar-market-badge]');
+        const topbarLabel = document.querySelector('[data-topbar-market-label]');
+        const sessionMeta = resolveMarketSessionBadge(status.marketSession);
         if (runtimeEl) runtimeEl.textContent = status.tradingRuntime;
         if (runtimeChip) {
             const lower = String(status.tradingRuntime || '').toLowerCase();
@@ -32,7 +46,13 @@
         }
         if (marketEl) {
             marketEl.textContent = status.marketSession;
-            marketEl.title = [status.marketFeeds, advisoryNote].filter(Boolean).join(' · ');
+            marketEl.dataset.tone = sessionMeta.tone;
+            marketEl.title = [sessionMeta.detail, status.marketFeeds, advisoryNote].filter(Boolean).join(' · ');
+        }
+        if (topbarBadge && topbarLabel) {
+            topbarBadge.dataset.sessionState = sessionMeta.state;
+            topbarLabel.textContent = sessionMeta.label;
+            topbarBadge.title = [sessionMeta.detail, status.marketFeeds, advisoryNote].filter(Boolean).join(' · ');
         }
         field('feeds').textContent = status.marketFeeds;
         field('checked').textContent = message;

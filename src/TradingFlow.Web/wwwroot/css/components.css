@@ -421,3 +421,76 @@ html, body.workspace-app { max-width: 100%; overflow-x: clip; }
 .orders-page .positions-table td { padding: 8px 8px; font-size: 0.8125rem; }
 .orders-page .positions-table td:last-child { white-space: nowrap; }
 .orders-page .positions-table .btn-sm { min-height: 28px; padding: 0 10px; }
+
+/* ---- Prominent Topbar Market Session Marker ---- */
+.topbar-session-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  font-size: 0.78rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+  border: 1.5px solid var(--line);
+  background: var(--panel-subtle);
+  color: var(--color-neutral-700);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06);
+}
+.topbar-session-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  background: currentColor;
+  flex: 0 0 auto;
+}
+.topbar-session-badge[data-session-state="open"] {
+  background: #dcfce7;
+  border-color: #16a34a;
+  color: #14532d;
+}
+.topbar-session-badge[data-session-state="open"] .topbar-session-dot {
+  background: #16a34a;
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.25);
+  animation: tf-session-pulse 1.8s ease-in-out infinite;
+}
+.topbar-session-badge[data-session-state="premarket"] {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #78350f;
+}
+.topbar-session-badge[data-session-state="premarket"] .topbar-session-dot {
+  background: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.24);
+  animation: tf-session-pulse 2.2s ease-in-out infinite;
+}
+.topbar-session-badge[data-session-state="postmarket"] {
+  background: #e0e7ff;
+  border-color: #4f46e5;
+  color: #312e81;
+}
+.topbar-session-badge[data-session-state="postmarket"] .topbar-session-dot {
+  background: #4f46e5;
+  box-shadow: 0 0 0 3px rgba(79, 70, 229, 0.22);
+}
+.topbar-session-badge[data-session-state="overnight"] {
+  background: #dbeafe;
+  border-color: #2563eb;
+  color: #1e3a8a;
+}
+.topbar-session-badge[data-session-state="closed"] {
+  background: #fee2e2;
+  border-color: #dc2626;
+  color: #7f1d1d;
+}
+@keyframes tf-session-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.85); }
+}
+[data-theme="dark"] .topbar-session-badge[data-session-state="open"] { background: rgba(22, 163, 74, 0.2); border-color: #22c55e; color: #86efac; }
+[data-theme="dark"] .topbar-session-badge[data-session-state="premarket"] { background: rgba(217, 119, 6, 0.22); border-color: #f59e0b; color: #fde68a; }
+[data-theme="dark"] .topbar-session-badge[data-session-state="postmarket"] { background: rgba(79, 70, 229, 0.25); border-color: #818cf8; color: #c7d2fe; }
+[data-theme="dark"] .topbar-session-badge[data-session-state="overnight"] { background: rgba(37, 99, 235, 0.22); border-color: #60a5fa; color: #bfdbfe; }
+[data-theme="dark"] .topbar-session-badge[data-session-state="closed"] { background: rgba(220, 38, 38, 0.22); border-color: #f87171; color: #fecaca; }

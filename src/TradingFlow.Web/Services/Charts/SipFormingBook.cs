@@ -302,8 +302,9 @@ internal sealed class SipFormingBook(
             var after = RequiredReceipt(state, child, bucket.StartUtc);
             var bar = FindBar(canonical.Bars, child);
             var childEnd = child.AddMinutes(1);
+            var receipt = bar?.KnownAtUtc ?? bar?.CoverageVerifiedThroughUtc;
             if (bar is not null && bar.Volume > 0m && ChartHistorySource.Compatible(bar, symbol, "1m") &&
-                bar.KnownAtUtc is { } receipt && receipt >= childEnd && receipt <= now && (after is null || receipt > after))
+                receipt is { } verified && verified >= childEnd && verified <= now && (after is null || verified > after))
             {
                 if (first) open = bar.Open;
                 first = false;
