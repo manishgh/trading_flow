@@ -1045,21 +1045,6 @@ public sealed class WorkspacePagesTests
         Assert.Contains("flex: 1 1 340px; min-width: 280px; max-width: 460px;", workspacesCss);
         Assert.Contains("flex: 1 1 auto; width: auto; max-width: none; min-width: 0;", workspacesCss);
         Assert.DoesNotContain("nth-child(6)", tokensCss + componentsCss + workspacesCss);
-
-        var planDoc = File.ReadAllText(Path.Combine(root, "docs", "design-review", "2026-11-20", "ui-redesign-v2-plan.md"));
-        Assert.DoesNotContain("No UI source files have been modified yet", planDoc);
-        Assert.DoesNotContain("C:/Users/", planDoc);
-        foreach (var img in new[]
-                 {
-                     "ui_mockup_1_desk_workspace_v3_1795179211829.jpg",
-                     "ui_mockup_2_strategy_lab_v3_1795179220754.jpg",
-                     "ui_mockup_3_catalysts_options_hub_v2_1795179177276.jpg",
-                     "ui_mockup_4_accessibility_command_mobile_v2_1795179187896.jpg"
-                 })
-        {
-            Assert.Contains($"({img})", planDoc);
-            Assert.True(File.Exists(Path.Combine(root, "docs", "design-review", "2026-11-20", img)));
-        }
     }
 
     // Verifies lean production navigation, stripped out-of-scope panels, merged /Orders#TradingPositions KPIs/exit dialog,

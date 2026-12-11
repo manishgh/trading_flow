@@ -118,9 +118,10 @@ dotnet test src/TradingFlow.Tests/TradingFlow.Tests.csproj -c Release --no-build
 - Latest empirical research audits (immutable published records):
   - [Checkpoint 6 Audit (May–Oct 2026 5m Replay & 2024–2025 Holdout Status)](docs/research/checkpoint6-holdout-2024-2025-and-5m-replay-audit.md)
   - [Checkpoint 5 Audit (Path A/B, 3:1 ATR A/B, Mid-Cap Tier A/B & Paper Readiness)](docs/research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md)
-  - [Checkpoint 4 Audit (Execution Guards, EMA-21 V3 & News-Reversal Exits)](docs/research/checkpoint4-execution-guards-ema21v3-news-reversal-audit.md)
-  - [Checkpoint 3 Phase C2 Audit (Multi-Regime Development Stress)](docs/research/checkpoint3-package-c-phase-c2-audit.md)
   - [Latest Consolidated Strategy Audit](docs/research/latest-strategy-audit.md)
+- Learning & Daily Discipline Guides:
+  - [40-Minute Swing Trading & Indicator Tutorial](docs/swing-trading-tutorial.md)
+  - [Daily Trading Discipline & Learning Plan](docs/daily-discipline-plan.md)
 - Retention and cleanup rules: [docs/backtesting-research-retention.md](docs/backtesting-research-retention.md).
 
 ---

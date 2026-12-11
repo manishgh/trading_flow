@@ -58,6 +58,5 @@ This map links every solution project, major module, CLI command, Web surface, a
 |---|---|
 | `docs/spec/automated_trading_production_spec_v1.md` | `ProductionParameterRegistryTests`, `RejectCodeContractTests` |
 | `docs/research/catalyst-human-labeling-v1.md` | `TradingFlow.Cli` packaging & `NewsAssessmentWorkflowTests` |
-| `docs/design-review/2026-11-20/ui-redesign-v2-plan.md` (+ 4 `.jpg` mockups) | `WorkspacePagesTests` (until superseded by UI Revamp contract test) |
 | `src/TradingFlow.Tests/Fixtures/RetiredStrategies/` | `KeptStrategyIdentityTests`, `StrategyArtifactCatalogTests`, `DecisionHourBacktestTests` |
-| `docs/research/checkpoint*.md` & `docs/research/latest-strategy-audit.md` | Permanent immutable research audit records (`AGENTS.md`) |
+| `docs/research/checkpoint5*.md`, `checkpoint6*.md` & `latest-strategy-audit.md` | Latest research audit records |
