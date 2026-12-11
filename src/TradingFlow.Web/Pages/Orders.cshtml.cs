@@ -41,10 +41,8 @@ public sealed class OrdersModel(
     public static IReadOnlyList<(string Key, string Label)> PositionSources { get; } =
     [
         ("all", "All"),
-        ("wishlist", "Wishlist"),
-        ("stockpulse", "Stock Pulse"),
-        ("manual", "Manual"),
-        ("account", "Account holdings without local runs")
+        ("wishlist", "Strategy / Watchlist"),
+        ("manual", "Manual")
     ];
 
     /// <summary>Columns the journal table can be ordered by.</summary>

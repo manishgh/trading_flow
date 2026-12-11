@@ -26,20 +26,13 @@
         value > 0 ? "value-signed up" : value < 0 ? "value-signed down" : "value-signed flat";
 }
 
-<div class="page-head lab-head">
-    <div>
-        @* The sidebar and sub-tab already name this screen; the heading stays for screen readers only. *@
-        <h1 class="visually-hidden">Strategy Lab</h1>
+<div class="page-head lab-head lab-studio-head">
+    <div class="lab-studio-title">
+        <h1>Backtest Studio</h1>
+        <span class="tag tag-outline" title="All listed strategies are research only.">@(gates is not null ? $"Assessment · {gates.Decision}" : "Research only")</span>
+        <span class="sr-only">All listed strategies are research only.</span>
     </div>
     <div class="lab-head-tail">
-        @if (gates is not null)
-        {
-            <span class="tag tag-outline">Research assessment · @gates.Decision</span>
-        }
-        else
-        {
-            <span class="tag tag-outline">Research only</span>
-        }
         @if (Model.Phase != "configure")
         {
             <a class="btn btn-secondary btn-sm" asp-page="/Backtests" asp-route-wishlistId="@Model.WishlistId">+ New backtest</a>
@@ -47,19 +40,19 @@
     </div>
 </div>
 
-<div class="lab-shell lab-workspace" data-lab-phase="@Model.Phase">
+<div class="lab-shell lab-workspace lab-studio-grid" data-lab-phase="@Model.Phase">
     @* =======================================================================
-       Left rail - streamlined 4-control backtest setup
+       Left studio rail - clean borderless 4-control configuration
        ======================================================================= *@
-    <form class="lab-rail" novalidate method="post" asp-page-handler="RunBacktest">
-        <details class="research-configuration" open="@(Model.Phase == "configure")"><summary>@(Model.Phase == "configure" ? "Backtest setup" : "Configure another run")</summary>
-        <div class="lab-config-grid">
+    <form class="lab-rail lab-studio-config" novalidate method="post" asp-page-handler="RunBacktest">
+        <details class="research-configuration" open="@(Model.Phase == "configure")"><summary>@(Model.Phase == "configure" ? "Configuration" : "Configure another run")</summary>
+        <div class="lab-config-grid lab-studio-stack">
         <div data-run-validation hidden role="alert" tabindex="-1"></div>
 
-        @* 1. Stocks & Run Name *@
+        @* 1. Stock Universe & Run Name *@
         <fieldset class="lab-block">
-            <legend class="section-heading">1 · Stocks</legend>
-            <div class="lab-parameters">
+            <legend class="section-heading">Stock universe</legend>
+            <div class="lab-studio-fields">
                 <div class="field">
                     <label for="StockSource">Stock group / screen</label>
                     <select class="input" id="StockSource" name="StockSource">
@@ -75,29 +68,34 @@
                         }
                     </select>
                 </div>
-                <div class="field">
-                    <label for="ExcludedSymbols">Exclude tickers (optional)</label>
-                    <input class="input" id="ExcludedSymbols" name="ExcludedSymbols" placeholder="e.g. TSLA, NVDA" />
-                </div>
-                <div class="field">
-                    <label for="RunName">Run name</label>
-                    <input class="input" id="RunName" name="RunName" maxlength="100" value="lab-run" />
+                <div class="lab-pair-2">
+                    <div class="field">
+                        <label for="RunName">Run name</label>
+                        <input class="input" id="RunName" name="RunName" maxlength="100" value="lab-run" />
+                    </div>
+                    <div class="field">
+                        <label for="ExcludedSymbols">Exclude (optional)</label>
+                        <input class="input" id="ExcludedSymbols" name="ExcludedSymbols" placeholder="TSLA, NVDA" />
+                    </div>
                 </div>
             </div>
         </fieldset>
 
         @* 2. Strategies + Inline Parameter Tweaks *@
         <fieldset class="lab-block">
-            <legend class="section-heading">2 · Strategies</legend>
-            <div class="lab-quick-actions" role="group" aria-label="Strategy visibility scope">
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="paper" aria-pressed="true">Paper-Enabled</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="core" aria-pressed="false">Active Research</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="all" aria-pressed="false">All</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="long">Long</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="short">Short</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="clear">Clear</button>
+            <div class="lab-section-bar">
+                <legend class="section-heading">Strategies</legend>
+                <div class="lab-select-links">
+                    <button type="button" class="lab-link-btn" data-strategy-select="long">Long</button>
+                    <button type="button" class="lab-link-btn" data-strategy-select="short">Short</button>
+                    <button type="button" class="lab-link-btn" data-strategy-select="clear">Clear</button>
+                </div>
             </div>
-            <p class="note lab-research-only-note">All listed strategies are research only. Click <strong>Tweak</strong> on any strategy to test custom ATR stop, target R, hold bars, or slippage without editing YAML.</p>
+            <div class="lab-seg-track" role="group" aria-label="Strategy visibility scope">
+                <button type="button" class="lab-seg-btn" data-strategy-scope="paper" aria-pressed="true">Paper</button>
+                <button type="button" class="lab-seg-btn" data-strategy-scope="core" aria-pressed="false">Active</button>
+                <button type="button" class="lab-seg-btn" data-strategy-scope="all" aria-pressed="false">All</button>
+            </div>
             <div class="lab-strategy-list">
                 @foreach (var strategy in Model.Strategies.Where(s => !s.Identity.SemanticVersion.Contains("-tweak.", StringComparison.Ordinal)))
                 {
@@ -196,13 +194,16 @@
 
         @* 3. Timeline (Automatic Warm-Up) *@
         <fieldset class="lab-block">
-            <legend class="section-heading">3 · Timeline <small class="muted">(warm-up is automatic)</small></legend>
-            <div class="lab-quick-actions" role="group" aria-label="Quick timeline presets">
-                <button type="button" class="btn btn-secondary btn-sm" data-timeline-pill="90" aria-pressed="false">3M</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-timeline-pill="180" aria-pressed="true">6M</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-timeline-pill="365" aria-pressed="false">1Y</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-window-preset="profile" hidden>Profile window</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-timeline-pill="custom" aria-pressed="false">Custom dates</button>
+            <div class="lab-section-bar">
+                <legend class="section-heading">Timeline</legend>
+                <span class="muted lab-auto-hint">Warm-up automatic</span>
+            </div>
+            <div class="lab-seg-track" role="group" aria-label="Quick timeline presets">
+                <button type="button" class="lab-seg-btn" data-timeline-pill="90" aria-pressed="false">3M</button>
+                <button type="button" class="lab-seg-btn" data-timeline-pill="180" aria-pressed="true">6M</button>
+                <button type="button" class="lab-seg-btn" data-timeline-pill="365" aria-pressed="false">1Y</button>
+                <button type="button" class="lab-seg-btn" data-window-preset="profile" hidden>Profile</button>
+                <button type="button" class="lab-seg-btn" data-timeline-pill="custom" aria-pressed="false">Custom</button>
             </div>
             <input type="hidden" id="LookbackDays" name="LookbackDays" value="@(profile?.TimeWindow.LookbackDays ?? 180)" />
             <div class="lab-parameters" data-custom-dates hidden>
@@ -239,10 +240,10 @@
             </div>
         </fieldset>
 
-        @* 4. Capital & Costs (1 Compact Row) *@
+        @* 4. Capital & Costs (Clean 2-column studio grid) *@
         <fieldset class="lab-block lab-portfolio-settings">
-            <legend class="section-heading">4 · Capital &amp; costs</legend>
-            <div class="lab-parameters lab-cost-row">
+            <legend class="section-heading">Capital &amp; costs</legend>
+            <div class="lab-pair-2">
                 <div class="field">
                     <label for="StartingCapital">Capital ($)</label>
                     <input class="input" id="StartingCapital" name="StartingCapital" type="number" min="0.01" step="any" value="@profile?.Portfolio.StartingCapital.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
@@ -273,15 +274,15 @@
                         }
                     </select>
                 </div>
-                <div class="field">
-                    <label for="ExecutionReplayPolicyId">Fill policy</label>
-                    <select class="input" id="ExecutionReplayPolicyId" name="ExecutionReplayPolicyId">
-                        @foreach (var choice in TradingFlow.Web.Services.BacktestExecutionProfileResolver.Choices)
-                        {
-                            <option value="@choice.PolicyId">@choice.Name</option>
-                        }
-                    </select>
-                </div>
+            </div>
+            <div class="field" style="margin-top: 8px;">
+                <label for="ExecutionReplayPolicyId">Fill policy</label>
+                <select class="input" id="ExecutionReplayPolicyId" name="ExecutionReplayPolicyId">
+                    @foreach (var choice in TradingFlow.Web.Services.BacktestExecutionProfileResolver.Choices)
+                    {
+                        <option value="@choice.PolicyId">@choice.Name</option>
+                    }
+                </select>
             </div>
             <input type="hidden" id="MaxPositionNotionalPct" name="MaxPositionNotionalPct" value="@(profile?.Portfolio.MaxPositionNotionalPct.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "20")" />
             <input type="hidden" id="CachePolicy" name="CachePolicy" value="@(profile?.CachePolicy ?? "use_cache")" />
@@ -393,19 +394,22 @@
             <section class="lab-panel">
                 <div class="tf-monthly-matrix-head">
                     <h2 class="section-heading" style="margin: 0;">Recent runs (@Model.RecentRunsTotalCount)</h2>
-                    <a class="btn btn-secondary btn-sm" asp-page="/Strategies">Browse Strategy Catalog</a>
+                    <a class="btn btn-secondary btn-sm" asp-page="/Strategies">Strategy Catalog</a>
                 </div>
-                <form method="get" class="tf-filter-bar" style="margin: 8px 0 10px;">
-                    <input type="hidden" name="wishlistId" value="@Model.WishlistId" />
-                    <input class="input" type="search" name="runsSearch" value="@Model.RunsSearch" placeholder="Search run name or job ID…" style="flex: 1 1 180px; min-height: 34px;" />
-                    <select class="input" name="runsStatus" style="width: auto; min-height: 34px;">
-                        <option value="all" selected="@(String.IsNullOrWhiteSpace(Model.RunsStatus) || Model.RunsStatus == "all")">All statuses</option>
-                        <option value="completed" selected="@(Model.RunsStatus == "completed")">Completed</option>
-                        <option value="running" selected="@(Model.RunsStatus == "running")">Running</option>
-                        <option value="failed" selected="@(Model.RunsStatus == "failed")">Failed</option>
-                    </select>
-                    <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
-                </form>
+                @if (Model.RecentRunsTotalCount > 6 || !String.IsNullOrWhiteSpace(Model.RunsSearch) || (!String.IsNullOrWhiteSpace(Model.RunsStatus) && Model.RunsStatus != "all"))
+                {
+                    <form method="get" class="tf-filter-bar" style="margin: 10px 0 12px;">
+                        <input type="hidden" name="wishlistId" value="@Model.WishlistId" />
+                        <input class="input" type="search" name="runsSearch" value="@Model.RunsSearch" placeholder="Search run name…" style="flex: 1 1 180px; min-height: 36px;" />
+                        <select class="input" name="runsStatus" style="width: auto; min-height: 36px;">
+                            <option value="all" selected="@(String.IsNullOrWhiteSpace(Model.RunsStatus) || Model.RunsStatus == "all")">All statuses</option>
+                            <option value="completed" selected="@(Model.RunsStatus == "completed")">Completed</option>
+                            <option value="running" selected="@(Model.RunsStatus == "running")">Running</option>
+                            <option value="failed" selected="@(Model.RunsStatus == "failed")">Failed</option>
+                        </select>
+                        <button type="submit" class="btn btn-secondary btn-sm">Filter</button>
+                    </form>
+                }
                 @if (Model.BacktestJobs.Count == 0)
                 {
                     <p class="empty-state">No matching backtest runs found.</p>

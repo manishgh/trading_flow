@@ -192,18 +192,22 @@
             </div>
         </section>
         <p class="visually-hidden" data-account-detail>@Model.PositionAccountDetail · @(Model.PositionAccountReadAtUtc?.ToString("O") ?? "Read time unavailable").</p>
-        <nav class="tab-strip positions-sources" aria-label="Position source filters">
+        @{
+            var showSourceTabs = (Model.PositionSlotsUsed ?? 0) > 0 || !String.Equals(Model.Source, "all", StringComparison.OrdinalIgnoreCase);
+            var showProtectionNote = (Model.PositionUnprotectedCount ?? 0) > 0 || (Model.PositionUnknownProtectionCount ?? 0) > 0;
+        }
+        <nav class="tab-strip positions-sources" aria-label="Position source filters" hidden="@(!showSourceTabs)">
             @foreach (var (key, label) in TradingFlow.Web.Pages.OrdersModel.PositionSources)
             {
                 var active = String.Equals(Model.Source, key, StringComparison.OrdinalIgnoreCase);
-                <a asp-page="/Orders" asp-all-route-data='Model.RouteWith(("source", key == "all" ? null : key))' asp-fragment="TradingPositions"
+                <a asp-page="/Orders" asp-all-route-data='Model.RouteWith(("source", key == "all" ? null : key))'
                    aria-current="@(active ? "page" : null)">@label</a>
             }
         </nav>
-        <p class="note" data-position-empty hidden="@(Model.PositionAccountAvailable && Model.PositionTrades.Count > 0)">@(Model.PositionAccountAvailable ? $"No position is open for this source. {Model.PositionEmptyStateHint}" : "Account holdings are unavailable. This does not mean the account has no positions.")</p>
+        <p class="note" data-position-empty hidden="@(Model.PositionAccountAvailable && Model.PositionTrades.Count > 0)">@(Model.PositionAccountAvailable ? "No open positions." : "Account holdings are unavailable.")</p>
         @if (Model.PositionEmptyStateOffersAllSources)
         {
-            <a class="btn btn-secondary btn-md positions-empty-action" hidden="@(!Model.PositionAccountAvailable || Model.PositionTrades.Count > 0)" asp-page="/Orders" asp-all-route-data='Model.RouteWith(("source", null))' asp-fragment="TradingPositions">Show all sources</a>
+            <a class="btn btn-secondary btn-sm positions-empty-action" hidden="@(!Model.PositionAccountAvailable || Model.PositionTrades.Count > 0)" asp-page="/Orders" asp-all-route-data='Model.RouteWith(("source", null))'>Show all</a>
         }
         <div class="table-scroll" role="region" aria-label="Account positions" tabindex="0" hidden="@(!Model.PositionAccountAvailable || Model.PositionTrades.Count == 0)">
             <table class="grid-table trading-position-table positions-table">
@@ -297,31 +301,31 @@
                 </tbody>
             </table>
         </div>
-        <p class="note" data-position-protection-summary>@(Model.PositionUnprotectedCount?.ToString() ?? "Unknown") without a broker stop · @(Model.PositionUnknownProtectionCount?.ToString() ?? "Unknown") protection unknown</p>
+        <p class="note" data-position-protection-summary hidden="@(!showProtectionNote)">@(Model.PositionUnprotectedCount?.ToString() ?? "Unknown") without a broker stop · @(Model.PositionUnknownProtectionCount?.ToString() ?? "Unknown") protection unknown</p>
     </section>
     }
 
-    <div class="execution-section-head orders-journal-head"><div><span class="eyebrow">Broker lifecycle</span><h2>Orders</h2></div></div>
-<section class="metric-strip metric-strip-lg orders-summary" data-orders-page data-filter="@Model.Filter"
+    <div class="execution-section-head orders-journal-head orders-positions-head"><h2>Orders</h2></div>
+<section class="orders-summary orders-compact-strip" data-orders-page data-filter="@Model.Filter"
          aria-label="Order summary">
-    <div>
+    <div class="orders-strip-item">
         <span class="micro-label">Working</span>
         <strong class="metric-value orders-working">@Model.WorkingCount</strong>
     </div>
-    <div>
+    <div class="orders-strip-item">
         <span class="micro-label">Filled</span>
         <strong class="metric-value">@Model.FilledCount</strong>
     </div>
-    <div>
+    <div class="orders-strip-item">
         <span class="micro-label">Rejected</span>
         <strong class="metric-value orders-rejected">@Model.RejectedCount</strong>
     </div>
-    <div>
-        <span class="micro-label">Cancelled / expired</span>
+    <div class="orders-strip-item">
+        <span class="micro-label">Cancelled</span>
         <strong class="metric-value unknown">@Model.ClosedCount</strong>
     </div>
-    <div>
-        <span class="micro-label">Total today</span>
+    <div class="orders-strip-item">
+        <span class="micro-label">Total</span>
         <strong class="metric-value">@(Model.WorkingCount + Model.FilledCount + Model.RejectedCount + Model.ClosedCount)</strong>
     </div>
 </section>

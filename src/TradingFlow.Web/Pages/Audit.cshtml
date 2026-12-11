@@ -104,10 +104,10 @@
     }
     else
     {
-        @* 1. Compact single-line KPI strip *@
+        @* 1. Compact Slide 3 single-line KPI & horizontal funnel bar *@
         <div class="audit-kpi-strip" aria-label="Run summary">
             <div class="audit-kpi-item">
-                <span class="audit-kpi-label">Evaluations</span>
+                <span class="audit-kpi-label">Evaluated</span>
                 <strong id="auditEvaluations" class="audit-kpi-value">@Model.Summary.Total</strong>
             </div>
             <div class="audit-kpi-item">
@@ -124,8 +124,13 @@
             </div>
         </div>
 
-        @* 2. Single-row filter bar + clickable top rejection chips *@
+        @* 2. Single-row filter bar + quick segmented tabs + clickable rejection pills *@
         <section class="audit-panel audit-controls-panel">
+            <div class="audit-quick-tabs" role="tablist" aria-label="Quick decision filter">
+                <a class="audit-qtab @(String.IsNullOrEmpty(Model.Decision) ? "active" : null)" href="@Url.Page("/Audit", new { runName = Model.RunName, ticker = Model.Ticker, reason = Model.Reason, pageSize = Model.PageSize, returnUrl = Model.BackUrl })">All (@Model.Summary.Total)</a>
+                <a class="audit-qtab @(String.Equals(Model.Decision, "accepted", StringComparison.OrdinalIgnoreCase) ? "active" : null)" href="@Url.Page("/Audit", new { runName = Model.RunName, decision = "accepted", ticker = Model.Ticker, pageSize = Model.PageSize, returnUrl = Model.BackUrl })">Accepted (@Model.AcceptedCount)</a>
+                <a class="audit-qtab @(String.Equals(Model.Decision, "rejected", StringComparison.OrdinalIgnoreCase) ? "active" : null)" href="@Url.Page("/Audit", new { runName = Model.RunName, decision = "rejected", ticker = Model.Ticker, pageSize = Model.PageSize, returnUrl = Model.BackUrl })">Rejected (@Model.RejectedCount)</a>
+            </div>
             <form id="auditFilterForm" method="get" class="audit-filter-bar">
                 <div class="field">
                     <label for="decisionFilter">Decision</label>

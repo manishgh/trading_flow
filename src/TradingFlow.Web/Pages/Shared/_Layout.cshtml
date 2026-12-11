@@ -73,15 +73,12 @@
     {
         <aside class="workspace-sidebar" aria-label="Workspace">
             <a class="brand" asp-page="/Desk" aria-label="TradingFlow"><span class="brand-mark" aria-hidden="true">t<span>f</span></span><span>TradingFlow<span class="brand-dot">.</span></span></a>
-            <div class="workspace-label"><span class="workspace-avatar" aria-hidden="true">TF</span><span>Market workspace<small>Research &amp; execution</small></span></div>
-            <span class="workspace-nav-label">WORKSPACE</span>
             <nav class="primary-nav" aria-label="Primary navigation">
                 @foreach (var item in destinations)
                 {
                     <a asp-page="@item.Item2" class="@(destination == item.Item1 ? "active" : null)" title="@item.Item1" aria-label="@item.Item1" aria-current="@(destination == item.Item1 ? "page" : null)"><partial name="_Icon" model="new IconModel(item.Item3, 18)" /><span>@item.Item1</span></a>
                 }
             </nav>
-            <p class="workspace-sidebar-note">A clear view of the market.<br />Every decision in context.</p>
         </aside>
     }
     <header class="topbar">
@@ -119,7 +116,6 @@
                     <strong>NY</strong><time>--:--:--</time>
                 </span>
                 <span data-clock="local" data-clock-label="Local"><strong>Local</strong><time>--:--:--</time></span>
-                <span data-clock="UTC" data-clock-label="UTC"><strong>UTC</strong><time>--:--:--</time></span>
             </div>
 
             @if (signedIn)
