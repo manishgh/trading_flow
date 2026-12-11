@@ -38,12 +38,20 @@ public sealed class LiveQuoteBook
             : current.ConnectionGeneration > next.ConnectionGeneration ||
               (current.ConnectionGeneration == next.ConnectionGeneration && current.SubscriptionGeneration > next.SubscriptionGeneration);
 
-    public AlpacaLatestQuote? Find(string symbol) => quotes.GetValueOrDefault(symbol)?.Quote;
+    public AlpacaLatestQuote? Find(string symbol) => FindEntry(symbol)?.Quote;
 
     /// <summary>The stored quote together with the subscription identity it was received under.</summary>
-    public LiveQuoteEntry? FindEntry(string symbol) => quotes.GetValueOrDefault(symbol);
+    public LiveQuoteEntry? FindEntry(string symbol) =>
+        quotes.GetValueOrDefault(symbol)
+        ?? quotes.GetValueOrDefault(AlpacaSymbolMapper.ToCanonicalSymbol(symbol))
+        ?? quotes.GetValueOrDefault(AlpacaSymbolMapper.ToProviderSymbol(symbol));
 
-    public void Remove(string symbol) => quotes.TryRemove(symbol, out _);
+    public void Remove(string symbol)
+    {
+        quotes.TryRemove(symbol, out _);
+        quotes.TryRemove(AlpacaSymbolMapper.ToCanonicalSymbol(symbol), out _);
+        quotes.TryRemove(AlpacaSymbolMapper.ToProviderSymbol(symbol), out _);
+    }
 
     public void Clear() => quotes.Clear();
 

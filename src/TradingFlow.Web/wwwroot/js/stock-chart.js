@@ -999,8 +999,11 @@
 
         const studies = indicatorLibrary.mount(get, on, element, timestamp, preset => {
             const intervalChanged = key?.interval !== get('interval').value;
-            if (preset && preset !== 'custom') get('settings-announcement').textContent =
-                (preset === 'swing' ? 'Swing' : 'Intraday') + ' preset selected. Candle interval ' + get('interval').selectedOptions[0].textContent + '.';
+            if (preset && preset !== 'custom') {
+                const label = get('preset').selectedOptions[0]?.textContent || preset;
+                get('settings-announcement').textContent =
+                    label + ' preset selected. Candle interval ' + get('interval').selectedOptions[0].textContent + '.';
+            }
             if (intervalChanged || key?.indicators !== studies.tokens().sort().join(',')) {
                 plot?.clearStudies();
                 inspect(selected);

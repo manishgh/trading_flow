@@ -40,7 +40,7 @@
     let loadSequence = 0, inFlight = null;
     const initial = new URLSearchParams(location.search);
     for (const key of ['session','marketCap']) if (initial.has(key)) serverFilters[key] = initial.get(key);
-    if (['today', 'nextBusinessDay', 'week'].includes(initial.get('scope'))) serverFilters.dateScope = initial.get('scope');
+    if (['yesterdayPostMarket', 'today', 'nextBusinessDay', 'week'].includes(initial.get('scope'))) serverFilters.dateScope = initial.get('scope');
     for (const key of ['assessment','sort']) if (initial.has(key)) clientFilters[key] = initial.get(key);
     for (const key of ['onlyHeld','hasNews']) clientFilters[key] = initial.get(key) === 'true';
     if (initial.has('minSurprise')) clientFilters.minSurprise = Number(initial.get('minSurprise'));
@@ -72,8 +72,21 @@
             query.delete('scope');
             query.set('from', range.from);
             query.set('to', range.to);
+        } else if (serverFilters.dateScope === 'yesterdayPostMarket') {
+            const previousDay = previousExchangeWeekday();
+            query.delete('scope');
+            query.set('from', previousDay);
+            query.set('to', previousDay);
+            if (serverFilters.session === 'all') query.set('session', 'afterMarketClose');
         }
         return query;
+    }
+
+    // Previous New York weekday (Monday -> Friday; Tue–Fri -> prior day) for post-market drift review.
+    function previousExchangeWeekday() {
+        const day = new Date(`${exchangeDate(Date.now())}T12:00:00Z`);
+        do { day.setUTCDate(day.getUTCDate() - 1); } while (day.getUTCDay() === 0 || day.getUTCDay() === 6);
+        return day.toISOString().slice(0, 10);
     }
 
     // Derive Monday through Sunday from New York's current date, regardless of the device timezone.
@@ -842,7 +855,8 @@
             }
 
             const query = queryState();
-            const endpoint = serverFilters.dateScope === "week" ? "calendar" : "today-next-business-day";
+            const endpoint = serverFilters.dateScope === "week" || serverFilters.dateScope === "yesterdayPostMarket"
+                ? "calendar" : "today-next-business-day";
             const response = await window.tradingFlowFetch(`/api/earnings/${endpoint}?${query}`, {
                 headers: { Accept: "application/json" },
                 cache: "no-store",

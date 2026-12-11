@@ -32,8 +32,12 @@
     const intervals = { '5m': [5, '5m'], '15m': [15, '15m'], '1h': [60, '1h'], '1d': [1440, 'Day'] };
     const presets = {
         intraday: ['vwap', 'ema20', 'atr14:readout'],
-        swing: ['sma50:1d', 'sma200:1d', 'rsi14', 'atr14:readout']
+        intraday_open: ['vwap', 'ema9', 'ema20', 'rvol', 'atrpct14:readout'],
+        swing: ['sma50:1d', 'sma200:1d', 'rsi14', 'atr14:readout'],
+        swing_squeeze: ['ema21:1d', 'sma50:1d', 'bb20:1d', 'rsi14', 'atrpct14:readout']
     };
+    const swingPresets = new Set(['swing', 'swing_squeeze']);
+    const intradayPresets = new Set(['intraday', 'intraday_open']);
     const maximumStudies = 5;
     const maximumPanes = 2;
     const statusLabels = { ready: '', partial: 'Partial history', unavailable: 'Unavailable', retry: 'Retry available' };
@@ -450,7 +454,7 @@
             current = [];
             mobilePane = '';
             panePinned = false;
-            const matchesInterval = interval === '1w' || (preset === 'swing' ? interval === '1d' : interval !== '1d');
+            const matchesInterval = interval === '1w' || (swingPresets.has(preset) ? interval === '1d' : interval !== '1d');
             const hasPreset = Object.hasOwn(presets, preset) && matchesInterval && [...selected].sort().join() === [...presets[preset]].sort().join();
             if (hasPreset) selected = chosen = [...presets[preset]];
             get('preset').value = hasPreset ? preset : 'custom';
@@ -496,8 +500,9 @@
         on(get('preset'), 'change', () => {
             const preset = get('preset').value;
             const interval = get('interval').value;
-            if (preset === 'swing') get('interval').value = '1d';
-            if (preset === 'intraday' && interval === '1d') get('interval').value = '5m';
+            if (swingPresets.has(preset)) get('interval').value = '1d';
+            else if (preset === 'intraday_open') get('interval').value = '5m';
+            else if (preset === 'intraday' && (interval === '1d' || interval === '1w')) get('interval').value = '5m';
             if (presets[preset]) restore(presets[preset], preset);
             changed(preset);
         });

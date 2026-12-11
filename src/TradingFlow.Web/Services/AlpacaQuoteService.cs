@@ -210,9 +210,13 @@ public sealed class AlpacaQuoteService
         string feed,
         CancellationToken cancellationToken)
     {
+        var providerSymbols = symbols
+            .Select(AlpacaSymbolMapper.ToProviderSymbol)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
-            $"/v2/stocks/quotes/latest?symbols={String.Join(",", symbols.Select(Uri.EscapeDataString))}&feed={feed}");
+            $"/v2/stocks/quotes/latest?symbols={String.Join(",", providerSymbols.Select(Uri.EscapeDataString))}&feed={feed}");
         request.Headers.Add("APCA-API-KEY-ID", credentials.KeyId);
         request.Headers.Add("APCA-API-SECRET-KEY", credentials.SecretKey);
 
@@ -263,17 +267,31 @@ public sealed class AlpacaQuoteService
             return results;
         }
 
+        var providerToRequested = symbols
+            .GroupBy(AlpacaSymbolMapper.ToProviderSymbol, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+
         foreach (var quoteProperty in quotes.EnumerateObject())
         {
             var quote = quoteProperty.Value;
-            // An empty side of the book is reported as 0; that is no price, not a price of zero.
-            results[quoteProperty.Name.ToUpperInvariant()] = new AlpacaLatestQuote(
-                quoteProperty.Name.ToUpperInvariant(),
-                ReadDecimal(quote, "bp") is > 0m and var bid ? bid : null,
-                ReadDecimal(quote, "ap") is > 0m and var ask ? ask : null,
-                ReadDecimal(quote, "bs"),
-                ReadDecimal(quote, "as"),
-                ReadTimestamp(quote, "t"));
+            var providerKey = quoteProperty.Name.ToUpperInvariant();
+            var bid = ReadDecimal(quote, "bp") is > 0m and var b ? b : (decimal?)null;
+            var ask = ReadDecimal(quote, "ap") is > 0m and var a ? a : (decimal?)null;
+            var bidSize = ReadDecimal(quote, "bs");
+            var askSize = ReadDecimal(quote, "as");
+            var timestamp = ReadTimestamp(quote, "t");
+            if (providerToRequested.TryGetValue(providerKey, out var targets))
+            {
+                foreach (var requested in targets)
+                {
+                    // An empty side of the book is reported as 0; that is no price, not a price of zero.
+                    results[requested] = new AlpacaLatestQuote(requested, bid, ask, bidSize, askSize, timestamp);
+                }
+            }
+            else
+            {
+                results[providerKey] = new AlpacaLatestQuote(providerKey, bid, ask, bidSize, askSize, timestamp);
+            }
         }
 
         return results;
@@ -298,7 +316,9 @@ public sealed class AlpacaQuoteService
             }
 
             var candidate = message[(markerIndex + marker.Length)..].Trim();
-            return requestedSymbols.FirstOrDefault(symbol => symbol.Equals(candidate, StringComparison.OrdinalIgnoreCase));
+            return requestedSymbols.FirstOrDefault(symbol =>
+                symbol.Equals(candidate, StringComparison.OrdinalIgnoreCase) ||
+                AlpacaSymbolMapper.ToProviderSymbol(symbol).Equals(candidate, StringComparison.OrdinalIgnoreCase));
         }
         catch (JsonException)
         {
@@ -430,9 +450,13 @@ public sealed class AlpacaQuoteService
         DateOnly today,
         CancellationToken cancellationToken)
     {
+        var providerSymbols = symbols
+            .Select(AlpacaSymbolMapper.ToProviderSymbol)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
-            $"/v2/stocks/snapshots?symbols={String.Join(",", symbols.Select(Uri.EscapeDataString))}&feed={feed}");
+            $"/v2/stocks/snapshots?symbols={String.Join(",", providerSymbols.Select(Uri.EscapeDataString))}&feed={feed}");
         request.Headers.Add("APCA-API-KEY-ID", credentials.KeyId);
         request.Headers.Add("APCA-API-SECRET-KEY", credentials.SecretKey);
 
@@ -440,7 +464,23 @@ public sealed class AlpacaQuoteService
         var body = await response.Content.ReadAsStringAsync(cancellationToken);
         if (response.IsSuccessStatusCode)
         {
-            return ParseDisplaySnapshots(body, today, clock.GetUtcNow(), feed);
+            var parsed = ParseDisplaySnapshots(body, today, clock.GetUtcNow(), feed);
+            var mapped = new Dictionary<string, AlpacaDisplaySnapshot>(StringComparer.OrdinalIgnoreCase);
+            foreach (var requested in symbols)
+            {
+                var providerKey = AlpacaSymbolMapper.ToProviderSymbol(requested);
+                if (parsed.TryGetValue(requested, out var direct))
+                {
+                    mapped[requested] = direct;
+                }
+                else if (parsed.TryGetValue(providerKey, out var viaProvider))
+                {
+                    mapped[requested] = new AlpacaDisplaySnapshot(
+                        viaProvider.PreviousClose is { } close ? close with { Ticker = requested } : null,
+                        viaProvider.SessionVolume is { } vol ? vol with { Ticker = requested } : null);
+                }
+            }
+            return mapped;
         }
 
         // One invalid symbol rejects the whole request; drop it and read the rest.
