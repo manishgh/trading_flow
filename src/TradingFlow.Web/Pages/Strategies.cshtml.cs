@@ -11,7 +11,7 @@ namespace TradingFlow.Web.Pages;
 public sealed class StrategiesModel(StrategyCatalogViewService catalogView) : PageModel
 {
     [BindProperty(SupportsGet = true)]
-    public string Filter { get; set; } = "active";
+    public string Filter { get; set; } = "paper_ready";
 
     public StrategyCatalogView Catalog { get; private set; } = new(0, 0, 0, 0, [], []);
     public IReadOnlyList<StrategyCatalogRow> VisibleStrategies { get; private set; } = [];
@@ -30,12 +30,12 @@ public sealed class StrategiesModel(StrategyCatalogViewService catalogView) : Pa
         };
     }
 
-    // Normalizes unknown query parameters back to the default active catalog view.
+    // Normalizes unknown query parameters back to the default paper-enabled catalog view.
     private static string NormalizeFilter(string? raw) => raw?.Trim().ToLowerInvariant() switch
     {
-        "paper_ready" => "paper_ready",
+        "active" => "active",
         "disabled" => "disabled",
         "all" => "all",
-        _ => "active"
+        _ => "paper_ready"
     };
 }

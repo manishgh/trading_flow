@@ -21,34 +21,18 @@
     </div>
 </div>
 
-<section class="tf-guardrail-bar" aria-label="Strategy catalog summary">
-    <article class="tf-guardrail-card">
-        <span class="tf-guardrail-label">Active Catalog</span>
-        <strong class="tf-guardrail-value">@catalog.TotalActiveCount</strong>
-        <span class="tf-guardrail-sub">Enabled recipes in <code>configs/strategy-catalog.json</code></span>
-    </article>
-    <article class="tf-guardrail-card @(catalog.PaperReadyCount > 0 ? "is-good" : null)">
-        <span class="tf-guardrail-label">Paper-Ready Candidates</span>
-        <strong class="tf-guardrail-value">@catalog.PaperReadyCount</strong>
-        <span class="tf-guardrail-sub">Referenced by a paper sleeve profile or active grant</span>
-    </article>
-    <article class="tf-guardrail-card @(catalog.AuthorizedCount > 0 ? "is-good" : "is-warn")">
-        <span class="tf-guardrail-label">Authorized Grants</span>
-        <strong class="tf-guardrail-value">@catalog.AuthorizedCount</strong>
-        <span class="tf-guardrail-sub">Exact-SHA paper experiment, shadow, or validated grants</span>
-    </article>
-    <article class="tf-guardrail-card">
-        <span class="tf-guardrail-label">Paper Sleeve Profiles</span>
-        <strong class="tf-guardrail-value">@catalog.PaperSleeves.Count</strong>
-        <span class="tf-guardrail-sub">On-disk YAML configs under <code>configs/paper/</code></span>
-    </article>
-</section>
+<div class="metric-strip strategies-summary-strip" aria-label="Strategy catalog summary">
+    <div><span class="micro-label">Paper-Enabled</span><strong class="metric-value">@catalog.PaperReadyCount</strong></div>
+    <div><span class="micro-label">Active Research</span><strong class="metric-value">@catalog.TotalActiveCount</strong></div>
+    <div><span class="micro-label">Authorized Grants</span><strong class="metric-value">@catalog.AuthorizedCount</strong></div>
+    <div><span class="micro-label">Paper Sleeves</span><strong class="metric-value">@catalog.PaperSleeves.Count</strong></div>
+</div>
 
 <nav class="tf-filter-bar" aria-label="Filter strategy catalog">
-    <a class="tf-filter-tab" asp-page="/Strategies" asp-route-filter="active"
-       aria-current="@(Model.Filter == "active" ? "true" : null)">Active (@catalog.TotalActiveCount)</a>
     <a class="tf-filter-tab" asp-page="/Strategies" asp-route-filter="paper_ready"
-       aria-current="@(Model.Filter == "paper_ready" ? "true" : null)">Paper-Ready &amp; Authorized (@catalog.PaperReadyCount)</a>
+       aria-current="@(Model.Filter == "paper_ready" ? "true" : null)">Paper-Enabled (@catalog.PaperReadyCount)</a>
+    <a class="tf-filter-tab" asp-page="/Strategies" asp-route-filter="active"
+       aria-current="@(Model.Filter == "active" ? "true" : null)">Active Research (@catalog.TotalActiveCount)</a>
     <a class="tf-filter-tab" asp-page="/Strategies" asp-route-filter="all"
        aria-current="@(Model.Filter == "all" ? "true" : null)">All (@catalog.Strategies.Count)</a>
     @if (catalog.DisabledCount > 0)

@@ -59,30 +59,36 @@
         <div class="lab-config-grid">
         <div data-run-validation hidden role="alert" tabindex="-1"></div>
         <fieldset class="lab-block">
-            <legend class="section-heading">1 · What rule are you testing?</legend>
-            <p class="note">Choose the strategy and horizon that answer your research question. A backtest does not grant permission to trade it.</p>
-                <div class="field">
-                    <label for="RunName">Run name</label>
-                    <input class="input" id="RunName" name="RunName" maxlength="100" aria-describedby="RunNameHelp" value="lab-run" />
-                    <p class="note" id="RunNameHelp">Use letters, digits, hyphens or underscores, or leave blank for a generated name.</p>
-                </div>
-
-            <div class="lab-quick-actions" role="group" aria-label="Quick strategy selection">
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="long">Select Long</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="short">Select Short</button>
+            <legend class="section-heading">1 · Pick strategy</legend>
+            <div class="lab-quick-actions" role="group" aria-label="Strategy visibility scope">
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="paper" aria-pressed="true">Paper-Enabled</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="core" aria-pressed="false">Active Research</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="all" aria-pressed="false">All</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="long">Long</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="short">Short</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="clear">Clear</button>
             </div>
-            <p class="note lab-research-only-note">All listed strategies are research only.</p>
+            <p class="note lab-research-only-note">All listed strategies are research only. Default view shows paper-enabled winners; switch to Active Research or All to test others.</p>
             <div class="lab-strategy-list">
                 @foreach (var strategy in Model.Strategies)
                 {
-                    <article class="lab-strategy-option" data-direction="@strategy.Definition.Direction.ToString().ToLowerInvariant()">
+                    var key = $"{strategy.Identity.StrategyId}@{strategy.Identity.SemanticVersion}";
+                    var isPaper = Model.PaperEnabledStrategyKeys.Contains(key);
+                    var isLegacyOrParent =
+                        (strategy.Identity.StrategyId == "technical.opening-range-breakout" && strategy.Identity.SemanticVersion != "3.0.0") ||
+                        (strategy.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && strategy.Identity.SemanticVersion == "1.0.0") ||
+                        (strategy.Identity.StrategyId == "technical.ema21-trend-pullback" && strategy.Identity.SemanticVersion is "1.0.0" or "1.1.0") ||
+                        (strategy.Identity.StrategyId == "technical.rubber-band-reclaim" && strategy.Identity.SemanticVersion == "1.0.0");
+                    <article class="lab-strategy-option"
+                             data-direction="@strategy.Definition.Direction.ToString().ToLowerInvariant()"
+                             data-paper-enabled="@(isPaper ? "true" : "false")"
+                             data-core-research="@(!isLegacyOrParent ? "true" : "false")">
                     <label class="lab-strategy">
                         @* Square, because these are independent multi-select. *@
                         <input type="checkbox" name="StrategyPaths" value="@strategy.Path" data-strategy-id="@strategy.Identity.StrategyId"
                                checked="@(Model.SelectedStrategyPath == strategy.Path)" />
                         <span class="lab-strategy-body">
-                            <span class="lab-strategy-heading"><span class="lab-strategy-name">@StrategyLabel(strategy.Definition.StrategyName)</span><small>v@(strategy.Identity.SemanticVersion)</small></span>
+                            <span class="lab-strategy-heading"><span class="lab-strategy-name">@StrategyLabel(strategy.Definition.StrategyName)</span><small>v@(strategy.Identity.SemanticVersion)</small>@if (isPaper) { <span class="tag tag-good">Paper</span> }</span>
                             <span class="lab-strategy-meta">
                                 @((strategy.Definition.Research ?? strategy.Definition.CatalogResearch)?.Horizon ?? (StrategyHorizonResolver.Resolve(strategy.Definition) == "day" ? "intraday" : "swing")) · @strategy.Definition.Direction · @strategy.Definition.Timeframe / @strategy.Definition.Execution.Timeframe
                             </span>
@@ -121,7 +127,7 @@
             @if (Model.DisabledResearchStrategies is { Count: > 0 } disabled)
             {
                 <details class="lab-strategy-details">
-                    <summary>Disabled research strategies</summary>
+                    <summary>Disabled research strategies (@disabled.Count)</summary>
                     <ul>
                         @foreach (var strategy in disabled)
                         {
@@ -133,41 +139,31 @@
                     </ul>
                 </details>
             }
-            <p class="note">
-                Select at least one strategy. A run with no strategy produces no evidence.
-            </p>
         </fieldset>
 
         <fieldset class="lab-block">
-            <legend class="section-heading">
-                2 · Which stocks and dates?
-            </legend>
-            <div class="field">
-                <label for="StockSource">Stock source</label>
-                <select class="input" id="StockSource" name="StockSource">
-                    @foreach (var group in Model.StockSources.GroupBy(source => source.Kind))
-                    {
-                        <optgroup label="@(TradingFlow.Contracts.V1.BacktestStockSource.GroupName(group.Key))">
-                            @foreach (var source in group)
-                            {
-                                <option value="@source.Key" data-source-kind="@source.Kind" data-source-key="@source.Key"
-                                    data-wishlist-id="@source.WishlistId" data-query="@source.Query" selected="@(source.WishlistId == Model.WishlistId && source.WishlistId is not null)">@source.Name</option>
-                            }
-                        </optgroup>
-                    }
-                </select>
+            <legend class="section-heading">2 · Stocks &amp; dates</legend>
+            <div class="lab-parameters">
+                <div class="field">
+                    <label for="StockSource">Stock source</label>
+                    <select class="input" id="StockSource" name="StockSource">
+                        @foreach (var group in Model.StockSources.GroupBy(source => source.Kind))
+                        {
+                            <optgroup label="@(TradingFlow.Contracts.V1.BacktestStockSource.GroupName(group.Key))">
+                                @foreach (var source in group)
+                                {
+                                    <option value="@source.Key" data-source-kind="@source.Kind" data-source-key="@source.Key"
+                                        data-wishlist-id="@source.WishlistId" data-query="@source.Query" selected="@(source.WishlistId == Model.WishlistId && source.WishlistId is not null)">@source.Name</option>
+                                }
+                            </optgroup>
+                        }
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="RunName">Run name</label>
+                    <input class="input" id="RunName" name="RunName" maxlength="100" value="lab-run" />
+                </div>
             </div>
-            @* The single most important sentence on this screen: it is why the
-               promotion gate fails, and it must not be dropped. *@
-            <p class="note">
-                Point-in-time membership is required for a promotable run. Preview shows the exact returned
-                stocks in each group. Current wishlist and Finviz membership is research-only; it does not
-                establish which stocks belonged to a list months ago.
-            </p>
-        </fieldset>
-
-        <fieldset class="lab-block">
-            <legend class="section-heading">Test window</legend>
             <div class="lab-quick-actions" role="group" aria-label="Quick UTC window presets">
                 @* The window comes from the selected backtest profile (its start/end or rolling lookback), never a date written here. *@
                 <button type="button" class="btn btn-secondary btn-sm" data-window-preset="profile" hidden>Profile window</button>
@@ -183,7 +179,7 @@
                     <input class="input" id="TestWindowEndUtc" name="TestWindowEndUtc" type="datetime-local" step="60" aria-describedby="TestWindowHelp" />
                 </div>
                 <div class="field">
-                    <label for="LookbackDays">Fallback lookback (days)</label>
+                    <label for="LookbackDays">Lookback (days)</label>
                     <input class="input" id="LookbackDays" name="LookbackDays" type="number" min="5" max="1825" step="1" value="@profile?.TimeWindow.LookbackDays" aria-describedby="TestWindowHelp" />
                 </div>
             </div>
@@ -206,10 +202,14 @@
                     <p class="note" role="alert" data-held-back-warning hidden></p>
                 }
             </div>
-            <p class="note" id="TestWindowHelp">Enter both dates in UTC, regardless of your device timezone. Leave both blank to use the lookback ending now. The end must follow the start and cannot be in the future.</p>
+            <p class="note" id="TestWindowHelp">Leave From/To blank to use Lookback days ending now. Current wishlists/Finviz screens are research-only (not point-in-time).</p>
         </fieldset>
+
+        <details class="lab-optional lab-advanced-drawer">
+            <summary>Advanced simulation, portfolio &amp; filters <span>Optional · uses profile defaults</span></summary>
+            <div class="lab-advanced-body">
         <section class="lab-profile-block">
-        <h2 class="section-heading">3 · How should orders and costs be simulated?</h2>
+        <h2 class="section-heading">Capital, costs &amp; fill simulation</h2>
         <label for="SelectedConfigPath">Capital and cost profile</label>
         <select class="input" id="SelectedConfigPath" name="SelectedConfigPath">
             @foreach (var config in Model.Configs)
@@ -361,6 +361,8 @@
             <div class="note" data-evidence-summary style="overflow-wrap:anywhere"></div>
         </fieldset>
         </details>
+            </div>
+        </details>
 
         </div>
         </details>
@@ -374,7 +376,7 @@
             }
             else
             {
-                <h2 class="section-heading lab-freeze-heading">4 · Review what will run</h2>
+                <h2 class="section-heading lab-freeze-heading">3 · Preview &amp; run</h2>
                 <p class="note">Preview the exact strategy identities, source, dates, portfolios and costs before saving. Starting uses the saved plan.</p>
                 <button class="btn btn-primary btn-block btn-xl" type="submit">
                     <partial name="_Icon" model='new IconModel("play", 15)' />Preview groups

@@ -47,6 +47,28 @@ window.createLabSetup = ({ form }) => {
         // Rewriting an unchanged alert would make screen readers repeat it on every keystroke.
         if (warning.textContent !== message) warning.textContent = message;
     }
+    // Wires Paper-Enabled / Active Research / All visibility toggle (defaults to Paper-Enabled when available).
+    function wireStrategyScopeFilter() {
+        const buttons = [...form.querySelectorAll('[data-strategy-scope]')];
+        if (!buttons.length) return;
+        const options = [...form.querySelectorAll('.lab-strategy-option')];
+        const hasPaper = options.some(opt => opt.dataset.paperEnabled === 'true');
+        const hasCheckedNonPaper = options.some(opt =>
+            opt.dataset.paperEnabled !== 'true' && opt.querySelector('input[type="checkbox"][name="StrategyPaths"]')?.checked);
+        function applyScope(scope) {
+            for (const btn of buttons) btn.setAttribute('aria-pressed', String(btn.dataset.strategyScope === scope));
+            for (const opt of options) {
+                const isPaper = opt.dataset.paperEnabled === 'true';
+                const isCore = opt.dataset.coreResearch !== 'false';
+                const isChecked = Boolean(opt.querySelector('input[type="checkbox"][name="StrategyPaths"]')?.checked);
+                const visible = scope === 'all' || (scope === 'core' ? isCore : isPaper) || isChecked;
+                opt.hidden = !visible;
+            }
+        }
+        for (const btn of buttons) btn.addEventListener('click', () => applyScope(btn.dataset.strategyScope));
+        applyScope(!hasPaper ? 'core' : hasCheckedNonPaper ? 'all' : 'paper');
+    }
+
     // Wires 1-click Long / Short / Clear strategy selection buttons and notifies the form change handler.
     function wireStrategyDirectionHelpers() {
         for (const button of form.querySelectorAll('[data-strategy-select]')) {
@@ -57,7 +79,7 @@ window.createLabSetup = ({ form }) => {
                     const checkbox = option.querySelector('input[type="checkbox"][name="StrategyPaths"]');
                     if (!checkbox) continue;
                     const direction = String(option.dataset.direction || '').toLowerCase();
-                    const nextChecked = mode === 'clear' ? false : direction === mode;
+                    const nextChecked = mode === 'clear' ? false : (!option.hidden && direction === mode);
                     if (checkbox.checked !== nextChecked) {
                         checkbox.checked = nextChecked;
                         lastChanged = checkbox;
@@ -130,6 +152,7 @@ window.createLabSetup = ({ form }) => {
     // Wires the helpers to the backtest form; called once, only on the Backtests page.
     function start() {
         form.querySelector('#SelectedConfigPath')?.addEventListener('change', applyBacktestProfile);
+        wireStrategyScopeFilter();
         wireStrategyDirectionHelpers();
         wireWindowPresetHelpers();
         syncProfileWindowPreset(form.querySelector('#SelectedConfigPath')?.selectedOptions[0]);

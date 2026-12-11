@@ -29,16 +29,10 @@ public sealed class ConfigCatalogServiceTests
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
-                "technical.bollinger-squeeze-breakout@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.ema21-trend-pullback@1.0.0",
                 "technical.ema21-trend-pullback@1.1.0",
-                "technical.ema21-trend-pullback@3.0.0",
                 "technical.ema21-trend-pullback@3.1.0",
-                "technical.news-orb-breakdown@1.0.0",
-                "technical.news-orb-breakdown@2.0.0",
-                "technical.news-orb-swing@1.0.0",
-                "technical.news-orb-swing@2.0.0",
                 "technical.opening-range-breakout@1.2.0",
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
@@ -50,7 +44,7 @@ public sealed class ConfigCatalogServiceTests
             strategies
                 .Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
-        Assert.Empty(catalog.GetDisabledResearchStrategies());
+        Assert.Equal(6, catalog.GetDisabledResearchStrategies().Count);
     }
 
     [Fact]

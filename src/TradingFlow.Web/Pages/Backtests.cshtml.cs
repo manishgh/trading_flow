@@ -18,7 +18,11 @@ public sealed class BacktestsModel : PageModel
     private readonly TradingFlow.Web.Services.Desk.DeskSources stockSources;
     private readonly TradingFlow.Web.Services.ProjectPaths paths;
     private readonly TradingFlow.Domain.Research.IResearchStartRegistry registry;
+    private readonly StrategyCatalogViewService? catalogView;
     private readonly ILogger<BacktestsModel> logger;
+
+    /// <summary>Strategy keys (<c>strategyId@version</c>) referenced by a paper sleeve or active authorization grant.</summary>
+    public IReadOnlySet<string> PaperEnabledStrategyKeys { get; private set; } = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Held-back test periods registered for any strategy; the page shows those of the selected strategies.</summary>
     public IReadOnlyList<HeldBackTestPeriod> HeldBackPeriods { get; private set; } = [];
@@ -36,7 +40,8 @@ public sealed class BacktestsModel : PageModel
         BacktestJobService backtestJobs,
         IWishlistRepository wishlists, TradingFlow.Web.Services.Desk.DeskSources stockSources,
         TradingFlow.Web.Services.ProjectPaths paths,
-        TradingFlow.Domain.Research.IResearchStartRegistry registry, ILogger<BacktestsModel> logger)
+        TradingFlow.Domain.Research.IResearchStartRegistry registry, ILogger<BacktestsModel> logger,
+        StrategyCatalogViewService? catalogView = null)
     {
         this.catalog = catalog;
         this.backtestJobs = backtestJobs;
@@ -45,6 +50,7 @@ public sealed class BacktestsModel : PageModel
         this.paths = paths;
         this.registry = registry;
         this.logger = logger;
+        this.catalogView = catalogView;
     }
 
     [BindProperty] public string SelectedConfigPath { get; set; } = String.Empty;
@@ -212,6 +218,14 @@ public sealed class BacktestsModel : PageModel
         Strategies = await catalog.GetStrategiesAsync(
             StrategySelectionMode.Backtest,
             cancellationToken);
+        if (catalogView is not null)
+        {
+            var view = await catalogView.ReadAsync(cancellationToken);
+            PaperEnabledStrategyKeys = view.Strategies
+                .Where(row => !row.IsDisabled && (row.HasPaperSleeveConfig || row.ActiveAuthorizations.Count > 0))
+                .Select(row => $"{row.StrategyId}@{row.SemanticVersion}")
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        }
         RunsPage = Math.Max(RunsPage, 1);
         var pagedRecent = await backtestJobs.RecentSnapshotsAsync(
             RecentRunsPageSize,
@@ -235,7 +249,9 @@ public sealed class BacktestsModel : PageModel
         await LoadHeldBackPeriodsAsync(cancellationToken);
 
         SelectedConfigPath = configPath ?? (Configs.FirstOrDefault()?.Path ?? String.Empty);
-        SelectedStrategyPath = strategyPath ?? (Strategies.FirstOrDefault()?.Path ?? String.Empty);
+        var defaultPaperStrategy = Strategies.FirstOrDefault(s =>
+            PaperEnabledStrategyKeys.Contains($"{s.Identity.StrategyId}@{s.Identity.SemanticVersion}"));
+        SelectedStrategyPath = strategyPath ?? (defaultPaperStrategy?.Path ?? Strategies.FirstOrDefault()?.Path ?? String.Empty);
         WishlistId = wishlistId ?? Wishlists.FirstOrDefault(wishlist => wishlist.IsDefault)?.Id ?? Wishlists.FirstOrDefault()?.Id;
         SelectedWishlist = WishlistId is { } id
             ? Wishlists.FirstOrDefault(wishlist => wishlist.Id == id)

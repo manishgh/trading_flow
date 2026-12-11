@@ -40,8 +40,8 @@ public sealed class UiRevampTests
             var service = new StrategyCatalogViewService(paths, catalog, auth, configCatalog);
 
             var view = await service.ReadAsync();
-            Assert.Equal(17, view.TotalActiveCount);
-            Assert.Equal(0, view.DisabledCount);
+            Assert.Equal(13, view.TotalActiveCount);
+            Assert.Equal(6, view.DisabledCount);
             Assert.Contains(view.PaperSleeves, sleeve =>
                 sleeve.FileName.Equals("swing-core-paper-v1.yaml", StringComparison.OrdinalIgnoreCase) &&
                 !sleeve.DryRun &&
