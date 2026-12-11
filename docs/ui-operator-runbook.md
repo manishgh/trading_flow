@@ -5,8 +5,8 @@ incident, kill-switch, or disaster-recovery procedures.
 
 ## Web
 
-- **Desk (`/Desk`, `/Wishlists`)**: monitor the selected stock group, prices, eligibility, signals, and watchlist-wide news, and manage watchlists and Finviz screen presets. Selecting a symbol adds its decision, model, and news evidence without hiding the watchlist feed.
-- **Trading (`/Orders`, `/OrderTicket`, `/Paper`, `/PaperJob`)**: inspect broker positions, protection state, durable order lifecycle state, and authorized paper runs. Closing or opening a position is always a separate reviewed action.
+- **Desk (`/Desk`, `/Wishlists`)**: monitor the selected stock group (including Market Predictor advisory cohorts `mp:sp500`, `mp:midcap_liquid`, `mp:catalyst_earnings` when configured), Macro 2-of-3 posture banner, landmine badges, live quotes, eligibility, signals, and watchlist-wide news, and manage watchlists and saved Finviz screen presets. Selecting a symbol adds its decision, model, and news evidence without hiding the watchlist feed.
+- **Trading (`/Orders`, `/OrderTicket`, `/Paper`, `/PaperJob`)**: inspect broker positions, protection state, durable order lifecycle state, and authorized paper runs. On `/OrderTicket`, long tickets also display the advisory Market Predictor Gap Guard and landmine warning panel (`/api/v1/orders/guardrail`); it never alters ticket prices or bypasses server checks. Closing or opening a position is always a separate reviewed action.
 - **Research (`/Strategies`, `/Backtests`, `/Audit`)**: browse the immutable strategy catalog (active recipes, paper-ready sleeve candidates, authorization grants), configure and run wishlist-backed or frozen-screen backtests with strictly monthly MTM/Realized performance matrices, and inspect decision-tree audits.
 - **Catalysts (`/Earnings`, `/News`)**: monitor today/tomorrow earnings schedules, post-release reactions, and news sentiment assessments.
 - **System (`/Operations`, `/AccountLossReview`)**: inspect subsystem health (Alpaca, FinBERT, entry blocks), scheduled Finviz captures, offline research screen builds, two-step 5m bar collections, and admin account-loss guard reviews.

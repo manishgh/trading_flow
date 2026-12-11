@@ -50,7 +50,24 @@ $env:FINBERT_SENTIMENT_URL = "http://127.0.0.1:8088"
 
 See [sidecars/finbert-sentiment/README.md](sidecars/finbert-sentiment/README.md) for model revision pinning and setup.
 
-### 3. Run the Web UI (`TradingFlow.Web`)
+### 3. Optional Market Predictor Advisory Integration (`http://127.0.0.1:8000`)
+To display Market Predictor nightly research shortlists (`mp:sp500`, `mp:midcap_liquid`, `mp:catalyst_earnings`), the Macro 2-of-3 regime banner, landmine badges, and advisory Order Ticket Gap Guard warnings:
+
+1. Start Market Predictor's `/v1/` API from `C:\project\market-predictor`:
+   ```powershell
+   .venv\Scripts\uvicorn.exe market_predictor.api:app --host 127.0.0.1 --port 8000
+   ```
+2. Add the endpoint to `src\TradingFlow.Web\appsettings.local.json` (never committed; or set `TRADINGFLOW_MARKET_PREDICTOR_URL` / `TRADINGFLOW_MARKET_PREDICTOR_TOKEN`):
+   ```json
+   {
+     "MarketPredictor": { "BaseUrl": "http://127.0.0.1:8000/", "BearerToken": "<predictions.read token>" },
+     "Desk": { "ShowBuiltInFinvizSignals": false, "MarketPredictorTopK": 25 }
+   }
+   ```
+All Market Predictor responses remain strictly `research_only: true`, `actionable: false`, and advisory only — they never modify ticket prices, admit/block orders, or alter paper universes. See [docs/configuration.md](docs/configuration.md#market-predictor-research-cohorts-and-desk-sources).
+
+### 4. Run & Publish the Web UI (`TradingFlow.Web`)
+For local development:
 ```powershell
 dotnet run --project src\TradingFlow.Web --urls http://127.0.0.1:5088
 ```
@@ -61,9 +78,12 @@ Create the initial local administrator account from an interactive terminal:
 dotnet run --project src\TradingFlow.Web -- users add --username YOUR_NAME --admin
 ```
 
-Local Release site deployment (configured on `http://127.0.0.1:10088`) is managed separately via `C:\project\tradingflow-site\update-site.ps1`.
+To build and publish the local Release site on `http://127.0.0.1:10088` (preserving `appsettings.local.json`, `V:\trading_flow\data\tradingflow.db`, and prior binaries in `bin-old\`):
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\project\tradingflow-site\update-site.ps1
+```
 
-### 4. Build & Test
+### 5. Build & Test
 ```powershell
 dotnet build TradingFlow.slnx -c Release
 dotnet test src/TradingFlow.Tests/TradingFlow.Tests.csproj -c Release --no-build
@@ -96,6 +116,7 @@ dotnet test src/TradingFlow.Tests/TradingFlow.Tests.csproj -c Release --no-build
 
 - Authoritative catalog: [configs/strategy-catalog.json](configs/strategy-catalog.json) (Schema v2, synchronized 1:1 with `configs/backtest/strategies/*.yaml`).
 - Latest empirical research audits (immutable published records):
+  - [Checkpoint 6 Audit (May–Oct 2026 5m Replay & 2024–2025 Holdout Status)](docs/research/checkpoint6-holdout-2024-2025-and-5m-replay-audit.md)
   - [Checkpoint 5 Audit (Path A/B, 3:1 ATR A/B, Mid-Cap Tier A/B & Paper Readiness)](docs/research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md)
   - [Checkpoint 4 Audit (Execution Guards, EMA-21 V3 & News-Reversal Exits)](docs/research/checkpoint4-execution-guards-ema21v3-news-reversal-audit.md)
   - [Checkpoint 3 Phase C2 Audit (Multi-Regime Development Stress)](docs/research/checkpoint3-package-c-phase-c2-audit.md)

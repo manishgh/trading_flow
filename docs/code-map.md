@@ -22,7 +22,7 @@ This map links every solution project, major module, CLI command, Web surface, a
 | **Research / Orchestration / Workflows** | `src/TradingFlow.Research*` | Compiler-isolated signal studies, partition boundaries, holdout consumption ledger, and evidence packagers. | `CatalogResearchWorkflow.cs`, `CrossSectionalMomentumResearchAnalyzer.cs` |
 | **Cli** | `src/TradingFlow.Cli` | Command-line runner for official backtests, offline daily screens, news collection/import, evidence normalization, and input cleanup. | `Program.cs`, `DailyScreenCommand.cs`, `NewsCollectionPlanCommand.cs`, `SharedNewsImportCommand.cs`, `BacktestInputCleanupCommand.cs` |
 | **PaperExperiment** | `src/TradingFlow.PaperExperiment` | Isolated rolling paper-experiment worker pinned strictly to Alpaca paper REST endpoints (e.g., `SectorFive20261127`). | `Program.cs` |
-| **Web** | `src/TradingFlow.Web` | ASP.NET Core Razor Pages UI, `/api/v1` mobile & workspace APIs, SSE live streams, local auth, and hosted services. | `Program.cs`, `TradingApiV1Endpoints.cs`, `Pages/`, `Services/`, `wwwroot/` |
+| **Web** | `src/TradingFlow.Web` | ASP.NET Core Razor Pages UI, `/api/v1` mobile & workspace APIs, SSE live streams, local auth, Market Predictor cohort/guardrail integration, and hosted services. | `Program.cs`, `TradingApiV1Endpoints.cs`, `Services/MarketPredictorHttpClient.Cohorts.cs`, `Services/MarketPredictorGuardrails.cs`, `Pages/`, `wwwroot/` |
 | **Mobile** | `src/TradingFlow.Mobile` | .NET MAUI Android client targeting `TradingFlow.Web` `/api/v1` endpoints. | `README.md`, `AppShell.xaml` |
 | **Tests** | `src/TradingFlow.Tests` | xUnit unit, parity, durability, governance, and Razor workspace tests. | `StrategyArtifactCatalogTests.cs`, `BacktestSimulationCharacterizationTests.cs`, `ExecutionGuardsAndNewsReversalTests.cs`, `WorkspacePagesTests.cs` |
 | **Etoro** *(Dormant)* | `src/TradingFlow.Etoro` | Reference-only adapter excluded from active production composition (`DORMANT.md`). | `TradingFlow.Etoro.csproj`, `DORMANT.md` |
@@ -48,7 +48,7 @@ This map links every solution project, major module, CLI command, Web surface, a
 
 - **Authenticated Operator Pages:** `/Desk` (watch & candidate desk), `/Wishlists` (stock groups & Finviz presets), `/Orders` & `/OrderTicket` (positions, protection & reviewed orders), `/Paper` & `/PaperJob` (paper runs), `/Backtests` (Strategy Lab), `/Audit` (decision tree audit), `/Operations` (system health & Finviz capture), `/AccountLossReview` (admin risk-reset review), `/Chart`, `/Users`.
 - **Public Read-Only Pages:** `/Login`, `/Earnings`, `/News`.
-- **APIs & Health:** `/health`, `/health/trading-readiness`, `/api/v1/*` (desk, orders, backtests, paper, earnings, news, mobile automation).
+- **APIs & Health:** `/health`, `/health/trading-readiness`, `/api/v1/*` (desk, orders, `/api/v1/orders/guardrail`, backtests, paper, earnings, news, mobile automation).
 
 ---
 

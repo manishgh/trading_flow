@@ -35,6 +35,18 @@ When the local app is paused, you can inspect saved workflows, save drafts, and 
 
 Check **News** and **Earnings** before the session. In **News**, use **Stock source**, **Window**, and **Ticker** or **Search**, then click **Apply**. The matching count can exceed the stories on the current page. The source-status heading distinguishes a pending first refresh, current success, partial results and failure while preserving stored stories. In **Earnings**, choose **Next reporting day** or **This week · NY**, and check the analysis state, time and **Evidence window**. Pending or failed analysis cannot establish that no events exist. Earnings lanes and news classifications provide context for research and review.
 
+## Use Market Predictor cohorts and advisory guardrails
+
+When Market Predictor is configured (`MarketPredictor:BaseUrl` in `appsettings.local.json` or `TRADINGFLOW_MARKET_PREDICTOR_URL`), TradingFlow surfaces nightly end-of-day research intelligence alongside live quotes without granting trading authority:
+
+1. **Choose a cohort shortlist on Desk:** Open **Desk → Stock group** to pick **Market Predictor · S&P 500** (`mp:sp500`), **Market Predictor · Mid-Cap Liquid** (`mp:midcap_liquid`), or **Market Predictor · Catalyst Earnings** (`mp:catalyst_earnings`), alongside your wishlists and saved Finviz Elite screens. Built-in generic Finviz presets stay hidden unless `Desk:ShowBuiltInFinvizSignals` is `true`.
+2. **Read the Macro 2-of-3 posture banner:** Above the table, check whether the verified live close snapshot reports **RISK ON**, **STRESS**, **unavailable**, or **no live snapshot** (historical-bundle replies are never shown as live).
+3. **Inspect landmine badges before trading:** Each monitored row shows advisory flags from Market Predictor's verified snapshot:
+   - **`AVOID_OVERNIGHT_BINARY`** — earnings report scheduled before the next regular open.
+   - **`VETO_NEGATIVE_CATALYST`** — negative catalyst (`VETO_NEGATIVE_CATALYST`, `SELL_NEGATIVE_NEWS`, negative SEC/news trigger, or `-7%` high-volume shock).
+   - **`VETO_HIGH_DTC`** (`> 10` FINRA days-to-cover, long landmine) and **`VETO_SHORT_SQUEEZE_DTC`** (`> 15` days-to-cover, short squeeze risk).
+4. **Check the Order Ticket Gap Guard:** Opening a long **Order Ticket** calls `/api/v1/orders/guardrail` to compare the live Alpaca midpoint against Market Predictor's reference close (`ref_close_usd`) and gap bounds (`max_unfavorable_gap_pct` / `max_chase_gap_pct`), plus any landmines, `SELL_MACRO_PANIC`, or `PARK_SPY_STRESS` warnings. Missing live quotes or guardrail inputs return **unavailable** (never **clear**). This panel is strictly advisory: it never alters ticket prices, blocks reviews, or submits orders. See [Configuration](configuration.md#market-predictor-research-cohorts-and-desk-sources).
+
 ## Inspect a stock and its chart
 
 1. On **Desk**, choose a **Stock group**, then use **Find a stock** or select the ticker in the table. Choose a **Strategy** to inspect its checks when one is available. Use **Refresh strategy checks** if offered. **All**, **Signals**, **Held**, and **Rejected** narrow the table. Check the quote time and the displayed reason before interpreting a signal or rejection.

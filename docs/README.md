@@ -15,6 +15,7 @@ Generated run artifacts and local databases are not documentation.
 
 ## Published Research Audit Records (Immutable)
 
+- [Checkpoint 6 Audit](research/checkpoint6-holdout-2024-2025-and-5m-replay-audit.md) — `May–Oct 2026` 5m replay, `2024–2025` holdout status, and 2-day winners ledger.
 - [Checkpoint 5 Audit](research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md) — Path A/B validation, `3:1` vs `2.5:1` ATR A/B, Mid-Cap `tier 151-500` vs Large-Cap `top-150` A/B, catalog cleanup, and Alpaca paper preflight.
 - [Checkpoint 4 Audit](research/checkpoint4-execution-guards-ema21v3-news-reversal-audit.md) — opening-gap guards, conservative fill-day stop checks, EMA-21 v3, and adverse news-reversal exit A/B.
 - [Checkpoint 3 Phase C2 Audit](research/checkpoint3-package-c-phase-c2-audit.md) — multi-regime `2020`/`2022`/`2023` development stress tests.
