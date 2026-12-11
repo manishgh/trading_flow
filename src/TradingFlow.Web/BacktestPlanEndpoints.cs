@@ -41,8 +41,44 @@ public static class BacktestPlanEndpoints
         });
         group.MapPost("/backtests/plans/{id:long}/start", (long id, StartBacktestPlanRequest request, BacktestPlanService service, CancellationToken token) =>
             Execute(() => service.StartAsync(id, request, token)));
+        group.MapPost("/backtests/strategy-tweak", (
+            BacktestStrategyTweakRequest request,
+            [Microsoft.AspNetCore.Mvc.FromServices] TradingFlow.Web.Services.RunConfigWriter writer,
+            System.Security.Claims.ClaimsPrincipal user) =>
+            Execute(() =>
+            {
+                if (String.IsNullOrWhiteSpace(request.StrategyPath))
+                    throw new ArgumentException("StrategyPath is required.");
+                var actor = user.Identity?.Name ?? "web-operator";
+                var artifact = writer.RegisterBacktestTweak(
+                    request.StrategyPath,
+                    request.StopAtrMultiple,
+                    request.TargetRMultiple,
+                    request.MaxHoldBars,
+                    request.EnableAtrTrailingStop,
+                    request.TrailingStopAtrMultiple,
+                    request.SlippageBps,
+                    actor);
+                return Task.FromResult(new
+                {
+                    path = artifact.SourcePath,
+                    strategyId = artifact.Identity.StrategyId,
+                    semanticVersion = artifact.Identity.SemanticVersion,
+                    contentSha256 = artifact.Identity.ContentSha256,
+                    tweaked = artifact.Identity != artifact.DerivedFromIdentity && artifact.DerivedFromIdentity is not null
+                });
+            }));
         return group;
     }
+
+    public sealed record BacktestStrategyTweakRequest(
+        string StrategyPath,
+        decimal? StopAtrMultiple = null,
+        decimal? TargetRMultiple = null,
+        int? MaxHoldBars = null,
+        bool? EnableAtrTrailingStop = null,
+        decimal? TrailingStopAtrMultiple = null,
+        decimal? SlippageBps = null);
 
     /// <summary>Returns explicit invalid-choice and conflicting-retry errors without accepting partial work.</summary>
     private static async Task<IResult> Execute<T>(Func<Task<T>> action)

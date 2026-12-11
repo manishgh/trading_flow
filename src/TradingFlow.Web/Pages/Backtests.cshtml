@@ -32,120 +32,36 @@
         <h1 class="visually-hidden">Strategy Lab</h1>
     </div>
     <div class="lab-head-tail">
-        @* The integrated decision, not a summary of the return. *@
         @if (gates is not null)
         {
-            <span class="tag tag-outline">Research assessment from retained evidence · @gates.Decision</span>
+            <span class="tag tag-outline">Research assessment · @gates.Decision</span>
         }
         else
         {
             <span class="tag tag-outline">Research only</span>
         }
-        <div class="seg lab-phases" role="group" aria-label="Run phase">
-            <a class="seg-opt" asp-page="/Backtests" asp-route-wishlistId="@Model.WishlistId"
-               aria-current="@(Model.Phase == "configure" ? "true" : null)">Configure</a>
-            <span class="seg-opt" aria-current="@(Model.Phase == "running" ? "true" : null)">Running</span>
-            <span class="seg-opt" aria-current="@(Model.Phase == "results" ? "true" : null)">Results</span>
-        </div>
+        @if (Model.Phase != "configure")
+        {
+            <a class="btn btn-secondary btn-sm" asp-page="/Backtests" asp-route-wishlistId="@Model.WishlistId">+ New backtest</a>
+        }
     </div>
 </div>
 
 <div class="lab-shell lab-workspace" data-lab-phase="@Model.Phase">
     @* =======================================================================
-       Left rail - configuration
+       Left rail - streamlined 4-control backtest setup
        ======================================================================= *@
     <form class="lab-rail" novalidate method="post" asp-page-handler="RunBacktest">
-        <details class="research-configuration" open="@(Model.Phase == "configure")"><summary>@(Model.Phase == "configure" ? "Configure backtest" : "Configure another run")</summary>
+        <details class="research-configuration" open="@(Model.Phase == "configure")"><summary>@(Model.Phase == "configure" ? "Backtest setup" : "Configure another run")</summary>
         <div class="lab-config-grid">
         <div data-run-validation hidden role="alert" tabindex="-1"></div>
-        <fieldset class="lab-block">
-            <legend class="section-heading">1 · Pick strategy</legend>
-            <div class="lab-quick-actions" role="group" aria-label="Strategy visibility scope">
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="paper" aria-pressed="true">Paper-Enabled</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="core" aria-pressed="false">Active Research</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="all" aria-pressed="false">All</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="long">Long</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="short">Short</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="clear">Clear</button>
-            </div>
-            <p class="note lab-research-only-note">All listed strategies are research only. Default view shows paper-enabled winners; switch to Active Research or All to test others.</p>
-            <div class="lab-strategy-list">
-                @foreach (var strategy in Model.Strategies)
-                {
-                    var key = $"{strategy.Identity.StrategyId}@{strategy.Identity.SemanticVersion}";
-                    var isPaper = Model.PaperEnabledStrategyKeys.Contains(key);
-                    var isLegacyOrParent =
-                        (strategy.Identity.StrategyId == "technical.opening-range-breakout" && strategy.Identity.SemanticVersion != "3.0.0") ||
-                        (strategy.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && strategy.Identity.SemanticVersion == "1.0.0") ||
-                        (strategy.Identity.StrategyId == "technical.ema21-trend-pullback" && strategy.Identity.SemanticVersion is "1.0.0" or "1.1.0") ||
-                        (strategy.Identity.StrategyId == "technical.rubber-band-reclaim" && strategy.Identity.SemanticVersion == "1.0.0");
-                    <article class="lab-strategy-option"
-                             data-direction="@strategy.Definition.Direction.ToString().ToLowerInvariant()"
-                             data-paper-enabled="@(isPaper ? "true" : "false")"
-                             data-core-research="@(!isLegacyOrParent ? "true" : "false")">
-                    <label class="lab-strategy">
-                        @* Square, because these are independent multi-select. *@
-                        <input type="checkbox" name="StrategyPaths" value="@strategy.Path" data-strategy-id="@strategy.Identity.StrategyId"
-                               checked="@(Model.SelectedStrategyPath == strategy.Path)" />
-                        <span class="lab-strategy-body">
-                            <span class="lab-strategy-heading"><span class="lab-strategy-name">@StrategyLabel(strategy.Definition.StrategyName)</span><small>v@(strategy.Identity.SemanticVersion)</small>@if (isPaper) { <span class="tag tag-good">Paper</span> }</span>
-                            <span class="lab-strategy-meta">
-                                @((strategy.Definition.Research ?? strategy.Definition.CatalogResearch)?.Horizon ?? (StrategyHorizonResolver.Resolve(strategy.Definition) == "day" ? "intraday" : "swing")) · @strategy.Definition.Direction · @strategy.Definition.Timeframe / @strategy.Definition.Execution.Timeframe
-                            </span>
-                            @if (strategy.Lifecycle != StrategyLifecycleState.Research)
-                            {
-                                <span class="tag tag-neutral">@strategy.Lifecycle.ToString().ToUpperInvariant()</span>
-                            }
-                        </span>
-                    </label>
-                    <details class="lab-strategy-details lab-provenance-popover">
-                        <summary title="Inspect canonical SHA-256 identity and admission assumptions">ⓘ Provenance</summary>
-                        <div class="lab-strategy-exact">
-                            <strong>@strategy.Definition.StrategyName</strong>
-                            <span class="lab-strategy-meta">Strategy: @strategy.Definition.StrategyId · @strategy.Identity.SemanticVersion</span>
-                            @if (strategy.Audit is { } audit)
-                            {
-                                <span class="lab-strategy-audit">
-                                    Monthly audit requires a dated report /
-                                    @audit.Trades trades / win @audit.WinRatePct.ToString("0.0")%
-                                </span>
-                            }
-                            @* Research-only strategies must never reach paper or live.
-                               Labelling the distinction here is how the operator learns it. *@
-                            <span class="lab-strategy-meta" style="overflow-wrap:anywhere">SHA-256 @strategy.Identity.ContentSha256</span>
-                            @if (strategy.Artifact.DerivedFromIdentity is { } parent)
-                            {
-                                <span class="lab-strategy-meta" style="overflow-wrap:anywhere">Parent: @parent.StrategyId @parent.SemanticVersion · @parent.ContentSha256</span>
-                            }
-                            <span class="lab-strategy-meta">Admission: @strategy.Artifact.AdmissionProfile.ProfileId @strategy.Artifact.AdmissionProfile.ProfileVersion</span>
-                            <span class="lab-strategy-meta">Execution: @strategy.Artifact.AdmissionProfile.ExecutionTimingPolicy</span>
-                        </div>
-                    </details>
-                    </article>
-                }
-            </div>
-            @if (Model.DisabledResearchStrategies is { Count: > 0 } disabled)
-            {
-                <details class="lab-strategy-details">
-                    <summary>Disabled research strategies (@disabled.Count)</summary>
-                    <ul>
-                        @foreach (var strategy in disabled)
-                        {
-                            <li>
-                                <strong>@StrategyLabel(strategy.Artifact.ResolvedStrategy.StrategyName)</strong>
-                                <span>@strategy.Reason</span>
-                            </li>
-                        }
-                    </ul>
-                </details>
-            }
-        </fieldset>
 
+        @* 1. Stocks & Run Name *@
         <fieldset class="lab-block">
-            <legend class="section-heading">2 · Stocks &amp; dates</legend>
+            <legend class="section-heading">1 · Stocks</legend>
             <div class="lab-parameters">
                 <div class="field">
-                    <label for="StockSource">Stock source</label>
+                    <label for="StockSource">Stock group / screen</label>
                     <select class="input" id="StockSource" name="StockSource">
                         @foreach (var group in Model.StockSources.GroupBy(source => source.Kind))
                         {
@@ -160,27 +76,146 @@
                     </select>
                 </div>
                 <div class="field">
+                    <label for="ExcludedSymbols">Exclude tickers (optional)</label>
+                    <input class="input" id="ExcludedSymbols" name="ExcludedSymbols" placeholder="e.g. TSLA, NVDA" />
+                </div>
+                <div class="field">
                     <label for="RunName">Run name</label>
                     <input class="input" id="RunName" name="RunName" maxlength="100" value="lab-run" />
                 </div>
             </div>
-            <div class="lab-quick-actions" role="group" aria-label="Quick UTC window presets">
-                @* The window comes from the selected backtest profile (its start/end or rolling lookback), never a date written here. *@
-                <button type="button" class="btn btn-secondary btn-sm" data-window-preset="profile" hidden>Profile window</button>
-                <button type="button" class="btn btn-secondary btn-sm" data-window-preset="clear">Clear dates</button>
+        </fieldset>
+
+        @* 2. Strategies + Inline Parameter Tweaks *@
+        <fieldset class="lab-block">
+            <legend class="section-heading">2 · Strategies</legend>
+            <div class="lab-quick-actions" role="group" aria-label="Strategy visibility scope">
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="paper" aria-pressed="true">Paper-Enabled</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="core" aria-pressed="false">Active Research</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-scope="all" aria-pressed="false">All</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="long">Long</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="short">Short</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-strategy-select="clear">Clear</button>
             </div>
-            <div class="lab-parameters">
+            <p class="note lab-research-only-note">All listed strategies are research only. Click <strong>Tweak</strong> on any strategy to test custom ATR stop, target R, hold bars, or slippage without editing YAML.</p>
+            <div class="lab-strategy-list">
+                @foreach (var strategy in Model.Strategies.Where(s => !s.Identity.SemanticVersion.Contains("-tweak.", StringComparison.Ordinal)))
+                {
+                    var key = $"{strategy.Identity.StrategyId}@{strategy.Identity.SemanticVersion}";
+                    var isPaper = Model.PaperEnabledStrategyKeys.Contains(key);
+                    var isLegacyOrParent =
+                        (strategy.Identity.StrategyId == "technical.opening-range-breakout" && strategy.Identity.SemanticVersion != "3.0.0") ||
+                        (strategy.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && strategy.Identity.SemanticVersion == "1.0.0") ||
+                        (strategy.Identity.StrategyId == "technical.ema21-trend-pullback" && strategy.Identity.SemanticVersion is "1.0.0" or "1.1.0") ||
+                        (strategy.Identity.StrategyId == "technical.rubber-band-reclaim" && strategy.Identity.SemanticVersion == "1.0.0");
+                    var exit = strategy.Definition.ExitRules;
+                    var inv = System.Globalization.CultureInfo.InvariantCulture;
+                    <article class="lab-strategy-option"
+                             data-direction="@strategy.Definition.Direction.ToString().ToLowerInvariant()"
+                             data-paper-enabled="@(isPaper ? "true" : "false")"
+                             data-core-research="@(!isLegacyOrParent ? "true" : "false")"
+                             data-strategy-path="@strategy.Path">
+                    <label class="lab-strategy">
+                        <input type="checkbox" name="StrategyPaths" value="@strategy.Path" data-strategy-id="@strategy.Identity.StrategyId"
+                               checked="@(Model.SelectedStrategyPath == strategy.Path)" />
+                        <span class="lab-strategy-body">
+                            <span class="lab-strategy-heading">
+                                <span class="lab-strategy-name">@StrategyLabel(strategy.Definition.StrategyName)</span>
+                                <small>v@(strategy.Identity.SemanticVersion)</small>
+                                @if (isPaper) { <span class="tag tag-good">Paper</span> }
+                                <span class="tag tag-accent" data-tweak-badge hidden>Tweaked</span>
+                            </span>
+                            <span class="lab-strategy-meta">
+                                @strategy.Definition.Direction · Stop @(exit.StopAtrMultiple.ToString("0.##", inv))×ATR · Target @(exit.TargetRMultiple.ToString("0.##", inv))R@(exit.MaxHoldBars is { } mh ? $" · {mh}d" : "")
+                            </span>
+                        </span>
+                    </label>
+                    <div class="lab-strategy-actions">
+                        <details class="lab-strategy-details lab-provenance-popover">
+                            <summary title="Inspect canonical SHA-256 identity and admission assumptions">ⓘ Provenance</summary>
+                            <div class="lab-strategy-exact">
+                                <strong>@strategy.Definition.StrategyName</strong>
+                                <span class="lab-strategy-meta">@strategy.Identity.StrategyId · v@(strategy.Identity.SemanticVersion)</span>
+                                <span class="lab-strategy-hash" title="Canonical strategy SHA-256">@strategy.Identity.ContentSha256</span>
+                                <span class="lab-strategy-path">@strategy.FileName</span>
+                            </div>
+                        </details>
+                        <details class="lab-strategy-details lab-tweak-popover">
+                        <summary title="Tweak ATR stop, target R, max hold, trailing stop, or slippage for this run">Tweak</summary>
+                        <div class="lab-tweak-body">
+                            <div class="lab-tweak-grid">
+                                <label><span>Stop ATR ×</span>
+                                    <input class="input" type="number" step="0.1" min="0.1" max="20"
+                                           data-tweak-field="stopAtrMultiple"
+                                           data-default="@exit.StopAtrMultiple.ToString(inv)"
+                                           value="@exit.StopAtrMultiple.ToString(inv)" />
+                                </label>
+                                <label><span>Target R ×</span>
+                                    <input class="input" type="number" step="0.25" min="0.25" max="50"
+                                           data-tweak-field="targetRMultiple"
+                                           data-default="@exit.TargetRMultiple.ToString(inv)"
+                                           value="@exit.TargetRMultiple.ToString(inv)" />
+                                </label>
+                                <label><span>Max hold (bars)</span>
+                                    <input class="input" type="number" step="1" min="1" max="252"
+                                           data-tweak-field="maxHoldBars"
+                                           data-default="@(exit.MaxHoldBars?.ToString(inv) ?? "")"
+                                           value="@(exit.MaxHoldBars?.ToString(inv) ?? "")"
+                                           placeholder="default" />
+                                </label>
+                                <label><span>Slippage (bps)</span>
+                                    <input class="input" type="number" step="1" min="0" max="200"
+                                           data-tweak-field="slippageBps"
+                                           data-default="@strategy.Definition.Execution.SlippageBps.ToString(inv)"
+                                           value="@strategy.Definition.Execution.SlippageBps.ToString(inv)" />
+                                </label>
+                                <label class="lab-tweak-check">
+                                    <input type="checkbox" data-tweak-field="enableAtrTrailingStop"
+                                           data-default="@(exit.EnableAtrTrailingStop ? "true" : "false")"
+                                           checked="@exit.EnableAtrTrailingStop" />
+                                    <span>ATR Trailing Stop</span>
+                                </label>
+                                <label><span>Trail ATR ×</span>
+                                    <input class="input" type="number" step="0.1" min="0.1" max="20"
+                                           data-tweak-field="trailingStopAtrMultiple"
+                                           data-default="@exit.TrailingStopAtrMultiple.ToString(inv)"
+                                           value="@exit.TrailingStopAtrMultiple.ToString(inv)" />
+                                </label>
+                            </div>
+                            <div class="lab-tweak-foot">
+                                <button type="button" class="btn btn-secondary btn-sm" data-tweak-reset>Reset to base</button>
+                                <span class="note">Creates an immutable research variant; base YAML stays untouched.</span>
+                            </div>
+                        </div>
+                    </details>
+                    </div>
+                    </article>
+                }
+            </div>
+        </fieldset>
+
+        @* 3. Timeline (Automatic Warm-Up) *@
+        <fieldset class="lab-block">
+            <legend class="section-heading">3 · Timeline <small class="muted">(warm-up is automatic)</small></legend>
+            <div class="lab-quick-actions" role="group" aria-label="Quick timeline presets">
+                <button type="button" class="btn btn-secondary btn-sm" data-timeline-pill="90" aria-pressed="false">3M</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-timeline-pill="180" aria-pressed="true">6M</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-timeline-pill="365" aria-pressed="false">1Y</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-window-preset="profile" hidden>Profile window</button>
+                <button type="button" class="btn btn-secondary btn-sm" data-timeline-pill="custom" aria-pressed="false">Custom dates</button>
+            </div>
+            <input type="hidden" id="LookbackDays" name="LookbackDays" value="@(profile?.TimeWindow.LookbackDays ?? 180)" />
+            <div class="lab-parameters" data-custom-dates hidden>
                 <div class="field">
                     <label for="TestWindowStartUtc">From UTC</label>
-                    <input class="input" id="TestWindowStartUtc" name="TestWindowStartUtc" type="datetime-local" step="60" aria-describedby="TestWindowHelp" />
+                    <input class="input" id="TestWindowStartUtc" name="TestWindowStartUtc" type="datetime-local" step="60" />
                 </div>
                 <div class="field">
                     <label for="TestWindowEndUtc">To UTC</label>
-                    <input class="input" id="TestWindowEndUtc" name="TestWindowEndUtc" type="datetime-local" step="60" aria-describedby="TestWindowHelp" />
+                    <input class="input" id="TestWindowEndUtc" name="TestWindowEndUtc" type="datetime-local" step="60" />
                 </div>
-                <div class="field">
-                    <label for="LookbackDays">Lookback (days)</label>
-                    <input class="input" id="LookbackDays" name="LookbackDays" type="number" min="5" max="1825" step="1" value="@profile?.TimeWindow.LookbackDays" aria-describedby="TestWindowHelp" />
+                <div class="field" style="align-self:end;">
+                    <button type="button" class="btn btn-secondary btn-sm" data-window-preset="clear">Clear dates</button>
                 </div>
             </div>
             <div data-held-back>
@@ -190,179 +225,68 @@
                 }
                 else
                 {
-                    <p class="note" data-held-back-none hidden>No held-back test period is registered for the selected strategies.</p>
+                    <p class="note" data-held-back-none hidden></p>
                     @foreach (var period in Model.HeldBackPeriods)
                     {
                         <p class="note" hidden data-held-back-period data-strategy-id="@period.StrategyId"
                            data-start="@period.StartUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture)"
                            data-end="@period.EndUtc.ToString("O", System.Globalization.CultureInfo.InvariantCulture)">
-                            Held-back test period of @period.StrategyId: @period.StartUtc.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) to @period.EndUtc.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture) UTC (@period.StateLabel).
+                            Held-back window (@period.StrategyId): @period.StartUtc.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) – @period.EndUtc.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) (@period.StateLabel).
                         </p>
                     }
                     <p class="note" role="alert" data-held-back-warning hidden></p>
                 }
             </div>
-            <p class="note" id="TestWindowHelp">Leave From/To blank to use Lookback days ending now. Current wishlists/Finviz screens are research-only (not point-in-time).</p>
         </fieldset>
 
-        <details class="lab-optional lab-advanced-drawer">
-            <summary>Advanced simulation, portfolio &amp; filters <span>Optional · uses profile defaults</span></summary>
-            <div class="lab-advanced-body">
-        <section class="lab-profile-block">
-        <h2 class="section-heading">Capital, costs &amp; fill simulation</h2>
-        <label for="SelectedConfigPath">Capital and cost profile</label>
-        <select class="input" id="SelectedConfigPath" name="SelectedConfigPath">
-            @foreach (var config in Model.Configs)
-            {
-                var window = TradingFlow.Web.Services.BacktestTestWindows.ProfileWindow(config.Config.TimeWindow, DateTimeOffset.UtcNow);
-                <option value="@config.Path" selected="@(config.Path == Model.SelectedConfigPath)"
-                        data-starting-capital="@config.Config.Portfolio.StartingCapital.ToString(System.Globalization.CultureInfo.InvariantCulture)"
-                        data-account-risk="@config.Config.Portfolio.AccountRiskBudgetPct.ToString(System.Globalization.CultureInfo.InvariantCulture)"
-                        data-position-notional="@config.Config.Portfolio.MaxPositionNotionalPct.ToString(System.Globalization.CultureInfo.InvariantCulture)"
-                        data-open-positions="@config.Config.Portfolio.MaxConcurrentPositions"
-                        data-lookback-days="@config.Config.TimeWindow.LookbackDays"
-                        data-cache-policy="@config.Config.CachePolicy"
-                        data-window-start="@(window?.StartUtc.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture))"
-                        data-window-end="@(window?.EndUtc.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture))">@config.FileName</option>
-            }
-        </select>
-
-        <label for="ExecutionReplayPolicyId">Simulated fill policy</label>
-        <select class="input" id="ExecutionReplayPolicyId" name="ExecutionReplayPolicyId">
-            @foreach (var choice in TradingFlow.Web.Services.BacktestExecutionProfileResolver.Choices)
-            {
-                <option value="@choice.PolicyId">@choice.Name</option>
-            }
-        </select>
-        <p class="note">Preview freezes these fill assumptions; the strategy supplies its horizon.</p>
-        <label for="WarmupSessions">Completed warmup sessions (optional override)</label>
-        <input class="input" id="WarmupSessions" name="WarmupSessions" type="number" min="1" max="5000" step="1" aria-describedby="WarmupSessionsHelp" />
-        <p class="note" id="WarmupSessionsHelp">Leave blank to keep the strategy's history. Preview checks indicator and market-regime requirements and shows the effective sessions and first evaluation session. Existing strategy seeds cannot be shortened.</p>
-        </section>
-
+        @* 4. Capital & Costs (1 Compact Row) *@
         <fieldset class="lab-block lab-portfolio-settings">
-            <legend class="section-heading">Portfolio limits</legend>
-            <div class="lab-parameters">
+            <legend class="section-heading">4 · Capital &amp; costs</legend>
+            <div class="lab-parameters lab-cost-row">
                 <div class="field">
-                    <label for="StartingCapital">Starting capital (USD)</label>
+                    <label for="StartingCapital">Capital ($)</label>
                     <input class="input" id="StartingCapital" name="StartingCapital" type="number" min="0.01" step="any" value="@profile?.Portfolio.StartingCapital.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
                 </div>
                 <div class="field">
-                    <label for="AccountRiskBudgetPct">Account risk (% of equity)</label>
+                    <label for="AccountRiskBudgetPct">Risk / trade (%)</label>
                     <input class="input" id="AccountRiskBudgetPct" name="AccountRiskBudgetPct" type="number" min="0.01" max="100" step="any" value="@profile?.Portfolio.AccountRiskBudgetPct.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
                 </div>
                 <div class="field">
-                    <label for="MaxPositionNotionalPct">Max position notional (% of equity)</label>
-                    <input class="input" id="MaxPositionNotionalPct" name="MaxPositionNotionalPct" type="number" min="0.01" max="100" step="any" value="@profile?.Portfolio.MaxPositionNotionalPct.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
-                </div>
-                <div class="field">
-                    <label for="MaxConcurrentPositions">Max concurrent positions (count)</label>
+                    <label for="MaxConcurrentPositions">Max positions</label>
                     <input class="input" id="MaxConcurrentPositions" name="MaxConcurrentPositions" type="number" min="1" max="1000" step="1" value="@profile?.Portfolio.MaxConcurrentPositions" />
                 </div>
                 <div class="field">
-                    <label for="CachePolicy">Market data</label>
-                    <select class="input" id="CachePolicy" name="CachePolicy" aria-describedby="CachePolicyHelp">
-                        <option value="use_cache" selected="@(profile?.CachePolicy == "use_cache")">Use cache</option>
-                        <option value="refresh" selected="@(profile?.CachePolicy == "refresh")">Refresh</option>
-                        <option value="cache_only" selected="@(profile?.CachePolicy == "cache_only")">Cache only</option>
-                    </select>
-                    <p class="note" id="CachePolicyHelp">Cache only requires existing local candle and calendar coverage. Use cache can fetch missing data, and Refresh requests a new provider capture.</p>
-                </div>
-            </div>
-            <p class="note">Risk and notional limits must be greater than zero and at most 100% of equity. Completed-bar features, later-bar confirmation and next-bar execution are mandatory.</p>
-        </fieldset>
-
-        <details class="lab-optional lab-group-settings">
-            <summary>Stock groups and exclusions <span>Optional</span></summary>
-        <fieldset class="lab-block">
-            <legend class="section-heading">Stock groups</legend>
-            <label for="ExcludedSymbols">Exclude stocks</label>
-            <input class="input" id="ExcludedSymbols" name="ExcludedSymbols" aria-describedby="ExcludedSymbolsHelp" />
-            <p class="note" id="ExcludedSymbolsHelp">Optional comma-separated stock symbols to exclude from this plan. The original wishlist or saved Finviz list stays unchanged.</p>
-            <label for="GroupSize">Stocks per group</label>
-            <input class="input" id="GroupSize" name="GroupSize" type="number" min="1" step="1" />
-            <div class="lab-parameters">
-                <div class="field">
-                    <label for="GroupOrder">Group order</label>
-                    <select class="input" id="GroupOrder" name="GroupOrder" aria-describedby="GroupOrderHelp">
-                        <option value="alphabetical" selected>Alphabetical</option>
-                        <option value="random">Random (seeded)</option>
+                    <label for="SelectedConfigPath">Cost profile</label>
+                    <select class="input" id="SelectedConfigPath" name="SelectedConfigPath">
+                        @foreach (var config in Model.Configs)
+                        {
+                            var window = TradingFlow.Web.Services.BacktestTestWindows.ProfileWindow(config.Config.TimeWindow, DateTimeOffset.UtcNow);
+                            <option value="@config.Path" selected="@(config.Path == Model.SelectedConfigPath)"
+                                    data-starting-capital="@config.Config.Portfolio.StartingCapital.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                                    data-account-risk="@config.Config.Portfolio.AccountRiskBudgetPct.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                                    data-position-notional="@config.Config.Portfolio.MaxPositionNotionalPct.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                                    data-open-positions="@config.Config.Portfolio.MaxConcurrentPositions"
+                                    data-lookback-days="@config.Config.TimeWindow.LookbackDays"
+                                    data-cache-policy="@config.Config.CachePolicy"
+                                    data-window-start="@(window?.StartUtc.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture))"
+                                    data-window-end="@(window?.EndUtc.ToString("yyyy-MM-ddTHH:mm", System.Globalization.CultureInfo.InvariantCulture))">@config.FileName</option>
+                        }
                     </select>
                 </div>
                 <div class="field">
-                    <label for="GroupSeed">Random seed</label>
-                    <input class="input" id="GroupSeed" name="GroupSeed" type="number" min="0" step="1" aria-describedby="GroupOrderHelp" />
-                </div>
-            </div>
-            <p class="note" id="GroupOrderHelp">Random order shuffles the stocks by seed before splitting them into groups. The same seed always rebuilds the same groups, and the seed is saved with the plan.</p>
-            <label for="ManualCohorts">Or enter your own groups</label>
-            <textarea class="input" id="ManualCohorts" name="ManualCohorts" rows="4" aria-describedby="ManualCohortsHelp"></textarea>
-            <p class="note" id="ManualCohortsHelp">One group per line: name | starting capital | stock symbols separated by commas. Leave stocks per group blank when entering your own groups. Automatic groups use the chosen order and keep the final smaller group. Each strategy and group has separate capital.</p>
-        </fieldset>
-        </details>
-        <details class="lab-optional">
-            <summary>Daily eligibility filters <span>Optional</span></summary>
-            <fieldset class="lab-block">
-            <legend class="section-heading">Daily eligibility</legend>
-            <div class="lab-parameters">
-                <div class="field">
-                    <label for="EligibilityMinPrice">Minimum price (USD)</label>
-                    <input class="input" id="EligibilityMinPrice" name="EligibilityMinPrice" type="number" min="0" step="any" aria-describedby="EligibilityHelp" />
-                </div>
-                <div class="field">
-                    <label for="EligibilityPriceBasis">Price compared</label>
-                    <select class="input" id="EligibilityPriceBasis" name="EligibilityPriceBasis">
-                        <option value="prior_close" selected>Previous close</option>
-                        <option value="session_open">That day's open</option>
+                    <label for="ExecutionReplayPolicyId">Fill policy</label>
+                    <select class="input" id="ExecutionReplayPolicyId" name="ExecutionReplayPolicyId">
+                        @foreach (var choice in TradingFlow.Web.Services.BacktestExecutionProfileResolver.Choices)
+                        {
+                            <option value="@choice.PolicyId">@choice.Name</option>
+                        }
                     </select>
                 </div>
-                <div class="field">
-                    <label for="EligibilityAverageSessions">Average over (sessions)</label>
-                    <input class="input" id="EligibilityAverageSessions" name="EligibilityAverageSessions" type="number" min="1" step="1" value="20" />
-                </div>
-                <div class="field">
-                    <label for="EligibilityMinAverageVolume">Minimum average volume (shares)</label>
-                    <input class="input" id="EligibilityMinAverageVolume" name="EligibilityMinAverageVolume" type="number" min="0" step="any" />
-                </div>
-                <div class="field">
-                    <label for="EligibilityMinAverageDollarVolume">Minimum average dollar volume (USD)</label>
-                    <input class="input" id="EligibilityMinAverageDollarVolume" name="EligibilityMinAverageDollarVolume" type="number" min="0" step="any" />
-                </div>
-                <div class="field">
-                    <label for="EligibilityAtrPeriod">ATR period (sessions)</label>
-                    <input class="input" id="EligibilityAtrPeriod" name="EligibilityAtrPeriod" type="number" min="1" step="1" />
-                </div>
-                <div class="field">
-                    <label for="EligibilityMinAtr">Minimum ATR (USD)</label>
-                    <input class="input" id="EligibilityMinAtr" name="EligibilityMinAtr" type="number" min="0" step="any" />
-                </div>
-                <div class="field">
-                    <label for="EligibilityMinHistorySessions">Minimum history (sessions)</label>
-                    <input class="input" id="EligibilityMinHistorySessions" name="EligibilityMinHistorySessions" type="number" min="1" step="1" value="20" />
-                </div>
-                <div class="field">
-                    <label for="EligibilityMinAverageRangePct">Minimum ADR% (%)</label>
-                    <input class="input" id="EligibilityMinAverageRangePct" name="EligibilityMinAverageRangePct" type="number" min="0" step="any" />
-                </div>
             </div>
-            <p class="note" id="EligibilityHelp">Optional. Enter a minimum price to switch it on. Each stock may then trade only on days it passes these rules, judged from completed earlier sessions (and that day's open when chosen). Blank thresholds are not applied. Every stock's eligible days are saved with the results.</p>
+            <input type="hidden" id="MaxPositionNotionalPct" name="MaxPositionNotionalPct" value="@(profile?.Portfolio.MaxPositionNotionalPct.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "20")" />
+            <input type="hidden" id="CachePolicy" name="CachePolicy" value="@(profile?.CachePolicy ?? "use_cache")" />
+            <input type="hidden" id="GroupSize" name="GroupSize" value="" />
         </fieldset>
-        </details>
-
-        <details class="lab-optional lab-evidence-settings">
-            <summary>Decision-context evidence <span>Optional</span></summary>
-        <fieldset class="lab-block">
-            <legend class="section-heading">Decision-context evidence</legend>
-            <label for="DecisionContextEvidence">Optional approved evidence</label>
-            <select class="input" id="DecisionContextEvidence" name="DecisionContextEvidence" data-evidence-picker>
-                <option value="">No evidence selected</option>
-            </select>
-            <p class="note" data-evidence-availability aria-live="polite"></p>
-            <div class="note" data-evidence-summary style="overflow-wrap:anywhere"></div>
-        </fieldset>
-        </details>
-            </div>
-        </details>
 
         </div>
         </details>
@@ -376,20 +300,23 @@
             }
             else
             {
-                <h2 class="section-heading lab-freeze-heading">3 · Preview &amp; run</h2>
-                <p class="note">Preview the exact strategy identities, source, dates, portfolios and costs before saving. Starting uses the saved plan.</p>
-                <button class="btn btn-primary btn-block btn-xl" type="submit">
-                    <partial name="_Icon" model='new IconModel("play", 15)' />Preview groups
-                </button>
+                <div class="lab-run-actions">
+                    <button class="btn btn-secondary btn-md" type="submit">
+                        <partial name="_Icon" model='new IconModel("play", 15)' />Preview
+                    </button>
+                    <button class="btn btn-primary btn-md" type="submit" data-backtest-action="save-and-run" disabled>
+                        Save &amp; Run Backtest
+                    </button>
+                </div>
                 <div data-backtest-plan-preview aria-live="polite" style="overflow-wrap:anywhere"></div>
-                <button class="btn btn-secondary btn-block" type="submit" data-backtest-action="save" disabled>Save plan</button>
-                <label for="SavedBacktestPlan">Saved plans</label>
-                <select class="input" id="SavedBacktestPlan" data-saved-backtest-plan><option value="">Select a saved plan</option></select>
-                <button class="btn btn-primary btn-block" type="button" data-start-backtest-plan disabled>Start saved plan</button>
+                <details class="lab-optional lab-saved-plans-drawer">
+                    <summary>Load a previously saved plan</summary>
+                    <div class="lab-saved-plans-row">
+                        <select class="input" id="SavedBacktestPlan" data-saved-backtest-plan><option value="">Select a saved plan</option></select>
+                        <button class="btn btn-secondary btn-sm" type="button" data-start-backtest-plan disabled>Start saved plan</button>
+                    </div>
+                </details>
             }
-            <p class="note">
-                Generated run configs are audit artifacts. They are not hand-maintained ticker lists.
-            </p>
         </section>
     </form>
 

@@ -90,20 +90,86 @@ window.createLabSetup = ({ form }) => {
         }
     }
 
-    // Wires the quick UTC test-window buttons (the selected profile's own window and Clear dates) and notifies validation/form state.
+    // Wires 3M / 6M / 1Y / Custom timeline pills and keeps LookbackDays & Custom date inputs synced.
     function wireWindowPresetHelpers() {
         const startInput = form.elements.namedItem('TestWindowStartUtc');
         const endInput = form.elements.namedItem('TestWindowEndUtc');
+        const lookbackInput = form.elements.namedItem('LookbackDays');
+        const customDates = form.querySelector('[data-custom-dates]');
+        const timelinePills = [...form.querySelectorAll('[data-timeline-pill]')];
         if (!(startInput instanceof HTMLInputElement) || !(endInput instanceof HTMLInputElement)) return;
+
+        function setActivePill(value) {
+            for (const pill of timelinePills) pill.setAttribute('aria-pressed', String(pill.dataset.timelinePill === value));
+            if (customDates) customDates.hidden = value !== 'custom';
+        }
+
+        for (const pill of timelinePills) {
+            pill.addEventListener('click', () => {
+                const value = pill.dataset.timelinePill;
+                setActivePill(value);
+                if (value !== 'custom') {
+                    startInput.value = '';
+                    endInput.value = '';
+                    if (lookbackInput instanceof HTMLInputElement) lookbackInput.value = value;
+                    startInput.dispatchEvent(new Event('change', { bubbles: true }));
+                }
+            });
+        }
+
         for (const button of form.querySelectorAll('[data-window-preset]')) {
             button.addEventListener('click', () => {
                 const preset = button.dataset.windowPreset;
                 startInput.value = preset === 'clear' ? '' : (button.dataset.windowStart || '');
                 endInput.value = preset === 'clear' ? '' : (button.dataset.windowEnd || '');
+                if (preset === 'profile') setActivePill('custom');
                 startInput.dispatchEvent(new Event('input', { bubbles: true }));
                 endInput.dispatchEvent(new Event('change', { bubbles: true }));
             });
         }
+    }
+
+    // Tracks inline strategy parameter tweaks (ATR stop, target R, max hold, trailing stop, slippage) and Reset buttons.
+    function wireStrategyTweaks() {
+        function syncRow(row) {
+            const fields = [...row.querySelectorAll('[data-tweak-field]')];
+            const tweaked = fields.some(f => (f.type === 'checkbox' ? String(f.checked) : f.value.trim()) !== String(f.dataset.default ?? '').trim());
+            const badge = row.querySelector('[data-tweak-badge]');
+            if (badge) badge.hidden = !tweaked;
+            return tweaked;
+        }
+        for (const row of form.querySelectorAll('.lab-strategy-option')) {
+            for (const field of row.querySelectorAll('[data-tweak-field]')) {
+                field.addEventListener('input', () => syncRow(row));
+                field.addEventListener('change', () => syncRow(row));
+            }
+            row.querySelector('[data-tweak-reset]')?.addEventListener('click', () => {
+                for (const field of row.querySelectorAll('[data-tweak-field]')) {
+                    if (field.type === 'checkbox') field.checked = field.dataset.default === 'true';
+                    else field.value = field.dataset.default ?? '';
+                }
+                syncRow(row);
+                form.dispatchEvent(new Event('change', { bubbles: true }));
+            });
+            syncRow(row);
+        }
+    }
+
+    // Returns only modified tweak fields for a strategy path, or null when untouched.
+    function readStrategyTweak(path) {
+        const row = [...form.querySelectorAll('.lab-strategy-option')].find(opt => opt.dataset.strategyPath === path);
+        if (!row) return null;
+        const payload = { strategyPath: path };
+        let changed = false;
+        for (const field of row.querySelectorAll('[data-tweak-field]')) {
+            const name = field.dataset.tweakField;
+            const current = field.type === 'checkbox' ? String(field.checked) : field.value.trim();
+            if (current === String(field.dataset.default ?? '').trim()) continue;
+            changed = true;
+            if (field.type === 'checkbox') payload[name] = field.checked;
+            else if (current !== '') payload[name] = Number(current);
+        }
+        return changed ? payload : null;
     }
 
     // Pre-fills 1000 stocks per group, more than any published research screen holds, so a research screen runs as one
@@ -154,6 +220,7 @@ window.createLabSetup = ({ form }) => {
         form.querySelector('#SelectedConfigPath')?.addEventListener('change', applyBacktestProfile);
         wireStrategyScopeFilter();
         wireStrategyDirectionHelpers();
+        wireStrategyTweaks();
         wireWindowPresetHelpers();
         syncProfileWindowPreset(form.querySelector('#SelectedConfigPath')?.selectedOptions[0]);
         form.addEventListener('input', syncHeldBackPeriods);
@@ -163,5 +230,5 @@ window.createLabSetup = ({ form }) => {
         applyResearchScreenGroupDefault();
     }
 
-    return { start, chosenTestWindow };
+    return { start, chosenTestWindow, readStrategyTweak };
 };

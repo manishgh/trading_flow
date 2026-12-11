@@ -99,6 +99,7 @@ public sealed partial class ConfigCatalogService
             : strategyArtifacts.GetSelectable(mode, paperShadow, validated)
                 .Concat(mode switch
                 {
+                    StrategySelectionMode.Backtest => registeredExperiments,
                     StrategySelectionMode.RunPaperShadow => registeredExperiments
                         .Where(artifact => paperShadow.Contains(artifact.Identity)),
                     StrategySelectionMode.RunLive => registeredExperiments

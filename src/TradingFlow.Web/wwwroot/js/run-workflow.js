@@ -10,7 +10,7 @@
     const planPreview = form.querySelector('[data-backtest-plan-preview]');
     const planPicker = form.querySelector('[data-saved-backtest-plan]');
     const startPlanButton = form.querySelector('[data-start-backtest-plan]');
-    const savePlanButton = form.querySelector('[data-backtest-action="save"]');
+    const savePlanButton = form.querySelector('[data-backtest-action="save"], [data-backtest-action="save-and-run"]');
     const paperStockReview = form.querySelector('[data-paper-stock-review]');
     const paperStart = form.querySelector('[data-paper-action="start"]');
     let previewed = false;
@@ -356,6 +356,7 @@
     }
     // Builds the plan's per-day eligibility rules, or null when no minimum price is entered (the rules are off).
     function dailyEligibility() {
+        if (!form.elements.EligibilityMinPrice) return null;
         const minPrice = optionalNumber('EligibilityMinPrice');
         if (minPrice === null) return null;
         if (optionalNumber('EligibilityAverageSessions') === null || optionalNumber('EligibilityMinHistorySessions') === null)
@@ -472,7 +473,16 @@
                 if (!selected.length || selected.some(item => !item)) throw new Error("Select currently authorized strategies.");
                 const horizons = [...new Set(selected.map(item => item.horizon))];
                 if (horizons.length !== 1 || !horizons[0]) throw new Error('Use one strategy horizon per saved plan. Reload the catalog if horizon information is missing.');
-                const identities = selected.map(item => ({ strategyId: item.artifactStrategyId, semanticVersion: item.semanticVersion, contentSha256: item.contentSha256 }));
+                const identities = [];
+                for (const item of selected) {
+                    const tweak = kind === "backtest" ? setup.readStrategyTweak?.(item.path) : null;
+                    if (tweak) {
+                        const registered = await api("backtests/strategy-tweak", tweak);
+                        identities.push({ strategyId: registered.strategyId, semanticVersion: registered.semanticVersion, contentSha256: registered.contentSha256 });
+                    } else {
+                        identities.push({ strategyId: item.artifactStrategyId, semanticVersion: item.semanticVersion, contentSha256: item.contentSha256 });
+                    }
+                }
                 const decisionContextEvidence = kind === 'backtest' ? selectedEvidence() : null;
                 const sources = [];
                 const source = get("UniverseSource") || "wishlist";
@@ -524,7 +534,8 @@
                 const manual = String(data.get('ManualCohorts') || '').trim();
                 if (manual && String(data.get('GroupSize') || '').trim())
                     throw new Error('Use a group size or manual groups. Clear the other field before continuing.');
-                const saving = button?.dataset.backtestAction === 'save';
+                const actionKind = button?.dataset.backtestAction || 'preview';
+                const saving = actionKind === 'save' || actionKind === 'save-and-run';
                 // Saving retains the reviewed hash; an explicit preview asks to review the current profile again.
                 const payload = { run: saving ? pending : { ...pending, configurationSha256: null },
                     groupSize: manual ? null : Number(data.get('GroupSize')), cohorts: manual ? manualGroups(manual) : null,
@@ -536,13 +547,28 @@
                 pending = plan.run;
                 showPlan(plan);
                 if (!saving) { previewed = true; if (savePlanButton) savePlanButton.disabled = false; }
-                status.textContent = plan.planId ? 'Plan saved. No jobs have started.' : 'Review the groups, then save the plan before starting.';
+                status.textContent = plan.planId ? 'Plan saved.' : 'Preview ready — click Save & Run Backtest to start.';
                 if (plan.planId) {
                     previewed = false;
                     savedPlan = plan;
                     await loadPlans();
-                    planPicker.value = String(plan.planId);
-                    startPlanButton.disabled = false;
+                    if (planPicker) planPicker.value = String(plan.planId);
+                    if (startPlanButton) startPlanButton.disabled = false;
+                    if (actionKind === 'save-and-run') {
+                        status.textContent = 'Starting backtest…';
+                        const started = await api(`backtests/plans/${plan.planId}/start`, {
+                            contractVersion: "1.0",
+                            idempotencyKey: crypto.randomUUID()
+                        });
+                        const firstJob = started.jobs?.[0]?.jobId;
+                        status.textContent = `Started ${started.jobs?.length ?? 0} backtest job(s).`;
+                        if (firstJob) {
+                            const link = document.createElement("a");
+                            link.href = "/Backtests?jobId=" + firstJob;
+                            link.textContent = " Open live run ↗";
+                            status.append(link);
+                        }
+                    }
                 }
                 return;
             }

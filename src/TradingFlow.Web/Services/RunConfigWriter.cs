@@ -702,7 +702,9 @@ public sealed class RunConfigWriter
             throw new ArgumentException("Paper-experiment registration time must be UTC.", nameof(requestedAtUtc));
         }
 
-        var source = strategyArtifacts.RequireEnabled(strategyArtifacts.RequireSourcePath(sourceStrategyPath));
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceStrategyPath);
+        var resolvedSourcePath = paths.ResolveRepositoryPath(sourceStrategyPath);
+        var source = strategyArtifacts.RequireEnabled(strategyArtifacts.RequireSourcePath(resolvedSourcePath));
         var resolved = strategyOverride is null
             ? source.ResolvedStrategy
             : ApplyOverride(source.ResolvedStrategy, strategyOverride);
@@ -723,6 +725,84 @@ public sealed class RunConfigWriter
             .GetAwaiter()
             .GetResult();
         return artifact with { EffectiveLifecycle = StrategyLifecycleState.PaperExperiment };
+    }
+
+    /// <summary>
+    /// Registers an immutable, research-only tweaked variant (e.g. ATR stop, target R, max hold, trailing stop,
+    /// slippage) for Strategy Lab backtests without modifying source YAML files or granting any paper/live authority.
+    /// </summary>
+    public StrategyArtifact RegisterBacktestTweak(
+        string sourceStrategyPath,
+        decimal? stopAtrMultiple,
+        decimal? targetRMultiple,
+        int? maxHoldBars,
+        bool? enableAtrTrailingStop,
+        decimal? trailingStopAtrMultiple,
+        decimal? slippageBps,
+        string actor)
+    {
+        if (stopAtrMultiple is <= 0m or > 20m)
+            throw new ArgumentOutOfRangeException(nameof(stopAtrMultiple), "Stop ATR multiple must be between 0 and 20.");
+        if (targetRMultiple is <= 0m or > 50m)
+            throw new ArgumentOutOfRangeException(nameof(targetRMultiple), "Target R multiple must be between 0 and 50.");
+        if (maxHoldBars is < 1 or > 252)
+            throw new ArgumentOutOfRangeException(nameof(maxHoldBars), "Max hold bars must be between 1 and 252.");
+        if (trailingStopAtrMultiple is <= 0m or > 20m)
+            throw new ArgumentOutOfRangeException(nameof(trailingStopAtrMultiple), "Trailing stop ATR multiple must be between 0 and 20.");
+        if (slippageBps is < 0m or > 200m)
+            throw new ArgumentOutOfRangeException(nameof(slippageBps), "Slippage bps must be between 0 and 200.");
+
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceStrategyPath);
+        var resolvedSourcePath = paths.ResolveRepositoryPath(sourceStrategyPath);
+        var source = strategyArtifacts.RequireEnabled(strategyArtifacts.RequireSourcePath(resolvedSourcePath));
+        var baseDef = source.ResolvedStrategy;
+        var nextStop = stopAtrMultiple ?? baseDef.ExitRules.StopAtrMultiple;
+        var nextTarget = targetRMultiple ?? baseDef.ExitRules.TargetRMultiple;
+        var nextMaxHold = maxHoldBars ?? baseDef.ExitRules.MaxHoldBars;
+        var nextTrail = enableAtrTrailingStop ?? baseDef.ExitRules.EnableAtrTrailingStop;
+        var nextTrailAtr = trailingStopAtrMultiple ?? baseDef.ExitRules.TrailingStopAtrMultiple;
+        var nextSlippage = slippageBps ?? baseDef.Execution.SlippageBps;
+
+        var diff = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        if (nextStop != baseDef.ExitRules.StopAtrMultiple) diff["exit_rules.stop_atr_multiple"] = nextStop.ToString(CultureInfo.InvariantCulture);
+        if (nextTarget != baseDef.ExitRules.TargetRMultiple) diff["exit_rules.target_r_multiple"] = nextTarget.ToString(CultureInfo.InvariantCulture);
+        if (nextMaxHold != baseDef.ExitRules.MaxHoldBars && nextMaxHold is { } mh) diff["exit_rules.max_hold_bars"] = mh.ToString(CultureInfo.InvariantCulture);
+        if (nextTrail != baseDef.ExitRules.EnableAtrTrailingStop) diff["exit_rules.enable_atr_trailing_stop"] = nextTrail ? "true" : "false";
+        if (nextTrailAtr != baseDef.ExitRules.TrailingStopAtrMultiple) diff["exit_rules.trailing_stop_atr_multiple"] = nextTrailAtr.ToString(CultureInfo.InvariantCulture);
+        if (nextSlippage != baseDef.Execution.SlippageBps) diff["execution.slippage_bps"] = nextSlippage.ToString(CultureInfo.InvariantCulture);
+
+        if (diff.Count == 0)
+        {
+            return source;
+        }
+
+        var resolved = baseDef with
+        {
+            ExitRules = baseDef.ExitRules with
+            {
+                StopAtrMultiple = nextStop,
+                TargetRMultiple = nextTarget,
+                MaxHoldBars = nextMaxHold,
+                EnableAtrTrailingStop = nextTrail,
+                TrailingStopAtrMultiple = nextTrailAtr
+            },
+            Execution = baseDef.Execution with
+            {
+                SlippageBps = nextSlippage
+            }
+        };
+        var diffKey = String.Join("|", diff.Select(pair => $"{pair.Key}={pair.Value}"));
+        var suffix = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(diffKey)))[..8];
+        var baseCoreVersion = source.Identity.SemanticVersion.Split('-', '+')[0];
+        var derivedVersion = $"{baseCoreVersion}-tweak.{suffix}";
+        var registered = experimentArtifacts.Register(
+            source,
+            resolved,
+            derivedVersion,
+            String.IsNullOrWhiteSpace(actor) ? "web-operator" : actor.Trim(),
+            diff,
+            SerializeStrategyYaml(resolved));
+        return registered with { EffectiveLifecycle = StrategyLifecycleState.Research };
     }
 
     private static IReadOnlyDictionary<string, string> EmptyOverrideDiff { get; } =
