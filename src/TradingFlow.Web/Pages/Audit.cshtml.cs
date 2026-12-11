@@ -19,13 +19,24 @@ namespace TradingFlow.Web.Pages
     {
         private readonly IDecisionAuditRepository _auditRepo;
         private readonly IAuditWorkflowReader? _workflow;
+        private readonly BacktestJobService? _backtestJobs;
+        private readonly PaperJobService? _paperJobs;
         public AuditWorkflowEvidence Workflow { get; private set; } = AuditWorkflowReader.Missing("Workflow reader unavailable.");
 
-        public AuditModel(IDecisionAuditRepository auditRepo, IAuditWorkflowReader? workflow = null)
+        public AuditModel(
+            IDecisionAuditRepository auditRepo,
+            IAuditWorkflowReader? workflow = null,
+            BacktestJobService? backtestJobs = null,
+            PaperJobService? paperJobs = null)
         {
             _auditRepo = auditRepo;
             _workflow = workflow;
+            _backtestJobs = backtestJobs;
+            _paperJobs = paperJobs;
         }
+
+        public sealed record AuditRunOption(string RunName, string Kind, string Status, DateTimeOffset? StartedAt);
+        public IReadOnlyList<AuditRunOption> AvailableRuns { get; private set; } = Array.Empty<AuditRunOption>();
 
         public string RunName { get; set; } = string.Empty;
         public string BackUrl { get; private set; } = "/Paper";
@@ -68,17 +79,53 @@ namespace TradingFlow.Web.Pages
         }
 
 
-        /// <summary>Loads decision-tree evaluations for a named run, or leaves the view in an empty selection state when no run name is provided.</summary>
+        /// <summary>Loads decision-tree evaluations for a named run, or lists recent runs when no run name is provided.</summary>
         public async Task<IActionResult> OnGetAsync(string? runName, string? returnUrl)
         {
+            var ct = HttpContext?.RequestAborted ?? default;
             RunName = runName?.Trim() ?? String.Empty;
             BackUrl = IsSafeLocalUrl(returnUrl) ? returnUrl! : "/Backtests";
+            await LoadAvailableRunsAsync(ct);
             if (!String.IsNullOrWhiteSpace(RunName))
             {
-                await LoadPageAsync(HttpContext?.RequestAborted ?? default);
-                await BuildComparisonAsync(HttpContext?.RequestAborted ?? default);
+                await LoadPageAsync(ct);
+                await BuildComparisonAsync(ct);
             }
             return Page();
+        }
+
+        private async Task LoadAvailableRunsAsync(CancellationToken token)
+        {
+            var options = new List<AuditRunOption>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            if (_paperJobs is not null)
+            {
+                foreach (var job in _paperJobs.List().Take(20))
+                {
+                    if (!String.IsNullOrWhiteSpace(job.RunName) && seen.Add(job.RunName))
+                    {
+                        options.Add(new AuditRunOption(job.RunName, "Paper", job.Status, job.StartedAt));
+                    }
+                }
+            }
+
+            if (_backtestJobs is not null)
+            {
+                var recent = await _backtestJobs.RecentSnapshotsAsync(25, 0, null, null, token);
+                foreach (var job in recent.Items)
+                {
+                    if (!String.IsNullOrWhiteSpace(job.RunName) && seen.Add(job.RunName))
+                    {
+                        options.Add(new AuditRunOption(job.RunName, "Backtest", job.Status, job.StartedAt));
+                    }
+                }
+            }
+
+            AvailableRuns = options
+                .OrderByDescending(o => o.StartedAt ?? DateTimeOffset.MinValue)
+                .Take(30)
+                .ToArray();
         }
 
         /// <summary>Returns the live decision-audit JSON snapshot for a named run, or an empty snapshot when no run is selected.</summary>

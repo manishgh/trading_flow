@@ -9,8 +9,10 @@
     const startKeys = new Map();
     const planPreview = form.querySelector('[data-backtest-plan-preview]');
     const planPicker = form.querySelector('[data-saved-backtest-plan]');
+    const savedPlansDrawer = form.querySelector('[data-saved-plans-drawer]');
     const startPlanButton = form.querySelector('[data-start-backtest-plan]');
     const savePlanButton = form.querySelector('[data-backtest-action="save"], [data-backtest-action="save-and-run"]');
+    const saveRequiresPreview = savePlanButton?.dataset.backtestAction === 'save';
     const paperStockReview = form.querySelector('[data-paper-stock-review]');
     const paperStart = form.querySelector('[data-paper-action="start"]');
     let previewed = false;
@@ -116,7 +118,7 @@
         if (event?.target === planPicker) return;
         pending = undefined; savedPlan = undefined; previewed = false;
         if (startPlanButton) startPlanButton.disabled = true;
-        if (savePlanButton) savePlanButton.disabled = true;
+        if (savePlanButton && saveRequiresPreview) savePlanButton.disabled = true;
         if (planPicker && planPicker.value) {
             planPicker.value = '';
             matrix.showCurrentPlan();
@@ -348,6 +350,7 @@
         savedPlans = await api('backtests/plans');
         planPicker.replaceChildren(new Option('Select a saved plan', ''));
         for (const plan of savedPlans) planPicker.add(new Option(`${plan.run.runName} · ${plan.cohorts.length} groups · ${new Date(plan.savedAtUtc).toLocaleString()}`, String(plan.planId)));
+        if (savedPlansDrawer) savedPlansDrawer.hidden = savedPlans.length === 0;
     }
     // Reads an optional numeric field; a blank field means that rule is not applied.
     function optionalNumber(name) {
@@ -532,22 +535,35 @@
             }
             if (kind === 'backtest') {
                 const manual = String(data.get('ManualCohorts') || '').trim();
-                if (manual && String(data.get('GroupSize') || '').trim())
-                    throw new Error('Use a group size or manual groups. Clear the other field before continuing.');
+                const parsedGroupSize = Number(data.get('GroupSize'));
+                const effectiveGroupSize = Number.isFinite(parsedGroupSize) && parsedGroupSize > 0 ? parsedGroupSize : 1000;
                 const actionKind = button?.dataset.backtestAction || 'preview';
                 const saving = actionKind === 'save' || actionKind === 'save-and-run';
-                // Saving retains the reviewed hash; an explicit preview asks to review the current profile again.
-                const payload = { run: saving ? pending : { ...pending, configurationSha256: null },
-                    groupSize: manual ? null : Number(data.get('GroupSize')), cohorts: manual ? manualGroups(manual) : null,
+                const buildPayload = runPayload => ({
+                    run: runPayload,
+                    groupSize: manual ? null : effectiveGroupSize,
+                    cohorts: manual ? manualGroups(manual) : null,
                     groupOrder: manual ? null : String(data.get('GroupOrder') || 'alphabetical'),
                     groupSeed: !manual && data.get('GroupOrder') === 'random' ? optionalNumber('GroupSeed') : null,
-                    excludedSymbols: String(data.get('ExcludedSymbols') || '').split(',').map(symbol => symbol.trim()).filter(Boolean) };
+                    excludedSymbols: String(data.get('ExcludedSymbols') || '').split(',').map(symbol => symbol.trim()).filter(Boolean)
+                });
+
+                // One-click Run Backtest automatically previews first if the operator didn't preview manually.
+                if (actionKind === 'save-and-run' && (!previewed || !pending?.configurationSha256)) {
+                    status.textContent = 'Preparing backtest plan…';
+                    const previewPlan = await api('backtests/plans/preview', buildPayload({ ...pending, configurationSha256: null }));
+                    pending = previewPlan.run;
+                    showPlan(previewPlan);
+                    previewed = true;
+                }
+
+                const payload = buildPayload(saving ? pending : { ...pending, configurationSha256: null });
                 const action = saving ? 'backtests/plans' : 'backtests/plans/preview';
                 const plan = await api(action, payload);
                 pending = plan.run;
                 showPlan(plan);
                 if (!saving) { previewed = true; if (savePlanButton) savePlanButton.disabled = false; }
-                status.textContent = plan.planId ? 'Plan saved.' : 'Preview ready — click Save & Run Backtest to start.';
+                status.textContent = plan.planId ? 'Plan saved.' : 'Preview ready — click Run Backtest to start.';
                 if (plan.planId) {
                     previewed = false;
                     savedPlan = plan;
@@ -564,7 +580,7 @@
                         status.textContent = `Started ${started.jobs?.length ?? 0} backtest job(s).`;
                         if (firstJob) {
                             const link = document.createElement("a");
-                            link.href = "/Backtests?jobId=" + firstJob;
+                            link.href = "/Backtests?jobId=" + encodeURIComponent(firstJob);
                             link.textContent = " Open live run ↗";
                             status.append(link);
                         }
@@ -577,7 +593,7 @@
             pending = undefined;
             clearPaperStockReview();
             const link = document.createElement("a");
-            link.href = kind === "backtest" ? "/Backtests?jobId=" + result.jobId : "/PaperJob/" + result.jobId;
+            link.href = kind === "backtest" ? "/Backtests?jobId=" + encodeURIComponent(result.jobId) : "/PaperJob/" + encodeURIComponent(result.jobId);
             link.textContent = " Open run";
             status.append(link);
         } catch (error) {
@@ -585,6 +601,6 @@
             form.inert = false;
             if (kind === 'backtest') showValidation([['', status.textContent]]);
         }
-        finally { busy = false; form.inert = false; if (button) button.disabled = false; if (savePlanButton) savePlanButton.disabled = !previewed; }
+        finally { busy = false; form.inert = false; if (button) button.disabled = false; if (savePlanButton && saveRequiresPreview) savePlanButton.disabled = !previewed; }
     });
 })();

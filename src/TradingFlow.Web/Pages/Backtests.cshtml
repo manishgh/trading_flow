@@ -285,7 +285,7 @@
             </div>
             <input type="hidden" id="MaxPositionNotionalPct" name="MaxPositionNotionalPct" value="@(profile?.Portfolio.MaxPositionNotionalPct.ToString(System.Globalization.CultureInfo.InvariantCulture) ?? "20")" />
             <input type="hidden" id="CachePolicy" name="CachePolicy" value="@(profile?.CachePolicy ?? "use_cache")" />
-            <input type="hidden" id="GroupSize" name="GroupSize" value="" />
+            <input type="hidden" id="GroupSize" name="GroupSize" value="1000" />
         </fieldset>
 
         </div>
@@ -301,16 +301,16 @@
             else
             {
                 <div class="lab-run-actions">
-                    <button class="btn btn-secondary btn-md" type="submit">
-                        <partial name="_Icon" model='new IconModel("play", 15)' />Preview
+                    <button class="btn btn-primary btn-md" type="submit" data-backtest-action="save-and-run">
+                        <partial name="_Icon" model='new IconModel("play", 15)' />Run Backtest
                     </button>
-                    <button class="btn btn-primary btn-md" type="submit" data-backtest-action="save-and-run" disabled>
-                        Save &amp; Run Backtest
+                    <button class="btn btn-secondary btn-md" type="submit" data-backtest-action="preview">
+                        Preview
                     </button>
                 </div>
                 <div data-backtest-plan-preview aria-live="polite" style="overflow-wrap:anywhere"></div>
-                <details class="lab-optional lab-saved-plans-drawer">
-                    <summary>Load a previously saved plan</summary>
+                <details class="lab-optional lab-saved-plans-drawer" data-saved-plans-drawer hidden>
+                    <summary>Previously saved plans</summary>
                     <div class="lab-saved-plans-row">
                         <select class="input" id="SavedBacktestPlan" data-saved-backtest-plan><option value="">Select a saved plan</option></select>
                         <button class="btn btn-secondary btn-sm" type="button" data-start-backtest-plan disabled>Start saved plan</button>

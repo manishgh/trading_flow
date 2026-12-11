@@ -1,7 +1,8 @@
 @page "{runName?}"
 @model TradingFlow.Web.Pages.AuditModel
 @{
-    ViewData["Title"] = String.IsNullOrWhiteSpace(Model.RunName) ? "Decision Tree Audit" : "Decision Tree Audit - " + Model.RunName;
+    ViewData["Title"] = String.IsNullOrWhiteSpace(Model.RunName) ? "Decision Tree Audit" : "Audit · " + Model.RunName;
+    var hasRun = !String.IsNullOrWhiteSpace(Model.RunName);
     string PageUrl(int number, string? sort = null) => Url.Page("/Audit", new {
         runName = Model.RunName, decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason,
         sort = sort ?? Model.Sort, descending = sort is null ? Model.Descending : sort == Model.Sort ? !Model.Descending : false,
@@ -10,168 +11,125 @@
     string SortState(string key) => Model.Sort == key ? Model.Descending ? "descending" : "ascending" : "none";
 }
 @section Scripts {
-    @if (!String.IsNullOrWhiteSpace(Model.RunName))
+    @if (hasRun)
     {
         <script type="module" src="~/js/audit-page.js" asp-append-version="true"></script>
     }
 }
 
 <div class="container audit-page audit-container">
-    <div class="audit-heading">
-        <div>
-            <h1>@(String.IsNullOrWhiteSpace(Model.RunName) ? "Decision Tree Audit" : $"Audit Analyzer: {Model.RunName}")</h1>
-            @if (String.IsNullOrWhiteSpace(Model.RunName))
+    <header class="audit-heading">
+        <div class="audit-heading-main">
+            <span class="eyebrow">Diagnostics · Decision Audit</span>
+            <h1>@(hasRun ? Model.RunName : "Decision Tree Audit")</h1>
+            @if (hasRun)
             {
-                <p class="muted">Select a completed or active run from Backtest Lab or Strategy Runs to inspect its decision evaluations and rejection funnel.</p>
+                <p class="muted audit-sub">Times in @Model.LocalTimeZoneLabel · Updated <span id="auditRefreshedAt">@Model.FormatLocal(DateTimeOffset.UtcNow)</span></p>
             }
             else
             {
-                <p class="muted">Decision tree audit for strategy signal evaluations. Times shown in @Model.LocalTimeZoneLabel. Last refreshed: <span id="auditRefreshedAt">@Model.FormatLocal(DateTimeOffset.UtcNow)</span>.</p>
+                <p class="muted audit-sub">Pick a completed or active run below to inspect signal evaluations, gate thresholds, and rejection reasons.</p>
             }
         </div>
-        <div class="actions">
-            @if (!String.IsNullOrWhiteSpace(Model.RunName))
+        <div class="audit-header-actions">
+            @if (Model.AvailableRuns.Count > 0)
             {
-                <a href="@Url.Page("/Audit", "Export", new { runName = Model.RunName, decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason })" class="btn btn-secondary btn-md" data-audit-export="csv">Export CSV</a>
-                <a href="@Url.Page("/Audit", "Export", new { runName = Model.RunName, format = "json", decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason })" class="btn btn-secondary btn-md" data-audit-export="json">Export JSON</a>
-            }
-            else
-            {
-                <a asp-page="/Backtests" class="btn btn-primary btn-md">Open Backtest Lab</a>
-                <a asp-page="/Paper" class="btn btn-secondary btn-md">Open Strategy Runs</a>
-            }
-            <a href="@Model.BackUrl" class="btn btn-secondary btn-md">Back</a>
-        </div>
-    </div>
-
-    <div id="auditEmpty" class="audit-panel audit-stack" hidden="@(Model.Records.Count != 0)">
-        <strong>No matching audit records found.</strong>
-        <span class="muted">The run may still be evaluating, or filters may be hiding rows.</span>
-    </div>
-
-        <div class="audit-summary-grid">
-            <div class="audit-card">
-                <div class="muted">Evaluations</div>
-                <div id="auditEvaluations" class="audit-card-value">@Model.Summary.Total</div>
-            </div>
-            <div class="audit-card">
-                <div class="muted">Accepted</div>
-                <div id="auditAccepted" class="audit-card-value good">@Model.AcceptedCount</div>
-            </div>
-            <div class="audit-card">
-                <div class="muted">Rejected</div>
-                <div id="auditRejected" class="audit-card-value bad">@Model.RejectedCount</div>
-            </div>
-            <div class="audit-card">
-                <div class="muted">Coverage</div>
-                <div id="auditCoverage" class="audit-card-value compact">@Model.TickerCount tickers / @Model.StrategyCount strategies</div>
-            </div>
-        </div>
-
-            <div class="audit-panel audit-stack">
-                <h2>Compare runs</h2>
-                <form method="get" class="audit-compare-form">
-                    <label for="CompareWith">Compare against run</label>
-                    <input id="CompareWith" name="compareWith" value="@Model.CompareWith"
-                           placeholder="another run name" autocomplete="off" />
-                    <button type="submit">Compare</button>
-                    @if (Model.Comparison.Count > 0)
+                <label class="visually-hidden" for="auditRunPicker">Select run</label>
+                <select id="auditRunPicker" class="input audit-run-picker"
+                        onchange="if (this.value) window.location = '/Audit/' + encodeURIComponent(this.value);">
+                    <option value="">Switch run…</option>
+                    @foreach (var run in Model.AvailableRuns)
                     {
-                        <a class="button secondary" href="@Url.Page("/Audit", new { runName = Model.RunName })">Clear</a>
+                        <option value="@run.RunName" selected="@(String.Equals(run.RunName, Model.RunName, StringComparison.OrdinalIgnoreCase))">
+                            @run.RunName (@run.Kind · @run.Status)
+                        </option>
                     }
-                </form>
-                    <table id="auditComparison" class="data-grid-table mt-md" hidden="@(Model.Comparison.Count == 0)">
+                </select>
+            }
+            @if (hasRun)
+            {
+                <a href="@Url.Page("/Audit", "Export", new { runName = Model.RunName, decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason })" class="btn btn-secondary btn-sm" data-audit-export="csv">CSV</a>
+                <a href="@Url.Page("/Audit", "Export", new { runName = Model.RunName, format = "json", decision = Model.Decision, ticker = Model.Ticker, reason = Model.Reason })" class="btn btn-secondary btn-sm" data-audit-export="json">JSON</a>
+            }
+            <a href="@Model.BackUrl" class="btn btn-secondary btn-sm">Back</a>
+        </div>
+    </header>
+
+    @if (!hasRun)
+    {
+        <section class="audit-panel audit-empty-picker">
+            <div class="audit-picker-head">
+                <div>
+                    <h2>Recent runs</h2>
+                    <p class="muted">Select any backtest or strategy run to open its decision log.</p>
+                </div>
+                <div class="actions">
+                    <a asp-page="/Backtests" class="btn btn-primary btn-sm">Backtest Lab</a>
+                    <a asp-page="/Paper" class="btn btn-secondary btn-sm">Strategy Runs</a>
+                </div>
+            </div>
+            @if (Model.AvailableRuns.Count == 0)
+            {
+                <p class="muted" style="margin: 12px 0 0;">No runs recorded yet. Start a run in Backtest Lab or Strategy Runs to generate decision audit records.</p>
+            }
+            else
+            {
+                <div class="table-scroll">
+                    <table class="grid-table data-table">
                         <thead>
                             <tr>
-                                <th scope="col">Metric</th>
-                                <th scope="col" class="num">@Model.RunName</th>
-                                <th id="auditComparisonName" scope="col" class="num">@Model.ComparisonRunName</th>
-                                <th scope="col" class="num">Delta</th>
+                                <th scope="col">Run</th>
+                                <th scope="col">Type</th>
+                                <th scope="col">Status</th>
+                                <th scope="col">Started</th>
+                                <th scope="col" class="num">Action</th>
                             </tr>
                         </thead>
-                        <tbody id="auditComparisonBody">
-                        @foreach (var row in Model.Comparison)
-                        {
-                            <tr>
-                                <td>@row.Label</td>
-                                <td class="num">@row.Current.ToString("0.##")</td>
-                                <td class="num">@row.Other.ToString("0.##")</td>
-                                <td class="num @row.DeltaClass">@row.DeltaText</td>
-                            </tr>
-                        }
+                        <tbody>
+                            @foreach (var run in Model.AvailableRuns)
+                            {
+                                <tr>
+                                    <td><a asp-page="/Audit" asp-route-runName="@run.RunName"><strong>@run.RunName</strong></a></td>
+                                    <td><span class="tag tag-outline">@run.Kind</span></td>
+                                    <td><span class="status @run.Status">@run.Status</span></td>
+                                    <td class="muted">@(run.StartedAt is { } ts ? Model.FormatLocal(ts) : "—")</td>
+                                    <td class="num"><a class="btn btn-secondary btn-sm" asp-page="/Audit" asp-route-runName="@run.RunName">Inspect</a></td>
+                                </tr>
+                            }
                         </tbody>
                     </table>
-                    <p id="auditComparisonEmpty" class="muted" hidden="@(Model.Comparison.Count > 0 || String.IsNullOrWhiteSpace(Model.CompareWith))">No decisions found for that run name.</p>
-            </div>
-
-            <section class="audit-panel audit-stack" aria-labelledby="auditWorkflowHeading">
-                <h2 id="auditWorkflowHeading">Workflow evidence</h2>
-                <p class="muted" id="auditWorkflowDetail">@Model.Workflow.Detail</p>
-                <div class="table-scroll"><table class="data-grid-table">
-                    <thead><tr><th scope="col">Recorded stage</th><th scope="col">Count</th><th scope="col">Evidence / unit</th></tr></thead>
-                    <tbody id="auditWorkflowCounts">
-                        <tr><th scope="row">Signal evaluations</th><td>@Model.Summary.Total</td><td>Pinned full-run decision records; includes repeated evaluations</td></tr>
-                        @foreach (var count in Model.Workflow.Counts) { <tr><th scope="row">@count.Label</th><td>@(count.Count?.ToString() ?? "unavailable")</td><td>@count.Evidence</td></tr> }
-                    </tbody>
-                </table></div>
-                <h3>Ordered gate attempts</h3>
-                <p class="muted">Reached, passed and rejected counts come from persisted gate attempts, ordered by gate slot. Repeat attempts count separately. Gates with no trace remain unavailable.</p>
-                <div class="table-scroll"><table class="data-grid-table">
-                    <thead><tr><th scope="col">Order</th><th scope="col">Gate</th><th scope="col">Reached</th><th scope="col">Passed</th><th scope="col">Rejected</th></tr></thead>
-                    <tbody id="auditWorkflowGates">
-                        @if (Model.Workflow.Gates.Count == 0) { <tr><td colspan="5">Ordered gate traces unavailable</td></tr> }
-                        @foreach (var gate in Model.Workflow.Gates) { <tr><td>@gate.Order</td><th scope="row">@gate.Name</th><td>@gate.Reached</td><td>@gate.Passed</td><td>@gate.Rejected</td></tr> }
-                    </tbody>
-                </table></div>
-            </section>
-
-                <div id="auditOutcomePanel" class="audit-panel audit-stack" hidden="@(Model.Funnel.Count == 0)">
-                    <h2>Decision outcomes</h2>
-                    <p class="muted">
-                        Full-run outcomes grouped by rejection frequency. This breakdown
-                        does not describe the engine’s gate execution order.
-                    </p>
-                    <ol id="auditFunnel" class="audit-funnel">
-                        @foreach (var stage in Model.Funnel)
-                        {
-                            <li>
-                                <div class="audit-funnel-head">
-                                    <span>@stage.Label</span>
-                                    <strong>@stage.Remaining<span class="muted"> / @stage.Total</span></strong>
-                                </div>
-                                <div class="audit-funnel-track">
-                                    <progress class="audit-funnel-fill tf-progress" max="100"
-                                              value="@stage.RemainingPercent.ToString(System.Globalization.CultureInfo.InvariantCulture)"
-                                              aria-label="@stage.Label"></progress>
-                                </div>
-                                @if (stage.Removed > 0)
-                                {
-                                    <small class="muted">@stage.Removed decisions in this group</small>
-                                }
-                            </li>
-                        }
-                    </ol>
                 </div>
-
-            <div id="auditReasonPanel" class="audit-panel audit-stack" hidden="@(Model.TopRejectionReasons.Count == 0)">
-                <h2>Top Rejection Reasons</h2>
-                <div id="auditReasonCards" class="audit-reason-grid">
-                    @foreach (var reason in Model.TopRejectionReasons)
-                    {
-                        <button type="button" class="audit-reason-card" data-reason-card="@reason.ReasonKey">
-                            <div class="audit-reason-title">@reason.DisplayReason</div>
-                            <div class="muted">@reason.Count rejected (@reason.PercentOfRejected.ToString("0.0")%)</div>
-                            <code>@reason.ExampleReason</code>
-                        </button>
-                    }
-                </div>
+            }
+        </section>
+    }
+    else
+    {
+        @* 1. Compact single-line KPI strip *@
+        <div class="audit-kpi-strip" aria-label="Run summary">
+            <div class="audit-kpi-item">
+                <span class="audit-kpi-label">Evaluations</span>
+                <strong id="auditEvaluations" class="audit-kpi-value">@Model.Summary.Total</strong>
             </div>
+            <div class="audit-kpi-item">
+                <span class="audit-kpi-label">Accepted</span>
+                <strong id="auditAccepted" class="audit-kpi-value good">@Model.AcceptedCount</strong>
+            </div>
+            <div class="audit-kpi-item">
+                <span class="audit-kpi-label">Rejected</span>
+                <strong id="auditRejected" class="audit-kpi-value bad">@Model.RejectedCount</strong>
+            </div>
+            <div class="audit-kpi-item">
+                <span class="audit-kpi-label">Coverage</span>
+                <strong id="auditCoverage" class="audit-kpi-value compact">@Model.TickerCount tickers · @Model.StrategyCount strategies</strong>
+            </div>
+        </div>
 
-        <div class="audit-panel audit-stack">
+        @* 2. Single-row filter bar + clickable top rejection chips *@
+        <section class="audit-panel audit-controls-panel">
             <form id="auditFilterForm" method="get" class="audit-filter-bar">
-                <div>
+                <div class="field">
                     <label for="decisionFilter">Decision</label>
-                    <select id="decisionFilter" name="decision">
+                    <select id="decisionFilter" name="decision" class="input">
                         <option value="">All decisions</option>
                         <option value="accepted" selected="@(Model.Decision?.ToLowerInvariant() == "accepted")">Accepted</option>
                         <option value="rejected" selected="@(Model.Decision?.ToLowerInvariant() == "rejected")">Rejected</option>
@@ -181,36 +139,67 @@
                         <option value="exitrejected" selected="@(Model.Decision?.ToLowerInvariant() == "exitrejected")">Exit Rejected</option>
                     </select>
                 </div>
-                <div>
-                    <label for="reasonFilter">Rejection Reason</label>
-                    <input id="reasonFilter" name="reason" value="@Model.Reason" list="auditReasonOptions" placeholder="Any recorded reason key" />
+                <div class="field">
+                    <label for="reasonFilter">Rejection reason</label>
+                    <input id="reasonFilter" name="reason" class="input" value="@Model.Reason" list="auditReasonOptions" placeholder="Any reason key" />
                     <datalist id="auditReasonOptions">
-                    @foreach (var reason in Model.TopRejectionReasons) {
-                        <option value="@reason.ReasonKey" label="@reason.DisplayReason"></option>
-                    }
+                        @foreach (var reason in Model.TopRejectionReasons)
+                        {
+                            <option value="@reason.ReasonKey" label="@reason.DisplayReason"></option>
+                        }
                     </datalist>
                 </div>
-                <div>
+                <div class="field">
                     <label for="tickerFilter">Ticker</label>
-                    <input id="tickerFilter" name="ticker" value="@Model.Ticker" placeholder="e.g. CRDO" />
+                    <input id="tickerFilter" name="ticker" class="input" value="@Model.Ticker" placeholder="e.g. NVDA" />
                 </div>
-                <div><label for="auditPageSize">Rows per page</label><select id="auditPageSize" name="pageSize">
-                    @foreach (var size in new[] { 25, 50, 100, 200 }) { <option value="@size" selected="@(size == Model.PageSize)">@size</option> }
-                </select></div>
+                <div class="field audit-pagesize-field">
+                    <label for="auditPageSize">Rows</label>
+                    <select id="auditPageSize" name="pageSize" class="input">
+                        @foreach (var size in new[] { 25, 50, 100, 200 })
+                        {
+                            <option value="@size" selected="@(size == Model.PageSize)">@size</option>
+                        }
+                    </select>
+                </div>
                 <input type="hidden" name="sort" value="@Model.Sort" />
                 <input type="hidden" name="descending" value="@Model.Descending.ToString().ToLowerInvariant()" />
-                <button type="submit" class="button">Apply filters</button>
+                <div class="audit-filter-actions">
+                    <button type="submit" class="btn btn-primary btn-sm">Apply</button>
+                    <button id="clearAuditFilters" type="button" class="btn btn-secondary btn-sm">Clear</button>
+                </div>
             </form>
-            <button id="clearAuditFilters" type="button" class="button secondary">Clear Filters</button>
+
+            <div id="auditReasonPanel" class="audit-reason-strip" hidden="@(Model.TopRejectionReasons.Count == 0)">
+                <span class="audit-strip-label">Top rejections:</span>
+                <div id="auditReasonCards" class="audit-reason-chips">
+                    @foreach (var reason in Model.TopRejectionReasons)
+                    {
+                        <button type="button" class="audit-reason-card" data-reason-card="@reason.ReasonKey" title="@reason.ExampleReason">
+                            <span class="audit-reason-title">@reason.DisplayReason</span>
+                            <span class="audit-reason-count">@reason.Count (@reason.PercentOfRejected.ToString("0.#")%)</span>
+                        </button>
+                    }
+                </div>
+            </div>
+        </section>
+
+        @* 3. Decision Evaluations Table (front and center) *@
+        <div class="audit-pager-row">
+            <nav class="audit-pager" aria-label="Audit pages">
+                <a id="auditPrevious" data-audit-nav class="btn btn-secondary btn-sm" href="@PageUrl(Math.Max(1, Model.PageNumber - 1))" aria-disabled="@((Model.PageNumber <= 1).ToString().ToLowerInvariant())">← Prev</a>
+                <span id="auditPageStatus" class="muted" role="status">Page @Model.PageNumber of @Model.PageCount · @Model.TotalMatching matching decisions</span>
+                <a id="auditNext" data-audit-nav class="btn btn-secondary btn-sm" href="@PageUrl(Model.PageNumber + 1)" aria-disabled="@((Model.PageNumber >= Model.PageCount).ToString().ToLowerInvariant())">Next →</a>
+            </nav>
+            <span id="auditReadStatus" class="muted" role="status"></span>
         </div>
 
-        <nav class="actions" aria-label="Audit pages">
-            <a id="auditPrevious" data-audit-nav class="button secondary" href="@PageUrl(Math.Max(1, Model.PageNumber - 1))" aria-disabled="@((Model.PageNumber <= 1).ToString().ToLowerInvariant())">Previous</a>
-            <span id="auditPageStatus" role="status">Page @Model.PageNumber of @Model.PageCount · @Model.TotalMatching matching decisions</span>
-            <a id="auditNext" data-audit-nav class="button secondary" href="@PageUrl(Model.PageNumber + 1)" aria-disabled="@((Model.PageNumber >= Model.PageCount).ToString().ToLowerInvariant())">Next</a>
-        </nav>
-        <p id="auditReadStatus" role="status"></p>
-        <div class="audit-panel audit-table-panel">
+        <div id="auditEmpty" class="audit-panel audit-stack" hidden="@(Model.Records.Count != 0)">
+            <strong>No matching audit records found.</strong>
+            <span class="muted">The run may still be evaluating, or active filters may be hiding rows.</span>
+        </div>
+
+        <div class="audit-panel audit-table-panel audit-stack">
             <table class="table audit-records-table">
                 <thead>
                     <tr>
@@ -218,22 +207,24 @@
                         <th data-audit-sort="ticker" aria-sort="@SortState("ticker")"><a data-audit-nav href="@PageUrl(1, "ticker")">Ticker</a></th>
                         <th data-audit-sort="strategy" aria-sort="@SortState("strategy")"><a data-audit-nav href="@PageUrl(1, "strategy")">Strategy</a></th>
                         <th data-audit-sort="decision" aria-sort="@SortState("decision")"><a data-audit-nav href="@PageUrl(1, "decision")">Decision</a></th>
-                        <th data-audit-sort="reason" aria-sort="@SortState("reason")"><a data-audit-nav href="@PageUrl(1, "reason")">Reason</a></th>
-                        <th>Decision Tree Matrix</th>
+                        <th data-audit-sort="reason" aria-sort="@SortState("reason")"><a data-audit-nav href="@PageUrl(1, "reason")">Reason &amp; Gates</a></th>
+                        <th>Signal JSON</th>
                     </tr>
                 </thead>
                 <tbody id="auditRecordsBody">
                 @foreach (var view in Model.RecordViews)
                 {
                     <tr class="audit-table-row" data-id="@view.Id" data-decision="@view.Decision.ToLowerInvariant()" data-reason="@view.ReasonKey" data-ticker="@view.Ticker">
-                        <td class="audit-cell nowrap">@view.LocalTime</td>
+                        <td class="audit-cell nowrap muted">@view.LocalTime</td>
                         <td class="audit-cell strong">@view.Ticker</td>
                         <td class="audit-cell">@view.StrategyName</td>
-                        <td class="audit-decision @(view.Decision is "Accepted" or "ExitSubmitted" ? "accepted" : view.Decision is "Rejected" or "ExitRejected" ? "rejected" : "pending")">
-                            @view.Decision
+                        <td class="audit-cell">
+                            <span class="audit-decision-pill @(view.Decision is "Accepted" or "ExitSubmitted" ? "accepted" : view.Decision is "Rejected" or "ExitRejected" ? "rejected" : "pending")">
+                                @view.Decision
+                            </span>
                         </td>
                         <td class="audit-cell">
-                            <div>@view.DisplayReason</div>
+                            <div class="audit-reason-main">@view.DisplayReason</div>
                             @if (!String.IsNullOrWhiteSpace(view.RawReason))
                             {
                                 <code>@view.RawReason</code>
@@ -257,31 +248,35 @@
                                     </tbody>
                                 </table>
                             }
-                            <div class="muted audit-note">@view.Explanation</div>
-                            <div>
-                                @foreach (var chip in view.Chips)
-                                {
-                                    @if (chip.Value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
-                                         chip.Value.Equals("false", StringComparison.OrdinalIgnoreCase))
+                            @if (!String.IsNullOrWhiteSpace(view.Explanation))
+                            {
+                                <div class="muted audit-note">@view.Explanation</div>
+                            }
+                            @if (view.Chips.Count > 0)
+                            {
+                                <div class="audit-chip-row">
+                                    @foreach (var chip in view.Chips)
                                     {
-                                        <span class="audit-chip bool @(chip.Passed ? "" : "fail")">
-                                            <input type="checkbox" disabled checked="@chip.Value.Equals("true", StringComparison.OrdinalIgnoreCase)" aria-label="@chip.Label" />
-                                            <span>@chip.Label</span>
-                                        </span>
+                                        @if (chip.Value.Equals("true", StringComparison.OrdinalIgnoreCase) ||
+                                             chip.Value.Equals("false", StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <span class="audit-chip bool @(chip.Passed ? "" : "fail")">
+                                                <input type="checkbox" disabled checked="@chip.Value.Equals("true", StringComparison.OrdinalIgnoreCase)" aria-label="@chip.Label" />
+                                                <span>@chip.Label</span>
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span class="audit-chip @(chip.Passed ? "" : "fail")">@chip.Label: @chip.Value</span>
+                                        }
                                     }
-                                    else
-                                    {
-                                        <span class="audit-chip @(chip.Passed ? "" : "fail")">@chip.Label: @chip.Value</span>
-                                    }
-                                }
-                            </div>
+                                </div>
+                            }
                         </td>
                         <td class="audit-cell wide">
-                            <details>
-                                <summary>View Signal Evaluation</summary>
-                                <pre class="audit-json">
-@view.FormattedSignalJson
-                                </pre>
+                            <details class="audit-json-toggle">
+                                <summary>Inspect JSON</summary>
+                                <pre class="audit-json">@view.FormattedSignalJson</pre>
                             </details>
                         </td>
                     </tr>
@@ -289,4 +284,115 @@
                 </tbody>
             </table>
         </div>
+
+        @* 4. Secondary diagnostics tucked cleanly in collapsible drawers *@
+        <div class="audit-drawers">
+            <details id="auditOutcomePanel" class="audit-panel audit-drawer" hidden="@(Model.Funnel.Count == 0)">
+                <summary>Decision outcome breakdown <span class="muted">(@Model.Funnel.Count stages)</span></summary>
+                <div class="audit-drawer-body">
+                    <p class="muted">Full-run outcomes grouped by rejection frequency (not engine gate execution order).</p>
+                    <ol id="auditFunnel" class="audit-funnel">
+                        @foreach (var stage in Model.Funnel)
+                        {
+                            <li>
+                                <div class="audit-funnel-head">
+                                    <span>@stage.Label</span>
+                                    <strong>@stage.Remaining<span class="muted"> / @stage.Total</span></strong>
+                                </div>
+                                <div class="audit-funnel-track">
+                                    <progress class="audit-funnel-fill tf-progress" max="100"
+                                              value="@stage.RemainingPercent.ToString(System.Globalization.CultureInfo.InvariantCulture)"
+                                              aria-label="@stage.Label"></progress>
+                                </div>
+                                @if (stage.Removed > 0)
+                                {
+                                    <small class="muted">@stage.Removed decisions in this group</small>
+                                }
+                            </li>
+                        }
+                    </ol>
+                </div>
+            </details>
+
+            <details class="audit-panel audit-drawer" open="@(!String.IsNullOrWhiteSpace(Model.CompareWith))">
+                <summary>Compare against another run @(Model.Comparison.Count > 0 ? $"· vs {Model.ComparisonRunName}" : "")</summary>
+                <div class="audit-drawer-body">
+                    <form method="get" class="audit-compare-form">
+                        <label for="CompareWith" class="visually-hidden">Compare against run</label>
+                        <input id="CompareWith" name="compareWith" class="input" value="@Model.CompareWith"
+                               list="auditComparableRuns" placeholder="Select or type another run name" autocomplete="off" />
+                        <datalist id="auditComparableRuns">
+                            @foreach (var run in Model.AvailableRuns.Where(r => !String.Equals(r.RunName, Model.RunName, StringComparison.OrdinalIgnoreCase)))
+                            {
+                                <option value="@run.RunName">@run.Kind · @run.Status</option>
+                            }
+                        </datalist>
+                        <button type="submit" class="btn btn-primary btn-sm">Compare</button>
+                        @if (Model.Comparison.Count > 0)
+                        {
+                            <a class="btn btn-secondary btn-sm" href="@Url.Page("/Audit", new { runName = Model.RunName })">Clear</a>
+                        }
+                    </form>
+                    <table id="auditComparison" class="data-grid-table mt-md" hidden="@(Model.Comparison.Count == 0)">
+                        <thead>
+                            <tr>
+                                <th scope="col">Metric</th>
+                                <th scope="col" class="num">@Model.RunName</th>
+                                <th id="auditComparisonName" scope="col" class="num">@Model.ComparisonRunName</th>
+                                <th scope="col" class="num">Delta</th>
+                            </tr>
+                        </thead>
+                        <tbody id="auditComparisonBody">
+                        @foreach (var row in Model.Comparison)
+                        {
+                            <tr>
+                                <td>@row.Label</td>
+                                <td class="num">@row.Current.ToString("0.##")</td>
+                                <td class="num">@row.Other.ToString("0.##")</td>
+                                <td class="num @row.DeltaClass">@row.DeltaText</td>
+                            </tr>
+                        }
+                        </tbody>
+                    </table>
+                    <p id="auditComparisonEmpty" class="muted" hidden="@(Model.Comparison.Count > 0 || String.IsNullOrWhiteSpace(Model.CompareWith))">No decisions found for that run name.</p>
+                </div>
+            </details>
+
+            <details class="audit-panel audit-drawer" aria-labelledby="auditWorkflowHeading">
+                <summary id="auditWorkflowHeading">Workflow evidence &amp; ordered gate attempts</summary>
+                <div class="audit-drawer-body">
+                    <p class="muted" id="auditWorkflowDetail">@Model.Workflow.Detail</p>
+                    <div class="table-scroll">
+                        <table class="data-grid-table">
+                            <thead><tr><th scope="col">Recorded stage</th><th scope="col">Count</th><th scope="col">Evidence / unit</th></tr></thead>
+                            <tbody id="auditWorkflowCounts">
+                                <tr><th scope="row">Signal evaluations</th><td>@Model.Summary.Total</td><td>Pinned full-run decision records; includes repeated evaluations</td></tr>
+                                @foreach (var count in Model.Workflow.Counts)
+                                {
+                                    <tr><th scope="row">@count.Label</th><td>@(count.Count?.ToString() ?? "unavailable")</td><td>@count.Evidence</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                    <h3 class="audit-subhead">Ordered gate attempts</h3>
+                    <p class="muted">Reached, passed and rejected counts come from persisted gate attempts, ordered by gate slot.</p>
+                    <div class="table-scroll">
+                        <table class="data-grid-table">
+                            <thead><tr><th scope="col">Order</th><th scope="col">Gate</th><th scope="col">Reached</th><th scope="col">Passed</th><th scope="col">Rejected</th></tr></thead>
+                            <tbody id="auditWorkflowGates">
+                                @if (Model.Workflow.Gates.Count == 0)
+                                {
+                                    <tr><td colspan="5">Ordered gate traces unavailable</td></tr>
+                                }
+                                @foreach (var gate in Model.Workflow.Gates)
+                                {
+                                    <tr><td>@gate.Order</td><th scope="row">@gate.Name</th><td>@gate.Reached</td><td>@gate.Passed</td><td>@gate.Rejected</td></tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
+            </details>
+        </div>
+    }
 </div>

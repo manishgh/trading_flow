@@ -11,208 +11,227 @@
     var startBlockedReason = Model.Strategies.Count == 0
         ? experimentMode
             ? "No paper experiment strategy is authorized yet."
-            : "No strategy is authorized for paper shadow runs yet. Choose Paper experiment under Authorization, or authorize a reviewed strategy first."
+            : "No strategy is authorized for paper shadow runs yet. Switch Authorization to Paper experiment or authorize a reviewed strategy."
         : null;
+    var hasActiveExternal = Model.ExternalSleeves.Sleeves.Any(s => s.HasError || !s.IsCompleted);
 }
 
 <div class="paper-page execution-workspace">
-<div class="paper-head">
+<header class="paper-head">
     <div>
         <span class="eyebrow">Strategies · Paper execution</span>
         <h1>Strategy runs</h1>
-        <p class="muted">Configure an authorized strategy run for the paper account.</p>
     </div>
     <details class="paper-limits" data-trading-limits data-mode="paper">
-        <summary>Account limits: <span data-trading-limits-summary>loading…</span> <span class="paper-edit">Edit</span></summary>
+        <summary>
+            <span class="paper-limits-pill">Account limits: <strong data-trading-limits-summary>loading…</strong></span>
+            <span class="paper-edit">Edit</span>
+        </summary>
         <form data-trading-limits-form class="paper-limits-form">
-            <label for="DailyNewStockLimit">New stocks a day
+            <label for="DailyNewStockLimit">New stocks / day
                 <input class="input" id="DailyNewStockLimit" name="maxNewStocksPerDay" type="number" min="1" step="1" required />
             </label>
-            <label for="AccountOpenPositionLimit">Open positions at once
+            <label for="AccountOpenPositionLimit">Max open positions
                 <input class="input" id="AccountOpenPositionLimit" name="maxOpenPositions" type="number" min="1" step="1" required />
             </label>
-            <button class="button secondary" type="submit">Save limits</button>
+            <button class="btn btn-primary btn-sm" type="submit">Save limits</button>
         </form>
         <p class="muted paper-note" data-trading-limits-rule></p>
         <p class="muted paper-note" role="status" data-trading-limits-status>Loading account limits…</p>
     </details>
-</div>
+</header>
 
 <div asp-validation-summary="All" class="paper-validation" role="alert"></div>
 
 <div class="paper-layout">
 <form method="post" data-run-workflow class="paper-card paper-start" aria-labelledby="paper-start-title">
-    <h2 id="paper-start-title">Start a strategy run</h2>
+    <div class="paper-card-bar">
+        <h2 id="paper-start-title">Launch a paper run</h2>
+        <span class="tag tag-outline">Paper account</span>
+    </div>
     <input type="hidden" name="BaseConfigPath" id="BaseConfigPath" value="@Model.ConfigPath" />
     <input type="hidden" asp-for="ConfigPath" />
 
-    <div class="paper-steps">
-        <div class="paper-step-label">1 · Stocks</div>
-        <div class="paper-step-fields paper-stock-fields">
-            @* Finviz screen alone trades exactly what the screen returns and ignores the wishlist. *@
-            <fieldset class="paper-segmented" id="UniverseSource">
-                <legend>Stocks from</legend>
-                <label><input type="radio" name="UniverseSource" value="wishlist" checked="@(Model.UniverseSource == "wishlist")" /><span>Stock group</span></label>
-                <label><input type="radio" name="UniverseSource" value="screener" checked="@(Model.UniverseSource == "screener")" /><span>Finviz screen</span></label>
-                <label><input type="radio" name="UniverseSource" value="both" checked="@(Model.UniverseSource == "both")" /><span>Both</span></label>
-            </fieldset>
-            <div>
-                <label for="PaperMembershipMode">Stock membership</label>
-                <select name="PaperMembershipMode" id="PaperMembershipMode">
-                    <option value="fixed_at_launch" selected>Fixed at launch</option>
-                    <option value="refresh_selected_sources">Refresh selected sources</option>
-                </select>
+    <div class="paper-sections">
+        @* 1. Stocks & Run Name *@
+        <section class="paper-section">
+            <h3 class="section-heading">1 · Stocks &amp; run name</h3>
+            <div class="paper-source-row">
+                <fieldset class="paper-segmented" id="UniverseSource">
+                    <legend class="visually-hidden">Stocks from</legend>
+                    <label><input type="radio" name="UniverseSource" value="wishlist" checked="@(Model.UniverseSource == "wishlist")" /><span>Stock group</span></label>
+                    <label><input type="radio" name="UniverseSource" value="screener" checked="@(Model.UniverseSource == "screener")" /><span>Finviz screen</span></label>
+                    <label><input type="radio" name="UniverseSource" value="both" checked="@(Model.UniverseSource == "both")" /><span>Both</span></label>
+                </fieldset>
             </div>
-            <div data-source-part="wishlist">
-                <label for="WishlistId">Stock group</label>
-                <select name="WishlistId" id="WishlistId" onchange="window.location='?wishlistId=' + encodeURIComponent(this.value) + '&paperExecutionMode=' + encodeURIComponent(document.getElementById('PaperExecutionMode')?.value || 'shadow') + '&strategyPath=' + encodeURIComponent(document.getElementById('SelectedStrategyDropdown')?.value || '')">
-                    @foreach (var wishlist in Model.Wishlists)
-                    {
-                        <option value="@wishlist.Id" selected="@(Model.SelectedWishlist?.Id == wishlist.Id)">@wishlist.Name</option>
-                    }
-                </select>
-                <p class="muted paper-note" data-wishlist-tickers data-count="@wishlistTickers.Length">
-                    @if (wishlistTickers.Length == 0)
-                    {
-                        <span>This stock group has no stocks. <a asp-page="/Wishlists" asp-route-id="@Model.SelectedWishlist?.Id">Add stocks in Stock groups</a>.</span>
-                    }
-                    else
-                    {
-                        <span>@wishlistTickers.Length stocks: @String.Join(" · ", wishlistTickers)</span>
-                    }
-                </p>
-            </div>
-            @* Saved screens are offered by name: Finviz has no endpoint that lists the screens saved in its own interface. *@
-            <div data-source-part="screener">
-                <label for="ScreenerFilter">Finviz screen</label>
-                <input type="text" name="ScreenerFilter" id="ScreenerFilter" list="PaperSavedScreens"
-                       value="@Model.ScreenerFilter" placeholder="Saved screen name, or a Finviz query or URL" />
-                <datalist id="PaperSavedScreens">
-                    @foreach (var preset in Model.ScreenerPresets)
-                    {
-                        <option value="@preset.Name">@preset.Category · @preset.FilterQuery</option>
-                    }
-                </datalist>
-                <p class="muted paper-note">Save screens by name in <a asp-page="/Wishlists" asp-route-id="@Model.SelectedWishlist?.Id">Stock groups</a>, or paste a Finviz query for a one-off run.</p>
-            </div>
-        </div>
 
-        <div class="paper-step-label">2 · Strategy</div>
-        <div class="paper-step-fields">
-            <div class="paper-pair">
-                <div>
-                    <label for="PaperExecutionMode">Authorization</label>
-                    <select name="PaperExecutionMode" id="PaperExecutionMode" data-query-select="paperExecutionMode">
+            <div class="paper-grid-2">
+                <div class="field" data-source-part="wishlist">
+                    <label for="WishlistId">Stock group</label>
+                    <select class="input" name="WishlistId" id="WishlistId" onchange="window.location='?wishlistId=' + encodeURIComponent(this.value) + '&paperExecutionMode=' + encodeURIComponent(document.getElementById('PaperExecutionMode')?.value || 'shadow') + '&strategyPath=' + encodeURIComponent(document.getElementById('SelectedStrategyDropdown')?.value || '')">
+                        @foreach (var wishlist in Model.Wishlists)
+                        {
+                            <option value="@wishlist.Id" selected="@(Model.SelectedWishlist?.Id == wishlist.Id)">@wishlist.Name</option>
+                        }
+                    </select>
+                </div>
+
+                <div class="field" data-source-part="screener">
+                    <label for="ScreenerFilter">Finviz screen</label>
+                    <input class="input" type="text" name="ScreenerFilter" id="ScreenerFilter" list="PaperSavedScreens"
+                           value="@Model.ScreenerFilter" placeholder="Saved screen name or Finviz query" />
+                    <datalist id="PaperSavedScreens">
+                        @foreach (var preset in Model.ScreenerPresets)
+                        {
+                            <option value="@preset.Name">@preset.Category · @preset.FilterQuery</option>
+                        }
+                    </datalist>
+                </div>
+
+                <div class="field">
+                    <label for="PaperMembershipMode">Membership</label>
+                    <select class="input" name="PaperMembershipMode" id="PaperMembershipMode">
+                        <option value="fixed_at_launch" selected>Fixed at launch</option>
+                        <option value="refresh_selected_sources">Refresh selected sources</option>
+                    </select>
+                </div>
+
+                <div class="field">
+                    <label for="RunName">Run name</label>
+                    <input class="input" name="RunName" id="RunName" value="@Model.SuggestedRunName" />
+                </div>
+            </div>
+
+            <p class="muted paper-note" data-source-part="wishlist" data-wishlist-tickers data-count="@wishlistTickers.Length">
+                @if (wishlistTickers.Length == 0)
+                {
+                    <span>No stocks in this group yet. <a asp-page="/Wishlists" asp-route-id="@Model.SelectedWishlist?.Id">Manage Stock groups</a>.</span>
+                }
+                else
+                {
+                    <span>@wishlistTickers.Length stocks: @String.Join(" · ", wishlistTickers)</span>
+                }
+            </p>
+        </section>
+
+        @* 2. Strategy & Mode *@
+        <section class="paper-section">
+            <h3 class="section-heading">2 · Strategy &amp; authorization</h3>
+            <div class="paper-grid-2">
+                <div class="field">
+                    <label for="PaperExecutionMode">Mode</label>
+                    <select class="input" name="PaperExecutionMode" id="PaperExecutionMode" data-query-select="paperExecutionMode">
                         <option value="shadow" selected="@(Model.PaperExecutionMode == "shadow")">Paper shadow</option>
                         <option value="experiment" selected="@(Model.PaperExecutionMode == "experiment")">Paper experiment</option>
                     </select>
                 </div>
-                <div>
+                <div class="field">
                     <label for="SelectedStrategyDropdown">Strategy</label>
                     @if (Model.Strategies.Count == 0)
                     {
-                        <select id="SelectedStrategyDropdown" disabled><option value="">None available</option></select>
+                        <select class="input" id="SelectedStrategyDropdown" disabled><option value="">None authorized</option></select>
                     }
                     else
                     {
-                        <select name="SelectedStrategyPath" id="SelectedStrategyDropdown" onchange="loadStrategyDetails(this.value)">
+                        <select class="input" name="SelectedStrategyPath" id="SelectedStrategyDropdown" onchange="loadStrategyDetails(this.value)">
                             @foreach (var strategy in Model.Strategies)
                             {
-                                <option value="@strategy.Path" selected="@(strategy.Path == Model.SelectedStrategyPath)">@strategy.Definition.StrategyName · @strategy.Identity.SemanticVersion</option>
+                                <option value="@strategy.Path" selected="@(strategy.Path == Model.SelectedStrategyPath)">@strategy.Definition.StrategyName · v@(strategy.Identity.SemanticVersion)</option>
                             }
                         </select>
                     }
                 </div>
             </div>
-            <p class="muted paper-note">
-                @(experimentMode
-                    ? "Experiment runs are labelled as experiments and never count as evidence for promoting a strategy."
-                    : "Shadow runs use a strategy whose exact version was authorized after research review.")
-            </p>
+
+            <div class="paper-inline-meta">
+                <label class="checkbox-field paper-check">
+                    <input type="checkbox" id="NewsEnabledCheckbox" name="NewsEnabled" value="true" checked="@Model.NewsEnabled" disabled="@(!Model.SelectedStrategyUsesNews)" />
+                    <span>Use news catalysts &amp; vetoes</span>
+                </label>
+                <span id="NewsEnabledHint" class="muted paper-note"></span>
+            </div>
+
             @if (selectedStrategy is not null)
             {
                 <details class="execution-help paper-strategy-identity">
-                    <summary>Exact strategy identity &amp; research evidence</summary>
-                    <p class="paper-note">@selectedStrategy.Definition.StrategyName · @selectedStrategy.Identity.SemanticVersion</p>
-                    <p class="paper-note">@selectedStrategy.Definition.StrategyId · SHA-256 @selectedStrategy.Identity.ContentSha256</p>
-                    <p class="paper-note">@(selectedStrategy.Audit is { } audit ? $"{audit.Trades} trades recorded · win rate {audit.WinRatePct:0.#}%. Review dated monthly research reports before interpreting performance." : "No backtest summary recorded.")</p>
+                    <summary>ⓘ Strategy identity &amp; research evidence</summary>
+                    <p class="paper-note">@selectedStrategy.Definition.StrategyId · v@(selectedStrategy.Identity.SemanticVersion)</p>
+                    <p class="paper-note">SHA-256: <code>@selectedStrategy.Identity.ContentSha256</code></p>
+                    <p class="paper-note">@(selectedStrategy.Audit is { } audit ? $"{audit.Trades} trades recorded · win rate {audit.WinRatePct:0.#}%." : "No backtest summary recorded.")</p>
                 </details>
             }
-            <label class="checkbox-field paper-check">
-                <input type="checkbox" id="NewsEnabledCheckbox" name="NewsEnabled" value="true" checked="@Model.NewsEnabled" disabled="@(!Model.SelectedStrategyUsesNews)" />
-                <span>Use news catalysts and vetoes</span>
-            </label>
-            <p id="NewsEnabledHint" class="muted paper-note"></p>
-        </div>
+        </section>
 
-        <div class="paper-step-label">3 · Orders</div>
-        <div class="paper-step-fields">
-            <div class="paper-pair">
-                <div>
-                    <label for="EntryOrderTypeDropdown">Entry order</label>
-                    <select id="EntryOrderTypeDropdown" name="EntryOrderType">
-                        <option value="limit" selected="@(Model.EntryOrderType == "limit")">Limit</option>
-                        <option value="market" selected="@(Model.EntryOrderType == "market")">Market</option>
-                    </select>
+        @* 3. Order Rules (collapsed by default with live summary) *@
+        <section class="paper-section paper-section-compact">
+            <details class="paper-order-rules">
+                <summary>
+                    <span class="section-heading">3 · Order rules</span>
+                    <span class="paper-order-summary muted" id="OrderRulesSummary">Limit · When cancelled · Regular hours</span>
+                </summary>
+                <div class="paper-grid-2" style="margin-top: 12px;">
+                    <div class="field">
+                        <label for="EntryOrderTypeDropdown">Entry order</label>
+                        <select class="input" id="EntryOrderTypeDropdown" name="EntryOrderType">
+                            <option value="limit" selected="@(Model.EntryOrderType == "limit")">Limit</option>
+                            <option value="market" selected="@(Model.EntryOrderType == "market")">Market</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="OrderExpirationDropdown">Expires</label>
+                        <select class="input" id="OrderExpirationDropdown" name="OrderExpiration">
+                            <option value="gtc" selected="@(Model.OrderExpiration == "gtc")">When cancelled</option>
+                            <option value="day" selected="@(Model.OrderExpiration == "day")">End of day</option>
+                            <option value="active_cancel" selected="@(Model.OrderExpiration == "active_cancel")">After 30 minutes</option>
+                        </select>
+                    </div>
                 </div>
-                <div>
-                    <label for="OrderExpirationDropdown">Expires</label>
-                    <select id="OrderExpirationDropdown" name="OrderExpiration">
-                        <option value="gtc" selected="@(Model.OrderExpiration == "gtc")">When cancelled</option>
-                        <option value="day" selected="@(Model.OrderExpiration == "day")">End of day</option>
-                        <option value="active_cancel" selected="@(Model.OrderExpiration == "active_cancel")">After 30 minutes</option>
-                    </select>
-                </div>
-            </div>
-            <label class="checkbox-field paper-check">
-                <input type="checkbox" id="AllowExtendedHoursTradingCheckbox" name="AllowExtendedHoursTrading" value="true" checked="@Model.AllowExtendedHoursTrading" />
-                <span>Trade pre-market and after hours</span>
-            </label>
-            <p id="ExtendedHoursTradingHint" class="muted paper-note"></p>
-        </div>
-
-        <div class="paper-step-label">4 · Name</div>
-        <div class="paper-step-fields">
-            <label for="RunName">Run name</label>
-            <input name="RunName" id="RunName" value="@Model.SuggestedRunName" />
-            <p class="muted paper-note">Logs, results and broker order tags for this run carry this name.</p>
-        </div>
+                <label class="checkbox-field paper-check" style="margin-top: 10px;">
+                    <input type="checkbox" id="AllowExtendedHoursTradingCheckbox" name="AllowExtendedHoursTrading" value="true" checked="@Model.AllowExtendedHoursTrading" />
+                    <span>Trade pre-market and after hours</span>
+                </label>
+                <p id="ExtendedHoursTradingHint" class="muted paper-note"></p>
+            </details>
+        </section>
     </div>
 
     <div class="paper-start-bar">
         <p class="muted" id="PaperRunSummary" data-blocked="@(startBlockedReason is not null ? "true" : "false")">@(startBlockedReason ?? "")</p>
         <div data-paper-stock-review hidden aria-live="polite"></div>
-        <button type="submit" asp-page-handler="RunLive" class="button go" data-paper-action="preview"
-                disabled="@(Model.Strategies.Count == 0)"
-                aria-describedby="PaperRunSummary">Preview stocks</button>
-        <button type="submit" asp-page-handler="RunLive" class="button go" data-paper-action="start" hidden>Start strategy run</button>
+        <div class="paper-start-actions">
+            <button type="submit" asp-page-handler="RunLive" class="btn btn-primary btn-md" data-paper-action="preview"
+                    disabled="@(Model.Strategies.Count == 0)"
+                    aria-describedby="PaperRunSummary">Preview stocks</button>
+            <button type="submit" asp-page-handler="RunLive" class="btn btn-primary btn-md" data-paper-action="start" hidden>Start strategy run</button>
+        </div>
     </div>
 </form>
 
 <div class="paper-side">
     <section class="paper-card panel" aria-labelledby="paper-runs-title">
         <div class="paper-card-head">
-            <h2 id="paper-runs-title">Running and recent</h2>
+            <h2 id="paper-runs-title">Running &amp; recent</h2>
             <a class="btn btn-secondary btn-sm" asp-page="/Paper" asp-route-wishlistId="@Model.SelectedWishlist?.Id" asp-route-strategyPath="@Model.SelectedStrategyPath" asp-route-paperExecutionMode="@Model.PaperExecutionMode" asp-route-preparationKey="@Request.Query["preparationKey"]">Refresh</a>
         </div>
         @if (Model.LiveJobs.Count == 0)
         {
-            <p class="muted">No Web-launched paper runs yet. Started runs appear here with their status.</p>
+            <p class="muted">No Web-launched paper runs yet. Started runs appear here with live status and audit links.</p>
         }
         else
         {
             <div class="table-scroll">
                 <table class="grid-table data-table">
                     <thead>
-                        <tr><th scope="col">Run</th><th scope="col">Status</th><th scope="col">Started</th></tr>
+                        <tr><th scope="col">Run</th><th scope="col">Status</th><th scope="col">Started</th><th scope="col" class="num">Audit</th></tr>
                     </thead>
                     <tbody>
                         @foreach (var job in Model.LiveJobs)
                         {
                             <tr>
-                                <td><a asp-page="/PaperJob" asp-route-id="@job.JobId">@job.RunName</a></td>
+                                <td><a asp-page="/PaperJob" asp-route-id="@job.JobId"><strong>@job.RunName</strong></a></td>
                                 <td><span class="status @job.Status">@job.Status</span></td>
-                                <td>@(job.StartedAt is null ? "–" : Model.FormatLocalTime(job.StartedAt.Value))</td>
+                                <td class="muted">@(job.StartedAt is null ? "–" : Model.FormatLocalTime(job.StartedAt.Value))</td>
+                                <td class="num"><a class="btn btn-secondary btn-sm" asp-page="/Audit" asp-route-runName="@job.RunName" asp-route-returnUrl="/Paper">Audit</a></td>
                             </tr>
                         }
                     </tbody>
@@ -223,88 +242,99 @@
 
     @if (Model.DiskPaperSleeves.Count > 0)
     {
-        <section class="paper-card panel" aria-labelledby="disk-sleeves-title">
-            <div class="paper-card-head">
-                <h2 id="disk-sleeves-title">Configured disk sleeves</h2>
-                <a class="btn btn-secondary btn-sm" asp-page="/Strategies" asp-route-filter="paper_ready">Catalog</a>
+        <details class="paper-card panel paper-drawer">
+            <summary>
+                <span>Configured disk sleeves</span>
+                <span class="tag tag-outline">@Model.DiskPaperSleeves.Count</span>
+            </summary>
+            <div class="paper-drawer-body">
+                <div class="paper-drawer-meta">
+                    <span class="muted">Profiles in <code>configs/paper/</code></span>
+                    <a class="btn btn-secondary btn-sm" asp-page="/Strategies" asp-route-filter="paper_ready">Catalog</a>
+                </div>
+                <div class="table-scroll">
+                    <table class="grid-table">
+                        <thead>
+                            <tr><th scope="col">Profile</th><th scope="col">Mode</th><th scope="col" class="num">Capital / Slots</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var sleeve in Model.DiskPaperSleeves)
+                            {
+                                <tr>
+                                    <td><strong>@sleeve.RunName</strong><br /><small class="muted">@sleeve.FileName</small></td>
+                                    <td>
+                                        <span class="tf-pill @(sleeve.DryRun || !sleeve.AllowLiveOrders ? "tf-pill--warn" : "tf-pill--accent")">
+                                            @(sleeve.DryRun || !sleeve.AllowLiveOrders ? "DRY-RUN" : "PAPER")
+                                        </span>
+                                    </td>
+                                    <td class="num">@sleeve.StartingCapital.ToString("C0") · @sleeve.MaxConcurrentPositions</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
             </div>
-            <p class="muted paper-note">On-disk profiles in <code>configs/paper/</code>. Dry-run configs cannot send orders until authorized.</p>
-            <div class="table-scroll" style="margin-top: 8px;">
-                <table class="grid-table">
-                    <thead>
-                        <tr><th scope="col">Profile</th><th scope="col">Mode</th><th scope="col" class="num">Capital / Slots</th></tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var sleeve in Model.DiskPaperSleeves)
-                        {
-                            <tr>
-                                <td><strong>@sleeve.RunName</strong><br /><small class="muted">@sleeve.FileName</small></td>
-                                <td>
-                                    <span class="tf-pill @(sleeve.DryRun || !sleeve.AllowLiveOrders ? "tf-pill--warn" : "tf-pill--accent")">
-                                        @(sleeve.DryRun || !sleeve.AllowLiveOrders ? "DRY-RUN" : "PAPER")
-                                    </span>
-                                </td>
-                                <td class="num">@sleeve.StartingCapital.ToString("C0") · @sleeve.MaxConcurrentPositions</td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
-        </section>
+        </details>
     }
 
     @if (Model.ExternalSleeves.Sleeves.Count > 0)
     {
-        <section class="paper-card panel" aria-labelledby="external-sleeves-title">
-            <h2 id="external-sleeves-title">External PaperExperiment workers</h2>
-            <p class="muted paper-note">Read-only status from separate CLI <code>TradingFlow.PaperExperiment</code> state directories.</p>
-            <div class="table-scroll" style="margin-top: 8px;">
-                <table class="grid-table">
-                    <thead>
-                        <tr><th scope="col">Sleeve</th><th scope="col">State</th><th scope="col">Symbols</th></tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var ext in Model.ExternalSleeves.Sleeves)
-                        {
-                            <tr>
-                                <td><strong>@ext.SleeveName</strong></td>
-                                <td><span class="tf-pill @(ext.HasError ? "tf-pill--bad" : ext.IsCompleted ? "tf-pill--muted" : "tf-pill--good")">@ext.StatusText</span></td>
-                                <td>@(ext.TrackedSymbols.Count == 0 ? "—" : String.Join(", ", ext.TrackedSymbols))</td>
-                            </tr>
-                        }
-                    </tbody>
-                </table>
+        <details class="paper-card panel paper-drawer" open="@hasActiveExternal">
+            <summary>
+                <span>External PaperExperiment workers</span>
+                <span class="tag tag-outline">@Model.ExternalSleeves.Sleeves.Count</span>
+            </summary>
+            <div class="paper-drawer-body">
+                <div class="table-scroll">
+                    <table class="grid-table">
+                        <thead>
+                            <tr><th scope="col">Sleeve</th><th scope="col">State</th><th scope="col">Symbols</th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var ext in Model.ExternalSleeves.Sleeves)
+                            {
+                                <tr>
+                                    <td><strong>@ext.SleeveName</strong></td>
+                                    <td><span class="tf-pill @(ext.HasError ? "tf-pill--bad" : ext.IsCompleted ? "tf-pill--muted" : "tf-pill--good")">@ext.StatusText</span></td>
+                                    <td>@(ext.TrackedSymbols.Count == 0 ? "—" : String.Join(", ", ext.TrackedSymbols))</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
             </div>
-        </section>
+        </details>
     }
 
-    <details class="paper-card paper-broker-check" open="@(Model.PaperSnapshot is not null)">
-        <summary>Check the paper broker connection</summary>
-        @if (Model.PaperSnapshot is null)
-        {
-            <p class="muted">Reads the paper account to confirm the Alpaca keys work. No orders are placed.</p>
-            <form method="post" asp-page-handler="">
-                <input type="hidden" id="EnvironmentCheckConfigPath" name="BaseConfigPath" value="@Model.ConfigPath" />
-                <input type="hidden" id="EnvironmentCheckStrategyPath" name="SelectedStrategyPath" value="@Model.SelectedStrategyPath" />
-                <button type="submit" class="button secondary">Check connection</button>
-            </form>
-        }
-        else if (Model.Selected.Config.Execution.Broker.Equals("alpaca", StringComparison.OrdinalIgnoreCase))
-        {
-            <p>Alpaca key ID @(Model.PaperSnapshot.AlpacaKeyIdPresent ? "present" : "missing") · secret key @(Model.PaperSnapshot.AlpacaSecretKeyPresent ? "present" : "missing")</p>
-            @if (Model.PaperSnapshot.AlpacaReadOnlyCheck is null)
+    <details class="paper-card panel paper-drawer paper-broker-check" open="@(Model.PaperSnapshot is not null)">
+        <summary><span>Paper broker connection check</span></summary>
+        <div class="paper-drawer-body">
+            @if (Model.PaperSnapshot is null)
             {
-                <p class="warn">Set the Alpaca keys in appsettings.local.json, or ALPACA_KEY_ID and ALPACA_SECRET_KEY, to run the check.</p>
+                <p class="muted">Reads your paper account to confirm Alpaca API keys work. Places no orders.</p>
+                <form method="post" asp-page-handler="">
+                    <input type="hidden" id="EnvironmentCheckConfigPath" name="BaseConfigPath" value="@Model.ConfigPath" />
+                    <input type="hidden" id="EnvironmentCheckStrategyPath" name="SelectedStrategyPath" value="@Model.SelectedStrategyPath" />
+                    <button type="submit" class="btn btn-secondary btn-sm">Check connection</button>
+                </form>
+            }
+            else if (Model.Selected.Config.Execution.Broker.Equals("alpaca", StringComparison.OrdinalIgnoreCase))
+            {
+                <p>Alpaca key ID @(Model.PaperSnapshot.AlpacaKeyIdPresent ? "present" : "missing") · secret key @(Model.PaperSnapshot.AlpacaSecretKeyPresent ? "present" : "missing")</p>
+                @if (Model.PaperSnapshot.AlpacaReadOnlyCheck is null)
+                {
+                    <p class="warn">Set the Alpaca keys in appsettings.local.json, or ALPACA_KEY_ID and ALPACA_SECRET_KEY, to run the check.</p>
+                }
+                else
+                {
+                    <pre class="paper-broker-result">@Model.AlpacaCheckJson</pre>
+                }
             }
             else
             {
-                <pre class="paper-broker-result">@Model.AlpacaCheckJson</pre>
+                <p class="warn">The configuration names a broker this page cannot check: @Model.Selected.Config.Execution.Broker</p>
             }
-        }
-        else
-        {
-            <p class="warn">The configuration names a broker this page cannot check: @Model.Selected.Config.Execution.Broker</p>
-        }
+        </div>
     </details>
 </div>
 </div>
@@ -330,8 +360,8 @@
             checkbox.checked = currentStrategyUsesNews && currentConfigNewsEnabled;
             if (hint) {
                 hint.textContent = currentStrategyUsesNews
-                    ? 'This strategy has news rules; they apply when ticked.'
-                    : 'This strategy has no news rules, so news is off for the run.';
+                    ? 'Applies strategy news rules when ticked.'
+                    : 'Not used by this strategy.';
             }
         }
 
@@ -350,7 +380,18 @@
                 });
         }
 
-        // Extended-hours entries must be limit orders that expire at the end of the day, so ticking it switches both fields.
+        function updateOrderRulesSummary() {
+            const summary = document.getElementById('OrderRulesSummary');
+            const entryType = document.getElementById('EntryOrderTypeDropdown');
+            const expiration = document.getElementById('OrderExpirationDropdown');
+            const ext = document.getElementById('AllowExtendedHoursTradingCheckbox');
+            if (!summary || !entryType || !expiration) return;
+            const entryText = entryType.selectedOptions[0]?.textContent.trim() || 'Limit';
+            const expText = expiration.selectedOptions[0]?.textContent.trim() || 'When cancelled';
+            const hoursText = ext?.checked ? 'Extended hours' : 'Regular hours';
+            summary.textContent = `${entryText} · ${expText} · ${hoursText}`;
+        }
+
         function updateExtendedHoursExecution() {
             const checkbox = document.getElementById('AllowExtendedHoursTradingCheckbox');
             const expiration = document.getElementById('OrderExpirationDropdown');
@@ -366,16 +407,16 @@
             for (const option of entryType.options) option.disabled = constrained && option.value !== 'limit';
             if (hint) {
                 hint.textContent = constrained
-                    ? 'Extended hours needs a limit order that expires at the end of the day, so both fields are set to that.'
-                    : 'Extended hours needs a limit order that expires at the end of the day; ticking it sets both fields.';
+                    ? 'Extended hours requires a Limit order expiring at End of day.'
+                    : '';
             }
+            updateOrderRulesSummary();
         }
 
         function selectedSource() {
             return document.querySelector('input[name="UniverseSource"]:checked')?.value || 'wishlist';
         }
 
-        // Shows only the fields the chosen stock source uses.
         function updateSourceParts() {
             const source = selectedSource();
             document.querySelectorAll('[data-source-part]').forEach(part => {
@@ -389,18 +430,20 @@
             if (!summary || summary.dataset.blocked === 'true') return;
             const source = selectedSource();
             const count = Number(document.querySelector('[data-wishlist-tickers]')?.dataset.count || 0);
-            const wishlist = document.getElementById('WishlistId')?.selectedOptions[0]?.textContent.trim() || 'the wishlist';
+            const wishlist = document.getElementById('WishlistId')?.selectedOptions[0]?.textContent.trim() || 'the stock group';
             const screen = document.getElementById('ScreenerFilter')?.value.trim();
             const strategy = document.getElementById('SelectedStrategyDropdown')?.selectedOptions[0]?.textContent.trim() || 'the selected strategy';
             const parts = [];
             if (source !== 'screener') parts.push(count + ' stocks from ' + wishlist);
-            if (source !== 'wishlist') parts.push(screen ? 'the Finviz screen “' + screen + '”' : 'a Finviz screen (enter one above)');
-            summary.textContent = 'Runs ' + strategy + ' on ' + parts.join(' plus ') + ' · paper account';
+            if (source !== 'wishlist') parts.push(screen ? 'Finviz screen “' + screen + '”' : 'a Finviz screen');
+            summary.textContent = 'Runs ' + strategy + ' on ' + parts.join(' + ') + ' · paper account';
         }
 
         document.querySelectorAll('input[name="UniverseSource"]').forEach(radio => radio.addEventListener('change', updateSourceParts));
         document.getElementById('ScreenerFilter')?.addEventListener('input', updateRunSummary);
         document.getElementById('AllowExtendedHoursTradingCheckbox')?.addEventListener('change', updateExtendedHoursExecution);
+        document.getElementById('EntryOrderTypeDropdown')?.addEventListener('change', updateOrderRulesSummary);
+        document.getElementById('OrderExpirationDropdown')?.addEventListener('change', updateOrderRulesSummary);
         updateExtendedHoursExecution();
         updateNewsToggle();
         updateSourceParts();

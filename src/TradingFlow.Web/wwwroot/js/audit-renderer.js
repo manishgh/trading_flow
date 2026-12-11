@@ -14,9 +14,21 @@ export function renderAuditRecords(body, records) {
     if (existing?.dataset.signature === signature) return existing;
     const row = node('tr', undefined, 'audit-table-row');
     Object.assign(row.dataset, { id: key, signature, decision: record.decision.toLowerCase(), reason: record.reasonKey, ticker: record.ticker });
-    for (const text of [record.localTime, record.ticker, record.strategy, record.decision]) row.append(node('td', text, 'audit-cell'));
+    row.append(
+      node('td', record.localTime, 'audit-cell nowrap muted'),
+      node('td', record.ticker, 'audit-cell strong'),
+      node('td', record.strategy, 'audit-cell')
+    );
+    const decisionCell = node('td', undefined, 'audit-cell');
+    const decisionTone = record.decision === 'Accepted' || record.decision === 'ExitSubmitted'
+      ? 'accepted'
+      : record.decision === 'Rejected' || record.decision === 'ExitRejected'
+        ? 'rejected'
+        : 'pending';
+    decisionCell.append(node('span', record.decision, `audit-decision-pill ${decisionTone}`));
+    row.append(decisionCell);
     const evidence = node('td', undefined, 'audit-cell');
-    evidence.append(node('div', record.reason));
+    evidence.append(node('div', record.reason, 'audit-reason-main'));
     if (record.rawReason) evidence.append(node('code', record.rawReason));
     if (record.gateEvidence?.length) {
       const table = node('table', undefined, 'gate-evidence');
@@ -30,16 +42,19 @@ export function renderAuditRecords(body, records) {
       }
       evidence.append(table);
     }
-    evidence.append(node('div', record.explanation, 'muted audit-note'));
-    const chips = node('div');
-    for (const chip of record.chips ?? []) {
-      const label = node('span', `${chip.label}: ${chip.value}`, `audit-chip${chip.passed ? '' : ' fail'}`);
-      chips.append(label);
+    if (record.explanation) evidence.append(node('div', record.explanation, 'muted audit-note'));
+    if (record.chips?.length) {
+      const chips = node('div', undefined, 'audit-chip-row');
+      for (const chip of record.chips) {
+        const label = node('span', `${chip.label}: ${chip.value}`, `audit-chip${chip.passed ? '' : ' fail'}`);
+        chips.append(label);
+      }
+      evidence.append(chips);
     }
-    evidence.append(chips); row.append(evidence);
-    const cell = node('td', undefined, 'audit-cell wide'), detail = node('details');
+    row.append(evidence);
+    const cell = node('td', undefined, 'audit-cell wide'), detail = node('details', undefined, 'audit-json-toggle');
     detail.open = existing?.querySelector('details')?.open ?? false;
-    detail.append(node('summary', 'View Signal Evaluation'), node('pre', record.signalJson, 'audit-json'));
+    detail.append(node('summary', 'Inspect JSON'), node('pre', record.signalJson, 'audit-json'));
     cell.append(detail); row.append(cell);
     if (existing?.contains(document.activeElement)) {
       const hadSummaryFocus = document.activeElement?.tagName === 'SUMMARY';
@@ -64,8 +79,11 @@ export function renderAuditReasons(container, reasons) {
     const button = old.get(reason.reasonKey) ?? node('button', undefined, 'audit-reason-card');
     button.type = 'button'; button.dataset.reasonCard = reason.reasonKey;
     if (button.dataset.signature !== signature) {
-      button.replaceChildren(node('div', reason.displayReason, 'audit-reason-title'),
-        node('div', `${reason.count} rejected (${reason.percentOfRejected}%)`, 'muted'), node('code', reason.exampleReason));
+      button.title = reason.exampleReason || '';
+      button.replaceChildren(
+        node('span', reason.displayReason, 'audit-reason-title'),
+        node('span', `${reason.count} (${reason.percentOfRejected}%)`, 'audit-reason-count')
+      );
       button.dataset.signature = signature;
     }
     return button;

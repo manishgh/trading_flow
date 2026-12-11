@@ -828,10 +828,45 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
 .lab-page .lab-tweak-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 0.75rem; color: var(--muted); }
 .lab-page .lab-tweak-grid .lab-tweak-check { flex-direction: row; align-items: center; gap: 6px; padding-top: 18px; color: var(--ink); }
 .lab-page .lab-tweak-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
-.lab-page .lab-run-actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1fr 1.4fr; gap: 8px; margin-bottom: 4px; }
+.lab-page .lab-run-actions { grid-column: 1 / -1; display: grid; grid-template-columns: 1.4fr 1fr; gap: 8px; margin-bottom: 4px; }
 .lab-page .lab-saved-plans-drawer { grid-column: 1 / -1; margin-top: 4px; }
 .lab-page .lab-saved-plans-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
 .lab-page .lab-saved-plans-row select { flex: 1 1 auto; }
+
+/* Streamlined Crisp Modern Light Strategy Runs (/Paper) */
+.paper-page .paper-card-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px;
+  padding: 14px 18px; border-bottom: 1px solid var(--line);
+}
+.paper-page .paper-card-bar h2 { margin: 0; font-size: 1rem; }
+.paper-page .paper-sections { display: flex; flex-direction: column; }
+.paper-page .paper-section { padding: 16px 18px; border-bottom: 1px solid var(--line); }
+.paper-page .paper-section:last-child { border-bottom: 0; }
+.paper-page .paper-section-compact { padding: 12px 18px; }
+.paper-page .paper-section .section-heading { margin: 0 0 10px; font-size: 0.82rem; letter-spacing: 0.02em; }
+.paper-page .paper-source-row { margin-bottom: 12px; }
+.paper-page .paper-grid-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+.paper-page .paper-grid-2 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.paper-page .paper-grid-2 label { font-size: 0.76rem; font-weight: 600; color: var(--muted); margin: 0; }
+.paper-page .paper-inline-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 10px; }
+.paper-page .paper-order-rules > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; cursor: pointer; list-style: none;
+}
+.paper-page .paper-order-rules > summary::-webkit-details-marker { display: none; }
+.paper-page .paper-order-rules > summary .section-heading { margin: 0; }
+.paper-page .paper-order-summary { font-size: 0.8rem; }
+.paper-page .paper-start-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.paper-page .paper-drawer { padding: 12px 16px; }
+.paper-page .paper-drawer > summary {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  cursor: pointer; font-weight: 600; font-size: 0.9rem;
+}
+.paper-page .paper-drawer-body { margin-top: 12px; }
+.paper-page .paper-drawer-meta { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; font-size: 0.8rem; }
+.paper-page .paper-limits { width: auto; min-width: 280px; border-radius: 10px; }
+@media (max-width: 700px) {
+  .paper-page .paper-grid-2 { grid-template-columns: minmax(0, 1fr); }
+}
 
 /* Zero horizontal overflow on /Desk at 1024px tablet/laptop widths */
 @media (max-width: 1200px) {
