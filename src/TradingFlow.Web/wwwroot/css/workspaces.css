@@ -868,6 +868,30 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
   .paper-page .paper-grid-2 { grid-template-columns: minmax(0, 1fr); }
 }
 
+/* Compact 1-line status bars on Trading (/Orders) so Positions & Orders sit above the fold */
+.orders-page .orders-page-head { padding: 10px 24px 8px; margin-bottom: 0; align-items: center; }
+.orders-page .orders-head-title { display: flex; align-items: center; gap: 10px; }
+.orders-page .orders-head-title h1 { margin: 0; font-size: 1.35rem; }
+.orders-page .orders-compact-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px 22px;
+  padding: 7px 14px; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--panel);
+}
+.orders-page .orders-account.orders-compact-strip { margin: 0 24px 10px; }
+.orders-page .orders-account.orders-compact-strip > .orders-strip-item {
+  display: flex; align-items: baseline; gap: 6px; padding: 0; border: 0; min-width: 0;
+}
+.orders-page .positions-summary.orders-compact-strip {
+  margin: 0 0 8px; background: var(--panel-subtle);
+}
+.orders-page .orders-strip-item { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.orders-page .orders-strip-item .micro-label { font-size: 0.72rem; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.03em; }
+.orders-page .orders-strip-item .metric-value { font-size: 0.92rem; font-weight: 700; line-height: 1.3; letter-spacing: 0; }
+.orders-page .orders-strip-item .metric-detail { font-size: 0.8rem; }
+.orders-page .orders-strip-item.is-attention .metric-value { color: var(--warn-ink, var(--bad)); }
+.orders-page .orders-positions-head { padding: 10px 0 8px; }
+.orders-page .orders-positions-head h2 { margin: 0; font-size: 1.05rem; }
+
 /* Zero horizontal overflow on /Desk at 1024px tablet/laptop widths */
 @media (max-width: 1200px) {
   .workspace-app .watch-desk .watch-table { min-width: 0; }
