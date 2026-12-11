@@ -441,6 +441,19 @@ p.stock-chart-context, p.stock-chart-source, p.stock-chart-note {
     border-color: var(--accent);
 }
 
+.stock-chart-marker-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin-left: 6px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--muted);
+    white-space: nowrap;
+}
+.stock-chart-marker-key .marker-dot-news { color: var(--stock-chart-level-a, #2563eb); }
+.stock-chart-marker-key .marker-dot-earn { color: var(--stock-chart-level-b, #b45309); }
+
 @media (max-width: 600px) {
     .stock-chart-controls label,
     .stock-chart-study-toolbar label { flex-basis: 100px; max-width: none; }

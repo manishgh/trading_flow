@@ -57,14 +57,15 @@ window.createDeskMarketView = ({ el, getSnapshot, isConnected }) => {
         const priceName=quoted?'midpoint '+money(price)+(quoteIsOld(row)?' (older quote, '+when(row.quote.timestamp)+')':''):'previous close '+money(price);
         const warming=row.observation?.state==='insufficient'?' · few daily candles, the value is still settling':'';
         if(!cell.childElementCount)cell.append(...rowTrends.map(()=>{const chip=document.createElement('span');chip.className='watch-trend-chip';return chip;}));
+        const smaShort=[Number.isFinite(technical?.sma10)?'SMA 10 '+money(technical.sma10):'',Number.isFinite(technical?.sma20)?'SMA 20 '+money(technical.sma20):''].filter(Boolean).join(' · ');
         rowTrends.forEach(([key,short,name],index)=>{
             // With fewer than 50 daily candles (no SMA 50 yet) an EMA 21 still follows its starting average too closely to show.
             const chip=cell.children[index], value=key==='ema21'&&technical?.sma50==null?null:technical?.[key];
             const known=Number.isFinite(value)&&value>0&&price>0, above=known&&price>=value;
             chip.textContent=short+(known?above?'▲':'▼':'—');
             chip.dataset.trend=known?above?'above':'below':'none';
-            chip.title=known?name+' (day) '+money(value)+' · '+priceName+' is '+number(Math.abs(price/value-1)*100)+'% '+(above?'above':'below')+warming+' · '+dailyTechnicalDetail(row)
-                :name+' (day) has no value yet · '+dailyTechnicalDetail(row);
+            chip.title=known?name+' (day) '+money(value)+' · '+priceName+' is '+number(Math.abs(price/value-1)*100)+'% '+(above?'above':'below')+(smaShort?' · '+smaShort:'')+warming+' · '+dailyTechnicalDetail(row)
+                :name+' (day) has no value yet'+(smaShort?' · '+smaShort:'')+' · '+dailyTechnicalDetail(row);
         });
     }
 

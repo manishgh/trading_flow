@@ -353,6 +353,7 @@ builder.Services.AddScoped<EarningsViewService>();
 builder.Services.AddSingleton<WarmupServiceClient>();
 builder.Services.AddSingleton<DeskTicketPlanService>();
 builder.Services.AddSingleton<OrderTicketPlanService>();
+builder.Services.AddSingleton(new DailyObservationOptions(ConcurrentLoads: 4, MaxBatchSize: 25));
 builder.Services.AddSingleton<DailyObservationService>();
 builder.Services.AddSingleton<IDailyObservationService>(sp => sp.GetRequiredService<DailyObservationService>());
 builder.Services.AddSingleton<WishlistDeskService>();

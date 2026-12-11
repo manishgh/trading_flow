@@ -29,7 +29,7 @@
         swing: '64-session lookback', week: 'week lookback', month: 'month lookback', year: 'year lookback'
     };
     const defaults = { interval: '5m', session: 'regular', structure: 'auto', lookback: 'swing' };
-    const historyPageLimit = 3;
+    const historyPageLimit = 8;
 
     // Express the same instant in New York and Berlin, with each zone's historical daylight saving rules.
     function localClocks(time, fraction = '') {
@@ -809,7 +809,9 @@
                     if (!pointerMoved) return;
                     pointerMoved = false;
                     if (start !== selected) inspect(start);
-                }, privateLayer ? updatePrivateWindow : undefined);
+                }, privateLayer ? updatePrivateWindow : undefined, () => {
+                    if (!paging && !historyExpired) void loadEarlier();
+                });
                 if (pendingTradePlan) plot.setTradePlanLevels(pendingTradePlan);
                 if (highlightedOverlay) plot.setHighlightedOverlay(highlightedOverlay);
             }
@@ -900,6 +902,7 @@
                 const prior = currentBars.length;
                 paint(true);
                 const count = currentBars.length - prior;
+                if (count === 0) historyExpired = true;
                 const unit = key.interval === '1w' ? 'weeks' : 'candles';
                 get('history-status').textContent = count > 0 ? count + ' earlier ' + unit + ' loaded' : 'No earlier ' + unit + ' in this page';
                 if (olderPages.length >= historyPageLimit && page.historyCursor) {
@@ -964,7 +967,7 @@
             indicatorLibrary.remember({
                 ...Object.fromEntries(Object.keys(defaults).map(name => [name, get(name).value])),
                 session: preservedSession ?? get('session').value,
-                preset: get('preset').value, indicators: studies.chosen(), layers
+                preset: get('preset').value, indicators: studies.chosen(), layers, newsLayerOptIn: true
             });
         }
 
@@ -986,7 +989,8 @@
             }
             for (const checkbox of layerFields) {
                 const name = checkbox.dataset.chartLayer;
-                checkbox.checked = typeof settings.layers?.[name] === 'boolean' ? settings.layers[name] : checkbox.defaultChecked;
+                const saved = name === 'news' && !settings.newsLayerOptIn ? undefined : settings.layers?.[name];
+                checkbox.checked = typeof saved === 'boolean' ? saved : checkbox.defaultChecked;
                 layers[name] = checkbox.checked;
             }
             const indicators = query.has('indicators')

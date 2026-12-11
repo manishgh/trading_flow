@@ -4,7 +4,7 @@
     // Indicator families. "period" holds [smallest, largest, default]; a family without it has fixed parameters.
     // "ownInterval" families may be calculated on a longer interval than the candles.
     const families = {
-        sma: { label: 'SMA', group: 'Trend', display: 'price', unit: 'USD', period: [2, 250, 50], ownInterval: true, spare: [200, 20, 100],
+        sma: { label: 'SMA', group: 'Trend', display: 'price', unit: 'USD', period: [2, 250, 50], ownInterval: true, spare: [200, 20, 10, 100],
             description: period => `Arithmetic mean of the last ${period} completed closes.` },
         ema: { label: 'EMA', group: 'Trend', display: 'price', unit: 'USD', period: [2, 250, 21], ownInterval: true, spare: [9, 50, 200],
             description: period => `Exponential average of completed closes with a ${period}-bar period.` +
@@ -435,10 +435,13 @@
             const entry = families[family];
             const others = selected.map(study);
             const periods = entry.period ? [entry.period[2], ...(entry.spare ?? [])] : [null];
+            const candleInterval = get('interval').value;
             let problem = '';
             for (const period of periods) {
-                const next = study(tokenOf(family, period, '', entry.readout));
-                problem = refusal(next, others, get('interval').value);
+                // Default long moving averages (SMA 50 / SMA 200) to Daily bars when added on intraday charts so they plot reliably.
+                const defaultSource = family === 'sma' && period >= 50 && candleInterval !== '1d' && candleInterval !== '1w' ? '1d' : '';
+                const next = study(tokenOf(family, period, defaultSource, entry.readout));
+                problem = refusal(next, others, candleInterval);
                 if (!problem) { custom([...selected, next.token], 'Added ' + title(next) + '.'); return; }
             }
             get('study-feedback').textContent = problem;

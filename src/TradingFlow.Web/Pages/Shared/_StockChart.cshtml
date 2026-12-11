@@ -39,6 +39,9 @@
                         title="Load 5m Intraday Group: RTH VWAP, EMA 9, EMA 20, Same-time RVOL, ATR%">Intraday Group</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-quick-preset="swing_squeeze" aria-pressed="false"
                         title="Load 1d Swing Group: EMA 21, SMA 50, Bollinger 20/2, RSI 14, ATR%">Swing Group</button>
+                <span class="stock-chart-marker-key" title="Blue circles above candles mark News articles; amber squares mark Earnings releases.">
+                    <span class="marker-dot-news">●</span> News · <span class="marker-dot-earn">■</span> Earnings
+                </span>
             </div>
             <label><span>Preset</span>
                 <select class="input" data-chart-preset>
@@ -157,7 +160,7 @@
                 <label><input type="checkbox" data-chart-layer="volume" checked /> Volume</label>
                 <label title="Available on 1m, 5m and 15m charts"><input type="checkbox" data-chart-layer="forming" /> Forming candle preview</label>
                 <label><input type="checkbox" data-chart-layer="sessions" checked /> Extended-hours shading</label>
-                <label><input type="checkbox" data-chart-layer="news" checked /> News markers</label>
+                <label><input type="checkbox" data-chart-layer="news" /> News markers</label>
                 <label><input type="checkbox" data-chart-layer="earnings" checked /> Earnings markers</label>
             </div>
             <ul class="stock-chart-detail-list" data-chart-zones hidden></ul>

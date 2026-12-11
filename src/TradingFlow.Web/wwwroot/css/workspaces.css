@@ -874,7 +874,12 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
 .lab-page .lab-pair-2 .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .lab-page .lab-studio-fields label,
 .lab-page .lab-pair-2 label,
-.lab-page .lab-portfolio-settings label { font-size: 0.78rem; font-weight: 600; color: var(--muted); margin: 0; }
+.lab-page .lab-portfolio-settings label { display: inline-flex; align-items: center; gap: 4px; font-size: 0.78rem; font-weight: 600; color: var(--muted); margin: 0; }
+.lab-page .lab-tip {
+  display: inline-flex; align-items: center; justify-content: center;
+  font-size: 0.74rem; color: var(--color-accent, #1d4ed8); cursor: help; opacity: 0.8;
+}
+.lab-page .lab-tip:hover, .lab-page .lab-tip:focus-visible { opacity: 1; }
 .lab-page .lab-pair-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 /* Unified segmented pill track (Slide 1) */
 .lab-page .lab-seg-track {

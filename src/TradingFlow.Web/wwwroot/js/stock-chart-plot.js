@@ -108,22 +108,59 @@
         return ranges;
     }
 
+    // Subtle left-margin price tag for full-width levels (never covers recent right-edge candles) with vertical de-collision.
+    function drawLevelTag(ctx, width, y, text, color, align = 'left', placedY = null) {
+        if (!text || !Number.isFinite(y)) return;
+        if (placedY && placedY.some(prev => Math.abs(prev - y) < 18)) return;
+        if (placedY) placedY.push(y);
+        ctx.save();
+        ctx.font = '600 10px system-ui, -apple-system, sans-serif';
+        const padX = 5;
+        const boxH = 15;
+        const boxW = Math.ceil(ctx.measureText(text).width) + padX * 2;
+        const x = align === 'right' ? Math.max(4, width - boxW - 6) : 6;
+        const top = Math.max(2, y - boxH / 2);
+        if (align === 'right') {
+            ctx.fillStyle = color;
+            ctx.globalAlpha = 0.9;
+            ctx.beginPath();
+            ctx.roundRect ? ctx.roundRect(x, top, boxW, boxH, 4) : ctx.rect(x, top, boxW, boxH);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+        } else {
+            ctx.fillStyle = 'rgba(246, 247, 249, 0.88)';
+            ctx.globalAlpha = 1;
+            ctx.beginPath();
+            ctx.roundRect ? ctx.roundRect(x, top, boxW, boxH, 4) : ctx.rect(x, top, boxW, boxH);
+            ctx.fill();
+            ctx.strokeStyle = color;
+            ctx.globalAlpha = 0.35;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = color;
+        }
+        ctx.globalAlpha = 1;
+        ctx.textBaseline = 'middle';
+        ctx.fillText(text, x + padX, top + boxH / 2);
+        ctx.restore();
+    }
+
     // Draw only the part of a price band or level whose underlying data had become available.
-    function drawPriceRange(ctx, width, height, scale, candles, bars, start, end, lower, upper, color, highlighted = false) {
+    function drawPriceRange(ctx, width, height, scale, candles, bars, start, end, lower, upper, color, highlighted = false, label = '', placedY = null, subtle = false, extendToEdge = false) {
         if (!(end > start)) return;
         const left = Math.max(0, boundary(scale, bars, start));
-        const right = Math.min(width, boundary(scale, bars, end));
+        const right = extendToEdge ? width : Math.min(width, boundary(scale, bars, end));
         const top = candles.priceToCoordinate(upper);
         const bottom = candles.priceToCoordinate(lower);
         if (right <= left || bottom < 0 || top > height) return;
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
         if (upper !== lower) {
-            ctx.globalAlpha = highlighted ? .48 : .15;
+            ctx.globalAlpha = highlighted ? .48 : .18;
             ctx.fillRect(left, Math.max(0, top), right - left, Math.min(bottom, height) - Math.max(0, top));
         }
-        ctx.lineWidth = highlighted ? 2.5 : 1;
-        ctx.globalAlpha = highlighted ? 1 : .85;
+        ctx.lineWidth = highlighted ? 2.5 : subtle ? 1.0 : 1.65;
+        ctx.globalAlpha = highlighted ? 1 : subtle ? .48 : .88;
         ctx.beginPath();
         ctx.moveTo(left, top);
         ctx.lineTo(right, top);
@@ -132,29 +169,36 @@
             ctx.lineTo(right, bottom);
         }
         ctx.stroke();
+        if (label) drawLevelTag(ctx, width, top, label, color, 'left', placedY);
         ctx.lineWidth = 1;
         ctx.globalAlpha = 1;
     }
 
-    // Reserve a short price annotation after the last candle for current-only geometry.
-    function drawCurrentBand(ctx, width, height, scale, candles, bars, band, color, highlighted = false) {
-        const left = boundary(scale, bars, bars.at(-1).endMs);
+    // Extend current-only support/resistance/session levels cleanly across the full visible pane with a non-overlapping left-margin label.
+    function drawCurrentBand(ctx, width, height, scale, candles, bars, band, color, highlighted = false, label = '', placedY = null, subtle = false) {
         const isZone = band.upper > band.lower;
-        const right = Math.min(width, left + (isZone ? 40 : 20));
         const top = candles.priceToCoordinate(band.upper);
         const bottom = candles.priceToCoordinate(band.lower);
-        if (left < 0 || right <= left || bottom < 0 || top > height) return;
-        const y = Math.max(0, top);
-        const bandHeight = Math.max(2, Math.min(bottom, height) - y);
+        if (bottom < 0 || top > height) return;
+        const bandHeight = Math.max(2, Math.min(bottom, height) - Math.max(0, top));
+        ctx.strokeStyle = color;
         ctx.fillStyle = color;
-        ctx.globalAlpha = isZone ? (highlighted ? .48 : .28) : (highlighted ? .95 : .68);
-        ctx.fillRect(left, y, right - left, bandHeight);
         if (isZone) {
-            const border = highlighted ? 2.5 : 1;
-            ctx.globalAlpha = highlighted ? 1 : .95;
-            ctx.fillRect(left, y, right - left, border);
-            ctx.fillRect(left, y + bandHeight - border, right - left, border);
+            ctx.globalAlpha = highlighted ? .48 : .16;
+            ctx.fillRect(0, Math.max(0, top), width, bandHeight);
         }
+        ctx.lineWidth = highlighted ? 2.5 : subtle ? 1.0 : 1.5;
+        ctx.globalAlpha = highlighted ? 1 : subtle ? .48 : .85;
+        ctx.beginPath();
+        ctx.moveTo(0, top);
+        ctx.lineTo(width, top);
+        if (isZone) {
+            ctx.moveTo(0, bottom);
+            ctx.lineTo(width, bottom);
+        }
+        ctx.stroke();
+        if (label) drawLevelTag(ctx, width, top, label, color, 'left', placedY);
+        ctx.lineWidth = 1;
         ctx.globalAlpha = 1;
     }
 
@@ -246,23 +290,45 @@
                     }
                     ctx.globalAlpha = 1;
                 }
+                const shortLevel = (key, label, value) => {
+                    const tag = key === 'prior_session_high' ? 'Prev High'
+                        : key === 'prior_session_low' ? 'Prev Low'
+                        : key === 'prior_week_high' ? 'Wk High'
+                        : key === 'prior_week_low' ? 'Wk Low'
+                        : key === 'opening_range_high' ? 'OR High'
+                        : key === 'opening_range_low' ? 'OR Low'
+                        : key === 'premarket_high' ? 'PM High'
+                        : key === 'premarket_low' ? 'PM Low'
+                        : label;
+                    return Number.isFinite(value) ? `${tag} $${Number(value).toFixed(2)}` : tag;
+                };
+                const placedY = [];
+                const lastBarEnd = bars.at(-1)?.endMs ?? Infinity;
                 for (const band of model.zones) {
                     if (!model.layers[band.type] || model.hiddenZones.has(band.id)) continue;
                     const color = colors[band.type === 'support' ? 'up' : 'down'];
                     const highlighted = model.highlightedOverlay === 'support' && band.type === 'support';
-                    if (band.currentOnly) drawCurrentBand(ctx, width, height, scale, candles, bars, band, color, highlighted);
-                    else drawPriceRange(ctx, width, height, scale, candles, bars, band.start, band.end, band.lower, band.upper, color, highlighted);
+                    const isActive = band.currentOnly || band.end >= lastBarEnd;
+                    const zoneLabel = isActive ? `${band.type === 'support' ? 'Support' : 'Resist'} $${Number(band.upper).toFixed(2)}` : '';
+                    if (band.currentOnly) drawCurrentBand(ctx, width, height, scale, candles, bars, band, color, highlighted, zoneLabel, placedY, false);
+                    else drawPriceRange(ctx, width, height, scale, candles, bars, band.start, band.end, band.lower, band.upper, color, highlighted, zoneLabel, placedY, false, isActive);
                 }
                 for (const level of model.levels) {
                     if (model.hiddenLevels.has(level.key)) continue;
                     const color = colors[levelSwatches[level.key] || 'levelC'];
                     ctx.setLineDash([4, 4]);
-                    for (const range of level.ranges) {
+                    for (let i = 0; i < level.ranges.length; i++) {
+                        const range = level.ranges[i];
+                        const isLatest = i === level.ranges.length - 1 && !level.currentOnly;
+                        const rangeLabel = isLatest ? shortLevel(level.key, level.label, range.value) : '';
                         drawPriceRange(ctx, width, height, scale, candles, bars,
-                            range.start, range.end, range.value, range.value, color);
+                            range.start, range.end, range.value, range.value, color, false, rangeLabel, placedY, true, isLatest);
                     }
-                    if (level.currentOnly) drawCurrentBand(ctx, width, height, scale, candles, bars,
-                        { upper: level.value, lower: level.value }, color);
+                    if (level.currentOnly) {
+                        const currentLabel = shortLevel(level.key, level.label, level.value);
+                        drawCurrentBand(ctx, width, height, scale, candles, bars,
+                            { upper: level.value, lower: level.value }, color, false, currentLabel, placedY, true);
+                    }
                     drawReconstructedCurve(ctx, width, scale, candles, bars, level.curve, color);
                 }
                 ctx.restore();
@@ -304,9 +370,9 @@
     function attachStudyLine(component, scale, model, colors) {
         let refresh;
         const renderer = {
-            // Keep the first valid point and avoid connecting across unknown samples or calculation segments.
+            // Keep the first valid point, avoid connecting across gaps, and pin an edge tag if a price overlay sits off-screen.
             draw(target) {
-                target.useMediaCoordinateSpace(({ context: ctx }) => {
+                target.useMediaCoordinateSpace(({ context: ctx, mediaSize: { width, height } }) => {
                     const range = scale.getVisibleLogicalRange();
                     if (!range) return;
                     const begin = Math.max(0, Math.floor(range.from) - 1);
@@ -316,12 +382,15 @@
                     const isMatch = Boolean(highlight) && matchesHighlightedStudy(study, highlight);
                     const isDimmed = Boolean(highlight) && !isMatch;
                     ctx.save();
-                    ctx.lineWidth = isMatch ? 3.0 : isDimmed ? 1.1 : (component.index === 0 ? 1.6 : 1.25);
+                    ctx.lineWidth = isMatch ? 3.2 : isDimmed ? 1.1 : (component.index === 0 ? 2.0 : 1.4);
                     ctx.setLineDash(isMatch ? [] : dash);
                     ctx.globalAlpha = isDimmed ? 0.28 : 1.0;
                     ctx.strokeStyle = colors[color];
                     ctx.beginPath();
                     let lastY;
+                    let latestVal;
+                    let latestCoordY;
+                    let anyInViewport = false;
                     for (let offset = begin; offset <= end; offset++) {
                         const bar = model.timeline[offset];
                         const point = study.points.get(bar.startMs);
@@ -333,6 +402,9 @@
                         const x = logicalCoordinate(scale, offset);
                         const y = series.priceToCoordinate(value);
                         if (!Number.isFinite(y)) continue;
+                        latestVal = value;
+                        latestCoordY = y;
+                        if (y >= 0 && y <= height) anyInViewport = true;
                         if (lastY === undefined || point.segmentStart) {
                             ctx.moveTo(x - .6, y);
                         } else if (study.source && study.sourceInterval !== study.chartInterval) {
@@ -342,6 +414,13 @@
                         lastY = y;
                     }
                     ctx.stroke();
+                    // If a price overlay (e.g. SMA 200 on a high-beta stock) lies completely above or below the visible scale, pin an edge pill.
+                    if (!anyInViewport && index === 0 && study.display === 'price' && Number.isFinite(latestVal) && Number.isFinite(latestCoordY)) {
+                        const above = latestCoordY < 0;
+                        const edgeY = above ? 12 + (study.slot % 3) * 19 : height - 12 - (study.slot % 3) * 19;
+                        const label = `${above ? '↑' : '↓'} ${study.name} $${latestVal.toFixed(2)}`;
+                        drawLevelTag(ctx, width, edgeY, label, colors[color] || '#1d4ed8', 'right');
+                    }
                     ctx.restore();
                 });
             }
@@ -390,7 +469,7 @@
     }
 
     // Build the real Lightweight Charts panes once per mounted control and expose plot operations.
-    function createPlot(element, onInspect, onVisibleRange) {
+    function createPlot(element, onInspect, onVisibleRange, onNeedEarlier) {
         const library = window.LightweightCharts;
         const chartRoot = element.closest('[data-stock-chart]');
         const colors = palette(chartRoot);
@@ -546,10 +625,15 @@
             return first && last && first.startMs < last.endMs ? { fromMs: first.startMs, toMs: last.endMs } : null;
         }
 
-        // Only page-owned contexts observe the visible completed range as it pans or zooms.
-        function reportVisibleRange() { onVisibleRange?.(visibleBounds()); }
+        // Only page-owned contexts observe the visible completed range as it pans or zooms; panning near left edge auto-loads earlier candles.
+        function reportVisibleRange(range) {
+            onVisibleRange?.(visibleBounds());
+            if (onNeedEarlier && model.bars.length > 0 && range && range.from < 8) {
+                onNeedEarlier();
+            }
+        }
 
-        if (onVisibleRange) scale.subscribeVisibleLogicalRangeChange(reportVisibleRange);
+        if (onVisibleRange || onNeedEarlier) scale.subscribeVisibleLogicalRangeChange(reportVisibleRange);
 
         // Draw an outlined candle in its own series without changing completed candles, studies or cursor selection.
         function setForming(preview) {
@@ -806,7 +890,7 @@
                 theme.disconnect();
                 media.removeEventListener('change', themeChanged);
                 scale.unsubscribeSizeChange(clearCrosshair);
-                if (onVisibleRange) scale.unsubscribeVisibleLogicalRangeChange(reportVisibleRange);
+                if (onVisibleRange || onNeedEarlier) scale.unsubscribeVisibleLogicalRangeChange(reportVisibleRange);
                 chart.remove();
             }
         };

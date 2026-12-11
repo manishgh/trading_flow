@@ -240,24 +240,36 @@
             </div>
         </fieldset>
 
-        @* 4. Capital & Costs (Clean 2-column studio grid) *@
+        @* 4. Capital & Costs (Clean 2-column studio grid with plain-English tooltips) *@
         <fieldset class="lab-block lab-portfolio-settings">
             <legend class="section-heading">Capital &amp; costs</legend>
             <div class="lab-pair-2">
                 <div class="field">
-                    <label for="StartingCapital">Capital ($)</label>
+                    <label for="StartingCapital">
+                        Capital ($)
+                        <span class="lab-tip" tabindex="0" data-tooltip="Starting virtual equity for each strategy portfolio in this backtest." title="Starting virtual equity for each strategy portfolio in this backtest.">ⓘ</span>
+                    </label>
                     <input class="input" id="StartingCapital" name="StartingCapital" type="number" min="0.01" step="any" value="@profile?.Portfolio.StartingCapital.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
                 </div>
                 <div class="field">
-                    <label for="AccountRiskBudgetPct">Risk / trade (%)</label>
+                    <label for="AccountRiskBudgetPct">
+                        Risk / trade (%)
+                        <span class="lab-tip" tabindex="0" data-tooltip="Max % of equity risked from entry to initial stop-loss. Share size = (Equity × Risk %) ÷ Stop distance." title="Max % of equity risked from entry to initial stop-loss. Share size = (Equity × Risk %) ÷ Stop distance.">ⓘ</span>
+                    </label>
                     <input class="input" id="AccountRiskBudgetPct" name="AccountRiskBudgetPct" type="number" min="0.01" max="100" step="any" value="@profile?.Portfolio.AccountRiskBudgetPct.ToString(System.Globalization.CultureInfo.InvariantCulture)" />
                 </div>
                 <div class="field">
-                    <label for="MaxConcurrentPositions">Max positions</label>
+                    <label for="MaxConcurrentPositions">
+                        Max positions
+                        <span class="lab-tip" tabindex="0" data-tooltip="Maximum number of open stocks held at the same time. New entries are skipped once all slots are full." title="Maximum number of open stocks held at the same time. New entries are skipped once all slots are full.">ⓘ</span>
+                    </label>
                     <input class="input" id="MaxConcurrentPositions" name="MaxConcurrentPositions" type="number" min="1" max="1000" step="1" value="@profile?.Portfolio.MaxConcurrentPositions" />
                 </div>
                 <div class="field">
-                    <label for="SelectedConfigPath">Cost profile</label>
+                    <label for="SelectedConfigPath">
+                        Cost profile
+                        <span class="lab-tip" tabindex="0" data-tooltip="Preset YAML defining broker commissions, slippage, and default portfolio sizing rules." title="Preset YAML defining broker commissions, slippage, and default portfolio sizing rules.">ⓘ</span>
+                    </label>
                     <select class="input" id="SelectedConfigPath" name="SelectedConfigPath">
                         @foreach (var config in Model.Configs)
                         {
@@ -276,7 +288,10 @@
                 </div>
             </div>
             <div class="field" style="margin-top: 8px;">
-                <label for="ExecutionReplayPolicyId">Fill policy</label>
+                <label for="ExecutionReplayPolicyId">
+                    Fill policy
+                    <span class="lab-tip" tabindex="0" data-tooltip="How historical orders fill on bars (e.g., next-session open with actual overnight gap fills vs. strategy default)." title="How historical orders fill on bars (e.g., next-session open with actual overnight gap fills vs. strategy default).">ⓘ</span>
+                </label>
                 <select class="input" id="ExecutionReplayPolicyId" name="ExecutionReplayPolicyId">
                     @foreach (var choice in TradingFlow.Web.Services.BacktestExecutionProfileResolver.Choices)
                     {
@@ -310,13 +325,6 @@
                     </button>
                 </div>
                 <div data-backtest-plan-preview aria-live="polite" style="overflow-wrap:anywhere"></div>
-                <details class="lab-optional lab-saved-plans-drawer" data-saved-plans-drawer hidden>
-                    <summary>Previously saved plans</summary>
-                    <div class="lab-saved-plans-row">
-                        <select class="input" id="SavedBacktestPlan" data-saved-backtest-plan><option value="">Select a saved plan</option></select>
-                        <button class="btn btn-secondary btn-sm" type="button" data-start-backtest-plan disabled>Start saved plan</button>
-                    </div>
-                </details>
             }
         </section>
     </form>

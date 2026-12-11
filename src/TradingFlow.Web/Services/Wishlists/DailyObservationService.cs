@@ -27,7 +27,8 @@ public sealed record DailyObservationOptions(
     int CachedSymbols = 1024,
     TimeSpan? LoadTimeout = null,
     TimeSpan? ReadyLifetime = null,
-    TimeSpan? RetryLifetime = null);
+    TimeSpan? RetryLifetime = null,
+    int MaxBatchSize = 1);
 
 /// <summary>
 /// Current, read-only daily observations. This owns neither subscriptions nor
@@ -112,17 +113,27 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
 
     private async Task WorkAsync()
     {
+        var maxBatch = Math.Clamp(options.MaxBatchSize, 1, 50);
         try
         {
-            await foreach (var entry in queue.Reader.ReadAllAsync(stopping.Token))
+            while (await queue.Reader.WaitToReadAsync(stopping.Token))
             {
-                DailyObservationResult result;
-                DateTimeOffset? nextClose = null;
+                var batch = new List<Entry>(maxBatch);
+                while (batch.Count < maxBatch && queue.Reader.TryRead(out var next))
+                    batch.Add(next);
+                if (batch.Count == 0) continue;
+
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
                 timeout.CancelAfter(options.LoadTimeout ?? TimeSpan.FromSeconds(60));
+                Dictionary<string, (DailyObservationResult Result, DateTimeOffset? NextClose)> outcomes;
                 try
                 {
-                    (result, nextClose) = await LoadAsync(entry.Symbol, timeout.Token);
+                    outcomes = batch.Count == 1
+                        ? new Dictionary<string, (DailyObservationResult, DateTimeOffset?)>(StringComparer.OrdinalIgnoreCase)
+                        {
+                            [batch[0].Symbol] = await LoadAsync(batch[0].Symbol, timeout.Token)
+                        }
+                        : await LoadBatchAsync(batch.Select(e => e.Symbol).ToArray(), timeout.Token);
                 }
                 catch (OperationCanceledException) when (stopping.IsCancellationRequested)
                 {
@@ -130,29 +141,134 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
                 }
                 catch (OperationCanceledException)
                 {
-                    result = new("unavailable", "Completed daily history timed out; it will be retried.");
-                    logger.LogWarning("Daily observation timed out for {Symbol}.", entry.Symbol);
+                    outcomes = batch.ToDictionary(
+                        e => e.Symbol,
+                        e =>
+                        {
+                            logger.LogWarning("Daily observation timed out for {Symbol}.", e.Symbol);
+                            return (new DailyObservationResult("unavailable", "Completed daily history timed out; it will be retried."), (DateTimeOffset?)null);
+                        },
+                        StringComparer.OrdinalIgnoreCase);
                 }
                 catch (Exception exception)
                 {
-                    result = new("unavailable", "Completed daily history or its exchange calendar is unavailable; it will be retried.");
-                    // Provider response bodies can contain sensitive context; only log the failure type.
-                    logger.LogWarning("Daily observation failed for {Symbol}: {FailureType}.", entry.Symbol, exception.GetType().Name);
+                    outcomes = batch.ToDictionary(
+                        e => e.Symbol,
+                        e =>
+                        {
+                            logger.LogWarning("Daily observation failed for {Symbol}: {FailureType}.", e.Symbol, exception.GetType().Name);
+                            return (new DailyObservationResult("unavailable", "Completed daily history or its exchange calendar is unavailable; it will be retried."), (DateTimeOffset?)null);
+                        },
+                        StringComparer.OrdinalIgnoreCase);
                 }
+
                 lock (gate)
                 {
                     var now = clock.GetUtcNow();
-                    entry.Result = result;
-                    entry.Loading = false;
-                    entry.ExpiresAt = now + (result.State is "ready" or "insufficient"
-                        ? options.ReadyLifetime ?? TimeSpan.FromMinutes(10)
-                        : options.RetryLifetime ?? TimeSpan.FromMinutes(1));
-                    if (nextClose is { } close && close < entry.ExpiresAt)
-                        entry.ExpiresAt = close;
+                    foreach (var entry in batch)
+                    {
+                        var (result, nextClose) = outcomes.TryGetValue(entry.Symbol, out var resolved)
+                            ? resolved
+                            : (new DailyObservationResult("unavailable", "Daily history was not returned for this symbol; it will be retried."), (DateTimeOffset?)null);
+                        entry.Result = result;
+                        entry.Loading = false;
+                        entry.ExpiresAt = now + (result.State is "ready" or "insufficient"
+                            ? options.ReadyLifetime ?? TimeSpan.FromMinutes(10)
+                            : options.RetryLifetime ?? TimeSpan.FromMinutes(1));
+                        if (nextClose is { } close && close < entry.ExpiresAt)
+                            entry.ExpiresAt = close;
+                    }
                 }
             }
         }
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
+    }
+
+    /// <summary>Loads authoritative completed daily indicators for a batch of symbols in one provider request while isolating per-symbol validation.</summary>
+    private async Task<Dictionary<string, (DailyObservationResult Result, DateTimeOffset? NextClose)>> LoadBatchAsync(
+        string[] symbols, CancellationToken token)
+    {
+        var cutoff = clock.GetUtcNow();
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(cutoff, Exchange).DateTime);
+        var start = today.AddDays(-RequiredSessions * 2 - 40);
+        var schedule = await calendar.LoadAsync(start, today, token);
+        var sessions = ValidateCalendar(schedule, start, today, clock.GetUtcNow());
+        var completed = sessions.Values.Where(x => x.TradingDay && x.CloseUtc <= cutoff)
+            .OrderBy(x => x.Date).TakeLast(RequiredSessions).ToArray();
+        var nextClose = sessions.Values.Where(x => x.TradingDay && x.CloseUtc > cutoff)
+            .Select(x => (DateTimeOffset?)x.CloseUtc).Min();
+        if (completed.Length != RequiredSessions)
+        {
+            return symbols.ToDictionary(
+                s => s,
+                _ => (new DailyObservationResult("unavailable", "The exchange calendar does not cover the daily warm-up window."), nextClose),
+                StringComparer.OrdinalIgnoreCase);
+        }
+
+        var expected = completed.ToDictionary(x => x.Date);
+        var perSymbol = symbols.ToDictionary(s => s, _ => new Dictionary<DateOnly, OhlcvBar>(), StringComparer.OrdinalIgnoreCase);
+        var invalidReason = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        await foreach (var bar in provider.Value.GetBarsAsync(symbols, ["1d"], Utc(completed[0].Date, TimeOnly.MinValue), cutoff, token))
+        {
+            if (!perSymbol.TryGetValue(bar.Ticker, out var barsByDate) || invalidReason.ContainsKey(bar.Ticker))
+                continue;
+            var date = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(bar.Timestamp, Exchange).DateTime);
+            if (!expected.TryGetValue(date, out var session)) continue;
+            if (bar.Timeframe != "1d" || bar.DataFeed != "sip" || bar.AdjustmentPolicy != "all" ||
+                bar.CoverageVerifiedThroughUtc is not { } coverage || coverage < session.CloseUtc ||
+                bar.KnownAtUtc > clock.GetUtcNow() || bar.Timestamp > cutoff ||
+                bar.Open <= 0 || bar.Close <= 0 || bar.Low <= 0 || bar.High < bar.Low ||
+                bar.High < Math.Max(bar.Open, bar.Close) || bar.Low > Math.Min(bar.Open, bar.Close) || bar.Volume < 0)
+            {
+                invalidReason[bar.Ticker] = "Daily history has unverified, future, or invalid market evidence.";
+                continue;
+            }
+            if (!barsByDate.TryAdd(date, bar))
+                invalidReason[bar.Ticker] = "Daily history contains conflicting rows for the same exchange session.";
+        }
+        token.ThrowIfCancellationRequested();
+
+        var observedAt = clock.GetUtcNow();
+        var profile = MarketEvidenceProfile.ProductionDefault.WithSessionSchedules(sessions.ToDictionary(x => x.Key,
+            x => new MarketSessionSchedule(x.Key, x.Value.TradingDay,
+                TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(x.Value.OpenUtc, Exchange).DateTime),
+                TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(x.Value.CloseUtc, Exchange).DateTime))));
+        var outcomes = new Dictionary<string, (DailyObservationResult, DateTimeOffset?)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sym in symbols)
+        {
+            if (invalidReason.TryGetValue(sym, out var reason))
+            {
+                outcomes[sym] = (new DailyObservationResult("unavailable", reason, ObservedAtUtc: observedAt), nextClose);
+                continue;
+            }
+            outcomes[sym] = BuildObservation(perSymbol[sym], completed, profile, observedAt, nextClose);
+        }
+        return outcomes;
+    }
+
+    private static (DailyObservationResult Result, DateTimeOffset? NextClose) BuildObservation(
+        Dictionary<DateOnly, OhlcvBar> barsByDate,
+        PreparationSession[] completed,
+        MarketEvidenceProfile profile,
+        DateTimeOffset observedAt,
+        DateTimeOffset? nextClose)
+    {
+        if (!barsByDate.ContainsKey(completed[^1].Date))
+            return (new("unavailable", "The latest completed exchange session is missing from daily history.", ObservedAtUtc: observedAt), nextClose);
+        var bars = barsByDate.OrderBy(x => x.Key).Select(x => x.Value).ToArray();
+        var first = barsByDate.Keys.Min();
+        if (completed.Any(x => x.Date >= first && !barsByDate.ContainsKey(x.Date)))
+            return (new("unavailable", "Daily history has a gap between completed exchange sessions.", ObservedAtUtc: observedAt), nextClose);
+        var snapshots = new IndicatorEngine(profile).Compute(bars);
+        var current = snapshots[^1];
+        decimal? gap = bars.Length >= 2 ? (bars[^1].Open / bars[^2].Close - 1m) * 100m : null;
+        var volatility = ComputeVolatility(bars);
+        if (bars.Length < RequiredSessions)
+            return (new("insufficient", $"{bars.Length}/{RequiredSessions} real completed daily sessions; observation is warming. No pre-listing history is synthesized.",
+                current, ObservedAtUtc: observedAt, CompletedSessionGapPercent: gap, Volatility: volatility), nextClose);
+        return (new("ready", $"Completed SIP/all daily indicators through {completed[^1].Date:yyyy-MM-dd}. Select a strategy to evaluate its conditions.",
+            current, observedAt, gap, volatility), nextClose);
     }
 
     /// <summary>Loads authoritative completed daily indicators only; selected strategy checks belong to the shared decision kernel.</summary>
