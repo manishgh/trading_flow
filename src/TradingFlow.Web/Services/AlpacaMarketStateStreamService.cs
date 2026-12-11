@@ -894,6 +894,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
                     subscriptionGeneration,
                     activeSubscriptions,
                     workTracker,
+                    resetPreviewWarmth: result.Disposition != MarketBarDisposition.GapDetected,
                     cancellationToken);
             }
         }
@@ -913,17 +914,20 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
                     subscriptionGeneration,
                     activeSubscriptions,
                     workTracker,
+                    resetPreviewWarmth: true,
                     cancellationToken);
             }
         }
     }
 
-    // Clear partial trade coverage before dispatching the existing canonical repair.
+    // Dispatch canonical repair; IsChartSymbolRepairing already suppresses preview while repair runs, while quiet-minute
+    // GapDetected repairs keep prior preview warmth intact upon clean REST confirmation so pre-market previews stay live.
     private void ScheduleRepair(
         string symbol,
         long subscriptionGeneration,
         ConcurrentDictionary<string, long> activeSubscriptions,
         ConnectionWorkTracker workTracker,
+        bool resetPreviewWarmth,
         CancellationToken cancellationToken)
     {
         var normalized = Normalize(symbol);
@@ -933,7 +937,10 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         }
 
         var preview = Volatile.Read(ref chartPreview);
-        preview?.MarkWarm(AlpacaSymbolMapper.ToCanonicalSymbol(normalized), subscriptionGeneration, null);
+        if (resetPreviewWarmth)
+        {
+            preview?.MarkWarm(AlpacaSymbolMapper.ToCanonicalSymbol(normalized), subscriptionGeneration, null);
+        }
 
         if (!workTracker.TryRun(
                 normalized,
@@ -943,18 +950,20 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
                     subscriptionGeneration,
                     activeSubscriptions,
                     preview,
+                    resetPreviewWarmth,
                     cancellationToken)))
         {
             repairsInProgress.TryRemove(normalized, out _);
         }
     }
 
-    // Successful, still-owned reconciliation establishes a fresh start for full-minute preview coverage.
+    // Successful, still-owned reconciliation restores preview warmth when reset, and fails closed if repair throws.
     private async Task RepairAsync(
         string symbol,
         long subscriptionGeneration,
         ConcurrentDictionary<string, long> activeSubscriptions,
         SipFormingBook? preview,
+        bool resetPreviewWarmth,
         CancellationToken cancellationToken)
     {
         try
@@ -979,7 +988,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
                 return;
             }
 
-            if (!marketState.RequiresRepair(symbol))
+            if (resetPreviewWarmth && !marketState.RequiresRepair(symbol))
                 preview?.MarkWarm(AlpacaSymbolMapper.ToCanonicalSymbol(symbol), subscriptionGeneration, timeProvider.GetUtcNow());
             logger.LogInformation("Repaired market-state history for {Symbol} from REST.", symbol);
         }
@@ -988,6 +997,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         }
         catch (Exception exception)
         {
+            preview?.MarkWarm(AlpacaSymbolMapper.ToCanonicalSymbol(symbol), subscriptionGeneration, null);
             logger.LogError(exception, "REST market-state repair failed for {Symbol}; strategy snapshots remain unavailable.", symbol);
         }
         finally

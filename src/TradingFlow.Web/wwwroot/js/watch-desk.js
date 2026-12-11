@@ -616,7 +616,7 @@
         if(el('inspector-body'))el('inspector-body').hidden=!row;
         if(el('inspector-empty'))el('inspector-empty').hidden=Boolean(row);
         syncChart(row?.membership.symbol ?? null);
-        syncChartLiveQuote(row ?? null, Boolean(row && isStreaming(row)));
+        syncChartLiveQuote(row ?? null, Boolean(row && isStreaming(row)), snapshot?.session || '');
         void syncChartTradePlan(row ?? null);
         if(!row){text('symbol','Choose a stock');text('name','Select a row to see its price, holding and news.');text('mid','—');text('prev-close','');updateFocusInfoTooltip(null);return;}
         text('symbol',row.membership.symbol);text('name',row.membership.name||row.membership.wishlists.map(x=>x.name).join(' · ')||'Finviz discovery');

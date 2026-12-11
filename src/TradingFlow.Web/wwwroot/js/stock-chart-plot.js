@@ -515,6 +515,13 @@
         let liveQuote = null;
         let liveQuoteLine = null;
         let liveQuoteRendered = null;
+        let lastFormingKey = '';
+        let suppressingRangeEvents = false;
+        let userInteracted = false;
+        const markUserInteracted = () => { userInteracted = true; };
+        element.addEventListener('pointerdown', markUserInteracted, { passive: true });
+        element.addEventListener('wheel', markUserInteracted, { passive: true });
+        element.addEventListener('touchstart', markUserInteracted, { passive: true });
         const markers = library.createSeriesMarkers(candles, [], { autoScale: false });
         const refreshShading = attachShading(candles, scale, model, colors);
 
@@ -542,7 +549,7 @@
             const options = {
                 price: liveQuote.price,
                 color,
-                lineWidth: 1,
+                lineWidth: 2,
                 lineStyle: library.LineStyle.Dashed,
                 axisLabelVisible: true,
                 title: liveQuote.label
@@ -677,31 +684,45 @@
             return first && last && first.startMs < last.endMs ? { fromMs: first.startMs, toMs: last.endMs } : null;
         }
 
-        // Only page-owned contexts observe the visible completed range as it pans or zooms; panning near left edge auto-loads earlier candles.
+        // Only page-owned contexts observe the visible completed range as it pans or zooms; user panning near left edge auto-loads earlier candles.
         function reportVisibleRange(range) {
+            if (suppressingRangeEvents) return;
             onVisibleRange?.(visibleBounds());
-            if (onNeedEarlier && model.bars.length > 0 && range && range.from < 8) {
+            if (onNeedEarlier && userInteracted && model.bars.length > 0 && range && range.from < 3) {
                 onNeedEarlier();
             }
         }
 
         if (onVisibleRange || onNeedEarlier) scale.subscribeVisibleLogicalRangeChange(reportVisibleRange);
 
-        // Draw an outlined candle in its own series without changing completed candles, studies or cursor selection.
+        // Draw an outlined candle in its own series without changing completed candles, studies, cursor selection or user scroll position.
         function setForming(preview) {
-            if (!preview && !formingSeries) return;
+            const formingKey = preview ? `${preview.startUtc}|${preview.open}|${preview.high}|${preview.low}|${preview.close}` : '';
+            if (formingKey === lastFormingKey) return;
+            if (!preview && !formingSeries) { lastFormingKey = ''; return; }
+            lastFormingKey = formingKey;
             const range = scale.getVisibleLogicalRange();
-            if (!formingSeries) {
-                formingSeries = chart.addSeries(library.CandlestickSeries, {
-                    priceLineVisible: false, lastValueVisible: false, upColor: 'transparent', downColor: 'transparent',
-                    borderUpColor: colors.up, borderDownColor: colors.down, wickUpColor: colors.up, wickDownColor: colors.down
-                });
+            suppressingRangeEvents = true;
+            try {
+                if (!formingSeries) {
+                    formingSeries = chart.addSeries(library.CandlestickSeries, {
+                        priceLineVisible: false, lastValueVisible: false, upColor: 'transparent', downColor: 'transparent',
+                        borderUpColor: colors.up, borderDownColor: colors.down, wickUpColor: colors.up, wickDownColor: colors.down
+                    });
+                }
+                const time = preview ? Date.parse(preview.startUtc) / 1000 : null;
+                formingSeries.setData(preview ? [{
+                    time, open: preview.open, high: preview.high, low: preview.low, close: preview.close
+                }] : []);
+                if (range && model.bars.length) {
+                    const after = scale.getVisibleLogicalRange();
+                    if (!after || Math.abs(after.from - range.from) > 0.01 || Math.abs(after.to - range.to) > 0.01) {
+                        scale.setVisibleLogicalRange(range);
+                    }
+                }
+            } finally {
+                suppressingRangeEvents = false;
             }
-            const time = preview ? Date.parse(preview.startUtc) / 1000 : null;
-            formingSeries.setData(preview ? [{
-                time, open: preview.open, high: preview.high, low: preview.low, close: preview.close
-            }] : []);
-            if (range && model.bars.length) scale.setVisibleLogicalRange(range);
         }
 
         // Use workspace direction colours while retaining independent volume and wick encodings.
@@ -830,16 +851,31 @@
 
         // A request to show the latest candle leaves its readout selected and clears the old marker.
         function latest() {
+            userInteracted = false;
             clearCrosshair();
-            scrollToLatest();
+            suppressingRangeEvents = true;
+            try { scrollToLatest(); } finally { suppressingRangeEvents = false; }
         }
 
-        // Fit the initial weekly page and preserve a manually panned or prepended time range.
+        // Returns true when the completed candle list and interval are identical so metadata-only snapshots never reset scroll or zoom.
+        function barsIdentical(prev, prevInterval, next, nextInterval) {
+            if (prevInterval !== nextInterval || prev.length !== next.length) return false;
+            for (let i = 0; i < prev.length; i++) {
+                const a = prev[i], b = next[i];
+                if (a.startMs !== b.startMs || a.open !== b.open || a.high !== b.high ||
+                    a.low !== b.low || a.close !== b.close || a.volume !== b.volume) return false;
+            }
+            return true;
+        }
+
+        // Fit the initial page and strictly preserve the user's scrolled/zoomed position across live snapshot updates.
         function setData(data, retainPosition) {
-            clearCrosshair();
             const oldBars = model.bars;
+            const oldInterval = model.interval;
             const range = scale.getVisibleLogicalRange();
-            Object.assign(model, data, buildTimeline(data.bars));
+            const built = buildTimeline(data.bars);
+            const sameBars = oldBars.length > 0 && barsIdentical(oldBars, oldInterval, built.bars, data.interval);
+            Object.assign(model, data, built);
             if (!data.studies) model.studies = [];
             const lastEnd = model.bars.at(-1)?.endMs;
             model.sessions = extendedRanges(model.bars);
@@ -853,21 +889,44 @@
                 curve: reconstructionCurve(level, model.bars, basisBreaks, data.reconstructed),
                 currentOnly: !level.points?.length
             }));
-            candles.setData(model.timeline.map(bar => ({
-                time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close
-            })));
-            paintVolume();
-            paintStudies();
-            paintMarkers();
-            paintPrivateEvents();
-            paintLiveQuoteLine();
-            if (!model.bars.length) return;
-            const wasAtLatest = range && range.to >= oldBars.at(-1)?.plotIndex;
-            if ((!wasAtLatest || retainPosition) && preserveRange(scale, oldBars, model.bars, range)) return;
-            scale.applyOptions({ timeVisible: !['1d', '1w'].includes(data.interval) });
-            if (!oldBars.length && (data.interval === '1w' || model.bars.length < 65)) {
-                scale.setVisibleLogicalRange({ from: -.5, to: model.timeline.length + 2 });
-            } else scrollToLatest();
+            suppressingRangeEvents = true;
+            try {
+                if (!sameBars) {
+                    clearCrosshair();
+                    candles.setData(model.timeline.map(bar => ({
+                        time: bar.time, open: bar.open, high: bar.high, low: bar.low, close: bar.close
+                    })));
+                    paintVolume();
+                }
+                paintStudies();
+                paintMarkers();
+                paintPrivateEvents();
+                paintLiveQuoteLine();
+                refreshShading();
+                if (!model.bars.length) {
+                    userInteracted = false;
+                    return;
+                }
+                if (sameBars) return;
+                if (oldBars.length > 0 && oldInterval === data.interval) {
+                    if (retainPosition || userInteracted) {
+                        if (preserveRange(scale, oldBars, model.bars, range)) return;
+                    } else if (range) {
+                        const oldLast = oldBars.at(-1)?.plotIndex ?? 0;
+                        const newLast = model.bars.at(-1)?.plotIndex ?? 0;
+                        const delta = newLast - oldLast;
+                        scale.setVisibleLogicalRange({ from: range.from + delta, to: range.to + delta });
+                        return;
+                    }
+                }
+                userInteracted = false;
+                scale.applyOptions({ timeVisible: !['1d', '1w'].includes(data.interval) });
+                if (!oldBars.length && (data.interval === '1w' || model.bars.length < 65)) {
+                    scale.setVisibleLogicalRange({ from: -.5, to: model.timeline.length + 2 });
+                } else scrollToLatest();
+            } finally {
+                suppressingRangeEvents = false;
+            }
         }
 
         // A disabled volume layer clears the series and releases its native pane.
@@ -943,6 +1002,9 @@
                 tradePlan = null;
                 clearLiveQuoteLine();
                 liveQuote = null;
+                element.removeEventListener('pointerdown', markUserInteracted);
+                element.removeEventListener('wheel', markUserInteracted);
+                element.removeEventListener('touchstart', markUserInteracted);
                 theme.disconnect();
                 media.removeEventListener('change', themeChanged);
                 scale.unsubscribeSizeChange(clearCrosshair);

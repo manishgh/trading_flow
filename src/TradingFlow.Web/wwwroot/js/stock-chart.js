@@ -28,7 +28,7 @@
     const horizonLabels = {
         swing: '64-session lookback', week: 'week lookback', month: 'month lookback', year: 'year lookback'
     };
-    const defaults = { interval: '5m', session: 'regular', structure: 'auto', lookback: 'swing' };
+    const defaults = { interval: '5m', session: 'extended', structure: 'auto', lookback: 'swing' };
     const historyPageLimit = 8;
 
     // Express the same instant in New York and Berlin, with each zone's historical daylight saving rules.
@@ -980,7 +980,7 @@
             indicatorLibrary.remember({
                 ...Object.fromEntries(Object.keys(defaults).map(name => [name, get(name).value])),
                 session: preservedSession ?? get('session').value,
-                preset: get('preset').value, indicators: studies.chosen(), layers, newsLayerOptIn: true, formingLayerOptIn: true
+                preset: get('preset').value, indicators: studies.chosen(), layers, newsLayerOptIn: true, formingLayerOptIn: true, sessionDefaultOptIn: true
             });
         }
 
@@ -997,7 +997,8 @@
             const effectiveDefaults = defaultInterval ? { ...defaults, interval: defaultInterval } : defaults;
             for (const [name, fallback] of Object.entries(effectiveDefaults)) {
                 const select = get(name);
-                const value = params[name] ?? settings[name];
+                const skipOldSession = name === 'session' && !settings.sessionDefaultOptIn;
+                const value = params[name] ?? (skipOldSession ? undefined : settings[name]);
                 select.value = [...select.options].some(option => option.value === value) ? value : fallback;
             }
             for (const checkbox of layerFields) {

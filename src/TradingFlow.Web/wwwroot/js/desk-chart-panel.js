@@ -154,8 +154,8 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
         deskChart?.setSymbol(symbol);
         window.dispatchEvent(new CustomEvent('tradingflow:desk-symbol-selected', { detail: { symbol: symbol || null } }));
     }
-    // Pushes the Desk quote midpoint onto the active chart as a horizontal price line with truthful feed/stream labeling.
-    function syncChartLiveQuote(row, streaming = false) {
+    // Pushes the Desk quote midpoint onto the active chart as a horizontal price line with truthful feed/session/stream labeling.
+    function syncChartLiveQuote(row, streaming = false, session = '') {
         if (!deskChart) return;
         const symbol = row?.membership?.symbol || null;
         if (!symbol || normalizeChartSymbol(symbol) !== normalizeChartSymbol(chartSymbol)) {
@@ -167,7 +167,16 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
             deskChart.setLiveQuote?.(null);
             return;
         }
-        const label = row?.quote?.feed === 'overnight' ? 'Overnight' : streaming ? 'Live' : 'Quote';
+        const normalizedSession = String(session || '').toLowerCase();
+        const label = row?.quote?.feed === 'overnight'
+            ? 'Overnight'
+            : !streaming
+                ? 'Quote'
+                : normalizedSession.startsWith('pre')
+                    ? 'Pre-mkt'
+                    : normalizedSession.startsWith('post') || normalizedSession === 'afterhours'
+                        ? 'After-hrs'
+                        : 'Live';
         deskChart.setLiveQuote?.({ price: mid, label });
     }
     // Renders the read-only server bracket plan summary inside the Col 3 ticket dock without client-side risk math.
