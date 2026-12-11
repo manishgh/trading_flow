@@ -487,12 +487,18 @@
                 borderColor: colors.grid, timeVisible: true, secondsVisible: false, rightOffset: 3,
                 lockVisibleTimeRangeOnResize: true,
                 // Preserve UTC as the time key and label ticks deterministically in New York exchange time.
+                // Never treat UTC midnight (19:00 EST / 20:00 EDT in after-hours) as a new exchange date on intraday charts.
                 tickMarkFormatter(time, type) {
                     const date = new Date(time * 1000);
-                    if (type > library.TickMarkType.DayOfMonth) {
-                        return nyClock.format(date);
+                    if (['1d', '1w'].includes(model.interval)) {
+                        return localDate.format(date);
                     }
-                    return localDate.format(date);
+                    const hhmm = nyClock.format(date);
+                    const idx = model.bars.findIndex(item => item.time === time);
+                    if (idx >= 0 && (idx === 0 || model.bars[idx - 1].sessionDate !== model.bars[idx].sessionDate)) {
+                        return localDate.format(date) + ' ' + hhmm;
+                    }
+                    return hhmm;
                 }
             },
             localization: {
