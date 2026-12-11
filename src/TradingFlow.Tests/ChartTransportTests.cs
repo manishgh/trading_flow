@@ -269,6 +269,48 @@ public sealed class ChartTransportTests
         factory.VerifyNoOtherCalls();
     }
 
+    // Intraday watches acquire and release bounded live bar subscriptions only after authorization; daily watches never subscribe.
+    [Fact]
+    public async Task IntradayWatchAcquiresAndReleasesLiveSubscriptionAfterAuthorization()
+    {
+        var clock = new Clock();
+        var user = User("reader");
+        var access = new ChartAccessPolicy(Mock.Of<IDbContextFactory<TradingFlowDbContext>>(), clock);
+        access.RecordDisplayed(user, ["AAPL"]);
+        var reader = new Mock<IChartSeriesReader>();
+        reader.Setup(x => x.ReadAsync(It.IsAny<ChartSeriesKey>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ChartSeriesKey key, DateTimeOffset? _, CancellationToken _) => new ChartSeriesPage(Snapshot(key, clock), null));
+        var live = new Mock<IChartLiveSubscriptions>();
+        var acquired = new List<(Guid WatchId, string Symbol)>();
+        var released = new List<Guid>();
+        live.Setup(x => x.AcquireChartWatchAsync(It.IsAny<Guid>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, string, CancellationToken>((id, sym, _) => acquired.Add((id, sym)))
+            .Returns(Task.CompletedTask);
+        live.Setup(x => x.ReleaseChartWatchAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, CancellationToken>((id, _) => released.Add(id))
+            .Returns(Task.CompletedTask);
+
+        var hub = new StockChartHub(reader.Object, access, new ChartTransportLimits(clock),
+            new ChartHistoryCursor(new EphemeralDataProtectionProvider(), clock), clock, NullLogger<StockChartHub>.Instance,
+            live.Object) { Context = Context(user).Object };
+
+        await using (var intraday = hub.Watch(new("AAPL", "5m", "extended", "intraday"), CancellationToken.None).GetAsyncEnumerator())
+        {
+            Assert.True(await intraday.MoveNextAsync());
+            Assert.Single(acquired);
+            Assert.Equal("AAPL", acquired[0].Symbol);
+            Assert.Empty(released);
+        }
+        Assert.Single(released);
+        Assert.Equal(acquired[0].WatchId, released[0]);
+
+        await using (var daily = hub.Watch(new("AAPL", "1d", "regular", "swing"), CancellationToken.None).GetAsyncEnumerator())
+        {
+            Assert.True(await daily.MoveNextAsync());
+        }
+        Assert.Single(acquired);
+    }
+
     // Test snapshots deliberately contain enough candles to exercise chunking, without market/provider access.
     private static ChartSeriesSnapshot Snapshot(ChartSeriesKey key, Clock clock) => new(key, clock.Now, "history_only", null,
         new("fixture", "sip", "all", "verified", clock.Now, clock.Now, clock.Now, null, true, [], []),

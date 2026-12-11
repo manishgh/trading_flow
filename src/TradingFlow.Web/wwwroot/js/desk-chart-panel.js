@@ -154,6 +154,22 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
         deskChart?.setSymbol(symbol);
         window.dispatchEvent(new CustomEvent('tradingflow:desk-symbol-selected', { detail: { symbol: symbol || null } }));
     }
+    // Pushes the Desk quote midpoint onto the active chart as a horizontal price line with truthful feed/stream labeling.
+    function syncChartLiveQuote(row, streaming = false) {
+        if (!deskChart) return;
+        const symbol = row?.membership?.symbol || null;
+        if (!symbol || normalizeChartSymbol(symbol) !== normalizeChartSymbol(chartSymbol)) {
+            deskChart.setLiveQuote?.(null);
+            return;
+        }
+        const mid = row?.quote?.midPrice;
+        if (typeof mid !== 'number' || !Number.isFinite(mid) || mid <= 0) {
+            deskChart.setLiveQuote?.(null);
+            return;
+        }
+        const label = row?.quote?.feed === 'overnight' ? 'Overnight' : streaming ? 'Live' : 'Quote';
+        deskChart.setLiveQuote?.({ price: mid, label });
+    }
     // Renders the read-only server bracket plan summary inside the Col 3 ticket dock without client-side risk math.
     function renderTicketPlanSummary(plan) {
         const node = el('ticket-plan-summary');
@@ -274,5 +290,5 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
     }
 
     return { renderStudyPills, renderAtrPill, renderVolatilityPill, toggleDeskHighlight,
-        updateFocusInfoTooltip, syncChart, clearChartTradePlan, syncChartTradePlan, disposeChart };
+        updateFocusInfoTooltip, syncChart, syncChartLiveQuote, clearChartTradePlan, syncChartTradePlan, disposeChart };
 };

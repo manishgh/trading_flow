@@ -144,13 +144,24 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
         CancellationToken cancellationToken)
     {
         var membership = Volatile.Read(ref chartMembership);
-        if (membership is null || !membership.TryGetValue(symbol, out var generation))
+        if (membership is null || !TryResolveChartMembership(membership, symbol, out var subscribedKey, out var generation))
         {
             return null;
         }
-        var evidence = await marketState.ReadChartCanonicalAsync(symbol, generation, start, end, asOf, cancellationToken);
-        return ReferenceEquals(membership, Volatile.Read(ref chartMembership)) &&
-            membership.TryGetValue(symbol, out var current) && current == generation ? evidence : null;
+        var evidence = await marketState.ReadChartCanonicalAsync(subscribedKey, generation, start, end, asOf, cancellationToken);
+        if (!ReferenceEquals(membership, Volatile.Read(ref chartMembership)) ||
+            !membership.TryGetValue(subscribedKey, out var current) || current != generation)
+        {
+            return null;
+        }
+        if (evidence is null || StringComparer.OrdinalIgnoreCase.Equals(subscribedKey, symbol))
+        {
+            return evidence;
+        }
+        return evidence with
+        {
+            Bars = evidence.Bars.Select(bar => bar with { Ticker = AlpacaSymbolMapper.ToCanonicalSymbol(bar.Ticker) }).ToArray()
+        };
     }
 
     // Read only the preview from the same active generation as the completed chart copy, without any additional source read.
@@ -158,19 +169,40 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
     {
         var membership = Volatile.Read(ref chartMembership);
         var preview = Volatile.Read(ref chartPreview);
-        if (membership is null || preview is null || !membership.TryGetValue(key.Symbol, out var generation))
+        if (membership is null || preview is null || !TryResolveChartMembership(membership, key.Symbol, out var subscribedKey, out var generation))
             return new("not_streaming");
 
         var result = preview.Read(key, canonical, timeProvider.GetUtcNow());
         if (!ReferenceEquals(preview, Volatile.Read(ref chartPreview)) ||
             !ReferenceEquals(membership, Volatile.Read(ref chartMembership)) ||
-            !membership.TryGetValue(key.Symbol, out var current) || current != generation)
+            !membership.TryGetValue(subscribedKey, out var current) || current != generation)
             return new("not_streaming");
 
         // The processor may discover a gap after the completed copy and before scheduling its repair.
         if (result.Status == "forming" && IsChartSymbolRepairing(key.Symbol))
             return new("coverage_unverified");
         return result;
+    }
+
+    // Match either canonical (BRK-B) or provider (BRK.B) subscription keys in the live connection map.
+    private static bool TryResolveChartMembership(ConcurrentDictionary<string, long> membership, string symbol,
+        out string subscribedKey, out long generation)
+    {
+        if (membership.TryGetValue(symbol, out generation))
+        {
+            subscribedKey = symbol;
+            return true;
+        }
+        var providerSymbol = AlpacaSymbolMapper.ToProviderSymbol(symbol);
+        if (!StringComparer.OrdinalIgnoreCase.Equals(providerSymbol, symbol) &&
+            membership.TryGetValue(providerSymbol, out generation))
+        {
+            subscribedKey = providerSymbol;
+            return true;
+        }
+        subscribedKey = symbol;
+        generation = 0;
+        return false;
     }
 
     // Match the chart's spelling and the provider's class-share spelling against existing in-memory repair flags.
@@ -595,6 +627,7 @@ public sealed partial class AlpacaMarketStateStreamService : BackgroundService,
 
                 leaseState.Update(renewed);
                 Volatile.Read(ref chartPreview)?.ExpireClosedMinute(timeProvider.GetUtcNow());
+                await PruneExpiredChartWatchesAsync(connectionCts.Token);
             }
         }
         catch (OperationCanceledException) when (connectionCts.IsCancellationRequested)

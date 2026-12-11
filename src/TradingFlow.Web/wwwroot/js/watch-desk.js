@@ -23,7 +23,7 @@
     const { dailyTechnical, dailyTechnicalDetail, showSessionVolume, renderDailyCells, renderTrendCell, formatRowDayChange, renderChangeHeader } =
         window.createDeskMarketView({ el, getSnapshot: () => snapshot, isConnected: () => connected });
     const { renderStudyPills, renderAtrPill, renderVolatilityPill, toggleDeskHighlight,
-        updateFocusInfoTooltip, syncChart, clearChartTradePlan, syncChartTradePlan, disposeChart } = window.createDeskChartPanel({
+        updateFocusInfoTooltip, syncChart, syncChartLiveQuote, clearChartTradePlan, syncChartTradePlan, disposeChart } = window.createDeskChartPanel({
         el, getSelectedRow: () => snapshot?.rows.find(x => x.membership.symbol === selected) || null,
         selectedStrategyChoice: () => selectedStrategyChoice(), spreadDetail: row => spreadDetail(row)
     });
@@ -616,6 +616,7 @@
         if(el('inspector-body'))el('inspector-body').hidden=!row;
         if(el('inspector-empty'))el('inspector-empty').hidden=Boolean(row);
         syncChart(row?.membership.symbol ?? null);
+        syncChartLiveQuote(row ?? null, Boolean(row && isStreaming(row)));
         void syncChartTradePlan(row ?? null);
         if(!row){text('symbol','Choose a stock');text('name','Select a row to see its price, holding and news.');text('mid','—');text('prev-close','');updateFocusInfoTooltip(null);return;}
         text('symbol',row.membership.symbol);text('name',row.membership.name||row.membership.wishlists.map(x=>x.name).join(' · ')||'Finviz discovery');

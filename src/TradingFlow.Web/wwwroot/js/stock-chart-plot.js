@@ -512,8 +512,60 @@
         let plotted = [];
         let tradePlan = null;
         let tradePlanLines = [];
+        let liveQuote = null;
+        let liveQuoteLine = null;
+        let liveQuoteRendered = null;
         const markers = library.createSeriesMarkers(candles, [], { autoScale: false });
         const refreshShading = attachShading(candles, scale, model, colors);
+
+        // Removes the live quote price line from the candlestick series.
+        function clearLiveQuoteLine() {
+            if (liveQuoteLine) {
+                try { candles.removePriceLine(liveQuoteLine); } catch { /* Series may already be disposed. */ }
+                liveQuoteLine = null;
+            }
+            liveQuoteRendered = null;
+        }
+
+        // Renders or updates the live quote horizontal price line and right-axis price tag in place without candle mutation.
+        function paintLiveQuoteLine() {
+            if (!liveQuote) {
+                clearLiveQuoteLine();
+                return;
+            }
+            const lastClose = model.bars.at(-1)?.close;
+            const color = Number.isFinite(lastClose)
+                ? (liveQuote.price >= lastClose ? colors.up : colors.down)
+                : (colors.levelA || '#3b82f6');
+            if (liveQuoteRendered && liveQuoteRendered.price === liveQuote.price &&
+                liveQuoteRendered.label === liveQuote.label && liveQuoteRendered.color === color) return;
+            const options = {
+                price: liveQuote.price,
+                color,
+                lineWidth: 1,
+                lineStyle: library.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: liveQuote.label
+            };
+            if (liveQuoteLine) liveQuoteLine.applyOptions(options);
+            else liveQuoteLine = candles.createPriceLine(options);
+            liveQuoteRendered = { price: liveQuote.price, label: liveQuote.label, color };
+        }
+
+        // Accepts a live display quote (or null to clear) so every timeframe reflects real-time price against candles and levels.
+        function setLiveQuote(quote) {
+            const parsed = quote ? Number(quote.price) : NaN;
+            if (!Number.isFinite(parsed) || parsed <= 0) {
+                if (!liveQuote) return;
+                liveQuote = null;
+                clearLiveQuoteLine();
+                return;
+            }
+            const label = String(quote.label || 'Live');
+            if (liveQuote && liveQuote.price === parsed && liveQuote.label === label) return;
+            liveQuote = { price: parsed, label };
+            paintLiveQuoteLine();
+        }
 
         // Removes all currently drawn Entry/Stop/Target price lines from the main candlestick series without altering candle data.
         function clearTradePlanLines() {
@@ -808,6 +860,7 @@
             paintStudies();
             paintMarkers();
             paintPrivateEvents();
+            paintLiveQuoteLine();
             if (!model.bars.length) return;
             const wasAtLatest = range && range.to >= oldBars.at(-1)?.plotIndex;
             if ((!wasAtLatest || retainPosition) && preserveRange(scale, oldBars, model.bars, range)) return;
@@ -871,6 +924,7 @@
             paintMarkers();
             paintPrivateEvents();
             paintTradePlanLines();
+            paintLiveQuoteLine();
             refreshShading();
         }
 
@@ -882,11 +936,13 @@
         // Pointer inspection updates the shared candle readout using its real interval start.
         chart.subscribeCrosshairMove(({ time }) => { if (typeof time === 'number') onInspect(time * 1000); });
         return {
-            setData, setLayers, latest, reveal, clearStudies, setShownPane, setForming, setPrivateEvents, setTradePlanLevels, setHighlightedOverlay, visibleBounds,
+            setData, setLayers, latest, reveal, clearStudies, setShownPane, setForming, setPrivateEvents, setTradePlanLevels, setLiveQuote, setHighlightedOverlay, visibleBounds,
             // Stop observing theme changes and detach pane rendering when the component is removed.
             dispose() {
                 clearTradePlanLines();
                 tradePlan = null;
+                clearLiveQuoteLine();
+                liveQuote = null;
                 theme.disconnect();
                 media.removeEventListener('change', themeChanged);
                 scale.unsubscribeSizeChange(clearCrosshair);

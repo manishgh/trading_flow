@@ -560,6 +560,8 @@ builder.Services.AddSingleton<IDiscoverySubscriptionSink>(serviceProvider =>
     serviceProvider.GetRequiredService<AlpacaMarketStateStreamService>());
 builder.Services.AddSingleton<TradingFlow.Web.Services.IDisplayQuoteSubscriptions>(serviceProvider =>
     serviceProvider.GetRequiredService<AlpacaMarketStateStreamService>());
+builder.Services.AddSingleton<TradingFlow.Web.Services.Charts.IChartLiveSubscriptions>(serviceProvider =>
+    serviceProvider.GetRequiredService<AlpacaMarketStateStreamService>());
 builder.Services.AddSingleton<IPaperDiscoverySessionFactory, PaperDiscoverySessionFactory>();
 builder.Services.AddSingleton<TradingFlow.Data.Orders.SqliteOrderIntentRepository>();
 builder.Services.AddSingleton<TradingFlow.Domain.Persistence.IOrderIntentRepository>(serviceProvider =>

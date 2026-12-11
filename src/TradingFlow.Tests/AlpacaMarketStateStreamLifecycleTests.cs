@@ -378,6 +378,87 @@ public sealed class AlpacaMarketStateStreamLifecycleTests
         }
     }
 
+    [Fact]
+    public async Task ChartWatchScope_IsBoundedLingersBrieflyAndPreservesExecutionScopes()
+    {
+        var clock = new AdvanceableTimeProvider(DateTimeOffset.Parse("2026-12-11T15:00:00Z"));
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Alpaca:KeyId"] = "test-key",
+                ["Alpaca:SecretKey"] = "test-secret"
+            })
+            .Build();
+        using var service = new AlpacaMarketStateStreamService(
+            new AlpacaCredentialProvider(configuration),
+            new RecordingStreamFactory(),
+            NullLogger<AlpacaMarketStateStreamService>.Instance,
+            new LosingLeaseRepository(clock, keepLease: true),
+            new StreamingMarketStateProcessor(
+                NullCandleStore.Instance,
+                new CandleStoreContext("test", "chart-watch", "alpaca-sip"),
+                StreamingMarketStateOptions.Default,
+                clock,
+                NullLogger<StreamingMarketStateProcessor>.Instance),
+            new Lazy<IMarketDataProvider>(() => new EmptyMarketDataProvider()),
+            new AlpacaMarketStateStreamOptions("test:alpaca:sip", 30, 10),
+            clock);
+
+        var executionScope = Guid.NewGuid();
+        await service.ReplaceScopeAsync(executionScope, ["EXEC"], default);
+
+        // Watching an execution-owned symbol must consume zero chart-exclusive slots.
+        var execWatch = Guid.NewGuid();
+        await service.AcquireChartWatchAsync(execWatch, "EXEC", default);
+
+        // Share-class symbols normalize to Alpaca SIP provider form (BRK-B -> BRK.B).
+        var brkWatch = Guid.NewGuid();
+        await service.AcquireChartWatchAsync(brkWatch, "BRK-B", default);
+        var watches = new List<Guid> { execWatch, brkWatch };
+        for (var i = 0; i < AlpacaMarketStateStreamService.MaximumChartWatchSymbols + 2; i++)
+        {
+            var id = Guid.NewGuid();
+            watches.Add(id);
+            await service.AcquireChartWatchAsync(id, $"SYM{i:D2}", default);
+        }
+
+        var desired = await service.GetDesiredSymbolsAsync(default);
+        Assert.Contains("EXEC", desired);
+        Assert.Contains("BRK.B", desired);
+        Assert.DoesNotContain("BRK-B", desired);
+        Assert.Equal(AlpacaMarketStateStreamService.MaximumChartWatchSymbols + 1, desired.Count);
+
+        // Releasing one chart-exclusive symbol lets a new chart watch evict its linger slot immediately.
+        await service.ReleaseChartWatchAsync(brkWatch, default);
+        var newcomer = Guid.NewGuid();
+        watches.Add(newcomer);
+        await service.AcquireChartWatchAsync(newcomer, "NEW1", default);
+        var afterEvict = await service.GetDesiredSymbolsAsync(default);
+        Assert.Contains("NEW1", afterEvict);
+        Assert.DoesNotContain("BRK.B", afterEvict);
+        Assert.Equal(AlpacaMarketStateStreamService.MaximumChartWatchSymbols + 1, afterEvict.Count);
+
+        // Release all watches: symbols linger for 2 minutes, then prune cleanly while keeping EXEC.
+        foreach (var id in watches)
+        {
+            await service.ReleaseChartWatchAsync(id, default);
+        }
+        Assert.Equal(AlpacaMarketStateStreamService.MaximumChartWatchSymbols + 1,
+            (await service.GetDesiredSymbolsAsync(default)).Count);
+
+        clock.Advance(TimeSpan.FromMinutes(3));
+        await service.PruneExpiredChartWatchesAsync(default);
+        var afterExpiry = await service.GetDesiredSymbolsAsync(default);
+        Assert.Equal(["EXEC"], afterExpiry);
+    }
+
+    private sealed class AdvanceableTimeProvider(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset current = start;
+        public void Advance(TimeSpan delta) => current += delta;
+        public override DateTimeOffset GetUtcNow() => current;
+    }
+
     private sealed class LosingLeaseRepository(TimeProvider? clock = null, bool keepLease = false) : IMarketStreamLeaseRepository
     {
         private readonly object gate = new();

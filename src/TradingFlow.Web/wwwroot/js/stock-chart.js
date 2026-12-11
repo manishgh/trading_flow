@@ -209,6 +209,7 @@
         let forming;
         let drawnForming;
         let pendingTradePlan = null;
+        let pendingLiveQuote = null;
         let highlightedOverlay = null;
         let studyLegendHost = null;
         let privateReady = false;
@@ -717,7 +718,7 @@
             const weekly = interval === '1w';
             const daily = interval === '1d';
             const session = get('session');
-            if (weekly) {
+            if (weekly || daily) {
                 preservedSession ??= session.value;
                 session.value = 'regular';
             } else if (preservedSession !== undefined) {
@@ -726,7 +727,6 @@
             }
             session.disabled = acceptance || daily || weekly;
             session.options[0].textContent = daily || weekly ? 'Provider daily' : 'Regular';
-            if (daily) session.value = 'regular';
             const structure = get('structure');
             structure.disabled = acceptance || weekly;
             structure.querySelector('[value="intraday"]').disabled = daily;
@@ -750,6 +750,11 @@
             if (quickIntervalHost) {
                 for (const btn of quickIntervalHost.querySelectorAll('[data-quick-interval]')) {
                     btn.setAttribute('aria-pressed', String(btn.dataset.quickInterval === interval));
+                }
+                const extBtn = quickIntervalHost.querySelector('[data-quick-session="extended"]');
+                if (extBtn) {
+                    extBtn.disabled = acceptance || daily || weekly;
+                    extBtn.setAttribute('aria-pressed', String(!daily && !weekly && session.value === 'extended'));
                 }
             }
             return context;
@@ -813,6 +818,7 @@
                     if (!paging && !historyExpired) void loadEarlier();
                 });
                 if (pendingTradePlan) plot.setTradePlanLevels(pendingTradePlan);
+                if (pendingLiveQuote) plot.setLiveQuote(pendingLiveQuote);
                 if (highlightedOverlay) plot.setHighlightedOverlay(highlightedOverlay);
             }
             if (reset) {
@@ -928,12 +934,19 @@
             plot?.setTradePlanLevels(pendingTradePlan);
         }
 
+        // Forwards the live display quote midpoint to the active plot (or queues it until plot creation) and clears on null.
+        function setLiveQuote(quote) {
+            pendingLiveQuote = quote || null;
+            plot?.setLiveQuote(pendingLiveQuote);
+        }
+
         // Replace only the symbol, preserving the operator's interval and layer settings.
         function setSymbol(symbol) {
             const normalized = (symbol || '').trim().toUpperCase().replaceAll('.', '-');
             if (root.dataset.symbol === normalized && active) return;
             details.close();
             setTradePlanLevels(null);
+            setLiveQuote(null);
             setHighlightedOverlay(null, true);
             if (privateLayer && normalized !== privateContext.symbol) {
                 privateLayer.dispose();
@@ -967,7 +980,7 @@
             indicatorLibrary.remember({
                 ...Object.fromEntries(Object.keys(defaults).map(name => [name, get(name).value])),
                 session: preservedSession ?? get('session').value,
-                preset: get('preset').value, indicators: studies.chosen(), layers, newsLayerOptIn: true
+                preset: get('preset').value, indicators: studies.chosen(), layers, newsLayerOptIn: true, formingLayerOptIn: true
             });
         }
 
@@ -989,7 +1002,8 @@
             }
             for (const checkbox of layerFields) {
                 const name = checkbox.dataset.chartLayer;
-                const saved = name === 'news' && !settings.newsLayerOptIn ? undefined : settings.layers?.[name];
+                const skipOldDefault = (name === 'news' && !settings.newsLayerOptIn) || (name === 'forming' && !settings.formingLayerOptIn);
+                const saved = skipOldDefault ? undefined : settings.layers?.[name];
                 checkbox.checked = typeof saved === 'boolean' ? saved : checkbox.defaultChecked;
                 layers[name] = checkbox.checked;
             }
@@ -1053,10 +1067,20 @@
             savePreferences();
         });
         if (quickIntervalHost) {
-            // Syncs compact Desk 1d/1w/5m quick buttons with the canonical interval select and saved preferences.
+            // Syncs compact Desk 1d/1w/5m/1m quick buttons and Extended-hours toggle with canonical selects and saved preferences.
             on(quickIntervalHost, 'click', event => {
+                if (acceptance) return;
+                const extButton = event.target.closest('[data-quick-session="extended"]');
+                if (extButton && !extButton.disabled) {
+                    const sessionSelect = get('session');
+                    if (!sessionSelect || sessionSelect.disabled) return;
+                    sessionSelect.value = sessionSelect.value === 'extended' ? 'regular' : 'extended';
+                    startSelection();
+                    savePreferences();
+                    return;
+                }
                 const button = event.target.closest('[data-quick-interval]');
-                if (!button || acceptance) return;
+                if (!button) return;
                 const next = button.dataset.quickInterval;
                 const select = get('interval');
                 if (!select || select.value === next) return;
@@ -1143,11 +1167,13 @@
         return {
             setSymbol,
             setTradePlanLevels,
+            setLiveQuote,
             setHighlightedOverlay,
             // Close the details and release network work and canvases when the chart host is absent.
             dispose() {
                 details.close();
                 pendingTradePlan = null;
+                pendingLiveQuote = null;
                 highlightedOverlay = null;
                 studyLegendHost?.remove();
                 studyLegendHost = null;

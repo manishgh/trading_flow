@@ -15,7 +15,8 @@ public sealed record ChartFrame(string Kind, ChartSeriesKey Key, string Epoch, l
 /// <summary>Read-only, backpressured chart snapshots over the existing server-owned market source.</summary>
 [Authorize]
 public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy access, ChartTransportLimits limits,
-    ChartHistoryCursor cursors, TimeProvider clock, ILogger<StockChartHub> logger) : Hub
+    ChartHistoryCursor cursors, TimeProvider clock, ILogger<StockChartHub> logger,
+    IChartLiveSubscriptions? liveSubscriptions = null) : Hub
 {
     public const int MaximumSnapshotBytes = 256 * 1024;
     internal const int MaximumPreviewBytes = 2 * 1024;
@@ -79,14 +80,29 @@ public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy a
             Context.Items[Active] = linked;
         }
         var epoch = Guid.NewGuid().ToString("N");
+        var watchId = Guid.NewGuid();
+        var watchAcquired = false;
         try
         {
             await RequireAccessAsync(key, linked.Token);
+            if (liveSubscriptions is not null && key.Interval is "1m" or "5m" or "15m")
+            {
+                try
+                {
+                    await liveSubscriptions.AcquireChartWatchAsync(watchId, key.Symbol, linked.Token);
+                    watchAcquired = true;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !linked.IsCancellationRequested)
+                {
+                    logger.LogWarning(ex, "Live chart bar watch unavailable for {Symbol} {Interval}.", key.Symbol, key.Interval);
+                }
+            }
             long sequence = 0;
             long previewSequence = 0;
             string? fingerprint = null;
             string? previousPreview = null;
             var expires = clock.GetUtcNow().AddMinutes(5);
+            var tickDelay = options.FormingPreview ? TimeSpan.FromSeconds(2) : TimeSpan.FromSeconds(5);
             while (!linked.IsCancellationRequested && clock.GetUtcNow() < expires)
             {
                 await RequireAccessAsync(key, linked.Token);
@@ -128,11 +144,19 @@ public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy a
                         }
                     }
                 }
-                await Task.Delay(TimeSpan.FromSeconds(5), linked.Token);
+                await Task.Delay(tickDelay, linked.Token);
             }
         }
         finally
         {
+            if (watchAcquired && liveSubscriptions is not null)
+            {
+                try { await liveSubscriptions.ReleaseChartWatchAsync(watchId, CancellationToken.None); }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Could not release live chart bar watch for {Symbol}.", key.Symbol);
+                }
+            }
             lock (Context.Items)
                 if (Context.Items.TryGetValue(Active, out var active) && ReferenceEquals(active, linked)) Context.Items.Remove(Active);
         }
