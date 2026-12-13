@@ -448,6 +448,20 @@ builder.Services.AddSingleton(serviceProvider =>
         serviceProvider.GetRequiredService<ILogger<MarketPredictorHttpClient>>());
 });
 builder.Services.AddSingleton<MarketPredictorGuardrailService>();
+builder.Services.AddSingleton(serviceProvider =>
+{
+    var opts = TradingFlow.Web.Services.CohortPaper.CohortPaperOptions.FromConfiguration(builder.Configuration, dataRoot);
+    return opts with { Enabled = opts.Enabled && runtimeEnabled && !uiTestMode && !runtimePaused };
+});
+builder.Services.AddSingleton(serviceProvider =>
+    new TradingFlow.Web.Services.CohortPaper.CohortPaperStateStore(
+        serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperOptions>().StateDirectory));
+builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortPaperBroker, TradingFlow.Web.Services.CohortPaper.AlpacaCohortPaperBroker>();
+builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortSignalSource, TradingFlow.Web.Services.CohortPaper.MarketPredictorCohortSignalSource>();
+builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.CohortPaperExecutionEngine>();
+builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.CohortPaperHostedService>();
+builder.Services.AddHostedService(serviceProvider =>
+    serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperHostedService>());
 // Desk picker: generic built-in Finviz presets stay hidden unless Desk:ShowBuiltInFinvizSignals is true.
 builder.Services.AddSingleton(new TradingFlow.Web.Services.Desk.DeskOptions(
     ShowBuiltInFinvizSignals: Boolean.TryParse(builder.Configuration["Desk:ShowBuiltInFinvizSignals"], out var showBuiltInSignals) && showBuiltInSignals,
@@ -945,6 +959,11 @@ app.MapDeskEndpoints();
 app.MapChartEndpoints();
 app.MapAccountLossReviewEndpoints();
 app.MapTradingFlowEarningsApi();
+app.MapGet("/api/v1/cohort-paper/status", (TradingFlow.Web.Services.CohortPaper.CohortPaperHostedService cohortPaper) =>
+    cohortPaper.LatestStatus is { } status
+        ? Results.Ok(status)
+        : Results.Ok(new { status = "initializing" }))
+    .RequireAuthorization();
 app.MapOperationalStreamEndpoints();
 app.Run();
 

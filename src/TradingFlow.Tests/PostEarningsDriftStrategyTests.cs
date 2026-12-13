@@ -14,13 +14,14 @@ public sealed class PostEarningsDriftStrategyTests
             Path.Combine(root, "configs", "strategy-catalog.json"),
             new SimpleYamlReader());
 
-        var selectable = catalog.GetSelectable(StrategySelectionMode.Backtest);
-        var artifact = Assert.Single(selectable, item =>
+        var artifact = Assert.Single(catalog.GetSnapshot().ExecutableArtifacts, item =>
             item.Identity.StrategyId == "technical.post-earnings-drift" &&
             item.Identity.SemanticVersion == "1.0.0");
 
         Assert.Equal(StrategyArtifactDisposition.Research, artifact.Disposition);
         Assert.Equal(StrategyLifecycleState.Research, artifact.EffectiveLifecycle);
+        Assert.Contains("PF 0.71", catalog.GetDisabledReason(artifact));
+        Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.Backtest), item => item.Identity == artifact.Identity);
         Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.RunPaperShadow), item => item.Identity == artifact.Identity);
         Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.RunPaperExperiment), item => item.Identity == artifact.Identity);
         Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.RunLive), item => item.Identity == artifact.Identity);
