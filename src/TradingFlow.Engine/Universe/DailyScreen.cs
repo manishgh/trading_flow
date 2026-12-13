@@ -44,10 +44,64 @@ public static class DailyScreen
         decimal? atr = rules.AtrPeriod is { } period ? Atr(priorBars, period) : null;
         if (rules.MinAtr is { } minAtr && (atr is null || atr <= minAtr))
             return Reject($"{ticker}: atr {(atr?.ToString("F2") ?? "n/a")} <= min {minAtr:F2}");
-        decimal? averageRange = rules.MinAverageRangePercent is null ? null : AverageRangePercent(window, priorBars[^1].Close);
+        decimal? averageRange = rules.MinAverageRangePercent is null && rules.MaxAverageRangePercent is null
+            ? null
+            : AverageRangePercent(window, priorBars[^1].Close);
         if (rules.MinAverageRangePercent is { } minRange && (averageRange is null || averageRange < minRange))
             return Reject($"{ticker}: average_range_pct {(averageRange?.ToString("F2") ?? "n/a")} < min {minRange:F2}");
+        if (rules.MaxAverageRangePercent is { } maxRange && (averageRange is null || averageRange > maxRange))
+            return Reject($"{ticker}: average_range_pct {(averageRange?.ToString("F2") ?? "n/a")} > max {maxRange:F2}");
+        if (rules.RequirePriceAboveSma200 && !IsAboveSma(priorBars, 200))
+            return Reject($"{ticker}: price_not_above_sma200");
+        if (rules.RequireStage2Template && !IsStage2Template(priorBars))
+            return Reject($"{ticker}: stage2_trend_template_failed");
         return new(true, new(ticker, price.Value, averageShareVolume, averageDollarVolume, atr, priorBars.Count, averageRange), null);
+    }
+
+    /// <summary>Returns true when the latest completed T-1 close sits strictly above its simple moving average over <paramref name="period"/> sessions.</summary>
+    public static bool IsAboveSma(IReadOnlyList<OhlcvBar> priorBars, int period)
+    {
+        if (priorBars.Count < period) return false;
+        var sma = SimpleAverageClose(priorBars, priorBars.Count - period, period);
+        return sma > 0m && priorBars[^1].Close > sma;
+    }
+
+    /// <summary>
+    /// Evaluates Minervini's Stage-2 Trend Template strictly on completed T-1 split-adjusted daily bars:
+    /// Close &gt; SMA50 &gt; SMA150 &gt; SMA200, SMA200 strictly higher than 20 sessions ago, Close &gt;= 1.30x 52-week low,
+    /// and Close &gt;= 0.75x 52-week high (within 25% of 52-week high).
+    /// </summary>
+    public static bool IsStage2Template(IReadOnlyList<OhlcvBar> priorBars)
+    {
+        const int lookback52w = 252;
+        if (priorBars.Count < lookback52w) return false;
+        var close = priorBars[^1].Close;
+        if (close <= 0m) return false;
+        var sma50 = SimpleAverageClose(priorBars, priorBars.Count - 50, 50);
+        var sma150 = SimpleAverageClose(priorBars, priorBars.Count - 150, 150);
+        var sma200 = SimpleAverageClose(priorBars, priorBars.Count - 200, 200);
+        var sma200TwentyAgo = SimpleAverageClose(priorBars, priorBars.Count - 220, 200);
+        if (!(close > sma50 && sma50 > sma150 && sma150 > sma200 && sma200 > sma200TwentyAgo))
+            return false;
+
+        var start52w = priorBars.Count - lookback52w;
+        var high52w = decimal.MinValue;
+        var low52w = decimal.MaxValue;
+        for (var i = start52w; i < priorBars.Count; i++)
+        {
+            if (priorBars[i].High > high52w) high52w = priorBars[i].High;
+            if (priorBars[i].Low > 0m && priorBars[i].Low < low52w) low52w = priorBars[i].Low;
+        }
+        if (high52w <= 0m || low52w == decimal.MaxValue) return false;
+        return close >= low52w * 1.30m && close >= high52w * 0.75m;
+    }
+
+    // Computes exact decimal arithmetic mean of Close over [startIndex, startIndex + count).
+    private static decimal SimpleAverageClose(IReadOnlyList<OhlcvBar> bars, int startIndex, int count)
+    {
+        decimal sum = 0m;
+        for (var i = startIndex; i < startIndex + count; i++) sum += bars[i].Close;
+        return sum / count;
     }
 
     // ADR%: the average daily range, mean(high - low) over the window, divided by the latest completed close x 100 (the

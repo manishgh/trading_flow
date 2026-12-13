@@ -60,6 +60,7 @@ public static class StrategyWarmupRequirements
             rules.BollingerSqueezeLookbackBars > 0 ? checked(rules.BollingerSqueezeLookbackBars + 20) : 0,
             rules.EnableLowerBollingerStretch ? checked(20 + Math.Max(0, rules.ReversionStretchLookbackBars)) : 0,
             rules.OpeningRangeMinutes > 0 ? 21 : 0,
+            rules.VcpContraction is { } vcp ? checked(Math.Max(vcp.BaseLookbackBars, 50) + 1) : 0,
             strategy.Confluence.Enabled ? strategy.Confluence.EmaPeriod : 0,
             rules.TechnicalFactor?.RequiredCompletedBars ?? 0,
             rules.RequireLogPriceRising ? rules.LogPriceLookbackBars : 0,

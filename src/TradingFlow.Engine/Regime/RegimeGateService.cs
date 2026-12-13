@@ -113,7 +113,8 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
         bool listingLookupFailed = false,
         IReadOnlyList<OhlcvBar>? nasdaqHomeMarketBars = null,
         VixCloseSeries? vixCloses = null,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null,
+        IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation>? marketBreadth = null)
     {
         if (!regime.IsActive) return RegimeEntryDecision.Allowed;
         var validBenchmark = VixRegime.FilterTradingDayBars(benchmarkDailyBars, schedules);
@@ -128,6 +129,14 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
             if (listingExchange.Equals(RegimeRules.NasdaqExchange, StringComparison.OrdinalIgnoreCase) &&
                 !IsBenchmarkOn(nasdaqHomeMarketBars ?? [], regime, decisionTime, schedules))
                 return RegimeEntryDecision.Refused(RegimeCalendar.NasdaqMarketOffReason);
+        }
+        if (regime.UsesMarketBreadth)
+        {
+            var nyDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(decisionTime, VixRegime.NewYorkTimeZone).DateTime);
+            if (marketBreadth is null || !marketBreadth.TryGetValue(nyDate, out var breadth))
+                return RegimeEntryDecision.Refused(RegimeCalendar.MarketBreadthUnknownReason);
+            if (breadth.PctAboveSma50 < regime.MinMarketBreadthAboveSma50Pct!.Value)
+                return RegimeEntryDecision.Refused(RegimeCalendar.MarketBreadthOffReason);
         }
         if (!regime.UsesVix) return RegimeEntryDecision.Allowed;
         var vix = VixRegime.Decide(regime, vixCloses, VixRegime.PreviousSession(validBenchmark, decisionTime));
@@ -204,7 +213,7 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
         if (schedules is { Count: > 0 } &&
             !VixRegime.HasFreshBenchmarkSession(VixRegime.PreviousSession(validBars, decisionTime), schedules, decisionTime))
             return false;
-        return RegimeCalendarBuilder.IsRegimeOnAt(validBars, regime.SmaPeriod, decisionTime, regime.SlopeLookbackBars, regime.IsBearishRule);
+        return RegimeCalendarBuilder.IsRegimeOnAt(validBars, regime.SmaPeriod, decisionTime, regime.SlopeLookbackBars, regime.IsBearishRule, regime.RequireBenchmarkAboveEma21);
     }
 
     /// <summary>

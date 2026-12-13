@@ -21,13 +21,16 @@ public sealed record ResearchScreenInputs(
 /// <summary>The daily screen rules of a published screen, spelled as the command options (price basis as text).</summary>
 public sealed record ResearchScreenRuleValues(decimal MinPrice, string PriceBasis, int AverageSessions, decimal? MinAverageVolume,
     decimal? MinAverageDollarVolume, int? AtrPeriod, decimal? MinAtr, int MinHistorySessions,
-    // Left out of manifests when unused, so screens without the ADR% rule publish byte-identical manifests as before.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinAverageRangePercent = null)
+    // Left out of manifests when unused, so screens without these rules publish byte-identical manifests as before.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinAverageRangePercent = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxAverageRangePercent = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequirePriceAboveSma200 = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireStage2Template = false)
 {
-    /// <summary>Records every value of the shared daily screen rules (screens published before the range rule read it as null).</summary>
+    /// <summary>Records every value of the shared daily screen rules (earlier screens read omitted fields as null/false).</summary>
     public static ResearchScreenRuleValues From(DailyScreenRules rules) => new(rules.MinPrice, DailyScreenRules.PriceBasisName(rules.PriceBasis),
         rules.AverageLookbackSessions, rules.MinAverageShareVolume, rules.MinAverageDollarVolume, rules.AtrPeriod, rules.MinAtr, rules.MinHistorySessions,
-        rules.MinAverageRangePercent);
+        rules.MinAverageRangePercent, rules.MaxAverageRangePercent, rules.RequirePriceAboveSma200, rules.RequireStage2Template);
 }
 
 /// <summary>The ranking rules of a published screen, spelled as the command options (average as text).</summary>
@@ -59,7 +62,12 @@ public sealed record ResearchScreenSplitRule(int? LookbackSessions, int Excluded
 /// <see cref="Measure"/> are kept; ties go by symbol. Every measure uses only earlier sessions. The default is the screen's
 /// average dollar volume (a liquidity tier); <see cref="Return12Minus1"/> ranks by past return (a momentum tier).
 /// </summary>
-public sealed record ResearchScreenLiquidityTier(int FromRank, int ToRank, string Measure = ResearchScreenLiquidityTier.AverageDollarVolume)
+public sealed record ResearchScreenLiquidityTier(
+    int FromRank,
+    int ToRank,
+    string Measure = ResearchScreenLiquidityTier.AverageDollarVolume,
+    // Optional broad-market cross-sectional percentile floor (e.g., 80 for Minervini RS >= 80); omitted when unused.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinPercentile = null)
 {
     public const string AverageDollarVolume = "average_dollar_volume";
 
@@ -68,7 +76,28 @@ public sealed record ResearchScreenLiquidityTier(int FromRank, int ToRank, strin
     /// the most recent month, Faber 2010 / Antonacci 2014), on the session's split basis. Needs 253 earlier sessions.
     /// </summary>
     public const string Return12Minus1 = "return_12_1";
+
+    /// <summary>
+    /// IBD/Minervini weighted Relative Strength raw score across completed prior sessions on the session's split basis:
+    /// 0.40 * R(63d) + 0.20 * R(126d) + 0.20 * R(189d) + 0.20 * R(252d). Needs 253 earlier sessions.
+    /// </summary>
+    public const string MinerviniRs = "minervini_rs";
 }
+
+/// <summary>One causal T-1 broad-market breadth observation computed over liquid US stocks before strategy filters.</summary>
+public sealed record MarketBreadthObservation(
+    DateOnly SessionDate,
+    int LiquidCount,
+    int AboveSma50Count,
+    decimal PctAboveSma50,
+    int Stage2Count,
+    decimal PctStage2);
+
+/// <summary>Verified frozen T-1 market-breadth series read from a published research screen.</summary>
+public sealed record FrozenBreadthSnapshot(
+    IReadOnlyDictionary<DateOnly, MarketBreadthObservation> Observations,
+    string FileSha256,
+    DateOnly? ProtectedCutoffDate = null);
 
 /// <summary>A file named in the manifest with its SHA-256 (lower-case hex of its exact bytes).</summary>
 public sealed record ResearchScreenFile(string FileName, string Sha256);
@@ -119,11 +148,13 @@ public sealed record ResearchScreenManifest(
     public const string FredVixFileName = "fred-vixcls.csv";
     /// <summary>The download receipt of <see cref="FredVixFileName"/>: URL, request time, HTTP status, size and date range.</summary>
     public const string FredVixReceiptFileName = "fred-vixcls-receipt.json";
+    /// <summary>Optional causal T-1 market-breadth series emitted when --write-breadth or Minervini RS ranking runs.</summary>
+    public const string MarketBreadthFileName = "market-breadth.csv";
 
     /// <summary>The output files research-daily-screen may write, in publication order.</summary>
     public static readonly IReadOnlyList<string> OutputFileNames =
         ["eligible.csv", "daily-counts.csv", RankedListFileName, RankedCountsFileName, "ranked-daily-exclusions.csv", "split-exclusions.csv",
-            "incomplete-stocks.csv", FredVixFileName, FredVixReceiptFileName];
+            "incomplete-stocks.csv", MarketBreadthFileName, FredVixFileName, FredVixReceiptFileName];
 
     internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web) { WriteIndented = true };
 
@@ -281,6 +312,54 @@ public sealed class PublishedResearchScreen
             closes = closes.Before(protectedCutoffDate.Value);
         }
         return new FrozenVixSnapshot(closes, actualCsvSha, actualReceiptSha, protectedCutoffDate);
+    }
+
+    /// <summary>
+    /// Reads and SHA-256-verifies <c>market-breadth.csv</c> from a published research screen, honoring any active
+    /// protected research observation cutoff boundary. Refuses a screen published without causal breadth data.
+    /// </summary>
+    public static FrozenBreadthSnapshot ReadFrozenBreadth(string folder, string expectedManifestSha256)
+    {
+        var full = Path.GetFullPath(folder);
+        var screenName = Path.GetFileName(full);
+        var (manifest, _, _) = ReadDefinition(full, expectedManifestSha256);
+        if (!manifest.Outputs.TryGetValue(ResearchScreenManifest.MarketBreadthFileName, out var expectedSha))
+            throw new InvalidDataException($"Research screen '{screenName}' was published without '{ResearchScreenManifest.MarketBreadthFileName}'; " +
+                "market-breadth gating requires a screen published with research-daily-screen --write-breadth true.");
+
+        var csvPath = Path.Combine(full, ResearchScreenManifest.MarketBreadthFileName);
+        var csvBytes = File.ReadAllBytes(csvPath);
+        var actualSha = ResearchScreenManifest.Sha256(csvBytes);
+        if (!actualSha.Equals(expectedSha, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException($"'{ResearchScreenManifest.MarketBreadthFileName}' in research screen '{screenName}' has " +
+                $"SHA-256 {actualSha}, its manifest records {expectedSha}.");
+
+        DateOnly? protectedCutoffDate = null;
+        if (TradingFlow.Domain.Research.ResearchObservationBoundary.Current is { } cutoff)
+        {
+            var nyCutoff = TimeZoneInfo.ConvertTime(cutoff, VixRegime.NewYorkTimeZone);
+            protectedCutoffDate = DateOnly.FromDateTime(nyCutoff.DateTime);
+        }
+
+        var observations = new Dictionary<DateOnly, MarketBreadthObservation>();
+        var lines = System.Text.Encoding.UTF8.GetString(csvBytes).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+        foreach (var line in lines.Skip(1))
+        {
+            var cells = line.Split(',');
+            if (cells.Length < 6)
+                throw new InvalidDataException($"Malformed market-breadth.csv row (expected 6 columns): '{line}'.");
+            var date = DateOnly.ParseExact(cells[0], "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            if (protectedCutoffDate is { } limit && date >= limit) continue;
+            observations[date] = new MarketBreadthObservation(
+                date,
+                Int32.Parse(cells[1], CultureInfo.InvariantCulture),
+                Int32.Parse(cells[2], CultureInfo.InvariantCulture),
+                Decimal.Parse(cells[3], CultureInfo.InvariantCulture),
+                Int32.Parse(cells[4], CultureInfo.InvariantCulture),
+                Decimal.Parse(cells[5], CultureInfo.InvariantCulture));
+        }
+
+        return new FrozenBreadthSnapshot(observations, actualSha, protectedCutoffDate);
     }
 
     /// <summary>Reads only the frozen input and output fingerprints. Does not open a membership or observation file.</summary>

@@ -69,9 +69,14 @@ public sealed partial class BacktestRunner
 
                 if (bars.Count < regime.RequiredCloses + 1)
                     throw new InvalidOperationException($"Benchmark {regime.BenchmarkSymbol} history is unavailable or insufficient for SMA{regime.SmaPeriod} ({(regime.IsBearishRule ? "falling" : "rising")} over {regime.SlopeLookbackBars} sessions); active market filter cannot be evaluated.");
-                var calendar = RegimeCalendarBuilder.Build(bars, regime.SmaPeriod, regime.SlopeLookbackBars, candidateSessionSchedules, regime.IsBearishRule);
+                var calendar = RegimeCalendarBuilder.Build(bars, regime.SmaPeriod, regime.SlopeLookbackBars, candidateSessionSchedules, regime.IsBearishRule, regime.RequireBenchmarkAboveEma21);
                 if (regime.UsesNasdaqHomeMarket)
                     calendar = await WithNasdaqHomeMarketAsync(run, provider!, regime, calendar, dataStart, windowEnd, cancellationToken);
+                if (regime.UsesMarketBreadth)
+                {
+                    var breadth = LoadFrozenBreadth(run);
+                    calendar = calendar.WithMarketBreadth(regime.MinMarketBreadthAboveSma50Pct!.Value, breadth);
+                }
                 if (regime.UsesVix)
                 {
                     var lastNeeded = calendar.PreviousSessionAt(windowEnd.AddTicks(-1));
@@ -121,6 +126,19 @@ public sealed partial class BacktestRunner
         return closes;
     }
 
+    // Loads and SHA-256-verifies causal T-1 market-breadth observations from the run's frozen research screen.
+    private IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation> LoadFrozenBreadth(BacktestRunConfig run)
+    {
+        var ranked = run.Universe?.RankedMembership ?? throw new InvalidOperationException(
+            "Market-breadth gating in a backtest requires a published research screen with causal market-breadth.csv " +
+            "(research-daily-screen --write-breadth true); this run names no research screen.");
+        var snapshot = TradingFlow.Engine.Universe.PublishedResearchScreen.ReadFrozenBreadth(
+            Path.GetDirectoryName(ranked.ManifestPath)!, ranked.ManifestSha256);
+        _logger.LogInformation("Market-breadth gate reads frozen {File} (SHA-256 {Sha256}): {Count} session observations.",
+            TradingFlow.Engine.Universe.ResearchScreenManifest.MarketBreadthFileName, snapshot.FileSha256, snapshot.Observations.Count);
+        return snapshot.Observations;
+    }
+
     /// <summary>
     /// The universe and regime admission of each candidate for replays that admit candidates themselves (event portfolio,
     /// intraday): candidates refused by the universe or the strategy's regime calendar, with their reasons, and the per-entry
@@ -162,7 +180,7 @@ public sealed partial class BacktestRunner
             throw new InvalidOperationException("The listing-exchange source returned no listings; the Nasdaq home-market rule cannot be evaluated.");
         RecordListingCoverage(run, exchanges);
         return calendar.WithNasdaqHomeMarket(
-            RegimeCalendarBuilder.Build(nasdaqBars, regime.SmaPeriod, regime.SlopeLookbackBars, candidateSessionSchedules, regime.IsBearishRule), exchanges);
+            RegimeCalendarBuilder.Build(nasdaqBars, regime.SmaPeriod, regime.SlopeLookbackBars, candidateSessionSchedules, regime.IsBearishRule, regime.RequireBenchmarkAboveEma21), exchanges);
     }
 
     // Listings come from the run's own data source. Prepared and cached runs wrap that source, so when the wrapper cannot

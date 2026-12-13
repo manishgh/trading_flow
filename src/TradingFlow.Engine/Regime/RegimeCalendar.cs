@@ -29,19 +29,28 @@ public sealed class RegimeCalendar
     public const string ListingExchangeUnknownReason = "listing_exchange_unknown";
     /// <summary>Rejection (live/paper) when the broker's asset lookup for the stock failed, for example a rate limit (fails closed).</summary>
     public const string ListingExchangeLookupFailedReason = "listing_exchange_lookup_failed";
+    /// <summary>Rejection when causal T-1 market breadth (% of liquid US stocks above SMA50) is below the configured floor.</summary>
+    public const string MarketBreadthOffReason = "market_breadth_below_minimum_on_entry_day";
+    /// <summary>Rejection when a strategy requires causal T-1 market breadth but no observation exists for the entry session (fails closed).</summary>
+    public const string MarketBreadthUnknownReason = "market_breadth_unknown_for_session";
     // The VIX reasons (vix_regime_off_on_entry_day and the two fail-closed reasons) live in VixRegime.
 
     // Checkpoint 3: pre-indexed benchmark bars (O(log N) session & freshness lookup), the VIX rule and the frozen closes.
     private readonly BenchmarkSessionIndex? benchmarkIndex;
     private readonly RegimeRules? vixRules;
     private readonly VixCloseSeries? vixCloses;
+    // Causal T-1 broad-market breadth floor (% of liquid US stocks above SMA50) and frozen observations by entry session date.
+    private readonly decimal? minMarketBreadthAboveSma50Pct;
+    private readonly IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation>? marketBreadthBySession;
     // Frozen single-opportunity decision used by independent shadow replay to preserve exact rejection & risk scale.
     private readonly RegimeEntryDecision? fixedDecision;
 
     private RegimeCalendar(IReadOnlySet<DateOnly> onDates, bool active, Func<DateTimeOffset, bool>? evaluateAt = null,
         RegimeCalendar? nasdaqCalendar = null, IReadOnlyDictionary<string, string>? listingExchanges = null,
         BenchmarkSessionIndex? benchmarkIndex = null, RegimeRules? vixRules = null,
-        VixCloseSeries? vixCloses = null, RegimeEntryDecision? fixedDecision = null)
+        VixCloseSeries? vixCloses = null, RegimeEntryDecision? fixedDecision = null,
+        decimal? minMarketBreadthAboveSma50Pct = null,
+        IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation>? marketBreadthBySession = null)
     {
         this.onDates = onDates;
         IsActive = active;
@@ -52,6 +61,8 @@ public sealed class RegimeCalendar
         this.vixRules = vixRules;
         this.vixCloses = vixCloses;
         this.fixedDecision = fixedDecision;
+        this.minMarketBreadthAboveSma50Pct = minMarketBreadthAboveSma50Pct;
+        this.marketBreadthBySession = marketBreadthBySession;
     }
 
     /// <summary>True when this calendar applies VIX sizing rules.</summary>
@@ -63,7 +74,23 @@ public sealed class RegimeCalendar
     /// </summary>
     public RegimeCalendar WithNasdaqHomeMarket(RegimeCalendar nasdaq, IReadOnlyDictionary<string, string> exchanges) =>
         new(onDates, IsActive, evaluateAt, nasdaq ?? throw new ArgumentNullException(nameof(nasdaq)),
-            exchanges ?? throw new ArgumentNullException(nameof(exchanges)), benchmarkIndex, vixRules, vixCloses, fixedDecision);
+            exchanges ?? throw new ArgumentNullException(nameof(exchanges)), benchmarkIndex, vixRules, vixCloses, fixedDecision,
+            minMarketBreadthAboveSma50Pct, marketBreadthBySession);
+
+    /// <summary>
+    /// The same calendar, extended with causal T-1 market-breadth gating (% of liquid US stocks closing above SMA50).
+    /// Fails closed with <see cref="MarketBreadthUnknownReason"/> when the entry session has no breadth observation.
+    /// </summary>
+    public RegimeCalendar WithMarketBreadth(
+        decimal minPctAboveSma50,
+        IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation> observations)
+    {
+        ArgumentNullException.ThrowIfNull(observations);
+        if (minPctAboveSma50 is <= 0m or > 100m)
+            throw new ArgumentOutOfRangeException(nameof(minPctAboveSma50), "Market breadth minimum must be in (0, 100].");
+        return new(onDates, IsActive, evaluateAt, nasdaqCalendar, listingExchanges, benchmarkIndex, vixRules, vixCloses, fixedDecision,
+            minPctAboveSma50, observations);
+    }
 
     /// <summary>
     /// The same calendar, extended with the VIX sizing of <paramref name="rules"/> over the frozen <paramref name="closes"/>.
@@ -80,13 +107,13 @@ public sealed class RegimeCalendar
         if (benchmarkIndex is null) throw new InvalidOperationException("VIX sizing needs a calendar built from the benchmark's daily bars.");
         var index = schedules is { Count: > 0 } ? benchmarkIndex.WithSchedules(schedules) : benchmarkIndex;
         return new(onDates, IsActive, index.IsOnAt, nasdaqCalendar, listingExchanges, index, rules,
-            closes ?? throw new ArgumentNullException(nameof(closes)), fixedDecision);
+            closes ?? throw new ArgumentNullException(nameof(closes)), fixedDecision,
+            minMarketBreadthAboveSma50Pct, marketBreadthBySession);
     }
 
     /// <summary>
     /// Evaluates the complete market-regime gate once at <paramref name="decisionTime"/> for <paramref name="ticker"/>:
-    /// benchmark (SPY) -> optional Nasdaq home-market (QQQ) -> optional VIX sizing. Returns the exact refusal reason,
-    /// per-trade risk scale, and VIX reading without running the lookup twice.
+    /// benchmark (SPY) -> optional Nasdaq home-market (QQQ) -> optional causal T-1 market breadth -> optional VIX sizing.
     /// </summary>
     public RegimeEntryDecision EntryDecisionFor(DateTimeOffset decisionTime, string ticker)
     {
@@ -100,6 +127,14 @@ public sealed class RegimeCalendar
             if (exchange.Equals(RegimeRules.NasdaqExchange, StringComparison.OrdinalIgnoreCase) &&
                 !nasdaqCalendar.IsOn(decisionTime))
                 return RegimeEntryDecision.Refused(NasdaqMarketOffReason);
+        }
+        if (minMarketBreadthAboveSma50Pct is { } minBreadth)
+        {
+            var entrySessionDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(decisionTime, VixRegime.NewYorkTimeZone).DateTime);
+            if (marketBreadthBySession is null || !marketBreadthBySession.TryGetValue(entrySessionDate, out var breadth) || breadth.LiquidCount <= 0)
+                return RegimeEntryDecision.Refused(MarketBreadthUnknownReason);
+            if (breadth.PctAboveSma50 < minBreadth)
+                return RegimeEntryDecision.Refused(MarketBreadthOffReason);
         }
         if (vixRules is null) return RegimeEntryDecision.Allowed;
         var vix = VixDecisionAt(decisionTime);
@@ -152,9 +187,9 @@ public sealed class RegimeCalendar
         (evaluateAt?.Invoke(decisionTime) ?? onDates.Contains(DateOnly.FromDateTime(decisionTime.UtcDateTime)));
 
     internal static RegimeCalendar FromBenchmark(IReadOnlySet<DateOnly> dates, IReadOnlyList<OhlcvBar> bars, int period, int slopeLookback,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool bearish = false)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool bearish = false, bool requireAboveEma21 = false)
     {
-        var index = new BenchmarkSessionIndex(bars, period, slopeLookback, schedules, bearish);
+        var index = new BenchmarkSessionIndex(bars, period, slopeLookback, schedules, bearish, requireAboveEma21);
         return new(dates, true, index.IsOnAt, benchmarkIndex: index);
     }
 
@@ -173,17 +208,20 @@ public sealed class RegimeCalendar
         private readonly int smaPeriod;
         private readonly int slopeLookback;
         private readonly bool bearish;
+        private readonly bool requireAboveEma21;
 
         public BenchmarkSessionIndex(
             IReadOnlyList<OhlcvBar> benchmarkDailyBars,
             int smaPeriod,
             int slopeLookback,
             IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules,
-            bool bearish = false)
+            bool bearish = false,
+            bool requireAboveEma21 = false)
         {
             this.smaPeriod = smaPeriod;
             this.slopeLookback = slopeLookback;
             this.bearish = bearish;
+            this.requireAboveEma21 = requireAboveEma21;
             scheduleIndex = schedules is { Count: > 0 } ? new ScheduleIndex(schedules) : null;
             validBars = VixRegime.FilterTradingDayBars(benchmarkDailyBars, schedules);
 
@@ -224,12 +262,14 @@ public sealed class RegimeCalendar
                 var prefixSums = new decimal[entries.Length + 1];
                 for (var i = 0; i < entries.Length; i++)
                     prefixSums[i + 1] = prefixSums[i] + closes[i];
-                var minCount = smaPeriod + slope;
+                var minCount = Math.Max(smaPeriod + slope, requireAboveEma21 ? 21 : 0);
+                var ema21 = requireAboveEma21 ? RegimeCalendarBuilder.ComputeEma21Series(closes) : null;
                 for (var i = minCount - 1; i < entries.Length; i++)
                 {
                     var currentAvg = (prefixSums[i + 1] - prefixSums[i + 1 - smaPeriod]) / smaPeriod;
                     var pricePasses = bearish ? closes[i] < currentAvg : closes[i] > currentAvg;
                     if (!pricePasses) continue;
+                    if (ema21 is not null && (bearish ? closes[i] >= ema21[i] : closes[i] <= ema21[i])) continue;
                     if (slope == 0)
                     {
                         prefixIsOn[i] = true;
@@ -262,12 +302,12 @@ public sealed class RegimeCalendar
                 return false;
             return prefixIsOn is not null
                 ? prefixIsOn[index]
-                : RegimeCalendarBuilder.IsRegimeOnAt(validBars, smaPeriod, decisionTime, slopeLookback, bearish);
+                : RegimeCalendarBuilder.IsRegimeOnAt(validBars, smaPeriod, decisionTime, slopeLookback, bearish, requireAboveEma21);
         }
 
         /// <summary>Rebuilds the index over the same bars bound to <paramref name="schedules"/>.</summary>
         public BenchmarkSessionIndex WithSchedules(IReadOnlyDictionary<DateOnly, MarketSessionSchedule> schedules) =>
-            new(validBars, smaPeriod, slopeLookback, schedules, bearish);
+            new(validBars, smaPeriod, slopeLookback, schedules, bearish, requireAboveEma21);
 
         private static int UpperBound(DateTimeOffset[] sorted, DateTimeOffset target)
         {
@@ -365,8 +405,9 @@ public static class RegimeCalendarBuilder
     /// <paramref name="schedules"/> is provided, non-trading-day bars are ignored and stale benchmark histories fail closed.
     /// </summary>
     /// <param name="risingLookback">0 = off; otherwise the average must also rise (bullish) or fall (bearish) relative to that many sessions earlier.</param>
+    /// <param name="requireAboveEma21">When true, also requires benchmark close &gt; EMA(21) (bullish) or &lt; EMA(21) (bearish).</param>
     public static RegimeCalendar Build(IReadOnlyList<OhlcvBar> benchmarkDailyBars, int smaPeriod, int risingLookback = 0,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool bearish = false)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool bearish = false, bool requireAboveEma21 = false)
     {
         if (smaPeriod <= 0) return RegimeCalendar.Inactive;
         var filtered = VixRegime.FilterTradingDayBars(benchmarkDailyBars, schedules);
@@ -379,34 +420,83 @@ public static class RegimeCalendarBuilder
             .OrderBy(item => item.Day)
             .ToArray();
         var closes = ordered.Select(item => item.Close).ToArray();
+        var ema21 = requireAboveEma21 ? ComputeEma21Series(closes) : null;
 
         var onDates = new HashSet<DateOnly>();
         for (var index = 1; index < ordered.Length; index++)
         {
             // Day D is decided from the closes ending on the day before D (indices up to index-1).
-            if (IsOn(closes.AsSpan(0, index), smaPeriod, risingLookback, bearish))
+            var priorIdx = index - 1;
+            if (!IsOn(closes.AsSpan(0, index), smaPeriod, risingLookback, bearish))
+                continue;
+            if (ema21 is not null)
             {
-                onDates.Add(ordered[index].Day);
+                if (priorIdx < 20) continue;
+                if (bearish ? closes[priorIdx] >= ema21[priorIdx] : closes[priorIdx] <= ema21[priorIdx])
+                    continue;
             }
+            onDates.Add(ordered[index].Day);
         }
 
-        return RegimeCalendar.FromBenchmark(onDates, filtered, smaPeriod, risingLookback, schedules, bearish);
+        return RegimeCalendar.FromBenchmark(onDates, filtered, smaPeriod, risingLookback, schedules, bearish, requireAboveEma21);
     }
 
     /// <summary>
     /// The one regime rule, applied to completed daily closes in date order ending with the latest close known before the
     /// decision: bullish ON when close &gt; SMA and (when slopeLookback &gt; 0) SMA &gt; earlier SMA; bearish ON when
     /// close &lt; SMA and (when slopeLookback &gt; 0) SMA &lt; earlier SMA. Too few closes for either average is OFF (fail closed).
+    /// When <paramref name="requireAboveEma21"/> is true, also requires close &gt; EMA(21) (bullish) or &lt; EMA(21) (bearish).
     /// </summary>
-    internal static bool IsOn(ReadOnlySpan<decimal> priorCloses, int period, int slopeLookback, bool bearish = false)
+    internal static bool IsOn(ReadOnlySpan<decimal> priorCloses, int period, int slopeLookback, bool bearish = false, bool requireAboveEma21 = false)
     {
         var slope = Math.Max(0, slopeLookback);
         if (period <= 0 || priorCloses.Length < period + slope) return false;
         var current = Average(priorCloses.Slice(priorCloses.Length - period, period));
         if (bearish ? priorCloses[^1] >= current : priorCloses[^1] <= current) return false;
+        if (requireAboveEma21)
+        {
+            var ema21 = ComputeLastEma21(priorCloses);
+            if (ema21 is null || (bearish ? priorCloses[^1] >= ema21.Value : priorCloses[^1] <= ema21.Value))
+                return false;
+        }
         if (slope == 0) return true;
         var prior = Average(priorCloses.Slice(priorCloses.Length - period - slope, period));
         return bearish ? current < prior : current > prior;
+    }
+
+    /// <summary>Computes a standard 21-period EMA series seeded with the 21-bar SMA at index 20.</summary>
+    internal static decimal[] ComputeEma21Series(decimal[] closes)
+    {
+        const int period = 21;
+        var result = new decimal[closes.Length];
+        if (closes.Length < period) return result;
+        decimal sum = 0m;
+        for (var i = 0; i < period; i++) sum += closes[i];
+        var ema = sum / period;
+        result[period - 1] = ema;
+        var k = 2m / (period + 1m);
+        var oneMinusK = 1m - k;
+        for (var i = period; i < closes.Length; i++)
+        {
+            ema = closes[i] * k + ema * oneMinusK;
+            result[i] = ema;
+        }
+        return result;
+    }
+
+    /// <summary>Computes the final 21-period EMA value over <paramref name="closes"/>, or null when fewer than 21 closes exist.</summary>
+    internal static decimal? ComputeLastEma21(ReadOnlySpan<decimal> closes)
+    {
+        const int period = 21;
+        if (closes.Length < period) return null;
+        decimal sum = 0m;
+        for (var i = 0; i < period; i++) sum += closes[i];
+        var ema = sum / period;
+        var k = 2m / (period + 1m);
+        var oneMinusK = 1m - k;
+        for (var i = period; i < closes.Length; i++)
+            ema = closes[i] * k + ema * oneMinusK;
+        return ema;
     }
 
     // Arithmetic mean of a non-empty window of closes.
@@ -421,19 +511,22 @@ public static class RegimeCalendarBuilder
     /// No-lookahead point query: is the regime on for entering at <paramref name="decisionTime"/>? Uses only
     /// benchmark closes completed before that time. Insufficient history returns false, matching <see cref="Build"/>.
     /// </summary>
-    public static bool IsRegimeOnAt(IReadOnlyList<OhlcvBar> bars, int period, DateTimeOffset decisionTime, int risingLookback = 0, bool bearish = false)
+    public static bool IsRegimeOnAt(IReadOnlyList<OhlcvBar> bars, int period, DateTimeOffset decisionTime, int risingLookback = 0, bool bearish = false, bool requireAboveEma21 = false)
     {
         if (period <= 0 || bars.Count == 0) return false;
-        var known = bars.Where(bar => bar.Timestamp.Add(TimeframeParser.Parse(bar.Timeframe)) <= decisionTime &&
+        var ordered = bars.Where(bar => bar.Timestamp.Add(TimeframeParser.Parse(bar.Timeframe)) <= decisionTime &&
                 (bar.KnownAtUtc is null || bar.KnownAtUtc <= decisionTime))
             .GroupBy(bar => DateOnly.FromDateTime(bar.Timestamp.UtcDateTime))
             .Select(group => group.OrderBy(bar => bar.KnownAtUtc ?? bar.Timestamp.Add(TimeframeParser.Parse(bar.Timeframe))).Last())
-            .OrderBy(bar => bar.Timestamp).TakeLast(period + Math.Max(0, risingLookback)).Select(bar => bar.Close).ToArray();
-        return IsOn(known, period, risingLookback, bearish);
+            .OrderBy(bar => bar.Timestamp);
+        var known = requireAboveEma21
+            ? ordered.Select(bar => bar.Close).ToArray()
+            : ordered.TakeLast(period + Math.Max(0, risingLookback)).Select(bar => bar.Close).ToArray();
+        return IsOn(known, period, risingLookback, bearish, requireAboveEma21);
     }
 
     /// <summary>Date-level query: the regime for entering on <paramref name="asOfDay"/> from closes dated strictly before it.</summary>
-    public static bool IsRegimeOnAsOf(IReadOnlyList<OhlcvBar> benchmarkDailyBars, int smaPeriod, DateOnly asOfDay, int risingLookback = 0, bool bearish = false)
+    public static bool IsRegimeOnAsOf(IReadOnlyList<OhlcvBar> benchmarkDailyBars, int smaPeriod, DateOnly asOfDay, int risingLookback = 0, bool bearish = false, bool requireAboveEma21 = false)
     {
         if (smaPeriod <= 0 || benchmarkDailyBars.Count == 0)
         {
@@ -447,6 +540,6 @@ public static class RegimeCalendarBuilder
             .OrderBy(item => item.Day)
             .Select(item => item.Close)
             .ToArray();
-        return IsOn(priorCloses, smaPeriod, risingLookback, bearish);
+        return IsOn(priorCloses, smaPeriod, risingLookback, bearish, requireAboveEma21);
     }
 }

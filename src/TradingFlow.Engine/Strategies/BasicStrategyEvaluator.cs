@@ -425,6 +425,7 @@ public sealed class BasicStrategyEvaluator
             "bollinger_squeeze_breakout" => IsBollingerSqueezeBreakout(strategy, signal),
             "ema21_pullback_reclaim" => signal.IsEma21PullbackReclaim,
             "news_orb_swing" => IsNewsOrbSwing(strategy, signal),
+            VcpContractionRules.SetupType => signal.IsVcpContractionBreakout,
             _ => throw new NotSupportedException($"Unsupported setup_type: {setupType}.")
         };
     }
@@ -437,8 +438,16 @@ public sealed class BasicStrategyEvaluator
             "bollinger_squeeze_breakout" => DescribeSqueezeRejection(strategy, signal),
             "ema21_pullback_reclaim" => DescribeEma21PullbackRejection(strategy, signal),
             "news_orb_swing" => DescribeNewsOrbSwingRejection(strategy, signal),
+            VcpContractionRules.SetupType => DescribeVcpContractionRejection(signal),
             _ => $"setup_{strategy.EntryRules.SetupType}_not_triggered"
         };
+    }
+
+    /// <summary>Formats the VCP contraction breakout rejection with the concrete failing detail.</summary>
+    private static string DescribeVcpContractionRejection(TradeSignal signal)
+    {
+        var detail = signal.VcpContractionRejectionDetail ?? "vcp_contraction_not_triggered";
+        return $"setup_vcp_contraction_breakout_not_triggered (Reason: {detail})";
     }
 
     // Evaluates long Swing ORB on news: requires complete 5-minute opening-range confirmation and (when configured)

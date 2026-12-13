@@ -517,6 +517,8 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             maxBars = Math.Max(maxBars, rules.ShortAnchoredVwapLookbackBars);
         if (rules.TechnicalFactor is { } factor)
             maxBars = Math.Max(maxBars, factor.RequiredCompletedBars);
+        if (rules.VcpContraction is { } vcp)
+            maxBars = Math.Max(maxBars, checked(Math.Max(vcp.BaseLookbackBars, 50) + 1));
         return maxBars;
     }
 

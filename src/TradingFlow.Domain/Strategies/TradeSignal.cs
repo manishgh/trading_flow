@@ -97,6 +97,10 @@ public sealed record TradeSignal(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsEma21PullbackReclaim = false,
     // Concrete reason when ema21_pullback_reclaim did not trigger, for audit diagnostics; omitted when null.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? Ema21PullbackRejectionDetail = null,
+    // True when setup_type vcp_contraction_breakout triggered on bar D; omitted when false.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsVcpContractionBreakout = false,
+    // Concrete reason when vcp_contraction_breakout did not trigger, for audit diagnostics; omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? VcpContractionRejectionDetail = null,
     // Median of the 14 completed True Ranges ending on bar D (populated when ExitRules uses mtr14); omitted when null.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? CurrentMtr14 = null,
     // ATR-normalized opening gap (Open_D - Close_{D-1}) / ATR(14)_{D-1}; omitted when null.

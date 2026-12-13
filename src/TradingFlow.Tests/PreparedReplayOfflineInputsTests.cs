@@ -376,15 +376,15 @@ public sealed class PreparedReplayOfflineInputsTests
         };
     }
 
-    /// <summary>Uses an ungated in-memory derivation of news-orb-swing@1.0.0 so missing assessments are the first input failure.</summary>
+    /// <summary>Uses an ungated in-memory derivation of post-earnings-drift@1.0.0 so missing assessments are the first input failure.</summary>
     private static StrategyDefinition ReadSwingStrategy(SimpleYamlReader reader) =>
         CreateDerivedSwingRuntime(ReplayCatalog(reader), stripAllRegime: true).Definition;
 
-    /// <summary>Derives an authorized test strategy from news-orb-swing@1.0.0 with either the full regime gate or VIX sizing stripped.</summary>
+    /// <summary>Derives an authorized test strategy from post-earnings-drift@1.0.0 with either the full regime gate or VIX sizing stripped.</summary>
     private static AuthorizedRuntimeStrategy CreateDerivedSwingRuntime(StrategyArtifactCatalog catalog, bool stripAllRegime)
     {
         var source = catalog.GetSnapshot().ExecutableArtifacts.Single(item =>
-            item.Identity.StrategyId == "technical.news-orb-swing" &&
+            item.Identity.StrategyId == "technical.post-earnings-drift" &&
             item.Identity.SemanticVersion == "1.0.0");
         var modified = stripAllRegime
             ? source.ResolvedStrategy with { Regime = null }

@@ -34,7 +34,10 @@ public static class DailyScreenCommand
             AtrPeriod: options.TryGetValue("--atr-period", out var period) ? Int32.Parse(period, CultureInfo.InvariantCulture) : null,
             MinAtr: Optional(options, "--min-atr"),
             MinHistorySessions: Int32.Parse(Require(options, "--min-history"), CultureInfo.InvariantCulture),
-            MinAverageRangePercent: Optional(options, "--min-average-range-pct"));
+            MinAverageRangePercent: Optional(options, "--min-average-range-pct"),
+            MaxAverageRangePercent: Optional(options, "--max-average-range-pct"),
+            RequirePriceAboveSma200: OptionalBool(options, "--require-above-sma200"),
+            RequireStage2Template: OptionalBool(options, "--require-stage2"));
         rules.Validate();
 
         var from = Date(Require(options, "--from"));
@@ -84,7 +87,9 @@ public static class DailyScreenCommand
             OpeningBarsDatasetId: openingBarsId,
             RankingRules: rankingRules,
             FredVixSeries: options.GetValueOrDefault("--fred-vix"),
-            LiquidityTier: tier);
+            LiquidityTier: tier,
+            WriteMarketBreadth: OptionalBool(options, "--write-breadth"),
+            CopyFrozenVixFromFolder: options.GetValueOrDefault("--fred-vix-from"));
 
         var publisher = new ResearchDailyScreenPublisher(catalog, store);
         var result = await publisher.PublishAsync(request, diagnosticOutput: output, cancellationToken: cancellationToken);
@@ -189,18 +194,32 @@ public static class DailyScreenCommand
         var liquidity = options.TryGetValue("--liquidity-tier", out var liquidityText);
         var ranked = options.TryGetValue("--rank-tier", out var rankText);
         var measure = options.TryGetValue("--rank-by", out var rankBy) ? rankBy : null;
+        var minPct = Optional(options, "--rank-min-percentile");
         if (liquidity && ranked) throw new ArgumentException("Use --liquidity-tier or --rank-tier, not both.");
         if (measure is not null && !ranked) throw new ArgumentException("--rank-by needs --rank-tier.");
+        if (minPct is not null && !ranked) throw new ArgumentException("--rank-min-percentile needs --rank-tier.");
         if (liquidity) return ParseTier(liquidityText!);
         if (!ranked) return null;
         measure ??= ResearchScreenLiquidityTier.AverageDollarVolume;
-        if (measure is not (ResearchScreenLiquidityTier.AverageDollarVolume or ResearchScreenLiquidityTier.Return12Minus1))
+        if (measure is not (ResearchScreenLiquidityTier.AverageDollarVolume or ResearchScreenLiquidityTier.Return12Minus1 or ResearchScreenLiquidityTier.MinerviniRs))
         {
-            throw new ArgumentException($"--rank-by must be {ResearchScreenLiquidityTier.AverageDollarVolume} or {ResearchScreenLiquidityTier.Return12Minus1}; got '{measure}'.");
+            throw new ArgumentException($"--rank-by must be {ResearchScreenLiquidityTier.AverageDollarVolume}, {ResearchScreenLiquidityTier.Return12Minus1}, or {ResearchScreenLiquidityTier.MinerviniRs}; got '{measure}'.");
         }
 
-        return ParseTier(rankText!) with { Measure = measure };
+        if (minPct is < 0m or > 100m)
+        {
+            throw new ArgumentException($"--rank-min-percentile must be between 0 and 100; got '{minPct}'.");
+        }
+        if (minPct is not null && measure != ResearchScreenLiquidityTier.MinerviniRs)
+        {
+            throw new ArgumentException($"--rank-min-percentile is currently supported only with --rank-by {ResearchScreenLiquidityTier.MinerviniRs}; got '{measure}'.");
+        }
+
+        return ParseTier(rankText!) with { Measure = measure, MinPercentile = minPct };
     }
+
+    private static bool OptionalBool(IReadOnlyDictionary<string, string> options, string name) =>
+        options.TryGetValue(name, out var value) && Boolean.Parse(value);
 
     private static DateOnly Date(string value) => DateOnly.ParseExact(value, "yyyy-MM-dd", CultureInfo.InvariantCulture);
     private static decimal Number(string value) => decimal.Parse(value, CultureInfo.InvariantCulture);

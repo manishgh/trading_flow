@@ -208,7 +208,8 @@ public sealed class SimpleYamlReader
                 AverageRangeMethod: OptionalNullableString(map, "entry_rules.average_range_method"),
                 UsePreviousSessionCloseNewsWindow: OptionalBool(map, "entry_rules.use_previous_session_close_news_window", false),
                 VetoContradictoryGuidance: OptionalBool(map, "entry_rules.veto_contradictory_guidance", false),
-                ExcludeDaysBeforeEarnings: OptionalNullableInt(map, "entry_rules.exclude_days_before_earnings")),
+                ExcludeDaysBeforeEarnings: OptionalNullableInt(map, "entry_rules.exclude_days_before_earnings"),
+                VcpContraction: ReadVcpContraction(map)),
             new ConfluenceRules(
                 OptionalBool(map, "confluence.enabled", false),
                 OptionalString(map, "confluence.timeframe", RequireString(map, "timeframe")),
@@ -355,13 +356,17 @@ public sealed class SimpleYamlReader
         var rising = OptionalInt(map, "regime.sma_rising_lookback_bars", 0);
         var falling = OptionalInt(map, "regime.sma_falling_lookback_bars", 0);
         var nasdaq = OptionalNullableString(map, "regime.nasdaq_listing_benchmark")?.Trim().ToUpperInvariant();
+        var requireAboveEma21 = OptionalBool(map, "regime.require_benchmark_above_ema21", false);
+        var minBreadth = OptionalDecimal(map, "regime.min_market_breadth_pct_above_sma50");
         var regime = new RegimeRules(
             benchmark.Trim().ToUpperInvariant(),
             OptionalString(map, "regime.rule", RegimeRules.PriceAboveSma),
             OptionalInt(map, "regime.sma_period", 50),
             rising,
             nasdaq,
-            SmaFallingLookbackBars: falling);
+            SmaFallingLookbackBars: falling,
+            RequireBenchmarkAboveEma21: requireAboveEma21,
+            MinMarketBreadthAboveSma50Pct: minBreadth);
         regime = ReadVixSizing(map, regime);
         regime.Validate(RequireString(map, "direction"));
         return regime;
@@ -963,7 +968,40 @@ public sealed class SimpleYamlReader
         ValidateBollingerSqueeze(rules);
         ValidateSma50AndLiquidityFilters(rules);
         ValidateEma21PullbackReclaim(rules);
+        ValidateVcpContraction(rules);
         ValidateCombinedReversionStretch(rules);
+    }
+
+    /// <summary>Reads the optional entry_rules.vcp_contraction mapping; omitted when absent to preserve existing strategy hashes.</summary>
+    private static VcpContractionRules? ReadVcpContraction(IReadOnlyDictionary<string, List<string>> map)
+    {
+        const string section = "entry_rules.vcp_contraction";
+        if (!map.ContainsKey(section) && !map.Keys.Any(key => key.StartsWith(section + ".", StringComparison.OrdinalIgnoreCase)))
+            return null;
+        return new VcpContractionRules(
+            BaseLookbackBars: OptionalInt(map, section + ".base_lookback_bars", 65),
+            TightWindowBars: OptionalInt(map, section + ".tight_window_bars", 8),
+            MaxBaseDepthPct: OptionalDecimal(map, section + ".max_base_depth_pct") ?? 35m,
+            MaxTightRangePct: OptionalDecimal(map, section + ".max_tight_range_pct") ?? 10m,
+            MaxContractionRatio: OptionalDecimal(map, section + ".max_contraction_ratio") ?? 0.60m,
+            MaxDryUpVolumeRatio: OptionalDecimal(map, section + ".max_dry_up_volume_ratio") ?? 0.85m,
+            MaxStopPct: OptionalDecimal(map, section + ".max_stop_pct") ?? 8m);
+    }
+
+    /// <summary>Validates that entry_rules.vcp_contraction is present and valid for vcp_contraction_breakout and absent elsewhere.</summary>
+    private static void ValidateVcpContraction(EntryRules rules)
+    {
+        var isVcp = rules.SetupType.Equals(VcpContractionRules.SetupType, StringComparison.OrdinalIgnoreCase);
+        if (isVcp)
+        {
+            if (rules.VcpContraction is null)
+                throw new InvalidOperationException("setup_type vcp_contraction_breakout requires an entry_rules.vcp_contraction block.");
+            rules.VcpContraction.Validate();
+            return;
+        }
+
+        if (rules.VcpContraction is not null)
+            throw new InvalidOperationException("entry_rules.vcp_contraction applies only to setup_type vcp_contraction_breakout.");
     }
 
     // Validates strategy-owned rising/falling SMA50 and 20-session ADR%/dollar-volume floors so negative or zero floors

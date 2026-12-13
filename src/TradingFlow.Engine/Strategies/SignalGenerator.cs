@@ -220,6 +220,9 @@ public sealed partial class SignalGenerator
         var ema21PullbackContext = UsesLongSetup(strategy, "ema21_pullback_reclaim")
             ? GetEma21PullbackReclaimContext(strategy, bars, snapshots, index)
             : (IsReclaim: false, RejectionDetail: (string?)null, PullbackLow: (decimal?)null);
+        var vcpContractionContext = UsesLongSetup(strategy, VcpContractionRules.SetupType)
+            ? GetVcpContractionBreakoutContext(strategy, bars, index)
+            : (IsBreakout: false, RejectionDetail: (string?)null, ContractionLow: (decimal?)null);
         var connorsRsi2Context = UsesLongSetup(strategy, "rsi2_oversold")
             ? new ConnorsRsi2SignalAnalyzer().AnalyzeCompletedDailyBar(
                 bar,
@@ -329,7 +332,7 @@ public sealed partial class SignalGenerator
             IsSma50Rising: isSma50Rising,
             IsEma21PullbackReclaim: ema21PullbackContext.IsReclaim,
             Ema21PullbackRejectionDetail: ema21PullbackContext.RejectionDetail,
-            SetupStructuralStopPrice: ema21PullbackContext.PullbackLow,
+            SetupStructuralStopPrice: ema21PullbackContext.PullbackLow ?? vcpContractionContext.ContractionLow,
             CurrentMtr14: strategy.ExitRules.UsesMtr14 ? snapshot.Mtr14 : null,
             GapUpAtr: gapUpAtr,
             OpeningRangeHigh: openingRangeEvidence?.OpeningRangeHigh,
@@ -345,7 +348,9 @@ public sealed partial class SignalGenerator
             GapDownAtr: gapDownAtr,
             IsPriceBelowSma50: isPriceBelowSma50,
             IsSma50Falling: isSma50Falling,
-            RelativeVolume: StrategyDecisionBrain.ResolveEntryRelativeVolume(strategy, snapshot));
+            RelativeVolume: StrategyDecisionBrain.ResolveEntryRelativeVolume(strategy, snapshot),
+            IsVcpContractionBreakout: vcpContractionContext.IsBreakout,
+            VcpContractionRejectionDetail: vcpContractionContext.RejectionDetail);
     }
 
     /// <summary>

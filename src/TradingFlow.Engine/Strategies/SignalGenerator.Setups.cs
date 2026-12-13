@@ -175,6 +175,110 @@ public sealed partial class SignalGenerator
         return (false, detail, null);
     }
 
+    /// <summary>
+    /// Evaluates the clean Minervini VCP contraction breakout setup on completed bar D (<paramref name="index"/>) using
+    /// strictly prior completed bars for base depth, progressive range contraction into the tight pivot window, volume
+    /// dry-up against the 50-bar average, close breakout above the tight pivot high, and an 8%-capped structural
+    /// contraction-low stop. Fails closed with a concrete rejection detail when history or any condition fails.
+    /// </summary>
+    internal static (bool IsBreakout, string? RejectionDetail, decimal? ContractionLow) GetVcpContractionBreakoutContext(
+        StrategyDefinition strategy,
+        IReadOnlyList<OhlcvBar> bars,
+        int index)
+    {
+        if (strategy.EntryRules.VcpContraction is not { } rules || rules.TightWindowBars < 1 || rules.BaseLookbackBars <= rules.TightWindowBars)
+        {
+            return (false, "vcp_contraction_rules_missing", null);
+        }
+
+        var requiredPrior = Math.Max(rules.BaseLookbackBars, 50);
+        if (index < requiredPrior || index >= bars.Count)
+        {
+            return (false, "insufficient_vcp_history", null);
+        }
+
+        var baseStart = index - rules.BaseLookbackBars;
+        var tightStart = index - rules.TightWindowBars;
+        var baseHigh = bars[baseStart].High;
+        var baseLow = bars[baseStart].Low;
+        var outerHigh = bars[baseStart].High;
+        var outerLow = bars[baseStart].Low;
+        for (var i = baseStart; i < tightStart; i++)
+        {
+            if (bars[i].High > baseHigh) baseHigh = bars[i].High;
+            if (bars[i].Low < baseLow) baseLow = bars[i].Low;
+            if (bars[i].High > outerHigh) outerHigh = bars[i].High;
+            if (bars[i].Low < outerLow) outerLow = bars[i].Low;
+        }
+
+        var tightHigh = bars[tightStart].High;
+        var tightLow = bars[tightStart].Low;
+        decimal tightVolumeSum = 0m;
+        for (var i = tightStart; i < index; i++)
+        {
+            if (bars[i].High > baseHigh) baseHigh = bars[i].High;
+            if (bars[i].Low < baseLow) baseLow = bars[i].Low;
+            if (bars[i].High > tightHigh) tightHigh = bars[i].High;
+            if (bars[i].Low < tightLow) tightLow = bars[i].Low;
+            tightVolumeSum += bars[i].Volume;
+        }
+
+        if (baseHigh <= 0m || tightHigh <= 0m || outerHigh <= 0m)
+        {
+            return (false, "invalid_vcp_base_prices", null);
+        }
+
+        var baseDepthPct = (baseHigh - baseLow) / baseHigh * 100m;
+        if (baseDepthPct > rules.MaxBaseDepthPct)
+        {
+            return (false, "base_depth_exceeds_maximum", null);
+        }
+
+        var tightRangePct = (tightHigh - tightLow) / tightHigh * 100m;
+        if (tightRangePct > rules.MaxTightRangePct)
+        {
+            return (false, "tight_range_exceeds_maximum", null);
+        }
+
+        var outerRangePct = (outerHigh - outerLow) / outerHigh * 100m;
+        if (outerRangePct <= 0m || (tightRangePct / outerRangePct) > rules.MaxContractionRatio)
+        {
+            return (false, "contraction_ratio_exceeds_maximum", null);
+        }
+
+        decimal vol50Sum = 0m;
+        for (var i = index - 50; i < index; i++)
+        {
+            vol50Sum += bars[i].Volume;
+        }
+
+        var vol50Avg = vol50Sum / 50m;
+        var tightAvgVol = tightVolumeSum / rules.TightWindowBars;
+        if (vol50Avg <= 0m || (tightAvgVol / vol50Avg) > rules.MaxDryUpVolumeRatio)
+        {
+            return (false, "tight_volume_not_dried_up", null);
+        }
+
+        var breakoutBar = bars[index];
+        if (breakoutBar.Close <= tightHigh)
+        {
+            return (false, "close_not_above_pivot_high", null);
+        }
+
+        if (tightLow <= 0m || tightLow >= breakoutBar.Close)
+        {
+            return (false, "invalid_contraction_stop", null);
+        }
+
+        var stopPct = (breakoutBar.Close - tightLow) / breakoutBar.Close * 100m;
+        if (stopPct > rules.MaxStopPct)
+        {
+            return (false, "contraction_stop_exceeds_maximum", null);
+        }
+
+        return (true, null, tightLow);
+    }
+
     /// <summary>Computes the lowest bar low across the inclusive completed-bar slice [<paramref name="fromIndex"/>, <paramref name="toIndex"/>].</summary>
     private static decimal ComputeRangeLow(IReadOnlyList<OhlcvBar> bars, int fromIndex, int toIndex)
     {

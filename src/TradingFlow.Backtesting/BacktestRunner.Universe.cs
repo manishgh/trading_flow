@@ -313,6 +313,8 @@ public sealed partial class BacktestRunner
     /// </summary>
     internal static int LongestIndicatorLookback(StrategyDefinition strategy) => new[]
     {
+        strategy.EntryRules.MinPriceVs52WeekLowPct is not null || strategy.EntryRules.MaxPriceVs52WeekHighPct is not null ? 252 : 0,
+        strategy.EntryRules.Sma200RisingLookbackBars > 0 ? 200 + strategy.EntryRules.Sma200RisingLookbackBars : 0,
         strategy.EntryRules.RequirePriceAboveSma200 || strategy.EntryRules.RequirePriceAboveSma200Daily || strategy.EntryRules.RequirePriceBelowSma200ForShort ? 200 : 0,
         strategy.EntryRules.RequirePriceAboveSma50 ||
             strategy.EntryRules.RequirePullbackLowAboveSma50 ||
@@ -328,6 +330,7 @@ public sealed partial class BacktestRunner
         strategy.EntryRules.BollingerSqueezeLookbackBars > 0 ? strategy.EntryRules.BollingerSqueezeLookbackBars + 20 : 0,
         strategy.EntryRules.EnableLowerBollingerStretch ? 20 + Math.Max(0, strategy.EntryRules.ReversionStretchLookbackBars) : 0,
         strategy.EntryRules.OpeningRangeMinutes > 0 ? 21 : 0,
+        strategy.EntryRules.VcpContraction is { } vcp ? Math.Max(vcp.BaseLookbackBars, 50) + 1 : 0,
         strategy.Confluence.Enabled ? strategy.Confluence.EmaPeriod : 0,
         strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0,
         20

@@ -31,7 +31,9 @@ public sealed record ResearchDailyScreenRequest(
     string? OpeningBarsDatasetId = null,
     DailyRankingRules? RankingRules = null,
     string? FredVixSeries = null,
-    ResearchScreenLiquidityTier? LiquidityTier = null);
+    ResearchScreenLiquidityTier? LiquidityTier = null,
+    bool WriteMarketBreadth = false,
+    string? CopyFrozenVixFromFolder = null);
 
 /// <summary>Summary returned after a point-in-time research screen and its manifest are published to disk.</summary>
 public sealed record ResearchDailyScreenResult(
@@ -151,8 +153,25 @@ public sealed class ResearchDailyScreenPublisher(
         var ranking = await BuildRankingAsync(request, reader, cancellationToken);
         var required = await LoadRequiredSessionsAsync(request, sessionsManifest, reader, cancellationToken);
         var tier = request.LiquidityTier;
+        if (tier is not null)
+        {
+            if (tier.FromRank < 1 || tier.ToRank < tier.FromRank)
+                throw new ArgumentException($"Invalid liquidity/rank tier bounds {tier.FromRank}-{tier.ToRank}.");
+            if (tier.MinPercentile is < 0m or > 100m)
+                throw new ArgumentException($"Invalid liquidity/rank min percentile {tier.MinPercentile}.");
+            if (tier.MinPercentile is not null && tier.Measure != ResearchScreenLiquidityTier.MinerviniRs)
+                throw new ArgumentException($"MinPercentile requires Measure '{ResearchScreenLiquidityTier.MinerviniRs}'; got '{tier.Measure}'.");
+        }
         var writesReturn = tier?.Measure == ResearchScreenLiquidityTier.Return12Minus1;
-        var writesRange = request.Rules.MinAverageRangePercent is not null;
+        var writesMinerviniRs = tier?.Measure == ResearchScreenLiquidityTier.MinerviniRs;
+        var writesRange = request.Rules.MinAverageRangePercent is not null || request.Rules.MaxAverageRangePercent is not null;
+        var trackBreadth = request.WriteMarketBreadth || writesMinerviniRs;
+        var breadthCounts = trackBreadth ? new SortedDictionary<DateOnly, (int Liquid, int AboveSma50, int Stage2)>() : null;
+        var broadMarketRsScores = writesMinerviniRs && tier?.MinPercentile is not null
+            ? new Dictionary<DateOnly, List<decimal>>()
+            : null;
+        var breadthBaseRules = new DailyScreenRules(5m, DailyScreenPriceBasis.PriorClose, 20,
+            MinAverageDollarVolume: 20_000_000m, MinHistorySessions: 200);
 
         var parentDir = Path.GetDirectoryName(folder)
             ?? throw new InvalidOperationException($"Could not determine parent directory for '{folder}'.");
@@ -176,6 +195,7 @@ public sealed class ResearchDailyScreenPublisher(
             {
                 await eligible.WriteLineAsync("session_date,ticker,price,average_volume,average_dollar_volume,atr,history_sessions" +
                     (writesReturn ? "," + ResearchScreenLiquidityTier.Return12Minus1 : "") +
+                    (writesMinerviniRs ? "," + ResearchScreenLiquidityTier.MinerviniRs : "") +
                     (writesRange ? ",average_range_pct" : ""));
                 if (splitDays is not null) await splitDays.WriteLineAsync("session_date,ticker,reason");
                 if (suspectList is not null) await suspectList.WriteLineAsync("session_date,ticker,prior_close,open,move,volume_before,volume_after");
@@ -226,6 +246,22 @@ public sealed class ResearchDailyScreenPublisher(
                             completeStocks++;
                         }
 
+                        if (trackBreadth)
+                        {
+                            AccumulateBroadMarketBreadthAndRs(
+                                group.Key,
+                                series,
+                                sessions,
+                                stockSplits,
+                                suspects,
+                                request.SplitLookbackSessions,
+                                request.From,
+                                request.To,
+                                breadthBaseRules,
+                                breadthCounts!,
+                                broadMarketRsScores);
+                        }
+
                         foreach (var (date, values) in Screen(group.Key, series, stockSplits, request.Rules, request.From, request.To))
                         {
                             if (request.SplitLookbackSessions is { } lookback && SplitInLookback(sessions, date, stockSplits, lookback))
@@ -242,6 +278,7 @@ public sealed class ResearchDailyScreenPublisher(
                                 continue;
                             }
 
+                            var dateIndex = Array.BinarySearch(sessions, date);
                             counts[date] = counts.GetValueOrDefault(date) + 1;
                             ranking?.Add(date, group.First().SecurityId, group.Key, tradedSessions);
                             await eligible.WriteLineAsync(string.Join(',',
@@ -252,7 +289,8 @@ public sealed class ResearchDailyScreenPublisher(
                                 Text(values.AverageDollarVolume),
                                 values.Atr is { } atr ? Text(atr) : "",
                                 values.HistorySessions.ToString(CultureInfo.InvariantCulture)) +
-                                (writesReturn ? "," + (Return12Minus1(series, stockSplits, Array.IndexOf(sessions, date)) is { } r ? Text(r) : "") : "") +
+                                (writesReturn ? "," + (dateIndex >= 0 && Return12Minus1(series, stockSplits, dateIndex) is { } r ? Text(r) : "") : "") +
+                                (writesMinerviniRs ? "," + (dateIndex >= 0 && MinerviniWeightedRs(series, stockSplits, dateIndex) is { } rs ? Text(rs) : "") : "") +
                                 (writesRange ? "," + (values.AverageRangePercent is { } range ? Text(range) : "") : ""));
                         }
                     }
@@ -262,7 +300,15 @@ public sealed class ResearchDailyScreenPublisher(
             if (onProgress is not null) await onProgress("finalizing_outputs", processedSymbols, cancellationToken);
             if (tier is not null)
             {
-                counts = await ApplyLiquidityTierAsync(Path.Combine(stagingFolder, "eligible.csv"), tier, cancellationToken);
+                var percentileFloors = broadMarketRsScores is not null && tier.MinPercentile is { } pct
+                    ? ComputeDailyPercentileFloors(broadMarketRsScores, pct)
+                    : null;
+                counts = await ApplyLiquidityTierAsync(Path.Combine(stagingFolder, "eligible.csv"), tier, cancellationToken, percentileFloors);
+            }
+
+            if (breadthCounts is not null)
+            {
+                await WriteMarketBreadthAsync(Path.Combine(stagingFolder, ResearchScreenManifest.MarketBreadthFileName), breadthCounts, cancellationToken);
             }
 
             await File.WriteAllLinesAsync(
@@ -277,7 +323,11 @@ public sealed class ResearchDailyScreenPublisher(
             }
 
             string? fredVixSha = null;
-            if (request.FredVixSeries is not null)
+            if (!string.IsNullOrWhiteSpace(request.CopyFrozenVixFromFolder))
+            {
+                fredVixSha = await CopyVerifiedFrozenVixAsync(request.CopyFrozenVixFromFolder, stagingFolder, cancellationToken);
+            }
+            else if (request.FredVixSeries is not null)
             {
                 if (onProgress is not null) await onProgress("downloading_fred_vix", processedSymbols, cancellationToken);
                 using var http = CreateFredHttpClient();
@@ -498,6 +548,28 @@ public sealed class ResearchDailyScreenPublisher(
         return older > 0m ? prior[^22].Close / older - 1m : null;
     }
 
+    /// <summary>
+    /// Computes IBD/Minervini weighted Relative Strength raw score strictly from 253 completed prior sessions on that
+    /// session's split basis: 0.40 * R(63d) + 0.20 * R(126d) + 0.20 * R(189d) + 0.20 * R(252d).
+    /// </summary>
+    public static decimal? MinerviniWeightedRs(IReadOnlyList<OhlcvBar> series, IReadOnlyList<ShareSplit> splits, int index)
+    {
+        const int earlier = 253;
+        if (index < earlier) return null;
+        var date = DateOnly.FromDateTime(series[index].Timestamp.UtcDateTime);
+        var prior = SplitBasis.AsOf(series.Skip(index - earlier).Take(earlier).ToArray(), splits, date);
+        var latest = prior[^1].Close;
+        var c63 = prior[^64].Close;
+        var c126 = prior[^127].Close;
+        var c189 = prior[^190].Close;
+        var c252 = prior[^253].Close;
+        if (latest <= 0m || c63 <= 0m || c126 <= 0m || c189 <= 0m || c252 <= 0m) return null;
+        return 0.40m * (latest / c63 - 1m)
+             + 0.20m * (latest / c126 - 1m)
+             + 0.20m * (latest / c189 - 1m)
+             + 0.20m * (latest / c252 - 1m);
+    }
+
     /// <summary>Parses a 1-based inclusive rank tier ("from-to"), rejecting invalid or inverted bounds.</summary>
     public static ResearchScreenLiquidityTier ParseTier(string text)
     {
@@ -513,11 +585,15 @@ public sealed class ResearchDailyScreenPublisher(
         return new ResearchScreenLiquidityTier(from, to);
     }
 
-    /// <summary>Filters eligible.csv to stocks ranked inside <paramref name="tier"/> on each session and returns updated daily counts.</summary>
+    /// <summary>
+    /// Filters eligible.csv to stocks ranked inside <paramref name="tier"/> (and meeting optional broad-market
+    /// cross-sectional percentile cutoffs) on each session and returns updated daily counts.
+    /// </summary>
     public static async Task<SortedDictionary<DateOnly, int>> ApplyLiquidityTierAsync(
         string eligiblePath,
         ResearchScreenLiquidityTier tier,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<DateOnly, decimal>? minScoreByDate = null)
     {
         var lines = await File.ReadAllLinesAsync(eligiblePath, cancellationToken);
         var header = lines[0];
@@ -526,13 +602,149 @@ public sealed class ResearchDailyScreenPublisher(
         var kept = lines.Skip(1).Where(line => line.Length > 0).Select(line => (Line: line, Cells: line.Split(',')))
             .Where(row => row.Cells[column].Length > 0)
             .GroupBy(row => row.Cells[0], StringComparer.Ordinal).OrderBy(group => group.Key, StringComparer.Ordinal)
-            .SelectMany(group => group.OrderByDescending(row => Decimal.Parse(row.Cells[column], CultureInfo.InvariantCulture))
-                .ThenBy(row => row.Cells[1], StringComparer.Ordinal).Skip(tier.FromRank - 1).Take(tier.ToRank - tier.FromRank + 1)
-                .OrderBy(row => row.Cells[1], StringComparer.Ordinal))
+            .SelectMany(group =>
+            {
+                var sessionDate = DateOnly.ParseExact(group.Key, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+                decimal? floor = null;
+                if (minScoreByDate is not null)
+                {
+                    // Fail closed when a session has no broad-market percentile baseline.
+                    if (!minScoreByDate.TryGetValue(sessionDate, out var threshold))
+                    {
+                        return Enumerable.Empty<(string Line, string[] Cells)>();
+                    }
+                    floor = threshold;
+                }
+                return group
+                    .Select(row => (Row: row, Score: Decimal.Parse(row.Cells[column], CultureInfo.InvariantCulture)))
+                    .Where(item => floor is null || item.Score >= floor.Value)
+                    .OrderByDescending(item => item.Score)
+                    .ThenBy(item => item.Row.Cells[1], StringComparer.Ordinal)
+                    .Skip(tier.FromRank - 1)
+                    .Take(tier.ToRank - tier.FromRank + 1)
+                    .Select(item => item.Row)
+                    .OrderBy(row => row.Cells[1], StringComparer.Ordinal);
+            })
             .ToArray();
         await File.WriteAllLinesAsync(eligiblePath, new[] { header }.Concat(kept.Select(row => row.Line)), cancellationToken);
         return new SortedDictionary<DateOnly, int>(kept.GroupBy(row => DateOnly.ParseExact(row.Cells[0], "yyyy-MM-dd", CultureInfo.InvariantCulture))
             .ToDictionary(group => group.Key, group => group.Count()));
+    }
+
+    // Accumulates causal T-1 broad-market breadth (liquid count, >SMA50, Stage-2) and optional RS scores across all liquid stocks.
+    private static void AccumulateBroadMarketBreadthAndRs(
+        string ticker,
+        OhlcvBar[] series,
+        DateOnly[] sessions,
+        IReadOnlyList<ShareSplit> stockSplits,
+        DateOnly[] suspects,
+        int? splitLookbackSessions,
+        DateOnly from,
+        DateOnly to,
+        DailyScreenRules liquidBaseRules,
+        SortedDictionary<DateOnly, (int Liquid, int AboveSma50, int Stage2)> breadthCounts,
+        Dictionary<DateOnly, List<decimal>>? broadMarketRsScores)
+    {
+        const int priorWindow = 253;
+        for (var index = 200; index < series.Length; index++)
+        {
+            var date = sessions[index];
+            if (date < from || date > to) continue;
+            if (splitLookbackSessions is { } lookback &&
+                (SplitInLookback(sessions, date, stockSplits, lookback) || SuspectInLookback(sessions, date, suspects, lookback)))
+            {
+                continue;
+            }
+
+            var start = Math.Max(0, index - priorWindow);
+            var prior = SplitBasis.AsOf(new ArraySegment<OhlcvBar>(series, start, index - start), stockSplits, date);
+            if (!DailyScreen.Evaluate(ticker, prior, series[index].Open, liquidBaseRules).Eligible) continue;
+
+            var above50 = DailyScreen.IsAboveSma(prior, 50) ? 1 : 0;
+            var stage2 = DailyScreen.IsStage2Template(prior) ? 1 : 0;
+            breadthCounts.TryGetValue(date, out var cur);
+            breadthCounts[date] = (cur.Liquid + 1, cur.AboveSma50 + above50, cur.Stage2 + stage2);
+
+            if (broadMarketRsScores is not null && prior.Count >= 253)
+            {
+                var latest = prior[^1].Close;
+                var c63 = prior[^64].Close;
+                var c126 = prior[^127].Close;
+                var c189 = prior[^190].Close;
+                var c252 = prior[^253].Close;
+                if (latest > 0m && c63 > 0m && c126 > 0m && c189 > 0m && c252 > 0m)
+                {
+                    var rs = 0.40m * (latest / c63 - 1m)
+                           + 0.20m * (latest / c126 - 1m)
+                           + 0.20m * (latest / c189 - 1m)
+                           + 0.20m * (latest / c252 - 1m);
+                    if (!broadMarketRsScores.TryGetValue(date, out var list))
+                    {
+                        list = new List<decimal>(512);
+                        broadMarketRsScores[date] = list;
+                    }
+                    list.Add(rs);
+                }
+            }
+        }
+    }
+
+    // Computes each session's exact cross-sectional score cutoff at the requested broad-market percentile (0-100).
+    private static Dictionary<DateOnly, decimal> ComputeDailyPercentileFloors(
+        Dictionary<DateOnly, List<decimal>> scoresByDate,
+        decimal minPercentile)
+    {
+        var result = new Dictionary<DateOnly, decimal>(scoresByDate.Count);
+        foreach (var (date, list) in scoresByDate)
+        {
+            if (list.Count == 0) continue;
+            list.Sort();
+            var idx = (int)Math.Floor((double)(minPercentile / 100m) * (list.Count - 1));
+            idx = Math.Clamp(idx, 0, list.Count - 1);
+            result[date] = list[idx];
+        }
+        return result;
+    }
+
+    // Writes causal T-1 market-breadth.csv with liquid counts and percentages above SMA50 and in Stage-2.
+    private static async Task WriteMarketBreadthAsync(
+        string path,
+        SortedDictionary<DateOnly, (int Liquid, int AboveSma50, int Stage2)> breadthCounts,
+        CancellationToken cancellationToken)
+    {
+        var lines = new List<string>(breadthCounts.Count + 1)
+        {
+            "session_date,liquid_count,above_sma50_count,pct_above_sma50,stage2_count,pct_stage2"
+        };
+        foreach (var (date, c) in breadthCounts)
+        {
+            var pct50 = c.Liquid > 0 ? Math.Round((decimal)c.AboveSma50 / c.Liquid * 100m, 2) : 0m;
+            var pctS2 = c.Liquid > 0 ? Math.Round((decimal)c.Stage2 / c.Liquid * 100m, 2) : 0m;
+            lines.Add(string.Join(',',
+                date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                c.Liquid.ToString(CultureInfo.InvariantCulture),
+                c.AboveSma50.ToString(CultureInfo.InvariantCulture),
+                pct50.ToString("F2", CultureInfo.InvariantCulture),
+                c.Stage2.ToString(CultureInfo.InvariantCulture),
+                pctS2.ToString("F2", CultureInfo.InvariantCulture)));
+        }
+        await File.WriteAllLinesAsync(path, lines, cancellationToken);
+    }
+
+    // Copies already-verified frozen FRED VIXCLS CSV and receipt offline from a published screen folder.
+    private static async Task<string> CopyVerifiedFrozenVixAsync(
+        string sourceScreenFolder,
+        string destinationFolder,
+        CancellationToken cancellationToken)
+    {
+        var source = Path.GetFullPath(sourceScreenFolder);
+        var (manifest, manifestSha, _) = PublishedResearchScreen.ReadDefinition(source);
+        _ = PublishedResearchScreen.ReadFrozenVix(source, manifestSha);
+        var csvBytes = await File.ReadAllBytesAsync(Path.Combine(source, ResearchScreenManifest.FredVixFileName), cancellationToken);
+        var receiptBytes = await File.ReadAllBytesAsync(Path.Combine(source, ResearchScreenManifest.FredVixReceiptFileName), cancellationToken);
+        await File.WriteAllBytesAsync(Path.Combine(destinationFolder, ResearchScreenManifest.FredVixFileName), csvBytes, cancellationToken);
+        await File.WriteAllBytesAsync(Path.Combine(destinationFolder, ResearchScreenManifest.FredVixReceiptFileName), receiptBytes, cancellationToken);
+        return manifest.Outputs[ResearchScreenManifest.FredVixFileName];
     }
 
     /// <summary>Returns session dates with large overnight jumps lacking a recorded corporate-action split.</summary>

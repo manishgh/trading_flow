@@ -1118,6 +1118,17 @@ public sealed class RunConfigWriter
             yaml.AppendLine("  veto_contradictory_guidance: true");
         if (strategy.EntryRules.ExcludeDaysBeforeEarnings is { } excludeDaysBeforeEarnings)
             yaml.AppendLine($"  exclude_days_before_earnings: {excludeDaysBeforeEarnings.ToString(CultureInfo.InvariantCulture)}");
+        if (strategy.EntryRules.VcpContraction is { } vcpContraction)
+        {
+            yaml.AppendLine("  vcp_contraction:");
+            yaml.AppendLine($"    base_lookback_bars: {vcpContraction.BaseLookbackBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    tight_window_bars: {vcpContraction.TightWindowBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    max_base_depth_pct: {vcpContraction.MaxBaseDepthPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    max_tight_range_pct: {vcpContraction.MaxTightRangePct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    max_contraction_ratio: {vcpContraction.MaxContractionRatio.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    max_dry_up_volume_ratio: {vcpContraction.MaxDryUpVolumeRatio.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    max_stop_pct: {vcpContraction.MaxStopPct.ToString(CultureInfo.InvariantCulture)}");
+        }
         if (strategy.EntryRules.RecentLowLookbackBars != 0)
             yaml.AppendLine($"  recent_low_lookback_bars: {strategy.EntryRules.RecentLowLookbackBars.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.EntryRules.MinGapDownAtr is { } minGapDownAtr)
@@ -1230,6 +1241,10 @@ public sealed class RunConfigWriter
                 yaml.AppendLine($"  sma_falling_lookback_bars: {regime.SmaFallingLookbackBars.ToString(CultureInfo.InvariantCulture)}");
             if (regime.NasdaqListingBenchmark is { } nasdaqBenchmark)
                 yaml.AppendLine($"  nasdaq_listing_benchmark: {nasdaqBenchmark}");
+            if (regime.RequireBenchmarkAboveEma21)
+                yaml.AppendLine("  require_benchmark_above_ema21: true");
+            if (regime.MinMarketBreadthAboveSma50Pct is { } minMarketBreadth)
+                yaml.AppendLine($"  min_market_breadth_pct_above_sma50: {minMarketBreadth.ToString(CultureInfo.InvariantCulture)}");
             if (regime.UsesShortVix)
             {
                 // The four short VIX sizing values are written together, matching the reader's invariants.

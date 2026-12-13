@@ -1,0 +1,102 @@
+# Minervini Stage-2 VCP Contraction Breakout (Phase 1 research strategy), swing, long.
+# Design: strategy-specific-screening-rs-minervini-vcp-design.md (approved 13 December 2026, Option A).
+# Entry: Full Minervini Stage-2 trend template (Close > SMA50 > SMA150 > SMA200, SMA200 rising 20d,
+# >= 30% above 52w low, within 25% of 52w high), clean causal VCP contraction breakout (base <= 35%
+# over 65 bars, tight 8-bar pivot <= 10% contracting <= 0.60x outer base range, tight volume <= 0.85x
+# 50-day average, close > tight pivot high, contraction-low stop <= 8%), breakout volume >= 1.4x
+# 50-day average, CLV >= 0.65, ADR% >= 2.0%, ADV >= $20M, close_vs_52w_high_descending ranking,
+# 5-session pre-earnings blackout + exit-before-earnings protection, SPY/QQQ rising 50-SMA + FRED VIX gate.
+# Exit (Option A): structural contraction-low initial stop (initial_stop_mode: swing_low), ATR trailing
+# stop activating at +1.5R (1.5x ATR-14 trail), wide 5.0R cap, 30-bar max hold, fill-day stop-only
+# protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R).
+strategy_id: research.minervini-vcp.bt-v1
+strategy_name: RESEARCH Minervini Stage-2 VCP Contraction Breakout V1 (swing, Stage-2 template, 65/8 VCP dry-up contraction, 1.4x vol50, CLV>=0.65, contraction-low stop <= 8%, 1.5R ATR trail, 30-bar hold, gap guards, fill-day stop, pre-earnings, SPY/QQQ/VIX gate, as-traded bars)
+source: minervini_2013_stage2_vcp_contraction_breakout_v1
+version: 1
+timeframe: 1d
+direction: long
+entry_rules:
+  setup_type: vcp_contraction_breakout
+  vcp_contraction:
+    base_lookback_bars: 65
+    tight_window_bars: 8
+    max_base_depth_pct: 35.0
+    max_tight_range_pct: 10.0
+    max_contraction_ratio: 0.60
+    max_dry_up_volume_ratio: 0.85
+    max_stop_pct: 8.0
+  require_price_above_sma50: true
+  require_price_above_sma150: true
+  require_price_above_sma200: true
+  require_sma50_above_sma150: true
+  require_sma150_above_sma200: true
+  sma200_rising_lookback_bars: 20
+  min_price_vs_52_week_low_pct: 30.0
+  max_price_vs_52_week_high_pct: -25.0
+  min_breakout_volume_vs_50_day_average: 1.4
+  min_close_location_value: 0.65
+  min_average_range_pct: 2.0
+  min_average_dollar_volume: 20000000
+  min_volume_spike: 0.0
+  volume_confirmation_mode: hard_gate
+  min_entry_rsi: 0.0
+  max_entry_rsi: 100.0
+  trend_filter: none
+  macd_filter: none
+  require_price_above_bb_middle: false
+  require_macd_histogram_positive: false
+  require_price_above_vwap: false
+  require_price_above_ema20: false
+  require_price_above_ema50: false
+  portfolio_rank_mode: close_vs_52w_high_descending
+  exclude_days_before_earnings: 5
+  max_vwap_extension_atr:
+  require_positive_news: false
+regime:
+  benchmark: SPY
+  rule: price_above_sma
+  sma_period: 50
+  sma_rising_lookback_bars: 20
+  nasdaq_listing_benchmark: QQQ
+  vix_series: VIXCLS
+  vix_full_risk_below: 18
+  vix_no_new_longs_above: 22
+  vix_reduced_risk_scale: 0.5
+confluence:
+  enabled: false
+  timeframe: 1d
+  ema_period: 200
+  macd_filter: none
+exit_rules:
+  stop_atr_multiple: 1.5
+  target_r_multiple: 5.0
+  max_hold_hours: 10000.0
+  max_hold_bars: 30
+  exit_on_rsi2_above:
+  exit_on_close_above_sma5: false
+  enable_atr_trailing_stop: true
+  trailing_stop_atr_multiple: 1.5
+  trailing_activation_r: 1.5
+  exit_before_earnings_close: true
+  check_protective_stops_on_fill_day: true
+  exit_on_close_below_ema20: false
+  exit_on_close_below_vwap: false
+  exit_on_macd_histogram_negative: false
+  min_hold_bars_before_technical_exit: 1
+  initial_stop_mode: swing_low
+  profit_target_mode: r_multiple
+  allow_same_bar_stop_target: false
+execution:
+  timeframe: 1d
+  slippage_bps: 5.0
+  opening_gap_policy: keep_and_exit_next_open
+  max_chase_open_gap_r: 0.50
+  max_adverse_open_gap_r: 0.35
+session:
+  exchange_timezone: America/New_York
+  quiet_minutes_after_open: 0
+  close_buffer_minutes: 30
+  friday_close_buffer_minutes: 30
+research:
+  horizon: swing
+  warmup_sessions: 260

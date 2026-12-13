@@ -377,6 +377,37 @@
         "horizon": "swing",
         "warmupSessions": 260
       }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v3.2.yaml",
+      "strategyId": "technical.ema21-trend-pullback",
+      "semanticVersion": "3.2.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 13 December 2026 (strategy-specific-screening-rs-minervini-vcp-design.md Phase 1): Controlled chop-protection A/B variant identical to technical.ema21-trend-pullback@3.0.0 plus regime.require_benchmark_above_ema21: true and regime.min_market_breadth_pct_above_sma50: 50.0 to gate narrow/choppy regimes using causal T-1 market breadth. Diagnostic backtest research only.",
+      "derivedFromIdentity": {
+        "strategyId": "technical.ema21-trend-pullback",
+        "semanticVersion": "1.1.0",
+        "contentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
+      },
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/minervini-vcp.bt-v1.yaml",
+      "strategyId": "technical.minervini-vcp",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 13 December 2026 (strategy-specific-screening-rs-minervini-vcp-design.md Phase 1, Option A): Clean causal Minervini Stage-2 VCP contraction breakout strategy. Requires full Stage-2 trend template (Close > SMA50 > SMA150 > SMA200, SMA200 rising 20d, >= 30% above 52w low, within 25% of 52w high), 65/8 progressive contraction <= 0.60x outer base range with base <= 35% and tight range <= 10%, tight volume <= 0.85x 50d avg, close > tight pivot high, contraction-low structural stop <= 8% (initial_stop_mode: swing_low), breakout volume >= 1.4x 50d avg, CLV >= 0.65, ADR% >= 2.0%, ADV >= $20M, close_vs_52w_high_descending ranking, 5-session pre-earnings protection, SPY/QQQ rising 50-SMA + FRED VIX sizing, +1.5R ATR(14) 1.5x trailing stop, 5.0R cap, and 30-bar max hold. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
     }
   ]
 }

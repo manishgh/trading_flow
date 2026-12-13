@@ -58,7 +58,11 @@ public sealed record RegimeRules(
     // VixNoShortsBelow and VixShortFullRiskAbove (inclusive) per-trade risk times VixReducedRiskScale; above
     // VixShortFullRiskAbove full per-trade risk. Omitted when unset so existing strategies keep their content hashes.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? VixNoShortsBelow = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? VixShortFullRiskAbove = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? VixShortFullRiskAbove = null,
+    // Fast tape check: require benchmark prior close strictly above its 21-session EMA (or below for bearish rules). Omitted when false.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireBenchmarkAboveEma21 = false,
+    // Causal T-1 market-breadth floor (% of liquid US stocks closing above SMA50 from market-breadth.csv). Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinMarketBreadthAboveSma50Pct = null)
 {
     /// <summary>Alpaca's exchange code for a Nasdaq listing, as in its asset records and the security master.</summary>
     public const string NasdaqExchange = "NASDAQ";
@@ -94,9 +98,13 @@ public sealed record RegimeRules(
     [System.Text.Json.Serialization.JsonIgnore]
     public bool UsesNasdaqHomeMarket => !String.IsNullOrWhiteSpace(NasdaqListingBenchmark);
 
+    /// <summary>True when causal T-1 market breadth (% of liquid stocks above SMA50) gates new entries.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool UsesMarketBreadth => MinMarketBreadthAboveSma50Pct is not null;
+
     /// <summary>Completed daily closes one decision needs: the average's window plus the earlier average it is compared with.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public int RequiredCloses => SmaPeriod + Math.Max(0, SlopeLookbackBars);
+    public int RequiredCloses => Math.Max(SmaPeriod + Math.Max(0, SlopeLookbackBars), RequireBenchmarkAboveEma21 ? 21 : 0);
 
     /// <summary>
     /// The rule part of a regime evidence key ("SPY:50", or "SPY:50:rising20" with a rising average, or
@@ -112,7 +120,11 @@ public sealed record RegimeRules(
             : (SmaRisingLookbackBars > 0
                 ? $"{BenchmarkSymbol}:{SmaPeriod}:rising{SmaRisingLookbackBars}"
                 : $"{BenchmarkSymbol}:{SmaPeriod}")) +
+        (RequireBenchmarkAboveEma21 ? ":ema21" : "") +
         (UsesNasdaqHomeMarket ? $":nasdaq{NasdaqListingBenchmark}" : "") +
+        (MinMarketBreadthAboveSma50Pct is { } minBreadth
+            ? FormattableString.Invariant($":breadth50>={minBreadth}")
+            : "") +
         (UsesShortVix
             ? FormattableString.Invariant($":vixshort{VixSeries}:{VixNoShortsBelow}:{VixShortFullRiskAbove}:{VixReducedRiskScale}")
             : UsesVix
@@ -150,6 +162,10 @@ public sealed record RegimeRules(
             (String.IsNullOrWhiteSpace(NasdaqListingBenchmark) ||
              NasdaqListingBenchmark.Trim().Equals(BenchmarkSymbol?.Trim(), StringComparison.OrdinalIgnoreCase)))
             throw new InvalidOperationException("regime.nasdaq_listing_benchmark must name a fund other than regime.benchmark, for example QQQ.");
+        if (MinMarketBreadthAboveSma50Pct is <= 0m or > 100m)
+            throw new InvalidOperationException("regime.min_market_breadth_pct_above_sma50 must be strictly positive and at most 100.");
+        if (!IsActive && (RequireBenchmarkAboveEma21 || MinMarketBreadthAboveSma50Pct is not null))
+            throw new InvalidOperationException("regime.require_benchmark_above_ema21 and regime.min_market_breadth_pct_above_sma50 require an active benchmark regime rule.");
 
         var hasSeries = !String.IsNullOrWhiteSpace(VixSeries);
         var hasLongVix = VixFullRiskBelow is not null || VixNoLongsAbove is not null;
@@ -405,7 +421,38 @@ public sealed record EntryRules(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool VetoContradictoryGuidance = false,
     // Pre-earnings entry blackout: blocks new long and short entries when a known upcoming earnings report is at or within
     // this many NY trading sessions (0 = same session, 1 = next session, etc.). Omitted when null to preserve existing hashes.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? ExcludeDaysBeforeEarnings = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? ExcludeDaysBeforeEarnings = null,
+    // Clean Minervini VCP progressive volatility/volume contraction breakout rules (setup_type: vcp_contraction_breakout). Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] VcpContractionRules? VcpContraction = null);
+
+/// <summary>
+/// Clean, strictly causal Minervini VCP contraction breakout rules: bounded base depth, progressive range contraction
+/// into a tight pivot window, dry-up volume inside the tight pivot, breakout close above the pivot high, and a structural
+/// contraction-low stop distance cap.
+/// </summary>
+public sealed record VcpContractionRules(
+    int BaseLookbackBars = 65,
+    int TightWindowBars = 8,
+    decimal MaxBaseDepthPct = 35m,
+    decimal MaxTightRangePct = 10m,
+    decimal MaxContractionRatio = 0.60m,
+    decimal MaxDryUpVolumeRatio = 0.85m,
+    decimal MaxStopPct = 8m)
+{
+    public const string SetupType = "vcp_contraction_breakout";
+
+    /// <summary>Validates that all VCP contraction bounds are positive and internally consistent.</summary>
+    public void Validate()
+    {
+        if (BaseLookbackBars < 20 || TightWindowBars < 3 || TightWindowBars >= BaseLookbackBars / 2 ||
+            MaxBaseDepthPct is <= 0m or > 60m ||
+            MaxTightRangePct <= 0m || MaxTightRangePct >= MaxBaseDepthPct ||
+            MaxContractionRatio is <= 0m or >= 1m ||
+            MaxDryUpVolumeRatio is <= 0m or > 2m ||
+            MaxStopPct is <= 0m or > 25m)
+            throw new InvalidOperationException("Invalid entry_rules.vcp_contraction parameters.");
+    }
+}
 
 /// <summary>The supported ways to measure a strategy's 20-session average daily range percentage (ADR%).</summary>
 public static class AverageRangeMethods

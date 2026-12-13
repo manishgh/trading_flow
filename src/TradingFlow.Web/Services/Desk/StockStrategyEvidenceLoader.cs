@@ -255,7 +255,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
             !lookupFailed &&
             !String.IsNullOrWhiteSpace(exchange) &&
             exchange.Equals(RegimeRules.NasdaqExchange, StringComparison.OrdinalIgnoreCase) &&
-            RegimeCalendarBuilder.IsRegimeOnAt(VixRegime.FilterTradingDayBars(bars, calendar), rule.SmaPeriod, asOf, rule.SlopeLookbackBars, rule.IsBearishRule))
+            RegimeCalendarBuilder.IsRegimeOnAt(VixRegime.FilterTradingDayBars(bars, calendar), rule.SmaPeriod, asOf, rule.SlopeLookbackBars, rule.IsBearishRule, rule.RequireBenchmarkAboveEma21))
         {
             homeBars = benchmarks.GetValueOrDefault(rule.NasdaqListingBenchmark!) ?? [];
             missing = MissingBenchmark(rule.NasdaqListingBenchmark!, homeBars, rule.RequiredCloses, calendar, asOf, strategy.Session.ExchangeTimezone);
