@@ -50,11 +50,14 @@ public sealed partial class LiveRunner(
     // FRED's latest VIX closes for strategies with VIX sizing; without it their entries are refused as vix_lookup_failed.
     IVixCloseSource? vixCloses = null,
     // Read-only point-in-time earnings schedule lookup for strategies with pre-earnings blackout or close rules.
-    IEarningsScheduleLookup? earningsScheduleLookup = null)
+    IEarningsScheduleLookup? earningsScheduleLookup = null,
+    // Sealed after-close Finviz + Alpaca per-strategy screen snapshots and causal T-1 market breadth.
+    TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens = null)
 {
     private readonly IStrategyDecisionContextProvider? _configuredDecisionContextProvider = decisionContextProvider;
     private IStrategyDecisionContextProvider? _decisionContextProvider;
     private readonly IEarningsScheduleLookup? _earningsScheduleLookup = earningsScheduleLookup;
+    private readonly TradingFlow.Engine.Universe.IAfterCloseScreenStore? _afterCloseScreens = afterCloseScreens;
     private readonly CandlePipelineEngine _candlePipeline = new(candleStore);
     private readonly TechnicalExecutionEngine _technicalExecutionEngine = new();
     private readonly ExecutionAuditor _auditor = new();
@@ -361,7 +364,16 @@ public sealed partial class LiveRunner(
 
             var tickerFailures = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(
                 StringComparer.OrdinalIgnoreCase);
+            var pollAfterCloseScreen = await LoadPollAfterCloseScreenAsync(run, strategies, end, cancellationToken);
             var iterationTickers = new HashSet<string>(lastDiscoveryTickers, StringComparer.OrdinalIgnoreCase);
+            if (IsAfterCloseStrategyScreenRun(run))
+            {
+                iterationTickers.Clear();
+                if (pollAfterCloseScreen is { IsUsable: true })
+                {
+                    iterationTickers.UnionWith(pollAfterCloseScreen.AllVerifiedTickers());
+                }
+            }
             iterationTickers.UnionWith(activeExposureTickers);
             if (iterationTickers.Count == 0)
             {
@@ -490,7 +502,7 @@ public sealed partial class LiveRunner(
                                     brokerStateConfirmedForOrderDecisions,
                                     exitOnly || pipelineHealth.EntriesStopped || preparation.SharedFailure is not null ||
                                     marketFailure is not null, calendar, pollEarningsLookup, pendingRankedEntries, heldTickerLocks,
-                                    token, progress);
+                                    token, progress, pollAfterCloseScreen);
 
                                 if (marketFailure is not null)
                                 {

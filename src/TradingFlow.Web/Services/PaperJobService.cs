@@ -76,6 +76,7 @@ public sealed class PaperJobService : IDurableJobHandler
     private readonly IPaperRunLifecycleRepository? runLifecycle;
     private readonly IVixCloseSource? vixCloses;
     private readonly IEarningsScheduleLookup? earningsScheduleLookup;
+    private readonly TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens;
 
     // Compose the paper worker and its lease-fenced journal without starting runtime work.
     public PaperJobService(
@@ -108,7 +109,9 @@ public sealed class PaperJobService : IDurableJobHandler
         // FRED's latest VIX closes, passed to each paper runner for strategies with VIX sizing.
         IVixCloseSource? vixCloses = null,
         // Read-only point-in-time earnings schedule lookup backed by tradingflow.db EarningsCalendarEvents.
-        IEarningsScheduleLookup? earningsScheduleLookup = null)
+        IEarningsScheduleLookup? earningsScheduleLookup = null,
+        // Sealed after-close Finviz + Alpaca per-strategy screen snapshots and causal T-1 market breadth.
+        TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens = null)
     {
         this.yamlReader = yamlReader;
         _ = alpacaCredentials;
@@ -138,6 +141,7 @@ public sealed class PaperJobService : IDurableJobHandler
         this.jobOptions = (jobOptions ?? PaperJobServiceOptions.Default).Validate();
         this.vixCloses = vixCloses;
         this.earningsScheduleLookup = earningsScheduleLookup;
+        this.afterCloseScreens = afterCloseScreens;
     }
 
     public string JobType => "paper";
@@ -725,7 +729,8 @@ public sealed class PaperJobService : IDurableJobHandler
                 publishPipelineHealth: (health, token) => SaveSnapshotAsync(token, health),
                 exitOnly: continuation is not null,
                 vixCloses: vixCloses,
-                earningsScheduleLookup: earningsScheduleLookup);
+                earningsScheduleLookup: earningsScheduleLookup,
+                afterCloseScreens: afterCloseScreens);
 
             var progress = new Progress<string>(msg =>
             {

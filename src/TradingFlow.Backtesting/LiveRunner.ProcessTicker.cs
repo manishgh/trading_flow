@@ -47,7 +47,8 @@ public sealed partial class LiveRunner
         ConcurrentBag<PendingRankedLiveEntry> pendingRankedEntries,
         ConcurrentDictionary<string, string> heldTickerLocks,
         CancellationToken cancellationToken,
-        IProgress<string>? progress = null)
+        IProgress<string>? progress = null,
+        TradingFlow.Engine.Universe.SealedAfterCloseScreen? afterCloseScreen = null)
     {
         var discoveryAggregate = membership.Eligible;
         var podId = Environment.MachineName;
@@ -308,6 +309,29 @@ public sealed partial class LiveRunner
                 continue;
             }
 
+            // Per-strategy after-close screen isolation: when opted into after_close_strategy_screen, each strategy
+            // only evaluates entries for symbols verified on its own profile (open-position exits ran above).
+            var strategyScreenRejection = GetAfterCloseStrategyScreenRejection(run, strategy, ticker, afterCloseScreen);
+            if (strategyScreenRejection is not null)
+            {
+                await SaveLiveEntryRejectionAuditAsync(
+                    run.RunName,
+                    ticker,
+                    strategy.StrategyName,
+                    now,
+                    strategyScreenRejection,
+                    JsonSerializer.Serialize(new
+                    {
+                        ticker,
+                        strategy = strategy.StrategyName,
+                        strategyId = strategy.StrategyId,
+                        reason = strategyScreenRejection,
+                        targetSessionDate = afterCloseScreen?.TargetSessionDate.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)
+                    }),
+                    cancellationToken);
+                continue;
+            }
+
             // Check for existing position/order limits
             var activeCount = activeTickers.Count(t => t.Equals(ticker, StringComparison.OrdinalIgnoreCase));
             if (run.Portfolio.MaxOpenTradesPerTicker > 0 && activeCount >= run.Portfolio.MaxOpenTradesPerTicker)
@@ -338,9 +362,13 @@ public sealed partial class LiveRunner
             }
 
             // Per stock: the benchmark, under the Nasdaq home-market rule the listing (from the broker's asset record) and QQQ,
-            // and with VIX sizing the previous session's VIX close (refusal, or the risk scale applied when the order is sized).
+            // causal T-1 broad market breadth when required, and with VIX sizing the previous session's VIX close.
+            IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation>? liveBreadth =
+                afterCloseScreen is { IsUsable: true, Breadth: { } breadthObs }
+                    ? new Dictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation> { [breadthObs.SessionDate] = breadthObs }
+                    : null;
             var regimeDecision = strategy.Regime is not { IsActive: true } regimeRule ? RegimeEntryDecision.Allowed :
-                await _regimeGate.EntryDecisionAsync(regimeRule, provider, run.Intervals, now, ticker, _brokerClient, cancellationToken);
+                await _regimeGate.EntryDecisionAsync(regimeRule, provider, run.Intervals, now, ticker, _brokerClient, cancellationToken, liveBreadth);
             var regimeRejection = regimeDecision.Rejection;
             var regimeOn = regimeRejection is null;
 
@@ -962,13 +990,68 @@ public sealed partial class LiveRunner
         DecisionRunId = context.DecisionRunId
     };
 
+    public const string AfterCloseStrategyScreenSource = "after_close_strategy_screen";
+    public const string StrategyScreenNotEligibleReason = "strategy_screen_not_eligible";
+    public const string StrategyScreenUnavailableReason = "strategy_screen_unavailable_for_session";
+
+    // Loads today's NY trading session's sealed after-close screen snapshot once per poll when opted in or when any
+    // strategy requires causal T-1 market breadth. Fails closed (returns null) if no store or no snapshot exists.
+    private async Task<TradingFlow.Engine.Universe.SealedAfterCloseScreen?> LoadPollAfterCloseScreenAsync(
+        BacktestRunConfig run,
+        StrategyDefinition[] strategies,
+        DateTimeOffset asOfUtc,
+        CancellationToken cancellationToken)
+    {
+        var needsScreen = IsAfterCloseStrategyScreenRun(run) ||
+            strategies.Any(s => s.Regime is { IsActive: true, UsesMarketBreadth: true });
+        if (!needsScreen || _afterCloseScreens is null) return null;
+        var nyToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(asOfUtc, VixRegime.NewYorkTimeZone).DateTime);
+        try
+        {
+            return await _afterCloseScreens.LoadForSessionAsync(nyToday, cancellationToken);
+        }
+        catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Could not load sealed after-close screen for session {SessionDate}; entries requiring it will fail closed.", nyToday);
+            return null;
+        }
+    }
+
+    // Returns true when the paper run explicitly opted into per-strategy after-close screening.
+    internal static bool IsAfterCloseStrategyScreenRun(BacktestRunConfig run) =>
+        run.Universe?.ResolvedSource?.Equals(AfterCloseStrategyScreenSource, StringComparison.OrdinalIgnoreCase) == true ||
+        run.Universe?.CandidateSource?.Equals(AfterCloseStrategyScreenSource, StringComparison.OrdinalIgnoreCase) == true;
+
+    // Enforces per-strategy candidate isolation for runs using after_close_strategy_screen.
+    // Fails closed if the session snapshot is missing/failed or the ticker is not on that strategy's verified list.
+    internal string? GetAfterCloseStrategyScreenRejection(
+        BacktestRunConfig run,
+        StrategyDefinition strategy,
+        string ticker,
+        TradingFlow.Engine.Universe.SealedAfterCloseScreen? screen)
+    {
+        if (!IsAfterCloseStrategyScreenRun(run)) return null;
+        if (screen is not { IsUsable: true }) return StrategyScreenUnavailableReason;
+        var canonicalId = runtimeStrategies.TryGetValue(strategy, out var runtime)
+            ? runtime.Identity.StrategyId
+            : strategy.StrategyId;
+        var canonicalVersion = runtimeStrategies.TryGetValue(strategy, out var rtVer)
+            ? rtVer.Identity.SemanticVersion
+            : null;
+        if (!screen.TryGetEligibleTickersForStrategy(canonicalId, canonicalVersion, out var eligible))
+            return StrategyScreenUnavailableReason;
+        return eligible.Contains(ticker) ? null : StrategyScreenNotEligibleReason;
+    }
+
     // A symbol retained for broker exposure has no automatic entry membership.
+    // Runs opted into after_close_strategy_screen enforce per-strategy membership in GetAfterCloseStrategyScreenRejection.
     private bool HasEntryMembership(
         BacktestRunConfig run, string ticker, ActiveDiscoveryAggregate? aggregate, DateTimeOffset asOfUtc) =>
-        _discoverySession is null
+        IsAfterCloseStrategyScreenRun(run) ||
+        (_discoverySession is null
             ? run.Tickers.Contains(ticker, StringComparer.OrdinalIgnoreCase)
             : aggregate is not null && aggregate.Sources.Any(source =>
-                !source.IsDiagnostic && source.ObservedAtUtc <= asOfUtc && source.ExpiresAtUtc > asOfUtc);
+                !source.IsDiagnostic && source.ObservedAtUtc <= asOfUtc && source.ExpiresAtUtc > asOfUtc));
 
     private readonly record struct EntryMembershipObservation(
         ActiveDiscoveryAggregate? Current,

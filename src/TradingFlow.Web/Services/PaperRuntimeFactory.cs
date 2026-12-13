@@ -58,6 +58,16 @@ public sealed class PaperRuntimeFactory
     /// <summary>Uses the shared raw market adapter with this host's explicit credentials and archive owner.</summary>
     public IMarketDataProvider CreateProvider(BacktestRunConfig run) => dataProviders.CreateMarket(run, rawArchiveWriter);
 
+    /// <summary>Creates an Alpaca SIP daily/intraday market-data provider using this host's paper credentials and raw archive.</summary>
+    public IMarketDataProvider CreateAlpacaSipProvider() => new TradingFlow.Alpaca.AlpacaMarketDataProvider(
+        new HttpClient(),
+        TradingFlow.Alpaca.AlpacaOptions.Create(ProductionProfile.Paper) with
+        {
+            KeyId = alpacaCredentials.KeyId,
+            SecretKey = alpacaCredentials.SecretKey
+        },
+        rawArchiveWriter);
+
     /// <summary>Uses the same provider, budget and sentiment deadline as research and CLI execution.</summary>
     public ICatalystProvider? CreateNewsProvider(BacktestRunConfig run) => dataProviders.CreateNews(run, rawArchiveWriter);
 

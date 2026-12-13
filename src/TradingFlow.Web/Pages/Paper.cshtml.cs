@@ -21,6 +21,7 @@ public sealed class PaperModel : PageModel
     private readonly IPaperRunUniverseSnapshotResolver universeSnapshots;
     private readonly StrategyCatalogViewService? strategyCatalogView;
     private readonly ExperimentSleeveReadService? experimentSleeves;
+    private readonly TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService? afterCloseScreen;
     private readonly ILogger<PaperModel> logger;
 
     public PaperModel(
@@ -33,7 +34,8 @@ public sealed class PaperModel : PageModel
         IPaperRunUniverseSnapshotResolver universeSnapshots,
         ILogger<PaperModel> logger,
         StrategyCatalogViewService? strategyCatalogView = null,
-        ExperimentSleeveReadService? experimentSleeves = null)
+        ExperimentSleeveReadService? experimentSleeves = null,
+        TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService? afterCloseScreen = null)
     {
         this.catalog = catalog;
         this.paperEnvironment = paperEnvironment;
@@ -45,6 +47,7 @@ public sealed class PaperModel : PageModel
         this.logger = logger;
         this.strategyCatalogView = strategyCatalogView;
         this.experimentSleeves = experimentSleeves;
+        this.afterCloseScreen = afterCloseScreen;
     }
 
     [BindProperty] public string ConfigPath { get; set; } = String.Empty;
@@ -81,6 +84,7 @@ public sealed class PaperModel : PageModel
     public IReadOnlyList<PaperSleeveConfigSummary> DiskPaperSleeves { get; private set; } = [];
     public ExperimentSleeveOverview ExternalSleeves { get; private set; } =
         new([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+    public TradingFlow.Engine.Universe.SealedAfterCloseScreen? LatestAfterCloseScreen { get; private set; }
     public RunConfigSummary Selected { get; private set; } = null!;
     public Wishlist? SelectedWishlist { get; private set; }
     public PaperEnvironmentSnapshot? PaperSnapshot { get; private set; }
@@ -200,6 +204,16 @@ public sealed class PaperModel : PageModel
         return Page();
     }
 
+    /// <summary>Runs the after-close Finviz Elite + Alpaca strategy screen on demand and reloads /Paper.</summary>
+    public async Task<IActionResult> OnPostRunAfterCloseScreenAsync(CancellationToken cancellationToken)
+    {
+        if (afterCloseScreen is not null)
+        {
+            await afterCloseScreen.RunAfterCloseAsync(cancellationToken: cancellationToken);
+        }
+        return RedirectToPage();
+    }
+
     private void PopulateSelectedStrategyState()
     {
         var selectedStrategy = Strategies.FirstOrDefault(strategy => strategy.Path == SelectedStrategyPath);
@@ -219,6 +233,10 @@ public sealed class PaperModel : PageModel
         DiskPaperSleeves = strategyCatalogView?.ReadPaperSleeveConfigs() ?? [];
         ExternalSleeves = experimentSleeves?.ReadOverview()
             ?? new ExperimentSleeveOverview([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+        if (afterCloseScreen is not null)
+        {
+            LatestAfterCloseScreen = await afterCloseScreen.GetLatestAsync(cancellationToken);
+        }
 
         if (Configs.Count == 0)
         {

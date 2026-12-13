@@ -133,7 +133,7 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
         if (regime.UsesMarketBreadth)
         {
             var nyDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(decisionTime, VixRegime.NewYorkTimeZone).DateTime);
-            if (marketBreadth is null || !marketBreadth.TryGetValue(nyDate, out var breadth))
+            if (marketBreadth is null || !marketBreadth.TryGetValue(nyDate, out var breadth) || breadth.LiquidCount <= 0)
                 return RegimeEntryDecision.Refused(RegimeCalendar.MarketBreadthUnknownReason);
             if (breadth.PctAboveSma50 < regime.MinMarketBreadthAboveSma50Pct!.Value)
                 return RegimeEntryDecision.Refused(RegimeCalendar.MarketBreadthOffReason);
@@ -158,7 +158,8 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
         DateTimeOffset now,
         string ticker,
         IAssetTradingEligibilityProvider? assets,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation>? marketBreadth = null)
     {
         if (!regime.IsActive) return RegimeEntryDecision.Allowed;
         var (scheduleSucceeded, schedules) = await TryLoadRecentSchedulesAsync(provider, now, cancellationToken);
@@ -191,13 +192,13 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
                     VixShortFullRiskAbove = null,
                     VixReducedRiskScale = null
                 },
-                validDaily, now, exchange, lookupFailed, homeBars, null, schedules);
+                validDaily, now, exchange, lookupFailed, homeBars, null, schedules, marketBreadth);
             if (preVix.Rejection is not null)
                 return preVix;
         }
 
         var vix = regime.UsesVix ? await VixRegime.TryLoadLatestAsync(vixCloses, cancellationToken) : null;
-        return Evaluate(regime, validDaily, now, exchange, lookupFailed, homeBars, vix, schedules);
+        return Evaluate(regime, validDaily, now, exchange, lookupFailed, homeBars, vix, schedules, marketBreadth);
     }
 
     /// <summary>Checks one benchmark's trading-day bars for freshness against <paramref name="schedules"/> and the SMA rule.</summary>

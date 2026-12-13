@@ -775,6 +775,9 @@ builder.Services.AddTradingFlowRuntimeHostedServices(new RuntimeHostedServiceOpt
     EnableMarketFeeds: marketFeedsEnabled,
     EnableStrategyAssessments: !uiTestMode,
     MutationPause: runtimePaused));
+builder.Services.AddSingleton<TradingFlow.Engine.Universe.IAfterCloseScreenStore>(
+    new TradingFlow.Data.ScreenCaptures.SqliteAfterCloseScreenStore(dbPath));
+builder.Services.AddSingleton<TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService>();
 builder.Services.AddFinvizScreenCapture(new TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions(
     finvizCaptureRequested, marketFeedsEnabled, !String.IsNullOrWhiteSpace(finvizApiKey), uiTestMode));
 // Sealed daily options readings (vix-and-options-plan.md step 4): off unless the host asks for them.
@@ -964,6 +967,22 @@ app.MapGet("/api/v1/cohort-paper/status", (TradingFlow.Web.Services.CohortPaper.
         ? Results.Ok(status)
         : Results.Ok(new { status = "initializing" }))
     .RequireAuthorization();
+app.MapGet("/api/paper/after-close-screen", async (
+    TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService service,
+    CancellationToken ct) =>
+{
+    var latest = await service.GetLatestAsync(ct);
+    return latest is null
+        ? Results.Ok(new { status = "not_captured_yet" })
+        : Results.Ok(latest);
+}).RequireAuthorization();
+app.MapPost("/api/paper/after-close-screen/run", async (
+    TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService service,
+    CancellationToken ct) =>
+{
+    var snapshot = await service.RunAfterCloseAsync(cancellationToken: ct);
+    return Results.Ok(snapshot);
+}).RequireAuthorization();
 app.MapOperationalStreamEndpoints();
 app.Run();
 

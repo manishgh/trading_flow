@@ -1,0 +1,105 @@
+{
+  "broadFinvizQuery": "v=152&f=ind_stocksonly,sh_price_o5,sh_avgvol_o300&c=1,2,3,6,44,45,46,49,50,51,52,53,54,57,58,63,64,65,67",
+  "breadthBase": {
+    "minPrice": 5.0,
+    "minAverageDollarVolume": 20000000
+  },
+  "profiles": [
+    {
+      "profileId": "stage2-rs80-leaders",
+      "strategies": [
+        "technical.minervini-vcp@1.0.0",
+        "technical.ema21-trend-pullback@3.1.0",
+        "technical.ema21-trend-pullback@3.2.0"
+      ],
+      "finvizPreFilter": {
+        "minPrice": 8.0,
+        "minAverageDollarVolume": 15000000,
+        "requireAboveSma200": true,
+        "requireAboveSma50": true,
+        "maxDistanceBelow52WHighPct": 35.0,
+        "maxWeeklyVolatilityPct": 12.0,
+        "minRsProxyPercentile": 70,
+        "maxCandidates": 300
+      },
+      "alpacaScreen": {
+        "minPrice": 10.0,
+        "minAverageDollarVolume": 20000000,
+        "minHistorySessions": 253,
+        "averageSessions": 20,
+        "maxAverageRangePercent": 8.0,
+        "requireStage2Template": true,
+        "rankBy": "minervini_rs",
+        "minBroadPercentile": 80,
+        "maxSymbols": 150
+      }
+    },
+    {
+      "profileId": "stable-largecap-adr45",
+      "strategies": [
+        "technical.rubber-band-reclaim@2.0.0"
+      ],
+      "finvizPreFilter": {
+        "minPrice": 12.0,
+        "minMarketCapMillions": 5000,
+        "minAverageDollarVolume": 35000000,
+        "requireAboveSma200": true,
+        "maxWeeklyVolatilityPct": 6.5,
+        "maxCandidates": 350
+      },
+      "alpacaScreen": {
+        "minPrice": 15.0,
+        "minAverageDollarVolume": 50000000,
+        "minHistorySessions": 200,
+        "averageSessions": 20,
+        "minAverageRangePercent": 1.2,
+        "maxAverageRangePercent": 4.5,
+        "requirePriceAboveSma200": true,
+        "rankBy": "average_dollar_volume",
+        "maxSymbols": 200
+      }
+    },
+    {
+      "profileId": "largecap-squeeze-long",
+      "strategies": [
+        "technical.bollinger-squeeze-breakout@1.2.0"
+      ],
+      "finvizPreFilter": {
+        "minPrice": 5.0,
+        "minMarketCapMillions": 2000,
+        "minAverageDollarVolume": 15000000,
+        "maxCandidates": 300
+      },
+      "alpacaScreen": {
+        "minPrice": 5.0,
+        "minAverageDollarVolume": 20000000,
+        "minHistorySessions": 253,
+        "averageSessions": 20,
+        "minAverageRangePercent": 2.5,
+        "rankBy": "average_dollar_volume",
+        "maxSymbols": 150
+      }
+    },
+    {
+      "profileId": "largecap-squeeze-short",
+      "strategies": [
+        "technical.bollinger-squeeze-breakdown@1.0.0"
+      ],
+      "finvizPreFilter": {
+        "minPrice": 5.0,
+        "minMarketCapMillions": 2000,
+        "minAverageDollarVolume": 15000000,
+        "maxCandidates": 300
+      },
+      "alpacaScreen": {
+        "minPrice": 5.0,
+        "minAverageDollarVolume": 20000000,
+        "minHistorySessions": 253,
+        "averageSessions": 20,
+        "minAverageRangePercent": 2.5,
+        "rankBy": "average_dollar_volume",
+        "maxSymbols": 150
+      }
+    }
+  ]
+}
