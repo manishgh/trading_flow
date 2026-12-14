@@ -686,7 +686,18 @@ public sealed class PaperJobService : IDurableJobHandler
                     "Paper trading supports swing strategies only. Every strategy must use a daily setup timeframe.");
             }
 
-            await using var discoverySession = discoverySessionFactory.Create(job.JobId, runConfig, "swing");
+            var screenReview = request.Workflow?.Provenance.PaperMembership?.StrategyScreen;
+            var reviewedScreenReference = PaperScreenReviewService.ToReference(screenReview);
+            var reviewedEligibleTickers = reviewedScreenReference is null
+                ? null
+                : screenReview?.EligibleSymbols.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var requiresSubDailyStream = RequiresSubDailyMarketStream(strategies);
+            await using var discoverySession = discoverySessionFactory.Create(
+                job.JobId,
+                runConfig,
+                "swing",
+                subscribeToMarketStream: requiresSubDailyStream,
+                allowedSubscriptionSymbols: reviewedEligibleTickers);
             using var snapshotLock = new SemaphoreSlim(1);
 
             // Serialize periodic writes with health updates so a stale progress write
@@ -708,7 +719,6 @@ public sealed class PaperJobService : IDurableJobHandler
                 }
             }
 
-            var screenReview = request.Workflow?.Provenance.PaperMembership?.StrategyScreen;
             var runner = new LiveRunner(
                 provider,
                 newsProvider,
@@ -725,7 +735,7 @@ public sealed class PaperJobService : IDurableJobHandler
                 executionRunContext,
                 orderLifecycleService,
                 discoverySession,
-                marketStateSnapshots,
+                requiresSubDailyStream ? marketStateSnapshots : null,
                 candidateRepository,
                 timeProvider: context.TimeProvider,
                 initialPipelineHealth: job.ToSnapshot().PaperPipelineHealth,
@@ -734,8 +744,8 @@ public sealed class PaperJobService : IDurableJobHandler
                 vixCloses: vixCloses,
                 earningsScheduleLookup: earningsScheduleLookup,
                 afterCloseScreenVerifier: afterCloseScreenVerifier,
-                reviewedScreen: PaperScreenReviewService.ToReference(screenReview),
-                reviewedEligibleTickers: screenReview?.EligibleSymbols.ToHashSet(StringComparer.OrdinalIgnoreCase));
+                reviewedScreen: reviewedScreenReference,
+                reviewedEligibleTickers: reviewedEligibleTickers);
 
             var progress = new Progress<string>(msg =>
             {
@@ -938,6 +948,13 @@ public sealed class PaperJobService : IDurableJobHandler
 
         return clientOrderIds;
     }
+
+    // Returns true only when an active strategy consumes a sub-daily timeframe; daily-only swing strategies
+    // evaluate strictly on 1d bars even when a paper base config (such as alpaca-paper.yaml) lists extra intervals.
+    internal static bool RequiresSubDailyMarketStream(IReadOnlyCollection<StrategyDefinition> strategies) =>
+        strategies.Any(strategy =>
+            StrategyDecisionRequestAssembler.ResolveRequiredTimeframes(strategy)
+                .Any(timeframe => !String.IsNullOrWhiteSpace(timeframe) && !TimeframeParser.IsDailyOrHigher(timeframe)));
 
     private sealed class MutablePaperJob
     {

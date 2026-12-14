@@ -242,6 +242,7 @@ public sealed class StreamingMarketStateProcessor
         catch
         {
             pipeline.NeedsRepair = true;
+            pipeline.NeedsFullBackfill = true;
             throw;
         }
     }
@@ -270,6 +271,10 @@ public sealed class StreamingMarketStateProcessor
         await Task.WhenAll(normalizedSymbols.Select(symbol =>
             EnsureSymbolReadyAsync(symbol, cancellationToken)));
         var end = timeProvider.GetUtcNow();
+        var fullStart = end.AddDays(-options.RecoveryLookbackDays);
+        var symbolStarts = await Task.WhenAll(normalizedSymbols.Select(symbol =>
+            ResolveSymbolBackfillStartUtcAsync(symbol, fullStart, cancellationToken)));
+        var backfillStart = symbolStarts.Min();
         var providerConfirmsSparseNoTradeIntervals =
             provider is IMarketDataCompletenessProvider
             {
@@ -284,7 +289,7 @@ public sealed class StreamingMarketStateProcessor
             await foreach (var bar in provider.GetBarsAsync(
                                normalizedSymbols,
                                ["1m"],
-                               end.AddDays(-options.RecoveryLookbackDays),
+                               backfillStart,
                                end,
                                cancellationToken))
             {
@@ -304,6 +309,7 @@ public sealed class StreamingMarketStateProcessor
                 if (pipelines.TryGetValue(symbol, out var pipeline))
                 {
                     pipeline.NeedsRepair = true;
+                    pipeline.NeedsFullBackfill = true;
                 }
             }
 
@@ -314,14 +320,52 @@ public sealed class StreamingMarketStateProcessor
             MergeBackfillAsync(
                 pair.Key,
                 pair.Value,
+                fullStart,
+                backfillStart,
                 end,
                 providerConfirmsSparseNoTradeIntervals,
                 cancellationToken)));
     }
 
+    // Reads one initialized symbol pipeline on its ordered queue to bound gap repairs to the missing minute window instead of re-fetching all RecoveryLookbackDays.
+    private async Task<DateTimeOffset> ResolveSymbolBackfillStartUtcAsync(
+        string symbol,
+        DateTimeOffset fullStartUtc,
+        CancellationToken cancellationToken)
+    {
+        if (!pipelines.TryGetValue(symbol, out var pipeline))
+        {
+            return fullStartUtc;
+        }
+
+        return await EnqueueAsync(
+            pipeline,
+            () => Task.FromResult(ComputePipelineBackfillStartUtc(pipeline, fullStartUtc)),
+            waitForCapacity: true,
+            cancellationToken);
+    }
+
+    // Uses a targeted window only after an initial full backfill succeeded and specific missing minutes are tracked;
+    // falls back to fullStartUtc whenever initial warmup or an unbounded failure recovery is still pending.
+    private static DateTimeOffset ComputePipelineBackfillStartUtc(
+        SymbolPipeline pipeline,
+        DateTimeOffset fullStartUtc)
+    {
+        if (pipeline.NeedsFullBackfill || !pipeline.IsReady || pipeline.Bars.Count == 0 ||
+            !pipeline.NeedsRepair || pipeline.PendingMissingMinutes.Count == 0)
+        {
+            return fullStartUtc;
+        }
+
+        var targetedStart = pipeline.PendingMissingMinutes.Min().AddMinutes(-5);
+        return targetedStart > fullStartUtc ? targetedStart : fullStartUtc;
+    }
+
     private async Task MergeBackfillAsync(
         string symbol,
         IReadOnlyCollection<OhlcvBar> incoming,
+        DateTimeOffset fullStartUtc,
+        DateTimeOffset backfillStartUtc,
         DateTimeOffset backfillEndUtc,
         bool providerConfirmsSparseNoTradeIntervals,
         CancellationToken cancellationToken)
@@ -390,8 +434,10 @@ public sealed class StreamingMarketStateProcessor
 
                     if (providerConfirmsSparseNoTradeIntervals)
                     {
+                        var startUtc = backfillStartUtc.ToUniversalTime();
+                        var endUtc = backfillEndUtc.ToUniversalTime();
                         var confirmedNoTrade = pipeline.PendingMissingMinutes
-                            .Where(timestamp => timestamp < backfillEndUtc.ToUniversalTime())
+                            .Where(timestamp => timestamp >= startUtc && timestamp.AddMinutes(1) <= endUtc)
                             .Where(timestamp => !incomingTimestamps.Contains(timestamp))
                             .ToArray();
                         pipeline.PendingMissingMinutes.ExceptWith(confirmedNoTrade);
@@ -406,6 +452,10 @@ public sealed class StreamingMarketStateProcessor
                     pipeline.FencingToken = Math.Max(
                         pipeline.FencingToken,
                         Volatile.Read(ref fencingFloor));
+                    if (backfillStartUtc <= fullStartUtc)
+                    {
+                        pipeline.NeedsFullBackfill = false;
+                    }
                     pipeline.IsReady = true;
                     pipeline.NeedsRepair = pipeline.PendingMissingMinutes.Count > 0;
                     return true;
@@ -416,6 +466,7 @@ public sealed class StreamingMarketStateProcessor
         catch
         {
             pipeline.NeedsRepair = true;
+            pipeline.NeedsFullBackfill = true;
             throw;
         }
     }
@@ -584,6 +635,7 @@ public sealed class StreamingMarketStateProcessor
         catch (SymbolPipelineUnavailableException exception)
         {
             pipeline.NeedsRepair = true;
+            pipeline.NeedsFullBackfill = true;
             logger.LogError(
                 exception,
                 "Market-state pipeline unavailable for {Symbol}; rejecting the event and requiring REST repair.",
@@ -601,6 +653,7 @@ public sealed class StreamingMarketStateProcessor
         catch
         {
             pipeline.NeedsRepair = true;
+            pipeline.NeedsFullBackfill = true;
             throw;
         }
     }
@@ -798,6 +851,7 @@ public sealed class StreamingMarketStateProcessor
             !pipeline.DataFeed.Equals(eventFeed, StringComparison.Ordinal))
         {
             pipeline.NeedsRepair = true;
+            pipeline.NeedsFullBackfill = true;
             return Result(
                 MarketBarDisposition.Invalid,
                 bar,
@@ -1262,6 +1316,7 @@ public sealed class StreamingMarketStateProcessor
         public long FencingToken { get; set; }
         public bool IsReady { get; set; }
         public bool NeedsRepair { get; set; }
+        public bool NeedsFullBackfill { get; set; } = true;
         public string? DataFeed { get; set; }
         public bool IsEvicting => Volatile.Read(ref isEvicting) != 0;
         public TaskCompletionSource EvictionCompletion { get; } =

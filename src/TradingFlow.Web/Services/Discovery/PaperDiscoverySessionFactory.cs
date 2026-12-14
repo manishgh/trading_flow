@@ -14,7 +14,12 @@ namespace TradingFlow.Web.Services.Discovery;
 
 public interface IPaperDiscoverySessionFactory
 {
-    ILiveDiscoverySession Create(Guid scopeId, BacktestRunConfig run, string horizon);
+    ILiveDiscoverySession Create(
+        Guid scopeId,
+        BacktestRunConfig run,
+        string horizon,
+        bool subscribeToMarketStream = true,
+        IReadOnlySet<string>? allowedSubscriptionSymbols = null);
 }
 
 /// <summary>
@@ -32,8 +37,13 @@ public sealed class PaperDiscoverySessionFactory(
     TimeProvider timeProvider,
     ILoggerFactory loggerFactory) : IPaperDiscoverySessionFactory
 {
-    // Build runtime sources that validate current membership using their configured refresh and TTL.
-    public ILiveDiscoverySession Create(Guid scopeId, BacktestRunConfig run, string horizon)
+    // Build runtime sources that validate current membership using their configured refresh and TTL; daily-only runs omit 1m stream subscriptions.
+    public ILiveDiscoverySession Create(
+        Guid scopeId,
+        BacktestRunConfig run,
+        string horizon,
+        bool subscribeToMarketStream = true,
+        IReadOnlySet<string>? allowedSubscriptionSymbols = null)
     {
         ArgumentNullException.ThrowIfNull(run);
         var config = run.Discovery;
@@ -114,9 +124,10 @@ public sealed class PaperDiscoverySessionFactory(
             scopeId,
             repository,
             sources,
-            subscriptions,
+            subscribeToMarketStream ? subscriptions : NullDiscoverySubscriptionSink.Instance,
             timeProvider,
-            loggerFactory.CreateLogger<DurableDiscoverySession>());
+            loggerFactory.CreateLogger<DurableDiscoverySession>(),
+            allowedSubscriptionSymbols);
     }
 
     private void AddConfigured(

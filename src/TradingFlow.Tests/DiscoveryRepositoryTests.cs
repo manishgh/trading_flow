@@ -290,6 +290,49 @@ public sealed class DiscoveryRepositoryTests
         Assert.Equal(refreshedAt.AddMinutes(3), active.ExpiresAtUtc);
     }
 
+    [Fact]
+    // Screened paper runs subscribe only eligible candidates plus active exposure symbols, never the unscreened 250-stock Finviz superset.
+    public async Task DurableSession_AllowedSubscriptionSymbols_NarrowsSubscriptionsWhileRetainingExposure()
+    {
+        await using var database = await DiscoveryTestDatabase.CreateAsync();
+        var clock = new ManualTimeProvider(new DateTimeOffset(2026, 8, 27, 14, 0, 0, TimeSpan.Zero));
+        var source = new ScriptedDiscoverySource([["AAPL", "MSFT", "NVDA", "TSLA"]], clock);
+        var sink = new RecordingSubscriptionSink();
+        var screened = new HashSet<string>(["MSFT", "TSLA"], StringComparer.OrdinalIgnoreCase);
+
+        await using var session = new DurableDiscoverySession(
+            Guid.NewGuid(),
+            database.CreateRepository(),
+            [source],
+            sink,
+            clock,
+            NullLogger<DurableDiscoverySession>.Instance,
+            allowedSubscriptionSymbols: screened);
+
+        var snapshot = await session.RefreshAsync(default);
+        Assert.Equal(4, snapshot.Symbols.Count); // Durable discovery records full approved stock group.
+        Assert.Equal(["MSFT", "TSLA"], sink.Snapshots.Last()); // Stream subscribes only screened-eligible names.
+
+        await session.RetainExposureSymbolsAsync(["AAPL"], default);
+        Assert.Equal(["AAPL", "MSFT", "TSLA"], sink.Snapshots.Last()); // Open exposure remains subscribed for exits.
+    }
+
+    [Fact]
+    // Daily-only swing strategies never consume 1m streaming bars, while sub-daily execution or confirmation timeframes opt into the stream.
+    public void PaperJobService_RequiresSubDailyMarketStream_FalseForDailyOnlyAndTrueForSubDaily()
+    {
+        var root = TestRepository.FindRoot();
+        var reader = new TradingFlow.Engine.Configuration.SimpleYamlReader();
+        var dailyStrategy = reader.ReadStrategy(Path.Combine(root, "configs", "backtest", "strategies", "bollinger-squeeze-breakout.bt-v1.2-3r.yaml"));
+        Assert.False(TradingFlow.Web.Services.PaperJobService.RequiresSubDailyMarketStream([dailyStrategy]));
+
+        var hourlyExecStrategy = dailyStrategy with
+        {
+            Execution = dailyStrategy.Execution with { Timeframe = "1h" }
+        };
+        Assert.True(TradingFlow.Web.Services.PaperJobService.RequiresSubDailyMarketStream([hourlyExecStrategy]));
+    }
+
     private static DiscoverySnapshotRequest Request(
         Guid scopeId,
         string sourceKind,

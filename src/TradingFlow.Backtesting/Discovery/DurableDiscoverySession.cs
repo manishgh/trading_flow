@@ -13,6 +13,7 @@ public sealed class DurableDiscoverySession : ILiveDiscoverySession
     private readonly IDiscoveryRepository repository;
     private readonly IReadOnlyList<IDiscoverySource> sources;
     private readonly IDiscoverySubscriptionSink subscriptions;
+    private readonly IReadOnlySet<string>? allowedSubscriptionSymbols;
     private readonly TimeProvider timeProvider;
     private readonly ILogger<DurableDiscoverySession> logger;
     private readonly SemaphoreSlim refreshGate = new(1, 1);
@@ -28,12 +29,20 @@ public sealed class DurableDiscoverySession : ILiveDiscoverySession
         IReadOnlyList<IDiscoverySource> sources,
         IDiscoverySubscriptionSink? subscriptions,
         TimeProvider timeProvider,
-        ILogger<DurableDiscoverySession> logger)
+        ILogger<DurableDiscoverySession> logger,
+        IReadOnlySet<string>? allowedSubscriptionSymbols = null)
     {
         ScopeId = scopeId != Guid.Empty ? scopeId : throw new ArgumentException("Discovery scope is required.", nameof(scopeId));
         this.repository = repository ?? throw new ArgumentNullException(nameof(repository));
         this.sources = sources ?? throw new ArgumentNullException(nameof(sources));
         this.subscriptions = subscriptions ?? NullDiscoverySubscriptionSink.Instance;
+        this.allowedSubscriptionSymbols = allowedSubscriptionSymbols is null
+            ? null
+            : new HashSet<string>(
+                allowedSubscriptionSymbols
+                    .Where(symbol => !String.IsNullOrWhiteSpace(symbol))
+                    .Select(symbol => symbol.Trim()),
+                StringComparer.OrdinalIgnoreCase);
         this.timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         this.logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -115,10 +124,7 @@ public sealed class DurableDiscoverySession : ILiveDiscoverySession
             var added = nextSymbols.Except(currentSymbols, StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToArray();
             var dropped = currentSymbols.Except(nextSymbols, StringComparer.Ordinal).OrderBy(value => value, StringComparer.Ordinal).ToArray();
             currentSymbols = nextSymbols;
-            var subscribedSymbols = nextSymbols
-                .Concat(retainedExposureSymbols)
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
+            var subscribedSymbols = SelectSubscriptionSymbols(nextSymbols);
             await subscriptions.ReplaceScopeAsync(ScopeId, subscribedSymbols, cancellationToken);
             return new DiscoveryUniverseSnapshot(ScopeId, now, active, added, dropped)
             {
@@ -143,16 +149,25 @@ public sealed class DurableDiscoverySession : ILiveDiscoverySession
             retainedExposureSymbols.UnionWith(symbols
                 .Where(symbol => !String.IsNullOrWhiteSpace(symbol))
                 .Select(symbol => symbol.Trim().ToUpperInvariant()));
-            var subscribed = (currentSymbols ?? [])
-                .Concat(retainedExposureSymbols)
-                .Distinct(StringComparer.Ordinal)
-                .ToArray();
+            var subscribed = SelectSubscriptionSymbols(currentSymbols ?? []);
             await subscriptions.ReplaceScopeAsync(ScopeId, subscribed, cancellationToken);
         }
         finally
         {
             refreshGate.Release();
         }
+    }
+
+    // Narrows stream subscriptions to screened-eligible symbols when configured while always keeping open exposure symbols subscribed for exits.
+    private string[] SelectSubscriptionSymbols(IEnumerable<string> discoveredSymbols)
+    {
+        var eligible = allowedSubscriptionSymbols is null
+            ? discoveredSymbols
+            : discoveredSymbols.Where(symbol => allowedSubscriptionSymbols.Contains(symbol));
+        return eligible
+            .Concat(retainedExposureSymbols)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
     }
 
     private async Task<DiscoverySnapshotCommit> CommitWithConcurrencyRetryAsync(

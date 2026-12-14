@@ -1037,6 +1037,111 @@ public sealed class StreamingMarketStateProcessorTests
         }
     }
 
+    private sealed class RecordingWindowMarketDataProvider(IReadOnlyList<OhlcvBar> bars) :
+        IMarketDataProvider, IMarketDataCompletenessProvider
+    {
+        public List<(DateTimeOffset Start, DateTimeOffset End)> RequestedWindows { get; } = [];
+        public bool OmittedSubDailyIntervalsMeanNoQualifyingTrades => true;
+
+        public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(
+            IReadOnlyCollection<string> tickers,
+            IReadOnlyCollection<string> intervals,
+            DateTimeOffset start,
+            DateTimeOffset end,
+            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+        {
+            RequestedWindows.Add((start, end));
+            foreach (var bar in bars.Where(bar => bar.Timestamp >= start && bar.Timestamp <= end))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return bar;
+                await Task.Yield();
+            }
+        }
+    }
+
+    [Fact]
+    // Initial warmup requests full RecoveryLookbackDays, while a subsequent GapDetected repair bounds REST backfill to the missing minute window.
+    public async Task BackfillSymbolAsync_GapRepairUsesTargetedWindowInsteadOfFullLookback()
+    {
+        var t0 = Utc(2026, 8, 27, 21, 0);
+        var clock = new FixedTimeProvider(t0.AddMinutes(10));
+        var processor = CreateProcessor(NullCandleStore.Instance, clock);
+        Activate(processor, 1);
+
+        var initialBars = new[] { Bar("AAPL", t0, 100m), Bar("AAPL", t0.AddMinutes(1), 100.5m) };
+        var provider = new RecordingWindowMarketDataProvider(initialBars);
+
+        await processor.BackfillSymbolAsync("AAPL", provider, default);
+        Assert.Single(provider.RequestedWindows);
+        Assert.Equal(clock.GetUtcNow().AddDays(-StreamingMarketStateOptions.Default.RecoveryLookbackDays), provider.RequestedWindows[0].Start);
+
+        // Live bar at t0+4 creates a 2-minute intra-session gap (t0+2, t0+3).
+        var gapped = Bar("AAPL", t0.AddMinutes(4), 101m);
+        var applyResult = await processor.ProcessAsync(Event(gapped, MarketBarEventKind.CompletedBar, t0.AddMinutes(5), 1));
+        Assert.Equal(MarketBarDisposition.GapDetected, applyResult.Disposition);
+        Assert.True(processor.RequiresRepair("AAPL"));
+
+        // Repair must query only from (earliest missing minute - 5m), NOT 45 days earlier.
+        await processor.BackfillSymbolAsync("AAPL", provider, default);
+        Assert.Equal(2, provider.RequestedWindows.Count);
+        Assert.Equal(t0.AddMinutes(2).AddMinutes(-5), provider.RequestedWindows[1].Start);
+        Assert.False(processor.RequiresRepair("AAPL"));
+    }
+
+    [Fact]
+    // A live gap arriving before initial warmup OR partial cached history with a gap must still trigger a full RecoveryLookbackDays backfill.
+    public async Task BackfillSymbolAsync_LiveGapBeforeInitialWarmupAndPartialStoreCache_StillFetchFullLookback()
+    {
+        var t0 = Utc(2026, 8, 27, 21, 0);
+        var clock = new FixedTimeProvider(t0.AddMinutes(10));
+        var expectedFullStart = clock.GetUtcNow().AddDays(-StreamingMarketStateOptions.Default.RecoveryLookbackDays);
+
+        // Case A: live bars with an intra-session gap arrive before initial BackfillSymbolAsync.
+        var liveProcessor = CreateProcessor(NullCandleStore.Instance, clock);
+        Activate(liveProcessor, 1);
+        await liveProcessor.ProcessAsync(Event(Bar("AAPL", t0, 100m), MarketBarEventKind.CompletedBar, t0.AddMinutes(1), 1));
+        var gapResult = await liveProcessor.ProcessAsync(Event(Bar("AAPL", t0.AddMinutes(3), 101m), MarketBarEventKind.CompletedBar, t0.AddMinutes(4), 1));
+        Assert.Equal(MarketBarDisposition.GapDetected, gapResult.Disposition);
+
+        var liveProvider = new RecordingWindowMarketDataProvider([Bar("AAPL", t0, 100m), Bar("AAPL", t0.AddMinutes(3), 101m)]);
+        await liveProcessor.BackfillSymbolAsync("AAPL", liveProvider, default);
+        Assert.Single(liveProvider.RequestedWindows);
+        Assert.Equal(expectedFullStart, liveProvider.RequestedWindows[0].Start);
+        Assert.False(liveProcessor.RequiresRepair("AAPL"));
+
+        // Case B: partial candleStore cache containing a gap on startup must also fetch full lookback first.
+        var seededStore = new SeededCandleStore([Bar("MSFT", t0, 400m), Bar("MSFT", t0.AddMinutes(2), 401m)]);
+        var cachedProcessor = CreateProcessor(seededStore, clock);
+        Activate(cachedProcessor, 1);
+        var cachedProvider = new RecordingWindowMarketDataProvider([Bar("MSFT", t0, 400m), Bar("MSFT", t0.AddMinutes(2), 401m)]);
+        await cachedProcessor.BackfillSymbolAsync("MSFT", cachedProvider, default);
+        Assert.Single(cachedProvider.RequestedWindows);
+        Assert.Equal(expectedFullStart, cachedProvider.RequestedWindows[0].Start);
+        Assert.False(cachedProcessor.RequiresRepair("MSFT"));
+    }
+
+    [Fact]
+    // Mid-minute backfill end must never confirm an incomplete trailing minute as confirmed-no-trade.
+    public async Task BackfillSymbolAsync_MidMinuteEndDoesNotConfirmIncompleteTrailingMinute()
+    {
+        var t0 = Utc(2026, 8, 27, 21, 0);
+        var clock = new FixedTimeProvider(t0.AddMinutes(2).AddSeconds(30));
+        var processor = CreateProcessor(NullCandleStore.Instance, clock);
+        Activate(processor, 1);
+
+        var initialProvider = new RecordingWindowMarketDataProvider([Bar("AAPL", t0, 100m), Bar("AAPL", t0.AddMinutes(1), 100.5m)]);
+        await processor.BackfillSymbolAsync("AAPL", initialProvider, default);
+
+        // Live bar for t0+3 creates missing minute t0+2, which is incomplete as of clock (t0+2:30).
+        var gap = await processor.ProcessAsync(Event(Bar("AAPL", t0.AddMinutes(3), 101m), MarketBarEventKind.CompletedBar, t0.AddMinutes(4), 1));
+        Assert.Equal(MarketBarDisposition.GapDetected, gap.Disposition);
+
+        var repairProvider = new RecordingWindowMarketDataProvider([]);
+        await processor.BackfillSymbolAsync("AAPL", repairProvider, default);
+        Assert.True(processor.RequiresRepair("AAPL"));
+    }
+
     private sealed class UnknownCompletenessMarketDataProvider(IReadOnlyList<OhlcvBar> bars) :
         IMarketDataProvider
     {
