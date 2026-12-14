@@ -6,57 +6,59 @@
   },
   "profiles": [
     {
-      "profileId": "stage2-rs80-leaders",
+      "profileId": "highbeta-stage2-leaders",
       "strategies": [
         "technical.minervini-vcp@1.0.0",
         "technical.ema21-trend-pullback@3.1.0",
         "technical.ema21-trend-pullback@3.2.0"
       ],
       "finvizPreFilter": {
-        "minPrice": 8.0,
-        "minAverageDollarVolume": 15000000,
+        "minPrice": 12.0,
+        "minMarketCapMillions": 10000,
+        "minAverageDollarVolume": 100000000,
         "requireAboveSma200": true,
         "requireAboveSma50": true,
         "maxDistanceBelow52WHighPct": 35.0,
         "maxWeeklyVolatilityPct": 12.0,
         "minRsProxyPercentile": 70,
-        "maxCandidates": 300
+        "maxCandidates": 200
       },
       "alpacaScreen": {
-        "minPrice": 10.0,
-        "minAverageDollarVolume": 20000000,
+        "minPrice": 15.0,
+        "minAverageDollarVolume": 150000000,
         "minHistorySessions": 253,
         "averageSessions": 20,
+        "minAverageRangePercent": 3.0,
         "maxAverageRangePercent": 8.0,
         "requireStage2Template": true,
         "rankBy": "minervini_rs",
         "minBroadPercentile": 80,
-        "maxSymbols": 150
+        "maxSymbols": 100
       }
     },
     {
-      "profileId": "stable-largecap-adr45",
+      "profileId": "stable-largecap-reversion",
       "strategies": [
         "technical.rubber-band-reclaim@2.0.0"
       ],
       "finvizPreFilter": {
-        "minPrice": 12.0,
-        "minMarketCapMillions": 5000,
-        "minAverageDollarVolume": 35000000,
+        "minPrice": 15.0,
+        "minMarketCapMillions": 10000,
+        "minAverageDollarVolume": 150000000,
         "requireAboveSma200": true,
-        "maxWeeklyVolatilityPct": 6.5,
-        "maxCandidates": 350
+        "maxWeeklyVolatilityPct": 5.0,
+        "maxCandidates": 200
       },
       "alpacaScreen": {
-        "minPrice": 15.0,
-        "minAverageDollarVolume": 50000000,
+        "minPrice": 20.0,
+        "minAverageDollarVolume": 200000000,
         "minHistorySessions": 200,
         "averageSessions": 20,
         "minAverageRangePercent": 1.2,
-        "maxAverageRangePercent": 4.5,
+        "maxAverageRangePercent": 3.5,
         "requirePriceAboveSma200": true,
         "rankBy": "average_dollar_volume",
-        "maxSymbols": 200
+        "maxSymbols": 100
       }
     },
     {
@@ -65,17 +67,18 @@
         "technical.bollinger-squeeze-breakout@1.2.0"
       ],
       "finvizPreFilter": {
-        "minPrice": 5.0,
-        "minMarketCapMillions": 2000,
-        "minAverageDollarVolume": 15000000,
-        "maxCandidates": 300
+        "minPrice": 10.0,
+        "minMarketCapMillions": 10000,
+        "minAverageDollarVolume": 100000000,
+        "maxCandidates": 200
       },
       "alpacaScreen": {
-        "minPrice": 5.0,
-        "minAverageDollarVolume": 20000000,
+        "minPrice": 10.0,
+        "minAverageDollarVolume": 150000000,
         "minHistorySessions": 253,
         "averageSessions": 20,
         "minAverageRangePercent": 2.5,
+        "maxAverageRangePercent": 6.0,
         "rankBy": "average_dollar_volume",
         "maxSymbols": 150
       }
@@ -86,17 +89,18 @@
         "technical.bollinger-squeeze-breakdown@1.0.0"
       ],
       "finvizPreFilter": {
-        "minPrice": 5.0,
-        "minMarketCapMillions": 2000,
-        "minAverageDollarVolume": 15000000,
-        "maxCandidates": 300
+        "minPrice": 10.0,
+        "minMarketCapMillions": 10000,
+        "minAverageDollarVolume": 100000000,
+        "maxCandidates": 200
       },
       "alpacaScreen": {
-        "minPrice": 5.0,
-        "minAverageDollarVolume": 20000000,
+        "minPrice": 10.0,
+        "minAverageDollarVolume": 150000000,
         "minHistorySessions": 253,
         "averageSessions": 20,
         "minAverageRangePercent": 2.5,
+        "maxAverageRangePercent": 6.5,
         "rankBy": "average_dollar_volume",
         "maxSymbols": 150
       }

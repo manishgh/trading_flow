@@ -127,6 +127,18 @@ User instruction, 31 October 2026. At the end of every session, delete the tempo
 - Keep implementation and new execution attempts on hold while required design approval is
   pending. State precisely what is awaiting review; do not claim that planned work is completed.
 
+## Challenge Weak Ideas Before Implementing (Discuss, Back With Data & Real-World Practice)
+
+User instruction, 14 December 2026 (`/learn`):
+
+- Never blindly agree with or immediately implement a user suggestion if you believe it is
+  flawed, biased, overly restrictive, mismatched to the strategy, or counterproductive.
+- Push back clearly and constructively **before** writing code, changing configs, or launching
+  runs. Give concrete reasoning, numbers from our local backtests/data, and how real-world
+  institutional/professional trading desks handle the same problem.
+- Discuss trade-offs openly until you and the user explicitly agree on the approach, then
+  start implementation strictly within what was agreed.
+
 ## Mandatory Agent Workflow
 
 These rules apply to every Codex/agent session in this repository.

@@ -54,14 +54,16 @@ public sealed class AfterCloseStrategyScreenTests
         var repoRoot = TestRepository.FindRoot();
         var catalog = StrategyScreeningCatalog.Load(Path.Combine(repoRoot, "configs", "paper", "strategy-screening-profiles.json"));
         Assert.Equal(4, catalog.Profiles.Count);
+        Assert.All(catalog.Profiles, p => Assert.True(p.FinvizPreFilter.MinMarketCapMillions >= 10_000m,
+            $"Profile '{p.ProfileId}' must enforce $10B+ minimum market cap."));
 
         var targetSession = new DateOnly(2026, 12, 14);
-        // 4 broad liquid stocks: 2 above SMA50 (50% breadth), 1 top RS Stage-2 leader ("LEAD"), 1 stable large-cap ("STBL"),
-        // 1 high-beta name ("BETA"), 1 downtrending name ("BEAR").
+        // 4 broad liquid stocks: 2 above SMA50 (50% breadth), 1 top RS high-beta Stage-2 leader ("LEAD"), 1 stable blue-chip ("STBL"),
+        // 1 high-beta non-stage2 name ("BETA"), 1 downtrending name ("BEAR").
         var broadRows = new[]
         {
-            new BroadSnapshotCandidate("LEAD", 50_000m, 120m, 150_000_000m, 3.5m, +8m, +25m, -3m, +80m, 0.75m),
-            new BroadSnapshotCandidate("STBL", 80_000m, 90m,  200_000_000m, 2.0m, +2m, +10m, -6m, +20m, 0.15m),
+            new BroadSnapshotCandidate("LEAD", 50_000m, 120m, 220_000_000m, 4.0m, +8m, +25m, -3m, +80m, 0.75m),
+            new BroadSnapshotCandidate("STBL", 80_000m, 90m,  250_000_000m, 2.0m, +2m, +10m, -6m, +20m, 0.15m),
             new BroadSnapshotCandidate("BETA", 10_000m, 45m,   60_000_000m, 9.5m, -3m, +5m,  -15m, +40m, 0.30m),
             new BroadSnapshotCandidate("BEAR", 60_000m, 70m,  120_000_000m, 3.0m, -10m, -18m, -35m, +5m, -0.25m)
         };
@@ -80,20 +82,22 @@ public sealed class AfterCloseStrategyScreenTests
 
         var stablePre = AfterCloseScreenEvaluator.ApplyFinvizPreFilter(broadRows, catalog.BreadthBase, stableProfile.FinvizPreFilter);
         Assert.Contains(stablePre, c => c.Ticker == "STBL");
-        Assert.DoesNotContain(stablePre, c => c.Ticker == "BETA"); // Rejected by maxWeeklyVolatilityPct = 6.5%
+        Assert.DoesNotContain(stablePre, c => c.Ticker == "BETA"); // Rejected by maxWeeklyVolatilityPct = 5.0%
 
-        // Authoritative Alpaca bar verification: LEAD passes Stage-2 + RS; STBL passes Stable ADR<=4.5% + >SMA200;
+        // Authoritative Alpaca bar verification enforces strategy-specific beta/ADR separation:
+        // LEAD (4.0% ADR) passes high-beta Stage-2 RS-80 and is rejected by Stable Blue-Chip (<=3.5% ADR);
+        // STBL (2.0% ADR) passes Stable Blue-Chip and is rejected by high-beta Stage-2 (>=3.0% ADR);
         // SHORT_HIST has only 100 bars and fails closed.
         var alpacaBars = new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase)
         {
-            ["LEAD"] = BuildLinearBars("LEAD", 50m, 0.40m, 0.025m, 260, 1_500_000m),
-            ["STBL"] = BuildLinearBars("STBL", 80m, 0.10m, 0.020m, 260, 1_500_000m),
-            ["SHORT_HIST"] = BuildLinearBars("SHORT_HIST", 50m, 0.40m, 0.025m, 100, 1_500_000m)
+            ["LEAD"] = BuildLinearBars("LEAD", 50m, 0.40m, 0.040m, 260, 2_000_000m),
+            ["STBL"] = BuildLinearBars("STBL", 80m, 0.10m, 0.020m, 260, 2_500_000m),
+            ["SHORT_HIST"] = BuildLinearBars("SHORT_HIST", 50m, 0.40m, 0.040m, 100, 2_000_000m)
         };
 
         var verifiedStage2 = AfterCloseScreenEvaluator.VerifyOnAlpacaBars(
             stage2Profile.AlpacaScreen,
-            ["LEAD", "SHORT_HIST"],
+            ["LEAD", "STBL", "SHORT_HIST"],
             alpacaBars,
             broadMarketRsFloor: 0.10m);
         Assert.Single(verifiedStage2);
@@ -109,7 +113,7 @@ public sealed class AfterCloseStrategyScreenTests
 
         var verifiedStable = AfterCloseScreenEvaluator.VerifyOnAlpacaBars(
             stableProfile.AlpacaScreen,
-            ["STBL", "SHORT_HIST"],
+            ["LEAD", "STBL", "SHORT_HIST"],
             alpacaBars);
         Assert.Single(verifiedStable);
         Assert.Equal("STBL", verifiedStable[0].Ticker);
