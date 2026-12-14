@@ -305,13 +305,17 @@ public sealed partial class AfterCloseStrategyScreenService(
             rules.MaxWeeklyVolatilityPct is not null && row.VolatilityWeekPct is null;
     }
 
-    // Withholds a profile if any shortlisted stock lacks the completed SIP sessions its rules read.
-    private static ProfileScreenOutcome EvaluateProfile(ProfileInput input, AlpacaScreenInput market)
+    // Withholds a profile if any shortlisted stock has missing/invalid SIP data or if zero shortlisted stocks meet the
+    // required history depth; excludes individual recent IPOs/relistings with clean contiguous bars through sourceSession.
+    private ProfileScreenOutcome EvaluateProfile(ProfileInput input, AlpacaScreenInput market)
     {
         var profile = input.Profile;
         var profileHash = profile.ComputeProfileHash();
         var required = profile.AlpacaScreen.ToDailyScreenRules().PriorSessionsNeeded;
         var issue = input.Rejection;
+        var eligibleTickers = new List<string>(input.Candidates.Count);
+        var excludedShortHistory = new List<string>();
+        string? firstShortHistoryIssue = null;
         foreach (var candidate in input.Candidates)
         {
             if (issue is not null) break;
@@ -319,15 +323,25 @@ public sealed partial class AfterCloseStrategyScreenService(
             if (!market.Bars.TryGetValue(candidate.Ticker, out var bars))
                 issue = $"Alpaca SIP returned no raw daily bars for {candidate.Ticker}; this is missing evidence, not proof of short listing history.";
             else if (bars.Count < required)
-                issue = $"Alpaca SIP raw daily bars for {candidate.Ticker} cover {bars.Count} consecutive New York sessions through {ToNewYorkDate(bars[^1].Timestamp):yyyy-MM-dd}; this profile requires {required}. The capture has no listing-date evidence to account for the missing earlier sessions.";
+            {
+                firstShortHistoryIssue ??= $"Alpaca SIP raw daily bars for {candidate.Ticker} cover {bars.Count} consecutive New York sessions through {ToNewYorkDate(bars[^1].Timestamp):yyyy-MM-dd}; this profile requires {required}. The capture has no listing-date evidence to account for the missing earlier sessions.";
+                excludedShortHistory.Add($"{candidate.Ticker}({bars.Count})");
+            }
+            else
+                eligibleTickers.Add(candidate.Ticker);
         }
+        if (issue is null && input.Candidates.Count > 0 && eligibleTickers.Count == 0 && firstShortHistoryIssue is not null)
+            issue = firstShortHistoryIssue;
         if (issue is not null)
             return new ProfileScreenOutcome(profile.ProfileId, profile.Strategies, input.Candidates.Count, 0,
                 [], "failed", issue, profileHash, input.Identities,
                 RetryableFailure: input.Rejection is null || input.RetryableFailure);
 
-        var verified = AfterCloseScreenEvaluator.VerifyOnAlpacaBars(profile.AlpacaScreen,
-            input.Candidates.Select(candidate => candidate.Ticker).ToArray(), market.Bars);
+        if (excludedShortHistory.Count > 0)
+            logger.LogInformation("After-close profile {ProfileId} excluded {ExcludedCount} of {ShortlistCount} shortlisted symbols with fewer than {RequiredSessions} raw SIP sessions: {ExcludedSymbols}",
+                profile.ProfileId, excludedShortHistory.Count, input.Candidates.Count, required, String.Join(", ", excludedShortHistory.Take(15)));
+
+        var verified = AfterCloseScreenEvaluator.VerifyOnAlpacaBars(profile.AlpacaScreen, eligibleTickers, market.Bars);
         return new ProfileScreenOutcome(profile.ProfileId, profile.Strategies, input.Candidates.Count, verified.Count,
             verified, ProfileHash: profileHash, StrategyIdentities: input.Identities,
             MembershipHash: ProfileScreenOutcome.ComputeMembershipHash(verified));

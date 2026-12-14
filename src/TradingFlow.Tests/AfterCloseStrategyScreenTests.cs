@@ -327,6 +327,50 @@ public sealed class AfterCloseStrategyScreenTests
     }
 
     [Fact]
+    // Individual recent IPOs/relistings with clean contiguous raw SIP bars through sourceSession are excluded without failing established large-cap candidates.
+    public async Task Capture_ExcludesRecentShortHistorySymbols_WhenEstablishedCandidatesMeetDepth()
+    {
+        var clock = new FakeTimeProvider(CaptureStart);
+        using var mixed = CreateScreenService(new InMemoryAfterCloseStore(), clock,
+            finviz: (query, _) => Task.FromResult(Finviz(query, clock, "AAPL", "NEWIPO")),
+            alpaca: (_, source, _, _) => Task.FromResult(new AfterCloseStrategyScreenService.AlpacaScreenInput(
+                new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.Ordinal)
+                {
+                    ["AAPL"] = SessionBars("AAPL", source, 260),
+                    ["NEWIPO"] = SessionBars("NEWIPO", source, 17)
+                },
+                [new AfterCloseProviderPage("raw-archive:sip-fixture", Hash('b'), clock.GetUtcNow(), clock.GetUtcNow(), 200)],
+                new Dictionary<string, string>(StringComparer.Ordinal))));
+
+        var result = await mixed.RunAfterCloseAsync();
+        Assert.Equal("partial", result.Status);
+        var longProfile = result.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long");
+        Assert.True(longProfile.IsUsable);
+        Assert.Equal(2, longProfile.FinvizPreFilterCount);
+        Assert.Equal(1, longProfile.AlpacaVerifiedCount);
+        Assert.Equal(["AAPL"], longProfile.VerifiedMembers.Select(member => member.Ticker).ToArray());
+
+        // A SIP defect (gap) on the short-history symbol must still fail the profile closed even when AAPL is complete.
+        using var gappedMixed = CreateScreenService(new InMemoryAfterCloseStore(), clock,
+            finviz: (query, _) => Task.FromResult(Finviz(query, clock, "AAPL", "NEWIPO")),
+            alpaca: (_, source, _, _) =>
+            {
+                var shortBars = SessionBars("NEWIPO", source, 17).ToList();
+                shortBars.RemoveAt(5);
+                return Task.FromResult(new AfterCloseStrategyScreenService.AlpacaScreenInput(
+                    new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.Ordinal)
+                    {
+                        ["AAPL"] = SessionBars("AAPL", source, 260),
+                        ["NEWIPO"] = shortBars
+                    },
+                    [new AfterCloseProviderPage("raw-archive:sip-fixture", Hash('b'), clock.GetUtcNow(), clock.GetUtcNow(), 200)],
+                    new Dictionary<string, string>(StringComparer.Ordinal)));
+            });
+        var gappedResult = await gappedMixed.RunAfterCloseAsync();
+        Assert.False(gappedResult.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsUsable);
+    }
+
+    [Fact]
     // A fully observed candidate can fail an actual liquidity rule and yield a verified empty profile.
     public async Task Capture_CompleteLowLiquidityHistoryProducesVerifiedEmpty()
     {
