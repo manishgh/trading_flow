@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using TradingFlow.Domain.Execution;
 
 namespace TradingFlow.Web.Services.CohortPaper;
 
@@ -59,7 +60,22 @@ public sealed class CohortPaperStateStore
             foreach (var lot in sleeve.Lots)
             {
                 if (!String.IsNullOrWhiteSpace(lot.Symbol))
-                    set.Add(lot.Symbol.Trim());
+                    set.Add(lot.Symbol.Trim().ToUpperInvariant());
+            }
+        }
+        return set;
+    }
+
+    public IReadOnlySet<string> GetKnownBrokerOrderIds()
+    {
+        var doc = Load();
+        var set = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var sleeve in doc.Sleeves.Values)
+        {
+            foreach (var order in sleeve.Orders)
+            {
+                if (!String.IsNullOrWhiteSpace(order.BrokerOrderId))
+                    set.Add(order.BrokerOrderId.Trim());
             }
         }
         return set;
@@ -98,4 +114,14 @@ public sealed class CohortPaperStateStore
             sequence);
         return id.Length <= 48 ? id : id[..48];
     }
+}
+
+/// <summary>Exposes ML CohortPaper-owned symbols and orders to technical execution gates for bidirectional isolation.</summary>
+public sealed class CohortPaperIsolatedSleeveLedger(CohortPaperStateStore store) : IIsolatedSleeveSymbolLedger
+{
+    public IReadOnlySet<string> GetOwnedSymbols() => store.GetOwnedSymbols();
+
+    public bool IsIsolatedOrder(string? brokerOrderId, string? clientOrderId) =>
+        CohortPaperStateStore.IsCohortOrderId(clientOrderId) ||
+        (!String.IsNullOrWhiteSpace(brokerOrderId) && store.GetKnownBrokerOrderIds().Contains(brokerOrderId.Trim()));
 }

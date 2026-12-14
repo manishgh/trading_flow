@@ -456,6 +456,9 @@ builder.Services.AddSingleton(serviceProvider =>
 builder.Services.AddSingleton(serviceProvider =>
     new TradingFlow.Web.Services.CohortPaper.CohortPaperStateStore(
         serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperOptions>().StateDirectory));
+builder.Services.AddSingleton<TradingFlow.Domain.Execution.IIsolatedSleeveSymbolLedger>(serviceProvider =>
+    new TradingFlow.Web.Services.CohortPaper.CohortPaperIsolatedSleeveLedger(
+        serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperStateStore>()));
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortPaperBroker, TradingFlow.Web.Services.CohortPaper.AlpacaCohortPaperBroker>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortSignalSource, TradingFlow.Web.Services.CohortPaper.MarketPredictorCohortSignalSource>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.CohortPaperExecutionEngine>();

@@ -320,6 +320,76 @@ public sealed class EntryGateChainTests
         Assert.Equal(new DateOnly(2026, 7, 22), approval.TradeDate);
     }
 
+    [Fact]
+    public async Task ExecuteAsync_ExcludesIsolatedSleevePositionsAndOrdersFromTechnicalLimits()
+    {
+        var isolatedLedger = new FixedIsolatedSleeveLedger(
+            ["ML1", "ML2", "ML3", "ML4", "ML5"],
+            ["ml-ord-1", "ml-ord-2"]);
+        var fixture = new Fixture(isolatedSleeves: isolatedLedger);
+        fixture.Broker.OpenPositions =
+        [
+            new BrokerPosition("ML1", "long", 10m, 100m, 100m, 0m),
+            new BrokerPosition("ML2", "long", 10m, 100m, 100m, 0m),
+            new BrokerPosition("ML3", "long", 10m, 100m, 100m, 0m),
+            new BrokerPosition("ML4", "long", 10m, 100m, 100m, 0m),
+            new BrokerPosition("ML5", "long", 10m, 100m, 100m, 0m),
+            new BrokerPosition("TECH1", "long", 10m, 100m, 100m, 0m)
+        ];
+        fixture.Broker.FillActivities =
+        [
+            new BrokerFillActivity("act-1", "ml-ord-1", "ML1", "buy", 10m, 10m, Now.AddMinutes(-5), "buy_to_open"),
+            new BrokerFillActivity("act-2", "tech-ord-1", "TECH1", "buy", 10m, 10m, Now.AddMinutes(-5), "buy_to_open")
+        ];
+        fixture.Broker.PendingOrders =
+        [
+            new ActiveBrokerOrder("ml-ord-2", "ML2", "buy", "new", "limit", 100m, null, 10m, Now.AddMinutes(-2), "TFCOH-MID-20260722-ML2-B0", 0m, null, Now.AddMinutes(-2), PositionIntent: "buy_to_open")
+        ];
+
+        // Technical limit is MaxPositions=3; 5 isolated ML positions + 1 technical position must NOT block MSFT!
+        var approval = await fixture.Chain.ExecuteAsync(
+            fixture.Submission,
+            fixture.Broker,
+            (value, _) => Task.FromResult(value));
+
+        Assert.Single(approval.PortfolioRisk.BrokerPositionSymbols);
+        Assert.Contains("TECH1", approval.PortfolioRisk.BrokerPositionSymbols);
+        Assert.DoesNotContain("ML1", approval.PortfolioRisk.BrokerPositionSymbols);
+        Assert.NotNull(approval.PortfolioRisk.FillHistory);
+        Assert.Single(approval.PortfolioRisk.FillHistory!.Activities);
+        Assert.Equal("tech-ord-1", approval.PortfolioRisk.FillHistory.Activities[0].BrokerOrderId);
+        Assert.Empty(approval.PortfolioRisk.FillHistory.PendingOrders!);
+    }
+
+    [Fact]
+    public async Task ExecuteAsync_RejectsSymbolOwnedByIsolatedSleeveAtPositionConflict()
+    {
+        var isolatedLedger = new FixedIsolatedSleeveLedger(["MSFT"], []);
+        var fixture = new Fixture(isolatedSleeves: isolatedLedger);
+
+        var exception = await Assert.ThrowsAsync<EntryGateRejectedException>(() =>
+            fixture.Chain.ExecuteAsync(
+                fixture.Submission,
+                fixture.Broker,
+                (value, _) => Task.FromResult(value)));
+
+        Assert.Equal(EntryGateSlot.PositionConflict, exception.Slot);
+        Assert.Contains("isolated sleeve", exception.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private sealed class FixedIsolatedSleeveLedger(
+        IEnumerable<string> symbols,
+        IEnumerable<string> brokerOrderIds) : IIsolatedSleeveSymbolLedger
+    {
+        private readonly HashSet<string> owned = new(symbols.Select(s => s.ToUpperInvariant()), StringComparer.OrdinalIgnoreCase);
+        private readonly HashSet<string> orderIds = new(brokerOrderIds, StringComparer.Ordinal);
+
+        public IReadOnlySet<string> GetOwnedSymbols() => owned;
+        public bool IsIsolatedOrder(string? brokerOrderId, string? clientOrderId) =>
+            (!String.IsNullOrWhiteSpace(clientOrderId) && clientOrderId.StartsWith("TFCOH-", StringComparison.OrdinalIgnoreCase)) ||
+            (!String.IsNullOrWhiteSpace(brokerOrderId) && orderIds.Contains(brokerOrderId));
+    }
+
     private sealed class Fixture
     {
         // Assemble explicit operational profiles and broker evidence without reading an operator account.
@@ -329,7 +399,8 @@ public sealed class EntryGateChainTests
             bool includeTriggerTransition = true,
             bool operatorOverride = false,
             string horizon = "swing",
-            TimeProvider? timeProvider = null)
+            TimeProvider? timeProvider = null,
+            IIsolatedSleeveSymbolLedger? isolatedSleeves = null)
         {
             var candidateId = Guid.NewGuid();
             const int candidateVersion = 3;
@@ -402,7 +473,8 @@ public sealed class EntryGateChainTests
                 Authorizations,
                 tradingStatusProvider ?? new FixedTradingStatusProvider(tradingState, Now),
                 new EntryGateOptions(20, 2_000, 20m, 15m, 15m, 75m, 3),
-                timeProvider ?? new FixedTimeProvider(Now), new TestTradingLimits());
+                timeProvider ?? new FixedTimeProvider(Now), new TestTradingLimits(),
+                isolatedSleeves: isolatedSleeves);
         }
 
         public EntryOrderSubmission Submission { get; set; }
@@ -578,13 +650,17 @@ public sealed class EntryGateChainTests
         public int OpenOrderCalls { get; private set; }
         public DateTimeOffset? LastSessionRequestUtc { get; private set; }
 
+        public IReadOnlyList<BrokerPosition> OpenPositions { get; set; } = [];
+        public IReadOnlyList<BrokerFillActivity> FillActivities { get; set; } = [];
+        public IReadOnlyList<ActiveBrokerOrder> PendingOrders { get; set; } = [];
+
         // Supply complete deterministic fake account history; it never queries or modifies a broker account.
         public Task<BrokerFillHistorySnapshot> GetFillHistoryAsync(string accountId, DateOnly newYorkDate, CancellationToken cancellationToken)
         {
             AfterFillHistory?.Invoke();
             return FillHistoryException is not null ? Task.FromException<BrokerFillHistorySnapshot>(FillHistoryException) :
                 Task.FromResult(new BrokerFillHistorySnapshot(accountId, newYorkDate, Now, Now,
-                    TradingLimitDay.StartUtc(newYorkDate), Now, true, [], 1, ["fixture-only"], []));
+                    TradingLimitDay.StartUtc(newYorkDate), Now, true, FillActivities, 1, ["fixture-only"], PendingOrders));
         }
 
         public Task<TradingSessionSnapshot> GetSessionAsync(
@@ -621,7 +697,7 @@ public sealed class EntryGateChainTests
         public Task<IReadOnlyList<BrokerPosition>> GetOpenPositionsAsync(CancellationToken cancellationToken)
         {
             PositionCalls++;
-            return Task.FromResult<IReadOnlyList<BrokerPosition>>([]);
+            return Task.FromResult(OpenPositions);
         }
 
         public Task<IReadOnlyList<ActiveBrokerOrder>> GetOpenOrdersAsync(CancellationToken cancellationToken)

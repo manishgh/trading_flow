@@ -81,7 +81,8 @@ public sealed class EntryGateChain(
     EntryGateOptions options,
     TimeProvider timeProvider,
     IOperationalTradingLimitStore tradingLimits,
-    AccountLossGuard? lossGuard = null) : IEntryGateChain
+    AccountLossGuard? lossGuard = null,
+    IIsolatedSleeveSymbolLedger? isolatedSleeves = null) : IEntryGateChain
 {
     /// <summary>Evaluate the shared strategy, account loss and exposure gates before atomic entry reservation.</summary>
     public async Task<T> ExecuteAsync<T>(
@@ -491,7 +492,19 @@ public sealed class EntryGateChain(
                         },
                         now, token);
 
+                    var isolatedSymbols = isolatedSleeves?.GetOwnedSymbols();
+                    var normalizedOrderTicker = submission.Order.Ticker.Trim().ToUpperInvariant();
+                    if (isolatedSymbols is { Count: > 0 } && isolatedSymbols.Contains(normalizedOrderTicker))
+                    {
+                        throw new PositionConflictException(
+                            RejectCode.REJECT_SETUP_INVALID,
+                            $"Position conflict for {normalizedOrderTicker}: symbol is owned by an isolated sleeve (ML CohortPaper).");
+                    }
+
                     var positions = await brokerClient.GetOpenPositionsAsync(token);
+                    var technicalPositions = isolatedSymbols is { Count: > 0 }
+                        ? positions.Where(position => !isolatedSymbols.Contains(position.Ticker.Trim().ToUpperInvariant())).ToArray()
+                        : positions;
                     var grossExposure = Math.Abs(reservationAccount.LongMarketValue) +
                         Math.Abs(reservationAccount.ShortMarketValue);
                     var maxGrossPct = options.MaxGrossExposurePct;
@@ -507,13 +520,27 @@ public sealed class EntryGateChain(
                         historyTimeout.CancelAfter(options.AccountSnapshotMaxAge);
                         fillHistory = await fills.GetFillHistoryAsync(reservationAccount.AccountId,
                             TradingLimitDay.At(timeProvider.GetUtcNow()), historyTimeout.Token);
+                        if (fillHistory is { Complete: true } && isolatedSleeves is not null)
+                        {
+                            var filteredActivities = fillHistory.Activities
+                                .Where(fill => !isolatedSleeves.IsIsolatedOrder(fill.BrokerOrderId, null))
+                                .ToArray();
+                            var filteredPending = fillHistory.PendingOrders?
+                                .Where(order => !isolatedSleeves.IsIsolatedOrder(order.OrderId, order.ClientOrderId))
+                                .ToArray();
+                            fillHistory = fillHistory with
+                            {
+                                Activities = filteredActivities,
+                                PendingOrders = filteredPending
+                            };
+                        }
                     }
                     catch (Exception error) when (error is not OperationCanceledException || !token.IsCancellationRequested)
                     {
                         fillHistoryError = error.Message;
                     }
                     var exposureAllowed = grossExposure + notional <= reservationAccount.Equity * maxGrossPct / 100m &&
-                        positions.Count < maxPositions && fillHistory is { Complete: true } && fillHistoryError is null;
+                        technicalPositions.Count < maxPositions && fillHistory is { Complete: true } && fillHistoryError is null;
                     await RequireAsync(
                         submission, results, EntryGateSlot.Exposure,
                         exposureAllowed, fillHistoryError is null ? RejectCode.REJECT_BUDGET_EXHAUSTED : RejectCode.REJECT_DEGRADED_DATA,
@@ -523,7 +550,8 @@ public sealed class EntryGateChain(
                             currentGrossExposure = grossExposure,
                             proposedNotional = notional,
                             maxGrossExposure = reservationAccount.Equity * maxGrossPct / 100m,
-                            currentPositions = positions.Count,
+                            currentPositions = technicalPositions.Count,
+                            isolatedSleevePositions = positions.Count - technicalPositions.Count,
                             maxPositions,
                             modeLimits.MaxNewStocksPerDay,
                             modeLimits.Revision,
@@ -568,7 +596,7 @@ public sealed class EntryGateChain(
                                 reservationBuyingPower,
                                 grossExposure,
                                 reservationAccount.LongMarketValue + reservationAccount.ShortMarketValue,
-                                positions
+                                technicalPositions
                                     .Select(position => position.Ticker.Trim().ToUpperInvariant())
                                     .ToHashSet(StringComparer.Ordinal),
                                 notional,
