@@ -2,10 +2,8 @@ using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using TradingFlow.Application.Preparation;
-using TradingFlow.Backtesting;
 using TradingFlow.Contracts.Preparation;
 using TradingFlow.Data.ScreenCaptures;
-using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Configuration;
@@ -17,13 +15,7 @@ using TradingFlow.Web.Services.ScreenCaptures;
 
 namespace TradingFlow.Tests;
 
-/// <summary>
-/// Focused Phase 2 & Phase A verification tests: Finviz Elite v=152 broad snapshot CSV parsing (Average Volume
-/// thousands normalization and HTML rejection), broad-market breadth & strictly-looser pre-filter parity against
-/// raw Alpaca-bar verification, 3-window RS baseline parity, exchange-clock intraday/premature-capture guards,
-/// non-shadowing refusal/failure persistence, Alpaca bar freshness, scheduler backoff & IsPostCloseFor gating,
-/// SQLite persistence + additive schema upgrade, and LiveRunner Wishlist-intersection + per-strategy isolation.
-/// </summary>
+/// <summary>Exercises the approved screen rules and the complete archived after-close capture path with isolated fixtures.</summary>
 public sealed class AfterCloseStrategyScreenTests
 {
     [Fact]
@@ -143,136 +135,121 @@ public sealed class AfterCloseStrategyScreenTests
         Assert.Throws<InvalidOperationException>(() => catalog.Validate());
     }
 
+
     [Fact]
-    public async Task SqliteAfterCloseScreenStore_UpgradesLegacySchema_RoundTripsMetadata_AndLiveRunnerEnforcesIntersection()
+    // A reduced, malformed, truncated or duplicated Finviz export must never be treated as a smaller valid selection.
+    public void ParseBroadSnapshotCsv_RejectsStructuralCoverageFailures()
+    {
+        const string header = "Ticker,Company,Sector,Market Cap,Performance (Quarter),Performance (Half Year),Performance (Year),Average True Range,Volatility (Week),Volatility (Month),20-Day Simple Moving Average,50-Day Simple Moving Average,200-Day Simple Moving Average,52-Week High,52-Week Low,Average Volume,Relative Volume,Price,Volume";
+        const string row = "AAPL,Apple,Tech,50000,20%,30%,40%,1,2%,2%,1%,2%,3%,-1%,4%,3000,0.9,150,3000000";
+        Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv("Ticker,Price\nAAPL,10"));
+        Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(header + "\nAAPL,Apple"));
+        Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(header + "\nAAPL,\"Apple"));
+        Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(header + "\n" + row + "\n" + row));
+        Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(header.Replace("Price", "Ticker") + "\n" + row));
+        Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(header + "\n" + row.Replace(",150,", ",malformed,")));
+        Assert.Throws<InvalidDataException>(() => FinvizClient.NormalizeBroadLiquidQuery(FinvizClient.DefaultBroadLiquidQuery + "&r=21"));
+    }
+
+    [Fact]
+    // Matching an old unversioned profile or an unreviewed version would let a different strategy reuse yesterday's rule.
+    public void StrategyScreeningCatalog_RequiresExactVersion()
+    {
+        var profile = new StrategyScreeningProfile("nightly", ["technical.a@1.2.0"], new FinvizPreFilterRules(),
+            new AlpacaAuthoritativeScreenRules(10m, 20m));
+        var catalog = new StrategyScreeningCatalog("v=152", new BreadthBaseConfig(), [profile]);
+        Assert.Same(profile, catalog.FindProfileForStrategy("technical.a", "1.2.0"));
+        Assert.Null(catalog.FindProfileForStrategy("technical.a"));
+        Assert.Null(catalog.FindProfileForStrategy("technical.a", "2.0.0"));
+        Assert.Throws<InvalidOperationException>(() =>
+            (catalog with { Profiles = [profile with { Strategies = ["technical.a"] }] }).Validate());
+    }
+
+    [Fact]
+    // New nullable columns leave legacy records visible but unable to authorize any ticker; tampering also fails closed.
+    public async Task SqliteAfterCloseScreenStore_UpgradesLegacyRows_AndRejectsChangedMembers()
     {
         var tempDb = Path.Combine(Path.GetTempPath(), $"tf-afterclose-{Guid.NewGuid():N}.db");
         try
         {
-            await using (var seedConn = new SqliteConnection($"Data Source={tempDb}"))
-            {
-                await seedConn.OpenAsync();
-                await using var cmd = seedConn.CreateCommand();
-                cmd.CommandText = """
-                    CREATE TABLE AfterCloseScreenRuns (
-                        RunId TEXT PRIMARY KEY,
-                        TargetSessionDate TEXT NOT NULL,
-                        CapturedAtUtc TEXT NOT NULL,
-                        Status TEXT NOT NULL,
-                        FailureReason TEXT NULL,
-                        FinvizArchiveRef TEXT NULL,
-                        FinvizPayloadSha256 TEXT NULL,
-                        FinvizTotalRows INTEGER NOT NULL,
-                        BreadthJson TEXT NULL,
-                        ProfilesMetaJson TEXT NOT NULL
-                    );
-                    CREATE TABLE StrategyScreenMembers (
-                        RunId TEXT NOT NULL,
-                        ProfileId TEXT NOT NULL,
-                        Ticker TEXT NOT NULL,
-                        Rank INTEGER NOT NULL,
-                        Score TEXT NOT NULL,
-                        PRIMARY KEY (RunId, ProfileId, Ticker)
-                    );
-                    """;
-                await cmd.ExecuteNonQueryAsync();
-            }
+            await using var connection = new SqliteConnection($"Data Source={tempDb}");
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE AfterCloseScreenRuns (
+                    RunId TEXT PRIMARY KEY, TargetSessionDate TEXT NOT NULL, CapturedAtUtc TEXT NOT NULL,
+                    Status TEXT NOT NULL, FailureReason TEXT NULL, FinvizArchiveRef TEXT NULL,
+                    FinvizPayloadSha256 TEXT NULL, FinvizTotalRows INTEGER NOT NULL,
+                    BreadthJson TEXT NULL, ProfilesMetaJson TEXT NOT NULL
+                );
+                INSERT INTO AfterCloseScreenRuns VALUES (
+                    '12222222-2222-2222-2222-222222222222', '2026-12-15', '2026-12-14T20:00:00.0000000+00:00',
+                    'succeeded', NULL, NULL, NULL, 1, NULL, '[]');
+                """;
+            await command.ExecuteNonQueryAsync();
 
             using var store = new SqliteAfterCloseScreenStore(tempDb);
-            var sourceSession = new DateOnly(2026, 12, 14);
-            var targetSession = new DateOnly(2026, 12, 15);
-            var capturedAt = new DateTimeOffset(2026, 12, 14, 21, 15, 0, TimeSpan.Zero);
-            var completedAt = new DateTimeOffset(2026, 12, 14, 21, 16, 12, TimeSpan.Zero);
-            var snapshot = new SealedAfterCloseScreen(
-                RunId: Guid.NewGuid(),
-                TargetSessionDate: targetSession,
-                CapturedAtUtc: capturedAt,
-                Status: "partial",
-                FailureReason: "Withheld failed profile(s): largecap-squeeze-long.",
-                FinvizArchiveRef: "raw-archive:test123",
-                FinvizPayloadSha256: "abc123",
-                FinvizTotalRows: 2050,
-                Breadth: new MarketBreadthObservation(targetSession, 1900, 1140, 60.0m, 420, 22.11m),
-                Profiles:
-                [
-                    new ProfileScreenOutcome(
-                        "highbeta-stage2-leaders",
-                        ["technical.minervini-vcp", "technical.ema21-trend-pullback"],
-                        200,
-                        1,
-                        [new RankedScreenCandidate("NVDA", 1, 1.42m)],
-                        Status: "succeeded",
-                        FailureReason: null,
-                        ProfileHash: "hash-stage2"),
-                    new ProfileScreenOutcome(
-                        "stable-largecap-reversion",
-                        ["technical.rubber-band-reclaim"],
-                        150,
-                        0,
-                        Array.Empty<RankedScreenCandidate>(),
-                        Status: "succeeded",
-                        FailureReason: null,
-                        ProfileHash: "hash-stable"),
-                    new ProfileScreenOutcome(
-                        "largecap-squeeze-long",
-                        ["technical.bollinger-squeeze-breakout"],
-                        0,
-                        0,
-                        Array.Empty<RankedScreenCandidate>(),
-                        Status: "failed",
-                        FailureReason: "Simulated profile-level verification failure.",
-                        ProfileHash: "hash-boll")
-                ],
-                SourceSessionDate: sourceSession,
-                CompletedAtUtc: completedAt);
+            var target = new DateOnly(2026, 12, 15);
+            var legacy = Assert.IsType<SealedAfterCloseScreen>(await store.LoadForSessionAsync(target));
+            Assert.False(legacy.IsUsable);
+            Assert.Contains("predates", legacy.RejectedEvidenceReason);
+            var clock = new FakeTimeProvider(CaptureStart);
+            using var service = CreateScreenService(store, clock);
+            var created = await service.RunAfterCloseAsync();
+            Assert.Equal("partial", created.Status);
+            var retained = Assert.IsType<SealedAfterCloseScreen>(await store.LoadForSessionAsync(target));
+            Assert.Equal(created.RunId, retained.RunId);
+            Assert.Equal(created.EvidenceHash, retained.EvidenceHash);
+            Assert.Null(retained.GetEvidenceRejection());
+            Assert.Contains("AAPL", retained.AllVerifiedTickers());
 
-            await store.SaveAsync(snapshot);
-            var reloaded = await store.LoadForSessionAsync(targetSession);
-            Assert.NotNull(reloaded);
-            Assert.True(reloaded!.IsUsable); // Partial snapshots still serve healthy profiles while withholding failed ones.
-            Assert.False(reloaded.IsPostCloseFor(sourceSession, targetSession)); // Partial snapshots are NOT considered complete by scheduler!
-            Assert.Equal(sourceSession, reloaded.SourceSessionDate);
-            Assert.Equal(completedAt, reloaded.CompletedAtUtc);
-            Assert.True(reloaded.Profiles[1].IsVerifiedEmpty);
-            Assert.False(reloaded.Profiles[2].IsUsable);
-            Assert.Equal("hash-stage2", reloaded.Profiles[0].ProfileHash);
-            Assert.Equal(["NVDA"], reloaded.AllVerifiedTickers()); // Failed profile excluded
+            command.CommandText = "UPDATE StrategyScreenMembers SET Score = '999999' WHERE Ticker = 'AAPL';";
+            Assert.True(await command.ExecuteNonQueryAsync() > 0);
+            var rejected = Assert.IsType<SealedAfterCloseScreen>(await store.LoadForSessionAsync(target));
+            Assert.False(rejected.IsUsable);
+            Assert.Contains("member fingerprint", rejected.RejectedEvidenceReason);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(tempDb)) File.Delete(tempDb);
+        }
+    }
 
-            var screenedRunner = new LiveRunner(
-                new NullProvider(), null, null, null, null, null, null, null,
-                NullLogger<LiveRunner>.Instance,
-                afterCloseScreens: store);
-            var legacyRunner = new LiveRunner(
-                new NullProvider(), null, null, null, null, null, null, null,
-                NullLogger<LiveRunner>.Instance,
-                afterCloseScreens: null);
+    [Theory]
+    [InlineData("CapturedAtUtc = 'invalid capture time'", "malformed run ID, session date or timestamp")]
+    [InlineData("SourceSessionDate = 'invalid source date'", "malformed run ID, session date or timestamp")]
+    [InlineData("CompletedAtUtc = 'invalid completion time'", "malformed run ID, session date or timestamp")]
+    [InlineData("ProfilesMetaJson = '[{\"profileId\":null,\"strategies\":[]}]'", "omitted its profile ID")]
+    // An unreadable field leaves the original attempt inspectable and permits a later, intact capture for the same session.
+    public async Task SqliteAfterCloseScreenStore_ReportsMalformedFieldsAndAllowsRecapture(string update, string reason)
+    {
+        var tempDb = Path.Combine(Path.GetTempPath(), $"tf-afterclose-{Guid.NewGuid():N}.db");
+        try
+        {
+            using var store = new SqliteAfterCloseScreenStore(tempDb);
+            var clock = new FakeTimeProvider(CaptureStart);
+            using var service = CreateScreenService(store, clock);
+            var original = await service.RunAfterCloseAsync();
+            Assert.True(original.IsUsable);
+            await using var connection = new SqliteConnection($"Data Source={tempDb}");
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"UPDATE AfterCloseScreenRuns SET {update} WHERE RunId = @original;";
+            command.Parameters.AddWithValue("@original", original.RunId.ToString("D"));
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
 
-            var repoRoot = TestRepository.FindRoot();
-            var reader = new SimpleYamlReader();
-            var vcpStrategy = reader.ReadStrategy(Path.Combine(repoRoot, "configs", "backtest", "strategies", "minervini-vcp.bt-v1.yaml"))
-                with { StrategyId = "technical.minervini-vcp" };
-            var rbStrategy = reader.ReadStrategy(Path.Combine(repoRoot, "configs", "backtest", "strategies", "rubber-band-reclaim.bt-v2.yaml"))
-                with { StrategyId = "technical.rubber-band-reclaim" };
-            var bollStrategy = reader.ReadStrategy(Path.Combine(repoRoot, "configs", "backtest", "strategies", "bollinger-squeeze-breakout.bt-v1.2-3r.yaml"))
-                with { StrategyId = "technical.bollinger-squeeze-breakout" };
+            var review = await service.LoadAsync(CaptureStart, true);
+            Assert.Equal(original.RunId, review.Screen?.RunId);
+            Assert.Contains(reason, review.RefusalReason);
+            Assert.False(review.Screen!.IsUsable);
 
-            var baseRun = reader.ReadBacktestRun(Path.Combine(repoRoot, "configs", "paper", "swing-core-paper-v1.yaml"));
-            var optedInRun = baseRun with { Universe = new UniverseConfig("resolved_snapshot", [], 0m, 0m, 0, null, null, ResolvedSource: LiveRunner.AfterCloseStrategyScreenSource) };
-            var wishlistRun = baseRun with { Universe = new UniverseConfig("resolved_snapshot", [], 0m, 0m, 0, null, null, ResolvedSource: "wishlist") };
-
-            // Broad-policy mode: VCP allows NVDA, rejects MSFT; Verified-empty Rubber-Band rejects cleanly; Failed Bollinger profile fails closed.
-            Assert.Null(screenedRunner.GetAfterCloseStrategyScreenRejection(optedInRun, vcpStrategy, "NVDA", reloaded));
-            Assert.Equal(LiveRunner.StrategyScreenNotEligibleReason, screenedRunner.GetAfterCloseStrategyScreenRejection(optedInRun, vcpStrategy, "MSFT", reloaded));
-            Assert.Equal(LiveRunner.StrategyScreenNotEligibleReason, screenedRunner.GetAfterCloseStrategyScreenRejection(optedInRun, rbStrategy, "MSFT", reloaded));
-            Assert.Equal(LiveRunner.StrategyScreenUnavailableReason, screenedRunner.GetAfterCloseStrategyScreenRejection(optedInRun, bollStrategy, "NVDA", reloaded));
-
-            // Wishlist-constrained mode WITH screen store active enforces Wishlist ∩ Strategy Screen and fails closed when snapshot is missing.
-            Assert.Null(screenedRunner.GetAfterCloseStrategyScreenRejection(wishlistRun, vcpStrategy, "NVDA", reloaded));
-            Assert.Equal(LiveRunner.StrategyScreenNotEligibleReason, screenedRunner.GetAfterCloseStrategyScreenRejection(wishlistRun, vcpStrategy, "MSFT", reloaded));
-            Assert.Equal(LiveRunner.StrategyScreenUnavailableReason, screenedRunner.GetAfterCloseStrategyScreenRejection(wishlistRun, vcpStrategy, "NVDA", null));
-
-            // Legacy runner without an after-close screen store leaves wishlist runs unaffected.
-            Assert.Null(legacyRunner.GetAfterCloseStrategyScreenRejection(wishlistRun, vcpStrategy, "MSFT", null));
+            clock.SetUtcNow(CaptureStart.AddMinutes(1));
+            var recaptured = await service.RunAfterCloseAsync();
+            Assert.NotEqual(original.RunId, recaptured.RunId);
+            Assert.Equal(recaptured.RunId, (await store.LoadForSessionAsync(original.TargetSessionDate))?.RunId);
+            command.CommandText = "SELECT COUNT(*) FROM AfterCloseScreenRuns WHERE RunId = @original;";
+            Assert.Equal(1L, await command.ExecuteScalarAsync());
         }
         finally
         {
@@ -282,187 +259,193 @@ public sealed class AfterCloseStrategyScreenTests
     }
 
     [Fact]
-    public async Task AfterCloseStrategyScreenService_ResolveSessionBounds_BlocksIntraday_HandlesEarlyClose_AndValidatesTargets()
+    // Friday and early-close windows use the next calendar opening, close plus fifteen minutes, and exact explicit targets.
+    public async Task Clock_HandlesEarlyCloseWeekendAndHoliday_AndRefusesIncompleteCalendar()
     {
-        var sessions = BuildWeekSessions();
-        using var service = CreateScreenService(new StubCalendar(sessions), new InMemoryAfterCloseStore(), new FakeTimeProvider(DateTimeOffset.UtcNow));
+        using var service = CreateScreenService(new InMemoryAfterCloseStore(), new FakeTimeProvider(CaptureStart));
+        var beforeMondayOpen = new DateTimeOffset(2026, 12, 14, 14, 29, 0, TimeSpan.Zero);
+        Assert.Equal((new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 14)),
+            await service.ResolveSessionBoundsAsync(beforeMondayOpen, null, default));
+        Assert.Equal((new DateOnly(2026, 12, 14), new DateOnly(2026, 12, 15)),
+            await service.ResolveSessionBoundsAsync(CaptureStart, null, default));
+        var early = new DateTimeOffset(2026, 12, 15, 18, 15, 0, TimeSpan.Zero);
+        Assert.Equal((new DateOnly(2026, 12, 15), new DateOnly(2026, 12, 16)),
+            await service.ResolveSessionBoundsAsync(early, null, default));
+        Assert.Equal((new DateOnly(2026, 12, 24), new DateOnly(2026, 12, 28)),
+            await service.ResolveSessionBoundsAsync(new DateTimeOffset(2026, 12, 26, 19, 0, 0, TimeSpan.Zero), null, default));
 
-        // 1. Pre-open Monday Dec 14 at 08:00 NY (13:00 UTC): clean prior-close capture targeting Monday Dec 14 from Friday Dec 11.
-        var preOpenMonday = new DateTimeOffset(2026, 12, 14, 13, 0, 0, TimeSpan.Zero);
-        var (srcPre, tgtPre) = await service.ResolveSessionBoundsAsync(preOpenMonday, null, CancellationToken.None);
-        Assert.Equal(new DateOnly(2026, 12, 11), srcPre);
-        Assert.Equal(new DateOnly(2026, 12, 14), tgtPre);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ResolveSessionBoundsAsync(early.AddSeconds(-1), null, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ResolveSessionBoundsAsync(beforeMondayOpen.AddMinutes(1), null, default));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.ResolveSessionBoundsAsync(CaptureStart, new DateOnly(2026, 12, 16), default));
+        using var incomplete = CreateScreenService(new InMemoryAfterCloseStore(), new FakeTimeProvider(CaptureStart), calendar: new StubCalendar(true));
+        Assert.Contains("calendar", (await incomplete.RunAfterCloseAsync()).FailureReason);
+    }
 
-        // 2. Open-session Monday Dec 14 at 10:00 NY (15:00 UTC): REFUSED so intraday Finviz data never contaminates prior-close bars!
-        var midMonday = new DateTimeOffset(2026, 12, 14, 15, 0, 0, TimeSpan.Zero);
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.ResolveSessionBoundsAsync(midMonday, null, CancellationToken.None));
-
-        // 3. Premature future target (Tue Dec 15 before Mon closes), weekend (Sat Dec 12), and historical target (Fri Dec 11) all refused!
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.ResolveSessionBoundsAsync(preOpenMonday, new DateOnly(2026, 12, 15), CancellationToken.None));
-        var afterMondayClose = new DateTimeOffset(2026, 12, 14, 21, 15, 0, TimeSpan.Zero);
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.ResolveSessionBoundsAsync(afterMondayClose, new DateOnly(2026, 12, 12), CancellationToken.None));
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.ResolveSessionBoundsAsync(afterMondayClose, new DateOnly(2026, 12, 11), CancellationToken.None));
-
-        // 4. Post-close Monday Dec 14 at 16:15 NY (21:15 UTC): targets Tuesday Dec 15 using Monday Dec 14 close.
-        var (srcPost, tgtPost) = await service.ResolveSessionBoundsAsync(afterMondayClose, null, CancellationToken.None);
-        Assert.Equal(new DateOnly(2026, 12, 14), srcPost);
-        Assert.Equal(new DateOnly(2026, 12, 15), tgtPost);
-
-        // 5. Early close Tuesday Dec 15 (13:00 NY = 18:00 UTC): at 13:15 NY (18:15 UTC), targets Wednesday Dec 16 using Tuesday Dec 15 close.
-        var afterEarlyClose = new DateTimeOffset(2026, 12, 15, 18, 15, 0, TimeSpan.Zero);
-        var (srcEarly, tgtEarly) = await service.ResolveSessionBoundsAsync(afterEarlyClose, null, CancellationToken.None);
-        Assert.Equal(new DateOnly(2026, 12, 15), srcEarly);
-        Assert.Equal(new DateOnly(2026, 12, 16), tgtEarly);
-
-        // 6. Calendar outage fails closed (no silent weekday guessing).
-        using var brokenService = CreateScreenService(new ThrowingCalendar(), new InMemoryAfterCloseStore(), new FakeTimeProvider(afterMondayClose));
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            brokenService.ResolveSessionBoundsAsync(afterMondayClose, null, CancellationToken.None));
+    [Theory]
+    [InlineData(true, false, true, false, true, "market feeds")]
+    [InlineData(true, true, false, false, true, "Finviz export credential")]
+    [InlineData(true, true, true, true, true, "UI fixtures")]
+    [InlineData(true, true, true, false, false, "Alpaca SIP credentials")]
+    // Manual and scheduled refusal precedes the provider network path for hosts without permission or credentials.
+    public async Task Capture_PermissionsDeclineManualAndScheduled(bool requested, bool feeds, bool finvizCredential,
+        bool fixtures, bool alpacaCredential, string reason)
+    {
+        var calls = 0;
+        var clock = new FakeTimeProvider(CaptureStart);
+        var options = new FinvizScreenCaptureOptions(requested, feeds, finvizCredential, fixtures);
+        using var service = CreateScreenService(new InMemoryAfterCloseStore(), clock, finviz: (_, _) =>
+        {
+            calls++;
+            throw new InvalidOperationException("Should never fetch.");
+        }, options: options, alpacaCredential: alpacaCredential);
+        var hosted = new AfterCloseStrategyScreenHostedService(service, options, clock, NullLogger<AfterCloseStrategyScreenHostedService>.Instance);
+        Assert.Contains(reason, (await service.RunAfterCloseAsync()).FailureReason);
+        Assert.False(await hosted.TryRunIfDueAsync(default));
+        Assert.Equal(0, calls);
     }
 
     [Fact]
-    public async Task RunAfterCloseAsync_PreservesUsableSnapshotOnRefusalOrFailure_RejectsStaleBars_AndMarksPartialOnMissingProfileBars()
+    // Missing symbols and an unproved start of a short series both prevent publication of the affected profile.
+    public async Task Capture_WithholdsProfilesWithMissingSymbolsOrUnprovedShortHistory()
     {
-        var sessions = BuildWeekSessions();
-        var store = new InMemoryAfterCloseStore();
-        var afterMondayClose = new DateTimeOffset(2026, 12, 14, 21, 15, 0, TimeSpan.Zero);
-        var clock = new FakeTimeProvider(afterMondayClose);
+        var clock = new FakeTimeProvider(CaptureStart);
+        using var incomplete = CreateScreenService(new InMemoryAfterCloseStore(), clock,
+            finviz: (query, _) => Task.FromResult(Finviz(query, clock, "AAPL", "MSFT")));
+        var partial = await incomplete.RunAfterCloseAsync();
+        Assert.Equal("failed", partial.Status);
+        Assert.Contains(partial.Profiles, profile => profile.FailureReason?.Contains("no raw daily bars for MSFT", StringComparison.Ordinal) == true);
 
-        // Seed an existing usable post-close snapshot for Tue Dec 15.
-        var existingValid = new SealedAfterCloseScreen(
-            Guid.NewGuid(), new DateOnly(2026, 12, 15), afterMondayClose, "succeeded", null,
-            "raw:orig", "sha-orig", 2000, new MarketBreadthObservation(new DateOnly(2026, 12, 15), 1800, 900, 50m, 200, 11m),
-            [new ProfileScreenOutcome("largecap-squeeze-long", ["technical.bollinger-squeeze-breakout@1.2.0"], 10, 1, [new RankedScreenCandidate("AAPL", 1, 500_000_000m)])],
-            SourceSessionDate: new DateOnly(2026, 12, 14), CompletedAtUtc: afterMondayClose.AddSeconds(20));
-        await store.SaveAsync(existingValid);
-
-        // 1. Intraday open-session refusal on Tue Dec 15 10:00 NY returns Status="refused" and does NOT shadow existingValid in store!
-        clock.SetUtcNow(new DateTimeOffset(2026, 12, 15, 15, 0, 0, TimeSpan.Zero));
-        using var intradaySvc = CreateScreenService(new StubCalendar(sessions), store, clock);
-        var refused = await intradaySvc.RunAfterCloseAsync();
-        Assert.Equal("refused", refused.Status);
-        Assert.Equal(existingValid.RunId, (await store.LoadForSessionAsync(new DateOnly(2026, 12, 15)))!.RunId);
-
-        // 2. Malformed Finviz (LiquidCount == 0) after Monday close fails closed and STILL preserves existingValid in store!
-        clock.SetUtcNow(afterMondayClose.AddMinutes(5));
-        using var badFinvizSvc = CreateScreenService(new StubCalendar(sessions), store, clock,
-            finvizOverride: (_, _) => Task.FromResult(new FinvizBroadSnapshot(
-                [new FinvizBroadSnapshotRow("PENNY", MarketCapMillions: 100m, Price: 1m, AverageVolumeShares: 10_000m)],
-                clock.GetUtcNow(), "v=152", "raw:bad", "sha-bad")));
-        var badFinviz = await badFinvizSvc.RunAfterCloseAsync();
-        Assert.Equal("failed", badFinviz.Status);
-        Assert.Contains("zero liquid stocks", badFinviz.FailureReason!, StringComparison.OrdinalIgnoreCase);
-        Assert.Equal(existingValid.RunId, (await store.LoadForSessionAsync(new DateOnly(2026, 12, 15)))!.RunId);
-
-        // 3. Stale Alpaca bars (latest bar Dec 14 when sourceSession is early-close Tue Dec 15) fail closed on fresh target Wed Dec 16!
-        var afterEarlyClose = new DateTimeOffset(2026, 12, 15, 18, 15, 0, TimeSpan.Zero);
-        clock.SetUtcNow(afterEarlyClose);
-        var sampleFinviz = new FinvizBroadSnapshot(
-            [
-                new FinvizBroadSnapshotRow("LEAD", MarketCapMillions: 50_000m, Price: 150m, AverageVolumeShares: 2_000_000m, VolatilityWeekPct: 4.0m, Sma50Pct: 8m, Sma200Pct: 25m, High52WPct: -3m, Low52WPct: 80m, PerfQuarterPct: 25m, PerfHalfYearPct: 45m, PerfYearPct: 90m),
-                new FinvizBroadSnapshotRow("STBL", MarketCapMillions: 90_000m, Price: 100m, AverageVolumeShares: 3_000_000m, VolatilityWeekPct: 2.0m, Sma50Pct: -2m, Sma200Pct: 10m, High52WPct: -6m, Low52WPct: 20m, PerfQuarterPct: 5m, PerfHalfYearPct: 10m, PerfYearPct: 15m)
-            ],
-            afterEarlyClose, "v=152", "raw:ok", "sha-ok");
-
-        using var staleBarSvc = CreateScreenService(new StubCalendar(sessions), store, clock,
-            finvizOverride: (_, _) => Task.FromResult(sampleFinviz),
-            alpacaOverride: (_, _, _, _) => Task.FromResult(new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["LEAD"] = BuildLinearBarsEndingOn("LEAD", new DateOnly(2026, 12, 14), 50m, 0.40m, 0.040m, 260, 2_000_000m)
-            }));
-        var staleRes = await staleBarSvc.RunAfterCloseAsync();
-        Assert.Equal("failed", staleRes.Status);
-        Assert.Contains("have not settled", staleRes.FailureReason!, StringComparison.OrdinalIgnoreCase);
-
-        // 4. Partial Alpaca bars: STBL has settled Dec 15 bar, LEAD is missing -> top-level Status="partial", highbeta-stage2-leaders="failed" (NOT verified empty!), stable-largecap-reversion="succeeded"!
-        using var partialSvc = CreateScreenService(new StubCalendar(sessions), store, clock,
-            finvizOverride: (_, _) => Task.FromResult(sampleFinviz),
-            alpacaOverride: (_, _, _, _) => Task.FromResult(new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["STBL"] = BuildLinearBarsEndingOn("STBL", new DateOnly(2026, 12, 15), 80m, 0.10m, 0.020m, 260, 3_000_000m)
-            }));
-        var partialRes = await partialSvc.RunAfterCloseAsync();
-        Assert.Equal("partial", partialRes.Status);
-        Assert.True(partialRes.IsUsable);
-        Assert.False(partialRes.IsPostCloseFor(new DateOnly(2026, 12, 15), new DateOnly(2026, 12, 16)));
-        var stage2Outcome = partialRes.Profiles.Single(p => p.ProfileId == "highbeta-stage2-leaders");
-        var stableOutcome = partialRes.Profiles.Single(p => p.ProfileId == "stable-largecap-reversion");
-        Assert.False(stage2Outcome.IsUsable);
-        Assert.False(stage2Outcome.IsVerifiedEmpty);
-        Assert.True(stableOutcome.IsUsable);
-        Assert.Equal(1, stableOutcome.AlpacaVerifiedCount);
-
-        // 5. Partial rerun on Tue Dec 15 (which already has existingValid "succeeded") must NOT downgrade existingValid!
-        clock.SetUtcNow(afterMondayClose.AddMinutes(10));
-        using var partialDowngradeSvc = CreateScreenService(new StubCalendar(sessions), store, clock,
-            finvizOverride: (_, _) => Task.FromResult(sampleFinviz),
-            alpacaOverride: (_, _, _, _) => Task.FromResult(new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["STBL"] = BuildLinearBarsEndingOn("STBL", new DateOnly(2026, 12, 14), 80m, 0.10m, 0.020m, 260, 3_000_000m)
-            }));
-        var partialDowngrade = await partialDowngradeSvc.RunAfterCloseAsync();
-        Assert.Equal("partial", partialDowngrade.Status);
-        Assert.Equal(existingValid.RunId, (await store.LoadForSessionAsync(new DateOnly(2026, 12, 15)))!.RunId);
+        using var shortHistory = CreateScreenService(new InMemoryAfterCloseStore(), clock,
+            alpaca: (_, source, _, _) => Task.FromResult(Sip(clock, SessionBars("AAPL", source, 35))));
+        var shortResult = await shortHistory.RunAfterCloseAsync();
+        var withheld = shortResult.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long");
+        Assert.False(withheld.IsUsable);
+        Assert.True(withheld.RetryableFailure);
+        Assert.Contains("AAPL cover 35 consecutive New York sessions", withheld.FailureReason);
+        Assert.Contains("this profile requires 253", withheld.FailureReason);
+        Assert.Contains("no listing-date evidence", withheld.FailureReason);
     }
 
     [Fact]
-    public async Task AfterCloseStrategyScreenHostedService_TryRunIfDueAsync_SkipsOnlyCompletePostClose_AndAppliesFailureCooldown()
+    // A fully observed candidate can fail an actual liquidity rule and yield a verified empty profile.
+    public async Task Capture_CompleteLowLiquidityHistoryProducesVerifiedEmpty()
     {
-        var sessions = BuildWeekSessions();
+        var clock = new FakeTimeProvider(CaptureStart);
+        using var complete = CreateScreenService(new InMemoryAfterCloseStore(), clock,
+            alpaca: (_, source, _, _) => Task.FromResult(Sip(clock,
+                SessionBars("AAPL", source, 260).Select(bar => bar with { Volume = 1m }).ToArray())));
+        var valid = await complete.RunAfterCloseAsync();
+        Assert.Equal("partial", valid.Status);
+        Assert.True(valid.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsVerifiedEmpty);
+
+        var review = await complete.LoadAsync(CaptureStart, true);
+        var longOutcome = valid.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long");
+        var identity = Assert.Single(longOutcome.StrategyIdentities!);
+        Assert.True(review.TryGetProfile(identity, out _, out _));
+        Assert.False(review.TryGetProfile(new StrategyArtifactIdentity(identity.StrategyId, identity.SemanticVersion, Hash('d')), out _, out _));
+        Assert.False(review.TryGetProfile(new StrategyArtifactIdentity(identity.StrategyId, "9.0.0", identity.ContentSha256), out _, out _));
+        Assert.NotNull((await complete.LoadAsync(CaptureStart, false)).RefusalReason);
+    }
+
+    [Theory]
+    [InlineData("adjusted")]
+    [InlineData("stale")]
+    [InlineData("gap")]
+    // Strict source provenance and contiguous exchange dates must hold for each individual shortlist member.
+    public async Task Capture_WithholdsAdjustedOrIncompleteSeries(string defect)
+    {
+        var clock = new FakeTimeProvider(CaptureStart);
+        using var service = CreateScreenService(new InMemoryAfterCloseStore(), clock,
+            alpaca: (_, source, _, _) =>
+            {
+                var bars = SessionBars("AAPL", source, 260).ToList();
+                switch (defect)
+                {
+                    case "adjusted":
+                        bars[^1] = bars[^1] with { AdjustmentPolicy = "all" };
+                        break;
+                    case "stale":
+                        bars.RemoveAt(bars.Count - 1);
+                        break;
+                    case "gap":
+                        bars.RemoveAt(50);
+                        break;
+                }
+                return Task.FromResult(Sip(clock, bars));
+            });
+        var result = await service.RunAfterCloseAsync();
+        Assert.Equal("failed", result.Status);
+        Assert.False(result.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsUsable);
+    }
+
+    [Fact]
+    // Failed attempts cannot poison later capture. Concurrent clicks share the settled evidence and permanent RS withholding does not cause reruns.
+    public async Task Capture_RechecksUnderLockAndReusesPartialWithPermanentRsWithholding()
+    {
+        var clock = new FakeTimeProvider(CaptureStart.AddSeconds(-1));
         var store = new InMemoryAfterCloseStore();
-        var clock = new FakeTimeProvider(new DateTimeOffset(2026, 12, 14, 21, 10, 0, TimeSpan.Zero)); // 16:10 NY (< 16:15)
-        var fetchAttempts = 0;
-        var shouldFail = true;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var requests = 0;
+        using var service = CreateScreenService(store, clock, finviz: async (query, ct) =>
+        {
+            if (++requests == 1) throw new InvalidOperationException("Finviz did not give an HTTP response.");
+            entered.TrySetResult();
+            await release.Task.WaitAsync(ct);
+            return Finviz(query, clock, "AAPL");
+        });
+        var hosted = new AfterCloseStrategyScreenHostedService(service, Enabled, clock, NullLogger<AfterCloseStrategyScreenHostedService>.Instance);
 
-        using var service = CreateScreenService(new StubCalendar(sessions), store, clock,
-            finvizOverride: (_, _) =>
-            {
-                fetchAttempts++;
-                if (shouldFail) throw new InvalidOperationException("Simulated Finviz timeout.");
-                return Task.FromResult(new FinvizBroadSnapshot(
-                    [
-                        new FinvizBroadSnapshotRow("LEAD", MarketCapMillions: 50_000m, Price: 150m, AverageVolumeShares: 2_000_000m, VolatilityWeekPct: 4.0m, Sma50Pct: 8m, Sma200Pct: 25m, High52WPct: -3m, Low52WPct: 80m, PerfQuarterPct: 25m, PerfHalfYearPct: 45m, PerfYearPct: 90m),
-                        new FinvizBroadSnapshotRow("STBL", MarketCapMillions: 90_000m, Price: 100m, AverageVolumeShares: 3_000_000m, VolatilityWeekPct: 2.0m, Sma50Pct: -2m, Sma200Pct: 10m, High52WPct: -6m, Low52WPct: 20m, PerfQuarterPct: 5m, PerfHalfYearPct: 10m, PerfYearPct: 15m)
-                    ],
-                    clock.GetUtcNow(), "v=152", "raw:ok", "sha-ok"));
-            },
-            alpacaOverride: (_, srcDate, _, _) => Task.FromResult(new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase)
-            {
-                ["LEAD"] = BuildLinearBarsEndingOn("LEAD", srcDate, 50m, 0.40m, 0.040m, 260, 2_000_000m),
-                ["STBL"] = BuildLinearBarsEndingOn("STBL", srcDate, 80m, 0.10m, 0.020m, 260, 3_000_000m)
-            }));
+        Assert.Equal("refused", (await service.RunAfterCloseAsync()).Status);
+        Assert.Null(await store.LoadLatestAsync());
+        clock.SetUtcNow(CaptureStart);
+        Assert.True(await hosted.TryRunIfDueAsync(default));
+        clock.SetUtcNow(CaptureStart.AddMinutes(1));
+        Assert.False(await hosted.TryRunIfDueAsync(default));
+        var manualCooldown = await service.RunAfterCloseAsync();
+        Assert.Equal("refused", manualCooldown.Status);
+        Assert.Contains("Retry after", manualCooldown.FailureReason);
+        Assert.Equal(1, requests);
+        clock.SetUtcNow(CaptureStart.AddMinutes(10));
+        var first = service.RunAfterCloseAsync();
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        var second = service.RunAfterCloseAsync();
+        release.TrySetResult();
+        var verified = await first;
+        Assert.Equal(verified.RunId, (await second).RunId);
+        Assert.Equal("partial", verified.Status);
+        Assert.Contains("exact relative-strength", verified.Profiles.Single(profile => profile.ProfileId == "highbeta-stage2-leaders").FailureReason);
+        Assert.True(verified.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsUsable);
 
-        var hosted = new AfterCloseStrategyScreenHostedService(
-            service, store, new StubCalendar(sessions),
-            new FinvizScreenCaptureOptions(true, true, true, false),
-            clock, NullLogger<AfterCloseStrategyScreenHostedService>.Instance);
+        clock.SetUtcNow(CaptureStart.AddHours(1));
+        Assert.False(await hosted.TryRunIfDueAsync(default));
+        Assert.Equal(2, requests);
+    }
 
-        // Before 16:15 NY -> does not run.
-        Assert.False(await hosted.TryRunIfDueAsync(CancellationToken.None));
-        Assert.Equal(0, fetchAttempts);
+    [Fact]
+    // A provider failure from a manual request also cools scheduled work after the capture service is recreated.
+    public async Task Capture_ManualFailureCoolsBothEntryPointsAcrossRestart()
+    {
+        var clock = new FakeTimeProvider(CaptureStart);
+        var store = new InMemoryAfterCloseStore();
+        using (var initial = CreateScreenService(store, clock, finviz: (_, _) =>
+            throw new InvalidOperationException("Finviz did not give an HTTP response.")))
+            Assert.Equal("failed", (await initial.RunAfterCloseAsync()).Status);
 
-        // At 16:15 NY -> runs and fails; 16:16 NY tick is suppressed by 10-minute cooldown.
-        clock.SetUtcNow(new DateTimeOffset(2026, 12, 14, 21, 15, 0, TimeSpan.Zero));
-        Assert.True(await hosted.TryRunIfDueAsync(CancellationToken.None));
-        Assert.Equal(1, fetchAttempts);
-
-        clock.SetUtcNow(new DateTimeOffset(2026, 12, 14, 21, 16, 0, TimeSpan.Zero));
-        Assert.False(await hosted.TryRunIfDueAsync(CancellationToken.None));
-        Assert.Equal(1, fetchAttempts);
-
-        // After cooldown (16:26 NY) -> retries and succeeds; subsequent tick at 16:27 NY skips because IsPostCloseFor is true!
-        shouldFail = false;
-        clock.SetUtcNow(new DateTimeOffset(2026, 12, 14, 21, 26, 0, TimeSpan.Zero));
-        Assert.True(await hosted.TryRunIfDueAsync(CancellationToken.None));
-        Assert.Equal(2, fetchAttempts);
-
-        clock.SetUtcNow(new DateTimeOffset(2026, 12, 14, 21, 27, 0, TimeSpan.Zero));
-        Assert.False(await hosted.TryRunIfDueAsync(CancellationToken.None));
-        Assert.Equal(2, fetchAttempts);
+        var requests = 0;
+        using var restarted = CreateScreenService(store, clock, finviz: (query, _) =>
+        {
+            requests++;
+            return Task.FromResult(Finviz(query, clock, "AAPL"));
+        });
+        var hosted = new AfterCloseStrategyScreenHostedService(restarted, Enabled, clock, NullLogger<AfterCloseStrategyScreenHostedService>.Instance);
+        clock.SetUtcNow(CaptureStart.AddMinutes(9));
+        Assert.False(await hosted.TryRunIfDueAsync(default));
+        Assert.Equal("refused", (await restarted.RunAfterCloseAsync()).Status);
+        Assert.Equal(0, requests);
+        clock.SetUtcNow(CaptureStart.AddMinutes(10));
+        Assert.True(await hosted.TryRunIfDueAsync(default));
+        Assert.Equal(1, requests);
     }
 
     [Fact]
@@ -499,39 +482,65 @@ public sealed class AfterCloseStrategyScreenTests
         Assert.Equal(Math.Round(finvizRow.RsProxyScore!.Value, 4), Math.Round(alpacaThreeWindow!.Value, 4));
     }
 
-    private static PreparationSession[] BuildWeekSessions() =>
-    [
-        new PreparationSession(new DateOnly(2026, 12, 11), true,  new DateTimeOffset(2026, 12, 11, 14, 30, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 11, 21, 0, 0, TimeSpan.Zero)),
-        new PreparationSession(new DateOnly(2026, 12, 12), false, default, default),
-        new PreparationSession(new DateOnly(2026, 12, 13), false, default, default),
-        new PreparationSession(new DateOnly(2026, 12, 14), true,  new DateTimeOffset(2026, 12, 14, 14, 30, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 14, 21, 0, 0, TimeSpan.Zero)),
-        new PreparationSession(new DateOnly(2026, 12, 15), true,  new DateTimeOffset(2026, 12, 15, 14, 30, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 15, 18, 0, 0, TimeSpan.Zero)),
-        new PreparationSession(new DateOnly(2026, 12, 16), true,  new DateTimeOffset(2026, 12, 16, 14, 30, 0, TimeSpan.Zero), new DateTimeOffset(2026, 12, 16, 21, 0, 0, TimeSpan.Zero))
-    ];
+    private static readonly DateTimeOffset CaptureStart = new(2026, 12, 14, 21, 15, 0, TimeSpan.Zero);
+    private static readonly FinvizScreenCaptureOptions Enabled = new(true, true, true, false);
 
-    // Builds an isolated AfterCloseStrategyScreenService for offline unit tests without network access.
-    private static AfterCloseStrategyScreenService CreateScreenService(
-        IPreparationCalendar calendar,
-        IAfterCloseScreenStore store,
-        TimeProvider clock,
-        Func<string, CancellationToken, Task<FinvizBroadSnapshot>>? finvizOverride = null,
-        Func<IReadOnlyList<string>, DateOnly, DateTimeOffset, CancellationToken, Task<Dictionary<string, IReadOnlyList<OhlcvBar>>>>? alpacaOverride = null)
+    // Opens an isolated service with explicit host opt-ins, checked-in strategy bindings and stubbed provider receipts.
+    private static AfterCloseStrategyScreenService CreateScreenService(IAfterCloseScreenStore store, FakeTimeProvider clock,
+        Func<string, CancellationToken, Task<FinvizBroadSnapshot>>? finviz = null,
+        Func<IReadOnlyList<string>, DateOnly, DateTimeOffset, CancellationToken, Task<AfterCloseStrategyScreenService.AlpacaScreenInput>>? alpaca = null,
+        FinvizScreenCaptureOptions? options = null, bool alpacaCredential = true, IPreparationCalendar? calendar = null)
     {
-        var repoRoot = TestRepository.FindRoot();
-        var tempRoot = Path.GetTempPath();
-        var paths = new ProjectPaths(repoRoot, tempRoot, tempRoot);
-        var archive = new FileSystemRawArchiveWriter(new RawArchiveOptions(tempRoot));
-        var finviz = new FinvizClient(new HttpClient(), FinvizOptions.CreateDefault(), archive);
-        var creds = new AlpacaCredentialProvider(new ConfigurationBuilder().Build());
-        var runtimeFactory = new PaperRuntimeFactory(creds, paths);
-        return new AfterCloseStrategyScreenService(
-            paths, finviz, runtimeFactory, store, calendar, clock,
-            NullLogger<AfterCloseStrategyScreenService>.Instance)
+        var root = TestRepository.FindRoot();
+        var temp = Path.GetTempPath();
+        var paths = new ProjectPaths(root, temp, temp);
+        var archive = new FileSystemRawArchiveWriter(new RawArchiveOptions(temp));
+        var client = new FinvizClient(new HttpClient(), FinvizOptions.CreateDefault() with { AuthToken = "fixture" }, archive);
+        var credentials = new AlpacaCredentialProvider(new ConfigurationBuilder().Build(), _ => alpacaCredential ? "fixture" : "");
+        var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), new SimpleYamlReader());
+        return new AfterCloseStrategyScreenService(paths, client, new PaperRuntimeFactory(credentials, paths),
+            store, calendar ?? new StubCalendar(), clock, NullLogger<AfterCloseStrategyScreenService>.Instance,
+            options ?? Enabled, credentials, catalog)
         {
-            FinvizFetcherOverride = finvizOverride,
-            AlpacaFetcherOverride = alpacaOverride
+            FinvizFetcherOverride = finviz ?? ((query, _) => Task.FromResult(Finviz(query, clock, "AAPL"))),
+            AlpacaFetcherOverride = alpaca ?? ((_, source, _, _) => Task.FromResult(Sip(clock, SessionBars("AAPL", source, 260))))
         };
     }
+
+    // Produces a realistic broad-screen row with the fields required by the three non-percentile profiles.
+    private static FinvizBroadSnapshot Finviz(string query, TimeProvider clock, params string[] symbols) => new(
+        symbols.Select(symbol => new FinvizBroadSnapshotRow(symbol, MarketCapMillions: 50_000m, Price: 160m,
+            AverageVolumeShares: 3_000_000m, VolatilityWeekPct: 2m, Sma50Pct: 2m, Sma200Pct: 10m,
+            High52WPct: -3m, Low52WPct: 35m)).ToArray(), clock.GetUtcNow(), query, "raw-archive:finviz-fixture",
+        Hash('a'), clock.GetUtcNow());
+
+    // Pairs raw synthetic bars and an explicit archived final SIP page for the same attempt.
+    private static AfterCloseStrategyScreenService.AlpacaScreenInput Sip(TimeProvider clock, IReadOnlyList<OhlcvBar> bars) => new(
+        new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["AAPL"] = bars },
+        [new AfterCloseProviderPage("raw-archive:sip-fixture", Hash('b'), clock.GetUtcNow(), clock.GetUtcNow(), 200)],
+        new Dictionary<string, string>());
+
+    // Uses the same fixture exchange dates as the service, including closed days, with exactly one bar per trading day.
+    private static OhlcvBar[] SessionBars(string ticker, DateOnly source, int count) =>
+        Enumerable.Range(0, 401).Select(offset => source.AddDays(offset - 400))
+            .Where(IsTradingDate).TakeLast(count)
+            .Select((date, index) =>
+            {
+                var close = 80m + index * 0.3m;
+                return new OhlcvBar(ticker, Utc(date, 18), "1d", close, close * 1.015m, close * 0.985m,
+                    close, 3_000_000m, "sip", "raw");
+            }).ToArray();
+
+    // A stable fake digest is sufficient for in-memory provider fixtures and exact-identity mismatch tests.
+    private static string Hash(char digit) => new(digit, 64);
+
+    // The test calendar explicitly closes weekdays chosen to simulate Christmas and ordinary weekend dates.
+    private static bool IsTradingDate(DateOnly date) =>
+        date.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday) && date != new DateOnly(2026, 12, 25);
+
+    // December fixture clock times are UTC because New York is on standard time for all explicit close-window cases.
+    private static DateTimeOffset Utc(DateOnly date, int hour, int minute = 0) =>
+        new(date.ToDateTime(new TimeOnly(hour, minute)), TimeSpan.Zero);
 
     // Builds synthetic daily bars for deterministic Alpaca-side verification tests.
     private static OhlcvBar[] BuildLinearBars(string ticker, decimal startPrice, decimal dailyStep, decimal rangePct, int count, decimal volume) =>
@@ -555,43 +564,38 @@ public sealed class AfterCloseStrategyScreenTests
     private sealed class FakeTimeProvider(DateTimeOffset initialUtc) : TimeProvider
     {
         private DateTimeOffset currentUtc = initialUtc;
+        // Controls the capture window without waiting on the exchange clock.
         public void SetUtcNow(DateTimeOffset utc) => currentUtc = utc;
         public override DateTimeOffset GetUtcNow() => currentUtc;
     }
 
-    private sealed class StubCalendar(PreparationSession[] sessions) : IPreparationCalendar
+    private sealed class StubCalendar(bool omitLastDate = false) : IPreparationCalendar
     {
+        // Declares explicit open and closed dates, with an intentionally missing date for the negative case.
         public Task<PreparationCalendar> LoadAsync(DateOnly start, DateOnly end, CancellationToken token) =>
-            Task.FromResult(new PreparationCalendar(DateTimeOffset.UtcNow, "stub", sessions));
-    }
-
-    private sealed class ThrowingCalendar : IPreparationCalendar
-    {
-        public Task<PreparationCalendar> LoadAsync(DateOnly start, DateOnly end, CancellationToken token) =>
-            throw new InvalidOperationException("Simulated calendar outage.");
+            Task.FromResult(new PreparationCalendar(CaptureStart, "fixture",
+                Enumerable.Range(0, end.DayNumber - start.DayNumber + (omitLastDate ? 0 : 1))
+                    .Select(start.AddDays)
+                    .Select(date => new PreparationSession(date, IsTradingDate(date), Utc(date, 14, 30),
+                        Utc(date, date is { Month: 12, Day: 15 or 24 } ? 18 : 21))).ToArray()));
     }
 
     private sealed class InMemoryAfterCloseStore : IAfterCloseScreenStore
     {
         private readonly List<SealedAfterCloseScreen> runs = [];
-        public Task SaveAsync(SealedAfterCloseScreen snapshot, CancellationToken cancellationToken = default) { runs.Add(snapshot); return Task.CompletedTask; }
-        public Task<SealedAfterCloseScreen?> LoadForSessionAsync(DateOnly targetSessionDate, CancellationToken cancellationToken = default) =>
-            Task.FromResult(runs.Where(r => r.TargetSessionDate == targetSessionDate).OrderByDescending(r => r.CapturedAtUtc).FirstOrDefault());
-        public Task<SealedAfterCloseScreen?> LoadLatestAsync(CancellationToken cancellationToken = default) =>
-            Task.FromResult(runs.OrderByDescending(r => r.CapturedAtUtc).FirstOrDefault());
-    }
-
-    private sealed class NullProvider : TradingFlow.Engine.Abstractions.IMarketDataProvider
-    {
-        public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(
-            IReadOnlyCollection<string> tickers,
-            IReadOnlyCollection<string> timeframes,
-            DateTimeOffset start,
-            DateTimeOffset end,
-            [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+        // Stores one immutable fixture attempt so retry tests can verify which snapshot remains visible.
+        public Task SaveAsync(SealedAfterCloseScreen snapshot, CancellationToken cancellationToken = default)
         {
-            await Task.CompletedTask;
-            yield break;
+            runs.Add(snapshot);
+            return Task.CompletedTask;
         }
+
+        // Mirrors the production read for a target date.
+        public Task<SealedAfterCloseScreen?> LoadForSessionAsync(DateOnly targetSessionDate, CancellationToken cancellationToken = default) =>
+            Task.FromResult(runs.Where(run => run.TargetSessionDate == targetSessionDate).OrderByDescending(run => run.CapturedAtUtc).FirstOrDefault());
+
+        // Supports the same operator inspection as the real store.
+        public Task<SealedAfterCloseScreen?> LoadLatestAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult(runs.OrderByDescending(run => run.CapturedAtUtc).FirstOrDefault());
     }
 }

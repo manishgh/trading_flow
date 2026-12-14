@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TradingFlow.Domain.Market;
+using TradingFlow.Domain.Strategies;
 
 namespace TradingFlow.Engine.Universe;
 
@@ -33,25 +34,42 @@ public sealed record StrategyScreeningCatalog(
         return catalog;
     }
 
-    /// <summary>Finds the first profile bound to <paramref name="strategyId"/> (or exact <c>strategyId@version</c>).</summary>
+    /// <summary>Finds the unique profile bound to the exact strategy ID and version.</summary>
     public StrategyScreeningProfile? FindProfileForStrategy(string strategyId, string? semanticVersion = null) =>
         MatchByStrategy(Profiles, p => p.Strategies, strategyId, semanticVersion);
 
-    /// <summary>Shared strategy-binding lookup preferring exact <c>strategyId@version</c> before unversioned <c>strategyId</c>.</summary>
+    /// <summary>Rejects missing versions and ambiguous mappings during strategy-binding lookup.</summary>
     public static T? MatchByStrategy<T>(
         IReadOnlyList<T> items,
         Func<T, IReadOnlyList<string>> getStrategies,
         string strategyId,
         string? semanticVersion) where T : class
     {
-        var exact = String.IsNullOrWhiteSpace(semanticVersion) ? null : $"{strategyId}@{semanticVersion}";
-        if (exact is not null)
-        {
-            var exactMatch = items.FirstOrDefault(p => getStrategies(p).Any(s => s.Equals(exact, StringComparison.OrdinalIgnoreCase)));
-            if (exactMatch is not null) return exactMatch;
-        }
+        if (String.IsNullOrWhiteSpace(semanticVersion)) return null;
+        var exact = $"{strategyId}@{semanticVersion}";
+        var matches = items.Where(item => getStrategies(item).Contains(exact, StringComparer.Ordinal)).Take(2).ToArray();
+        return matches.Length == 1 ? matches[0] : null;
+    }
 
-        return items.FirstOrDefault(p => getStrategies(p).Any(s => s.Equals(strategyId, StringComparison.OrdinalIgnoreCase)));
+    // Checks the same semantic-version syntax as strategy artifacts and requires an unambiguous canonical binding.
+    public static bool TryParseBinding(string? binding, out string strategyId, out string semanticVersion)
+    {
+        strategyId = semanticVersion = String.Empty;
+        if (binding is null) return false;
+        var separator = binding.IndexOf('@');
+        if (separator <= 0 || separator == binding.Length - 1 || binding.IndexOf('@', separator + 1) >= 0 ||
+            binding.Any(Char.IsWhiteSpace)) return false;
+        try
+        {
+            var identity = new StrategyArtifactIdentity(binding[..separator], binding[(separator + 1)..], new string('0', 64));
+            strategyId = identity.StrategyId;
+            semanticVersion = identity.SemanticVersion;
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Validates broad query, breadth base, unique profile IDs, unique strategy bindings, and profile bounds.</summary>
@@ -72,7 +90,9 @@ public sealed record StrategyScreeningCatalog(
                 throw new InvalidOperationException($"Duplicate screening profileId '{profile.ProfileId}'.");
             foreach (var binding in profile.Strategies)
             {
-                if (!seenBindings.Add(binding.Trim()))
+                if (!TryParseBinding(binding, out _, out _))
+                    throw new InvalidOperationException($"Strategy binding '{binding}' requires an exact strategy ID and semantic version.");
+                if (!seenBindings.Add(binding))
                     throw new InvalidOperationException($"Strategy binding '{binding}' is mapped to multiple screening profiles.");
             }
         }

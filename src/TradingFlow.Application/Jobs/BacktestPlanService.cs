@@ -7,6 +7,7 @@ using TradingFlow.Domain.Discovery;
 using TradingFlow.Domain.Jobs;
 using TradingFlow.Domain.Persistence;
 using TradingFlow.Domain.Research;
+using TradingFlow.Domain.Strategies;
 
 namespace TradingFlow.Application.Jobs;
 
@@ -17,7 +18,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
     private const string Stream = "backtest-plans";
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    /// <summary>Validates a preview without writing files, jobs or source lists.</summary>
+    /// <summary>Reviews the proposed cohorts and identifies their source without writing files, jobs or source lists.</summary>
     public async Task<BacktestPlanResponse> PreviewAsync(SaveBacktestPlanRequest request, CancellationToken token = default)
     {
         if (request.Run.RetrospectiveSubset is not null)
@@ -48,9 +49,14 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
         if (request.Run.ConfigurationSha256 is { } reviewedHash &&
             !configurationHash.Equals(reviewedHash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("The backtest profile changed since this preview. Preview the groups again before saving.");
+        RunWorkflowService.RequireHistoricalScreenChoice(request.Run, screen?.Reference, settings?.Horizon ?? source.Horizon);
         RunWorkflowService.RequireRegimeScreenInputs(settings, screen?.Reference);
+        var membershipDescription = screen is { FirstMemberSession: { } session }
+            ? $"Research screen {screen.Reference.ScreenName}. Its first qualifying New York session before plan exclusions is {session:yyyy-MM-dd}."
+            : screen is not null ? $"Research screen {screen.Reference.ScreenName}."
+                : "Cohorts use the source stocks after explicit exclusions. The original source snapshot is retained; current wishlist/Finviz membership does not establish historical membership.";
         return new(0, clock.GetUtcNow(), request.Run with { ConfigurationSha256 = configurationHash }, cohorts, count, limits.Backtest,
-            "Cohorts use the source stocks after explicit exclusions. The original source snapshot is retained; current wishlist/Finviz membership does not establish historical membership.", source,
+            membershipDescription, source,
             configurationHash, request.ExcludedSymbols, evidence, settings, groupOrder, groupOrder is null ? null : request.GroupSeed, screen?.Reference);
     }
 
@@ -82,6 +88,18 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
             throw new InvalidOperationException($"The ranked list changed since the plan was saved (research screen '{saved.ScreenName}'). Save a new plan before starting.");
         if (!current.SameInputs(saved))
             throw new InvalidOperationException($"The evidence datasets for research screen '{saved.ScreenName}' changed since the plan was saved. Save a new plan before starting.");
+    }
+
+    /// <summary>Checks frozen choices and manifest fingerprints without opening protected sessions before trial admission.</summary>
+    private async Task RequireSavedScreenBeforeRegistrationAsync(BacktestPlanResponse plan, CancellationToken token)
+    {
+        RunWorkflowService.RequireHistoricalScreenChoice(plan.Run, plan.ResearchScreen, plan.ResolvedSettings?.Horizon ?? plan.Source.Horizon);
+        if (plan.ResearchScreen is not { } saved ||
+            !plan.Run.Strategies.Any(strategy => StrategyArtifactIdentity.UsesTechnicalNamespace(strategy.StrategyId)))
+            return;
+        var current = await configuration.ResolveResearchScreenReferenceAsync(plan.Run, plan.Source, plan.ResolvedSettings?.Horizon, token);
+        if (!current.SameInputs(saved))
+            throw new InvalidDataException($"The frozen research screen '{saved.ScreenName}' changed. Review and save the plan again before starting.");
     }
 
     /// <summary>Appends one immutable plan; the event sequence is its stable database identity.</summary>
@@ -158,6 +176,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
         var plan = await GetAsync(id, token) ?? throw new InvalidOperationException("Saved backtest plan not found.");
         if (plan.ExecutionCount > limits.Backtest)
             throw new InvalidOperationException("The complete plan exceeds the current backtest queue budget.");
+        await RequireSavedScreenBeforeRegistrationAsync(plan, token);
         var start = FreezeResearchStart(plan, request.IdempotencyKey);
         var attempts = new List<PersistedJob>(plan.ExecutionCount);
         try

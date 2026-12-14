@@ -884,12 +884,8 @@ public sealed partial class BacktestRunner
             {
                 var strategy = resolveStrategy(candidate);
                 var regimeCalendar = resolveRegimeCalendar(strategy);
-                var entryDay = DateOnly.FromDateTime(candidate.EntryTimestamp.UtcDateTime);
-
-                // Per-day universe gate: a trade is allowed only if its ticker qualified on the
-                // entry day. Uses the entry's UTC calendar date, which for US equities is the
-                // same trading day the no-lookahead membership was computed against.
-                if (universeMembership is not null && !universeMembership.IsMember(candidate.Ticker, entryDay))
+                // Membership follows the stock's actual New York entry session.
+                if (universeMembership is not null && !universeMembership.IsMemberAt(candidate.Ticker, candidate.EntryTimestamp))
                 {
                     admissionAudit.Reject(candidate, "universe_membership_missing");
                     continue;

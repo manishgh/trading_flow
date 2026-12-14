@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using TradingFlow.Application.Preparation;
 using TradingFlow.Data.ScreenCaptures;
 using TradingFlow.Engine.Execution;
+using TradingFlow.Web.Services.CohortPaper;
 using TradingFlow.Web.Services.ScreenCaptures;
 using TradingFlow.Web.Services.Wishlists;
 
@@ -23,6 +24,14 @@ public sealed record RuntimeHostedServiceOptions(
 /// </summary>
 public static class RuntimeHostedServiceRegistration
 {
+    // Exposes the same isolated cohort singleton to the status endpoint and hosted lifetime.
+    public static IServiceCollection AddCohortPaperHosting(this IServiceCollection services)
+    {
+        services.AddSingleton<CohortPaperHostedService>();
+        services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<CohortPaperHostedService>());
+        return services;
+    }
+
     // A paused trading host may collect only if market feeds and capture were explicitly enabled.
     public static IServiceCollection AddFinvizScreenCapture(this IServiceCollection services, FinvizScreenCaptureOptions options)
     {

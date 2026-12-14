@@ -384,12 +384,20 @@ public sealed class PreparationService(IPreparationRepository repository, IDurab
             Items=selected.Select(x=>new WishlistItem {Id=Guid.NewGuid(),WishlistId=wishlistId,Ticker=x,AddedAtUtc=now,Notes="Original preparation evidence: "+snapshot.RevisionId}).ToList()};
         return PreparationJson.Read<PreparationHandoff>((await repository.HandoffAsync(review,wishlist,record,token)).Json);
     }
-    public async Task<PreparationHandoff> ReadHandoffAsync(string owner,string key,CancellationToken token)
+    // Returns the owner-scoped accepted handoff used by the existing preparation and Desk views.
+    public async Task<PreparationHandoff> ReadHandoffAsync(string owner, string key, CancellationToken token) =>
+        (await ReadAcceptedHandoffAsync(owner, key, token)).Handoff;
+
+    // Supplies the original request fingerprint so paper review can verify the retained preview belongs to this handoff.
+    public async Task<(PreparationHandoff Handoff, string RequestSha256)> ReadAcceptedHandoffAsync(
+        string owner, string key, CancellationToken token)
     {
-        var row=await repository.ReviewAsync(owner,key,token)??throw new KeyNotFoundException("Accepted review not found.");
-        var result=PreparationJson.Read<PreparationHandoff>(row.Json);
-        if(result.UniverseSnapshotId==Guid.Empty)throw new KeyNotFoundException("Accepted review not found.");
-        return result;
+        RequireKey(key);
+        var row = await repository.ReviewAsync(owner, key, token) ?? throw new KeyNotFoundException("Accepted review not found.");
+        var result = PreparationJson.Read<PreparationHandoff>(row.Json);
+        if (result.UniverseSnapshotId == Guid.Empty || result.ReviewId != row.Id || result.WishlistId != row.WishlistId)
+            throw new KeyNotFoundException("Accepted review not found.");
+        return (result, row.RequestSha256);
     }
     public async Task<PreparationSymbol> EvidenceAsync(string owner,Guid workflowId,Guid occurrenceId,string symbol,CancellationToken token)
     {

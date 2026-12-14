@@ -151,7 +151,7 @@ public sealed partial class BacktestRunner
         var scales = new Dictionary<string, decimal>(StringComparer.Ordinal);
         foreach (var candidate in candidates)
         {
-            if (membership is not null && !membership.IsMember(candidate.Ticker, DateOnly.FromDateTime(candidate.EntryTimestamp.UtcDateTime)))
+            if (membership is not null && !membership.IsMemberAt(candidate.Ticker, candidate.EntryTimestamp))
             {
                 excluded[candidate.CandidateId] = "universe_membership_missing";
                 continue;

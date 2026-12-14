@@ -10,6 +10,27 @@ namespace TradingFlow.Backtesting;
 // per-day screening logic itself lives in the Engine (HistoricalScreenerUniverseProvider).
 public sealed partial class BacktestRunner
 {
+    /// <summary>Rejects missing or incompatible dated technical screens before market preparation.</summary>
+    internal static void RequireTechnicalScreen(BacktestRunConfig run, IReadOnlyCollection<StrategyDefinition> strategies) =>
+        RequireScreenForTechnicalStrategies(run, strategies.Where(strategy => strategy.RequiresHistoricalScreen()).ToArray());
+
+    /// <summary>Preserves the catalog family even when the authorized YAML exposes a different identifier.</summary>
+    internal static void RequireTechnicalScreen(BacktestRunConfig run, IReadOnlyCollection<AuthorizedRuntimeStrategy> strategies) =>
+        RequireScreenForTechnicalStrategies(run, strategies.Where(item => item.Definition.RequiresHistoricalScreen(item.Identity))
+            .Select(item => item.Definition).ToArray());
+
+    /// <summary>Uses a run's authorized identities after loading its strategies and when rechecking its evidence.</summary>
+    private bool RequiresTechnicalScreen(StrategyDefinition strategy) => strategy.RequiresHistoricalScreen(
+        _validatedRuntimeStrategies.GetValueOrDefault(strategy.StrategyId)?.Identity);
+
+    /// <summary>Revalidates the dated rules for the subset already identified as technical.</summary>
+    private static void RequireScreenForTechnicalStrategies(BacktestRunConfig run, IReadOnlyCollection<StrategyDefinition> technical)
+    {
+        if (technical.Count == 0) return;
+        var (_, start, end) = ResolveWindow(run.TimeWindow);
+        HistoricalScreenAdmission.RequireFrozenScreen(run, technical, start, end);
+    }
+
     // Reject a live membership request before resolving warmup or reading a provider in a local-only run.
     private void RequireLocalUniverseResolved(BacktestRunConfig run, PreparedMarketDataRequestReference? reference = null)
     {
@@ -147,8 +168,8 @@ public sealed partial class BacktestRunner
     /// Publishes each stock's eligible days with the run results so every refusal can be checked. With a daily ranking the
     /// eligible days are each session's ranked members, and the ranked list with its values is published as well.
     /// </summary>
-    private async Task<UniverseMembership> ResolveDailyEligibilityAsync(BacktestRunConfig run, UniverseConfig universe,
-        CancellationToken cancellationToken, IProgress<BacktestProgress>? progress)
+    private async Task<(UniverseMembership Membership, DateOnly? FirstSession)> ResolveDailyEligibilityAsync(BacktestRunConfig run, UniverseConfig universe,
+        bool technical, CancellationToken cancellationToken, IProgress<BacktestProgress>? progress)
     {
         var (_, evaluationStart, windowEnd) = ResolveWindow(run.TimeWindow);
         var intraday = ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId);
@@ -158,7 +179,9 @@ public sealed partial class BacktestRunner
             throw new InvalidOperationException("universe.daily_ranking is known only at 09:35 New York and needs an intraday candle replay policy.");
         progress?.Report(BacktestProgress.StageOnly("resolving_universe",
             $"Checking each stock's daily eligibility from earlier sessions, {evaluationStart:yyyy-MM-dd} to {windowEnd:yyyy-MM-dd}."));
-        var screener = new TradingFlow.Engine.Universe.HistoricalScreenerUniverseProvider(CreateProvider(run));
+        var provider = CreateProvider(run);
+        if (technical) HistoricalScreenAdmission.RequireRawSip(provider);
+        var screener = new TradingFlow.Engine.Universe.HistoricalScreenerUniverseProvider(provider);
         var membership = await screener.ResolveMembershipAsync(new UniverseRequest(run.Tickers,
             universe with { Candidates = [] }, evaluationStart, ResolveDailyTimeframe(run), windowEnd), cancellationToken);
         var eligibleDays = run.Tickers.ToDictionary(ticker => ticker, ticker => membership.EligibleDays(ticker)
@@ -174,9 +197,8 @@ public sealed partial class BacktestRunner
                 // Price basis is published as prior_close / session_open, the same spelling as the run settings.
                 Converters = { new System.Text.Json.Serialization.JsonStringEnumConverter(JsonNamingPolicy.SnakeCaseLower) }
             }), cancellationToken);
-        progress?.Report(BacktestProgress.StageOnly("resolved_universe",
-            $"Daily eligibility: {membership.Tickers.Count} of {run.Tickers.Count} stock(s) qualified on at least one day."));
-        return membership;
+        var (firstSession, _) = ReportMembership("Daily eligibility", eligibleDays.Values, progress);
+        return (membership, firstSession);
     }
 
     /// <summary>
@@ -185,16 +207,22 @@ public sealed partial class BacktestRunner
     /// the same membership as the in-run ranking (members per session, ranked lists, known from 09:35 New York) and publishes
     /// each stock's member days with the manifest and ranked-list fingerprints.
     /// </summary>
-    private async Task<(UniverseMembership Membership, string Name, string ManifestSha256)> ResolveRankedMembershipAsync(
+    private async Task<(UniverseMembership Membership, string Name, string ManifestSha256, DateOnly? FirstSession, int QualifiedCount)> ResolveRankedMembershipAsync(
         BacktestRunConfig run, RankedMembershipReference ranked,
-        IReadOnlyList<StrategyDefinition> strategies, CancellationToken cancellationToken, IProgress<BacktestProgress>? progress)
+        IReadOnlyList<StrategyDefinition> strategies, bool technical, CancellationToken cancellationToken, IProgress<BacktestProgress>? progress)
     {
-        var screen = TradingFlow.Engine.Universe.PublishedResearchScreen.Read(Path.GetDirectoryName(ranked.ManifestPath)!, ranked.ManifestSha256);
+        var screen = TradingFlow.Engine.Universe.PublishedResearchScreen.Read(Path.GetDirectoryName(Path.GetFullPath(ranked.ManifestPath))!,
+            ranked.ManifestSha256, verifyHistoricalMembership: technical);
         RequireMembershipKnownBeforeEntry(run, screen);
         RequireSplitLookbackCoversStrategies(screen, strategies.Where(strategy =>
             ExecutionRules.IsAsTradedResearchTiming(ResolveRuntimeStrategy(strategy).AdmissionProfile.ExecutionTimingPolicy)));
         var (_, evaluationStart, windowEnd) = ResolveWindow(run.TimeWindow);
         var membership = screen.ToMembership(NewYorkDate(evaluationStart), NewYorkDate(windowEnd.AddTicks(-1)));
+        if (technical)
+        {
+            var approvedTickers = run.Tickers.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            membership = membership.RestrictTo(approvedTickers);
+        }
         if (run.Universe?.RetrospectiveSubset is { } subset)
         {
             var selected = subset.ReadSymbols().ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -238,9 +266,20 @@ public sealed partial class BacktestRunner
             };
         await _artifactWriter.WriteTextAsync(Path.Combine(run.ResultsRoot, "universe", $"{run.RunName}-daily-eligibility.json"),
             JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }), cancellationToken);
+        var (firstSession, qualifiedCount) = ReportMembership($"Research screen {screen.Name}", eligibleDays.Values, progress);
+        return (membership, screen.Name, screen.ManifestSha256, firstSession, qualifiedCount);
+    }
+
+    /// <summary>Reports the first qualifying New York session and distinguishes an empty selection from unavailable evidence.</summary>
+    private static (DateOnly? FirstSession, int QualifiedCount) ReportMembership(string name, IReadOnlyCollection<string[]> eligibleDays,
+        IProgress<BacktestProgress>? progress)
+    {
+        var first = eligibleDays.Where(days => days.Length > 0).Select(days => days[0]).Min(StringComparer.Ordinal);
+        var count = eligibleDays.Count(days => days.Length > 0);
+        var detail = first is null ? "No selected stocks qualified in this window." : $"First member session {first} New York.";
         progress?.Report(BacktestProgress.StageOnly("resolved_universe",
-            $"Ranked list {screen.Name}: {eligibleDays.Count(pair => pair.Value.Length > 0)} of {run.Tickers.Count} stock(s) selected on at least one session."));
-        return (membership, screen.Name, screen.ManifestSha256);
+            $"{name}: {count} of {eligibleDays.Count} selected stocks qualified. {detail}"));
+        return (first is null ? null : DateOnly.ParseExact(first, "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture), count);
     }
 
     /// <summary>

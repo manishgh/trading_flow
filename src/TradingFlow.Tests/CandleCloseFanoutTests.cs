@@ -80,17 +80,17 @@ public sealed class CandleCloseFanoutTests
         Assert.All(first.Zip(second), pair => Assert.Same(pair.First, pair.Second));
     }
 
-    // Every enabled indicator flag matches the full IndicatorEngine bit-for-bit across all 17 active curated strategy masks while disabled outputs remain null.
+    // Every curated recipe, including disabled catalog versions, retains indicator parity for its recorded configuration.
     [Fact]
-    public void FeatureMaskSubsets_MatchBatchIndicatorEngineBitForBitAcrossAllActiveVariants()
+    public void FeatureMaskSubsets_MatchBatchIndicatorEngineBitForBitAcrossAllCatalogVariants()
     {
         var root = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
-        var active = catalog.GetSnapshot().ExecutableArtifacts
+        var curatedArtifacts = catalog.GetSnapshot().ExecutableArtifacts
             .Where(artifact => !artifact.Identity.SemanticVersion.Contains("-gate-", StringComparison.Ordinal))
             .ToArray();
-        Assert.Equal(17, active.Length);
+        Assert.Equal(21, curatedArtifacts.Length);
 
         var schedules = BuildSchedules(new DateOnly(2025, 1, 1), new DateOnly(2026, 6, 30));
         var profile = new MarketEvidenceProfile(MarketEvidenceProfile.ProductionVersion, 20, 10, "America/New_York", schedules,
@@ -100,7 +100,7 @@ public sealed class CandleCloseFanoutTests
         var expectedDaily = new IndicatorEngine(profile).Compute(dailyBars);
         var expectedFiveMin = new IndicatorEngine(profile).Compute(fiveMinBars);
 
-        foreach (var artifact in active)
+        foreach (var artifact in curatedArtifacts)
         {
             var featureSet = StrategySubscriptionPlan.ResolveFeatureSet(artifact.ResolvedStrategy);
             var isDaily = artifact.ResolvedStrategy.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase);

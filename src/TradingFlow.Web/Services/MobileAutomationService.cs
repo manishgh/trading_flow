@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using TradingFlow.Application.Candidates;
+using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Audit;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
@@ -44,7 +46,11 @@ public sealed partial class MobileAutomationService
     private readonly ManualEntryOptions manualEntryOptions;
     private readonly TimeProvider timeProvider;
     private readonly RegimeGateService regimeGate;
+    private readonly PaperScreenReviewService? paperScreens;
+    private readonly IUniversePreviewRepository? universePreviews;
+    private readonly RunConfigWriter? runConfigWriter;
 
+    /// <summary>Composes mobile automation with the same screen reviewer used by paper and reviewed orders.</summary>
     public MobileAutomationService(
         SimpleYamlReader yamlReader,
         PaperRuntimeFactory runtimeFactory,
@@ -61,7 +67,10 @@ public sealed partial class MobileAutomationService
         ManualEntryOptions? manualEntryOptions = null,
         TimeProvider? timeProvider = null,
         // FRED's latest VIX closes for strategies with VIX sizing; without it their entries are refused as vix_lookup_failed.
-        IVixCloseSource? vixCloses = null)
+        IVixCloseSource? vixCloses = null,
+        PaperScreenReviewService? paperScreens = null,
+        IUniversePreviewRepository? universePreviews = null,
+        RunConfigWriter? runConfigWriter = null)
     {
         this.yamlReader = yamlReader;
         this.runtimeFactory = runtimeFactory;
@@ -80,6 +89,9 @@ public sealed partial class MobileAutomationService
         this.manualEntryOptions = manualEntryOptions ?? new ManualEntryOptions(ManualEntryPolicy.StrategyGated);
         this.timeProvider = timeProvider ?? TimeProvider.System;
         regimeGate = new(vixCloses);
+        this.paperScreens = paperScreens;
+        this.universePreviews = universePreviews;
+        this.runConfigWriter = runConfigWriter;
     }
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
@@ -123,6 +135,7 @@ public sealed partial class MobileAutomationService
             : null;
     }
 
+    /// <summary>Requires a reviewed discovery and screen proof before queuing a strategy-gated notification.</summary>
     public async Task<MobileAutomationSessionSnapshot> StartAsync(MobileAutomationStartRequest request, CancellationToken cancellationToken = default)
     {
         var normalizedTicker = request.Ticker.Trim().ToUpperInvariant();
@@ -131,7 +144,6 @@ public sealed partial class MobileAutomationService
             throw new InvalidOperationException("Ticker is required.");
         }
 
-        var runConfig = runtimeFactory.ResolveRunPaths(yamlReader.ReadBacktestRun(request.ConfigPath));
         var selectedStrategy = await configCatalog.RequireSelectableAsync(
             StrategySelectionMode.RunPaperShadow,
             paths.ResolveRepositoryPath(request.StrategyPath),
@@ -151,17 +163,27 @@ public sealed partial class MobileAutomationService
             throw new InvalidOperationException("Mobile automation currently supports long swing paper entries only.");
         }
 
+        var review = await ReadAutomationReviewAsync(request.ReviewedUniverseSnapshotId, selectedStrategy.Identity,
+            normalizedTicker, entryMode, cancellationToken);
+        var configPath = runConfigWriter?.SaveTempConfig(request.ConfigPath, [normalizedTicker],
+            selectedStrategy.Artifact, StrategySelectionMode.RunPaperShadow,
+            orderExpiration: "day", entryOrderType: request.EntryOrderType,
+            allowExtendedHoursTrading: request.AllowExtendedHoursTrading,
+            resolvedScreenerQuery: String.Empty,
+            runName: String.IsNullOrWhiteSpace(request.RunName) ? $"mobile_auto_{timeProvider.GetUtcNow():yyyyMMdd_HHmmss}" : request.RunName.Trim(),
+            newsEnabled: false, universeSource: "alert", selectedSourceTickers: [normalizedTicker]) ?? request.ConfigPath;
+        var runConfig = runtimeFactory.ResolveRunPaths(yamlReader.ReadBacktestRun(configPath));
         var session = new MutableAutomationSession(
             Guid.NewGuid(),
             string.IsNullOrWhiteSpace(request.RunName) ? $"mobile_auto_{DateTimeOffset.UtcNow:yyyyMMdd_HHmmss}" : request.RunName.Trim(),
-            request.ConfigPath,
+            configPath,
             request.StrategyPath,
             normalizedTicker,
             request.Source,
             request.SourcePackage,
             request.SourceTitle,
             request.SourceMessage,
-            DateTimeOffset.UtcNow);
+            DateTimeOffset.UtcNow) { StrategyScreen = review };
 
         var ownedCancellation = sessionCoordinator.Reserve(session.SessionId, normalizedTicker);
         if (!sessions.TryAdd(session.SessionId, session))
@@ -191,6 +213,7 @@ public sealed partial class MobileAutomationService
                 strategy,
                 selectedStrategy.Artifact.AdmissionProfile),
             entryMode,
+            request.ReviewedUniverseSnapshotId,
             ownedCancellation), CancellationToken.None);
         return session.ToSnapshot();
     }
@@ -307,11 +330,13 @@ public sealed partial class MobileAutomationService
         }
     }
 
+    /// <summary>Revalidates the reviewed notification before evaluating and before requesting a durable entry order.</summary>
     private async Task RunAsync(
         MutableAutomationSession session,
         BacktestRunConfig runConfig,
         AuthorizedRuntimeStrategy runtimeStrategy,
         string entryMode,
+        Guid? reviewedUniverseSnapshotId,
         CancellationTokenSource ownedCancellation)
     {
         var strategy = runtimeStrategy.Definition;
@@ -345,14 +370,21 @@ public sealed partial class MobileAutomationService
             var executionRunContext = ExecutionRunContextFactory.Create(
                 session.SessionId,
                 runConfig.Mode,
-                new { Run = runConfig, Strategy = strategy, EntryMode = entryMode },
+                new { Run = runConfig, Strategy = strategy, EntryMode = entryMode, session.StrategyScreen },
                 startedAt);
+            if (session.StrategyScreen is not null)
+                executionRunContext = executionRunContext with { UniverseSnapshotId = reviewedUniverseSnapshotId!.Value };
             session.Update(current =>
             {
                 current.ExecutionConfigHash = executionRunContext.ConfigHash;
                 current.ExecutionCodeVersion = executionRunContext.CodeVersion;
+                current.UniverseSnapshotId = executionRunContext.UniverseSnapshotId == Guid.Empty
+                    ? null
+                    : executionRunContext.UniverseSnapshotId;
             });
             await PersistAsync(cancellationToken);
+            await ReadAutomationReviewAsync(reviewedUniverseSnapshotId, runtimeStrategy.Identity,
+                session.Ticker, entryMode, cancellationToken);
             var execution = await PrepareAutomationEntryExecutionAsync(
                 runConfig,
                 runtimeStrategy,
@@ -401,13 +433,15 @@ public sealed partial class MobileAutomationService
             }
 
             session.Report("submitting_entry", $"Submitting entry for {session.Ticker} from {session.Source}. EntryMode={entryMode}.");
+            await ReadAutomationReviewAsync(reviewedUniverseSnapshotId, runtimeStrategy.Identity,
+                session.Ticker, entryMode, cancellationToken);
             var submittedAt = timeProvider.GetUtcNow();
             var submission = await orderSubmissionService.SubmitEntryOrderAsync(
                 new EntryOrderSubmission(
                     session.SessionId,
                     execution.Candidate,
                     executionRunContext,
-                    execution.OperatorOverride ? "OPERATOR-ALERT-ENTRY" : strategy.StrategyId,
+                    execution.OperatorOverride ? "OPERATOR-ALERT-ENTRY" : runtimeStrategy.Identity.StrategyId,
                     Side: "buy",
                     OrderType: ResolveEntryOrderType(runConfig),
                     TimeInForce: ResolveEntryTimeInForce(runConfig),
@@ -429,7 +463,8 @@ public sealed partial class MobileAutomationService
                         : null)
                 {
                     DecisionReference = !execution.OperatorOverride && execution.OrderPlan is { } plan
-                        ? new(plan.TriggerReferencePrice, plan.TriggeredAtUtc) : null
+                        ? new(plan.TriggerReferencePrice, plan.TriggeredAtUtc) : null,
+                    PaperScreen = PaperScreenReviewService.ToReference(session.StrategyScreen)
                 },
                 brokerClient,
                 cancellationToken);
@@ -484,6 +519,29 @@ public sealed partial class MobileAutomationService
             sessionCoordinator.Release(session.SessionId);
             await PersistAsync();
         }
+    }
+
+    /// <summary>Requires a currently eligible ticker from the immutable paper review. An alert only starts evaluation.</summary>
+    private async Task<PaperStrategyScreenReview?> ReadAutomationReviewAsync(
+        Guid? snapshotId, StrategyArtifactIdentity strategy, string ticker, string entryMode, CancellationToken cancellationToken)
+    {
+        if (entryMode == "operator_direct" || (paperScreens is null && !StrategyArtifactIdentity.UsesTechnicalNamespace(strategy.StrategyId)))
+            return null;
+        if (paperScreens is null || universePreviews is null || snapshotId is not { } id)
+            throw new InvalidOperationException("Strategy notifications require the current reviewed paper stock group and screen. Review the strategy on Paper, or use the separately authorized operator-direct workflow.");
+        var record = await universePreviews.GetAsync(id, cancellationToken)
+            ?? throw new InvalidOperationException("The notification's reviewed paper stock group is missing. Review again on Paper.");
+        var universe = UniverseDiscoveryService.ReadPreview(record, id);
+        var now = timeProvider.GetUtcNow();
+        if (universe.ExpiresAtUtc <= now || universe.ResolvedAtUtc > now ||
+            universe.PaperMembership?.StrategyScreen is not { } screen ||
+            !universe.Members.Any(member => member.Symbol == ticker && member.Sources.Any(source =>
+                !source.IsDiagnostic && source.ExpiresAtUtc > now)) ||
+            !screen.EligibleSymbols.Contains(ticker, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"{ticker} is absent from the current reviewed paper stock group and strategy screen. Review again on Paper.");
+        await paperScreens.RequireCurrentAsync(new StrategyReference(strategy.StrategyId, strategy.SemanticVersion, strategy.ContentSha256),
+            screen, cancellationToken, ticker, nextSessionForReview: false);
+        return screen;
     }
 
     private async Task PersistAsync(CancellationToken cancellationToken = default)
@@ -550,7 +608,8 @@ public sealed partial class MobileAutomationService
             "paper",
             configHash,
             snapshot.ExecutionCodeVersion,
-            snapshot.StartedAt.Value.ToUniversalTime());
+            snapshot.StartedAt.Value.ToUniversalTime(),
+            UniverseSnapshotId: snapshot.UniverseSnapshotId ?? Guid.Empty);
     }
 
     internal sealed class MutableAutomationSession
@@ -610,6 +669,8 @@ public sealed partial class MobileAutomationService
         public bool ExitSafetyOrdersSubmitted { get; set; }
         public string? ExecutionConfigHash { get; set; }
         public string? ExecutionCodeVersion { get; set; }
+        public PaperStrategyScreenReview? StrategyScreen { get; init; }
+        public Guid? UniverseSnapshotId { get; set; }
 
         public void Update(Action<MutableAutomationSession> mutation)
         {
@@ -633,6 +694,7 @@ public sealed partial class MobileAutomationService
             }
         }
 
+        /// <summary>Returns the immutable entry review along with later execution state for this notification.</summary>
         public MobileAutomationSessionSnapshot ToSnapshot()
         {
             lock (sync)
@@ -666,10 +728,13 @@ public sealed partial class MobileAutomationService
                     SourceMessage,
                     ExitSafetyOrdersSubmitted,
                     ExecutionConfigHash,
-                    ExecutionCodeVersion);
+                    ExecutionCodeVersion,
+                    StrategyScreen,
+                    UniverseSnapshotId);
             }
         }
 
+        /// <summary>Restores the captured review for diagnostics when recovering a mobile session.</summary>
         public static MutableAutomationSession FromSnapshot(MobileAutomationSessionSnapshot snapshot)
         {
             var session = new MutableAutomationSession(
@@ -701,7 +766,9 @@ public sealed partial class MobileAutomationService
                 ExitReason = snapshot.ExitReason,
                 ExitSafetyOrdersSubmitted = snapshot.ExitSafetyOrdersSubmitted,
                 ExecutionConfigHash = snapshot.ExecutionConfigHash,
-                ExecutionCodeVersion = snapshot.ExecutionCodeVersion
+                ExecutionCodeVersion = snapshot.ExecutionCodeVersion,
+                StrategyScreen = snapshot.StrategyScreen,
+                UniverseSnapshotId = snapshot.UniverseSnapshotId
             };
 
             foreach (var item in snapshot.Events)

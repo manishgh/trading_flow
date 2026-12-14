@@ -46,7 +46,9 @@ public sealed record OrderPreviewResponse(
     string RiskSnapshotVersion,
     string ExecutionPolicy,
     string IdempotencyKey,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    PaperStrategyScreenReview? StrategyScreen = null);
 
 public sealed record ConfirmOrderRequest(
     string ContractVersion,

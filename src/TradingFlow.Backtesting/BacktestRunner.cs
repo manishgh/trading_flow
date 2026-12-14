@@ -143,6 +143,15 @@ public sealed partial class BacktestRunner(
     public StrategyDefinition ReadResearchStrategy(string strategyPath) =>
         new StrategyRunArtifactValidator(yamlReader, strategyArtifacts).ReadResearchDefinition(strategyPath);
 
+    /// <summary>Keeps the canonical identity of an optimizer's source without removing the diagnostic YAML path.</summary>
+    public AuthorizedRuntimeStrategy ReadResearchRuntimeStrategy(string strategyPath)
+    {
+        var validator = new StrategyRunArtifactValidator(yamlReader, strategyArtifacts);
+        if (strategyArtifacts.FindSourcePath(strategyPath) is not null || File.Exists(Path.GetFullPath(strategyPath) + ".artifact.json"))
+            return validator.ReadAndAuthorizeRuntimeArtifact(strategyPath, StrategySelectionMode.Backtest);
+        return StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(validator.ReadResearchDefinition(strategyPath), strategyArtifacts);
+    }
+
     /// <summary>Checks explicit definitions for disabled catalog matches before creating their execution workspace.</summary>
     public async Task<BacktestResult> RunAsync(
         BacktestRunConfig run,
@@ -172,6 +181,7 @@ public sealed partial class BacktestRunner(
         Action<EngineConfig>? requireLiveScope = null)
     {
         run = await ResolveAdmittedRollingEndAsync(run, preparedDataReference, cancellationToken);
+        RequireTechnicalScreen(run, runtimeStrategies);
         run = await ResolveNewWarmupAsync(run, runtimeStrategies.Select(value => value.Definition).ToArray(), preparedDataReference, cancellationToken);
         var validated = runtimeStrategies.ToDictionary(
             artifact => artifact.Definition.StrategyId, StringComparer.Ordinal);
@@ -197,6 +207,7 @@ public sealed partial class BacktestRunner(
         PreparedMarketDataRequestReference? preparedDataReference = null)
     {
         run = await ResolveAdmittedRollingEndAsync(run, preparedDataReference, cancellationToken);
+        RequireTechnicalScreen(run, runtimeStrategies);
         run = await ResolveNewWarmupAsync(run, runtimeStrategies.Select(value => value.Definition).ToArray(), preparedDataReference, cancellationToken);
         var validated = runtimeStrategies.ToDictionary(
             artifact => artifact.Definition.StrategyId, StringComparer.Ordinal);
@@ -239,6 +250,7 @@ public sealed partial class BacktestRunner(
             strategyArtifacts.RequireEnabledIfKnown(strategy.Definition);
         }
         run = await ResolveAdmittedRollingEndAsync(run, reference, cancellationToken);
+        RequireTechnicalScreen(run, runtimeStrategies);
         run = await ResolveNewWarmupAsync(run, runtimeStrategies.Select(item => item.Definition).ToArray(), reference, cancellationToken);
         run = FreezeRollingEnd(run);
         preparedDataReference = reference;
@@ -319,6 +331,7 @@ public sealed partial class BacktestRunner(
         PreparedMarketDataRequestReference? reference, CancellationToken token)
     {
         RequireLocalUniverseResolved(run, reference);
+        RequireTechnicalScreen(run, strategies);
         BacktestWarmupResolver.ValidateFrozen(run, strategies);
         if (reference is not null || !BacktestWarmupResolver.NeedsResolution(run, strategies)) return run;
         if (verifiedPreparedReplay)
@@ -437,7 +450,7 @@ public sealed partial class BacktestRunner(
         await EnsurePreparedDataAsync(run, strategies, cancellationToken, progress);
         UniverseMembership? membership;
         UniversePromotionEvidence? promotionEvidence;
-        if (prePreparedMarket is not null)
+        if (prePreparedMarket is not null && !strategies.Any(RequiresTechnicalScreen))
         {
             membership = preResolvedMembership;
             promotionEvidence = preResolvedPromotionEvidence;
@@ -451,7 +464,7 @@ public sealed partial class BacktestRunner(
             promotionEvidence = resolvedPromotion;
         }
         var preparedMarket = prePreparedMarket ?? await PrepareMarketAsync(run, strategies, cancellationToken, progress);
-        return await RunPreparedAsync(
+        return await DispatchPreparedAsync(
             run,
             strategies,
             startedAt,
@@ -460,7 +473,8 @@ public sealed partial class BacktestRunner(
             cancellationToken,
             progress,
             membership,
-            promotionEvidence);
+            promotionEvidence,
+            resolveTechnicalScreen: false);
     }
 
     /// <summary>
@@ -474,25 +488,36 @@ public sealed partial class BacktestRunner(
         BacktestRunConfig run,
         IReadOnlyList<StrategyDefinition> strategies,
         CancellationToken cancellationToken,
-        IProgress<BacktestProgress>? progress)
+        IProgress<BacktestProgress>? progress,
+        bool classifiedTechnical = false)
     {
+        var technical = classifiedTechnical || strategies.Any(RequiresTechnicalScreen);
         RequireLocalUniverseResolved(run);
         RunUniverseValidator.RequireResolved(run);
         if (run.Universe is { IsHistoricalScreener: false, RankedMembership: { } ranked })
         {
-            var (resolvedMembership, name, manifestSha256) =
-                await ResolveRankedMembershipAsync(run, ranked, strategies, cancellationToken, progress);
+            var (resolvedMembership, name, manifestSha256, firstSession, qualifiedCount) =
+                await ResolveRankedMembershipAsync(run, ranked, strategies, technical, cancellationToken, progress);
             var reporting = run.Validation.BiasRisk with
             {
                 ResolvedScreenName = name,
-                ResolvedScreenManifestSha256 = manifestSha256
+                ResolvedScreenManifestSha256 = manifestSha256,
+                FirstQualifiedScreenSession = firstSession,
+                QualifiedScreenSymbols = qualifiedCount
             };
             return (run with { Validation = run.Validation with { BiasRisk = reporting } }, resolvedMembership, null);
         }
 
         if (run.Universe is { IsHistoricalScreener: false, DailyEligibility: not null } fixedList)
         {
-            return (run, await ResolveDailyEligibilityAsync(run, fixedList, cancellationToken, progress), null);
+            var (datedMembership, firstSession) = await ResolveDailyEligibilityAsync(run, fixedList,
+                technical, cancellationToken, progress);
+            var reporting = run.Validation.BiasRisk with
+            {
+                FirstQualifiedScreenSession = firstSession,
+                QualifiedScreenSymbols = datedMembership.Tickers.Count
+            };
+            return (run with { Validation = run.Validation with { BiasRisk = reporting } }, datedMembership, null);
         }
 
         if (run.Universe is not { } universe || !universe.IsHistoricalScreener)
@@ -590,6 +615,7 @@ public sealed partial class BacktestRunner(
     {
         run = FreezeRollingEnd(run);
         strategies = ApplyRunSessionPolicy(run, strategies);
+        RequireScreenForTechnicalStrategies(run, strategies.Where(RequiresTechnicalScreen).ToArray());
         ValidateRun(run, strategies);
         await EnsurePreparedDataAsync(run, strategies, cancellationToken, progress);
         if (ExecutionReplayPolicy.IsEventPortfolio(run.Engine.ExecutionReplayPolicyId) && eventPortfolioReplay is null)
@@ -701,7 +727,8 @@ public sealed partial class BacktestRunner(
         };
     }
 
-    public async Task<BacktestResult> RunPreparedAsync(
+    /// <summary>Revalidates the frozen screen so a prepared-market caller cannot supply replacement membership.</summary>
+    public Task<BacktestResult> RunPreparedAsync(
         BacktestRunConfig run,
         StrategyDefinition[] strategies,
         DateTimeOffset startedAt,
@@ -710,18 +737,56 @@ public sealed partial class BacktestRunner(
         CancellationToken cancellationToken,
         IProgress<BacktestProgress>? progress = null,
         UniverseMembership? universeMembership = null,
-        UniversePromotionEvidence? universePromotionEvidence = null)
+        UniversePromotionEvidence? universePromotionEvidence = null) =>
+        DispatchPreparedAsync(run, strategies, startedAt, resultPath, preparedMarket, cancellationToken, progress,
+            universeMembership, universePromotionEvidence, resolveTechnicalScreen: true);
+
+    /// <summary>Verifies one optimizer's frozen screen once, then holds its membership and window for every permutation.</summary>
+    internal async Task<Func<StrategyDefinition, string, IProgress<BacktestProgress>?, Task<BacktestResult>>> BindPreparedOptimizationAsync(
+        BacktestRunConfig run, AuthorizedRuntimeStrategy baseStrategy, PreparedBacktestMarket market, CancellationToken token)
     {
+        UniverseMembership? membership = null;
+        var technical = baseStrategy.Definition.RequiresHistoricalScreen(baseStrategy.Identity);
+        if (technical)
+            (run, membership, _) = await ResolveUniverseAsync(run, [baseStrategy.Definition], token, progress: null, classifiedTechnical: true);
+        return (strategy, path, progress) => DispatchPreparedAsync(run, [strategy], DateTimeOffset.UtcNow, path,
+            market, token, progress, membership, universePromotionEvidence: null, resolveTechnicalScreen: false, classifiedTechnical: technical);
+    }
+
+    /// <summary>Preserves the isolated execution workspace and verifies any membership supplied through the public replay path.</summary>
+    private async Task<BacktestResult> DispatchPreparedAsync(
+        BacktestRunConfig run, StrategyDefinition[] strategies, DateTimeOffset startedAt, string resultPath,
+        PreparedBacktestMarket preparedMarket, CancellationToken cancellationToken, IProgress<BacktestProgress>? progress,
+        UniverseMembership? universeMembership, UniversePromotionEvidence? universePromotionEvidence, bool resolveTechnicalScreen,
+        bool classifiedTechnical = false)
+    {
+        run = FreezeRollingEnd(run);
+        var technical = classifiedTechnical ? strategies : strategies.Where(RequiresTechnicalScreen).ToArray();
+        if (technical.Length > 0)
+        {
+            RequireScreenForTechnicalStrategies(run, technical);
+            var (_, start, end) = ResolveWindow(run.TimeWindow);
+            if (preparedMarket.EvaluationStart != start || preparedMarket.WindowStart != start || preparedMarket.WindowEnd != end)
+                throw new InvalidDataException("The prepared market window differs from the frozen technical backtest screen window.");
+        }
         if (_transientArtifactRoot is null || eventBindingFromConfig)
         {
             var workspace = CreateWorkspace(run, resultPath);
             workspace.Runner._validatedRuntimeStrategies = _validatedRuntimeStrategies;
-            return await workspace.ExecuteAsync(() => workspace.Runner.RunPreparedCoreAsync(
-                workspace.Run, strategies, startedAt, workspace.ResultPath, preparedMarket, cancellationToken,
-                progress, universeMembership, universePromotionEvidence));
+            return await workspace.ExecuteAsync(() => ExecuteAsync(workspace.Runner, workspace.Run, workspace.ResultPath));
         }
-        return await RunPreparedCoreAsync(run, strategies, startedAt, resultPath, preparedMarket,
-            cancellationToken, progress, universeMembership, universePromotionEvidence);
+        return await ExecuteAsync(this, run, resultPath);
+
+        // An external caller's membership and promotion evidence never grant technical entry or promotion.
+        async Task<BacktestResult> ExecuteAsync(BacktestRunner runner, BacktestRunConfig scopedRun, string scopedResultPath)
+        {
+            var membership = universeMembership;
+            var promotion = universePromotionEvidence;
+            if (resolveTechnicalScreen && technical.Length > 0)
+                (scopedRun, membership, promotion) = await runner.ResolveUniverseAsync(scopedRun, strategies, cancellationToken, progress);
+            return await runner.RunPreparedCoreAsync(scopedRun, strategies, startedAt, scopedResultPath, preparedMarket,
+                cancellationToken, progress, membership, promotion);
+        }
     }
 
     /// <summary>Requires retrospective preparation proof before any simulation, then publishes the original selected-data identity.</summary>
@@ -1412,7 +1477,7 @@ public sealed partial class BacktestRunner(
             : run;
 
     /// <summary>Computes evaluation and warmup bounds from the execution's already resolved clock.</summary>
-    private static (DateTimeOffset DataStart, DateTimeOffset EvaluationStart, DateTimeOffset End) ResolveWindow(TimeWindowConfig timeWindow)
+    internal static (DateTimeOffset DataStart, DateTimeOffset EvaluationStart, DateTimeOffset End) ResolveWindow(TimeWindowConfig timeWindow)
     {
         if (timeWindow.Type.Equals("fixed", StringComparison.OrdinalIgnoreCase))
         {

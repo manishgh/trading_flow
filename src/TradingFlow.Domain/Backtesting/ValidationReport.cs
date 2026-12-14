@@ -87,4 +87,8 @@ public sealed record BiasRiskValidation(
     IReadOnlyList<string> Warnings,
     string? UniverseName = null,
     string? UniverseManifestSha256 = null,
-    string? UniverseSelectionMethod = null);
+    string? UniverseSelectionMethod = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    DateOnly? FirstQualifiedScreenSession = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    int? QualifiedScreenSymbols = null);

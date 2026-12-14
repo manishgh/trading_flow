@@ -20,7 +20,13 @@ public sealed partial class AlpacaMarketDataProvider
     public string HistoricalParserVersion => "alpaca_historical_bars_calendar_v1";
 
     /// <summary>Uses the ordinary archived parser with a request-local row allowance checked before every row allocation.</summary>
-    public async Task<HistoricalBarsCapture> CaptureHistoricalBarsAsync(string ticker, string timeframe,
+    public Task<HistoricalBarsCapture> CaptureHistoricalBarsAsync(string ticker, string timeframe,
+        DateTimeOffset startUtc, DateTimeOffset endUtc, long maximumBars, CancellationToken cancellationToken) =>
+        CaptureHistoricalBarsBatchAsync([ticker], timeframe, startUtc, endUtc, maximumBars, cancellationToken);
+
+    /// <summary>Collects archived pages for the ordinary batched bars query, requiring an explicit final page token.</summary>
+    public async Task<HistoricalBarsCapture> CaptureHistoricalBarsBatchAsync(
+        IReadOnlyCollection<string> tickers, string timeframe,
         DateTimeOffset startUtc, DateTimeOffset endUtc, long maximumBars, CancellationToken cancellationToken)
     {
         if (maximumBars <= 0) throw new ArgumentOutOfRangeException(nameof(maximumBars));
@@ -31,7 +37,7 @@ public sealed partial class AlpacaMarketDataProvider
         try
         {
             var bars = new List<OhlcvBar>();
-            await foreach (var bar in GetBarsAsync([ticker], [timeframe], startUtc, endUtc, cancellationToken))
+            await foreach (var bar in GetBarsAsync(tickers, [timeframe], startUtc, endUtc, cancellationToken))
                 bars.Add(bar);
             return new HistoricalBarsCapture(bars, new HistoricalQueryEvidence(started, DateTimeOffset.UtcNow,
                 true, capture.Responses.ToArray()));

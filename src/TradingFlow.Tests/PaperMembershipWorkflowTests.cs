@@ -1,8 +1,10 @@
+using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using TradingFlow.Application.Candidates;
 using TradingFlow.Application.Jobs;
+using TradingFlow.Contracts.Preparation;
 using TradingFlow.Contracts.V1;
 using TradingFlow.Data.Jobs;
 using TradingFlow.Domain.Backtesting;
@@ -79,6 +81,73 @@ public sealed class PaperMembershipWorkflowTests
         Assert.Contains("no unexpired stocks", error.Message, StringComparison.Ordinal);
         await using var context = database.CreateDbContext();
         Assert.Empty(await context.UniversePreviews.ToListAsync());
+    }
+
+    // Frozen preparation keeps its original source receipt, cutoff and expiry when the nightly profile is reviewed.
+    [Fact]
+    public async Task AcceptedPreparation_BindsOriginalEvidenceAndRejectsAnUnrelatedPreview()
+    {
+        await using var database = new CandidateWorkflowTestDatabase();
+        await database.InitializeAsync();
+        var clock = new CandidateWorkflowTestClock(Now);
+        var members = new[] { new UniverseMemberResponse("MSFT", "discovered", [new("finviz", Query,
+            Now.AddMinutes(-3), Now.AddMinutes(2), new string('a', 64), false, "archive-fixture")]) };
+        var preparation = new UniversePreviewResponse(ContractVersions.VersionOne, Guid.NewGuid(), "swing", Now.AddMinutes(-1),
+            Now.AddMinutes(1), String.Empty, members, [], Now.AddMinutes(-2));
+        var handoff = new PreparationHandoff(Guid.NewGuid(), Guid.NewGuid(), preparation.UniverseSnapshotId,
+            preparation.ExpiresAtUtc, Guid.NewGuid(), ["MSFT"], "fixture review");
+        var handoffHash = new string('b', 64);
+        await StoreAsync(preparation, handoffHash);
+        var unrelated = preparation with { UniverseSnapshotId = Guid.NewGuid() };
+        await StoreAsync(unrelated, new string('c', 64));
+
+        var strategy = new StrategyReference("technical.fixture", "1.0.0", new string('d', 64));
+        var nightly = new PaperStrategyScreenReview(strategy, "verified", null, Guid.NewGuid(), new(2026, 12, 14),
+            new(2026, 12, 15), "fixture", new string('e', 64), new string('f', 64), new string('a', 64),
+            new string('b', 64), Now, Now, Now, Now, 3, 2, 1, ["MSFT"]);
+        var screens = new Mock<IPaperScreenReviewProvider>(MockBehavior.Strict);
+        screens.Setup(screen => screen.ReviewAsync(strategy, It.Is<IReadOnlyList<string>>(symbols => symbols.SequenceEqual(new[] { "MSFT" })),
+            It.IsAny<CancellationToken>())).ReturnsAsync(nightly);
+        var service = new UniverseDiscoveryService(Mock.Of<IUniverseSourceResolver>(MockBehavior.Strict), database.Discovery,
+            database.Workflows, database.Workflows, clock, screens.Object);
+        var request = new UniversePreviewRequest(ContractVersions.VersionOne, "swing", null, [],
+            PaperMembershipModes.FixedAtLaunch, strategy, "fixture-handoff");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PreviewAsync(request));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PreviewAcceptedPreparationAsync(
+            request with { Sources = [new("finviz", Query)] }, handoff, handoffHash));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => service.PreviewAcceptedPreparationAsync(
+            request, handoff with { UniverseSnapshotId = unrelated.UniverseSnapshotId }, handoffHash));
+
+        var review = await service.PreviewAcceptedPreparationAsync(request, handoff, handoffHash);
+        Assert.NotEqual(preparation.UniverseSnapshotId, review.UniverseSnapshotId);
+        Assert.Equal(preparation.ExpiresAtUtc, review.ExpiresAtUtc);
+        Assert.Equal(preparation.DecisionCutoffUtc, review.DecisionCutoffUtc);
+        Assert.Equal(members[0].Sources[0], Assert.Single(Assert.Single(review.Members).Sources));
+        Assert.Equal(nightly, review.PaperMembership?.StrategyScreen);
+        var selection = Assert.Single(review.PaperMembership!.Sources);
+        Assert.Equal(preparation.UniverseSnapshotId, selection.DiscoverySnapshotId);
+        Assert.Equal(handoff.WishlistId, selection.WishlistId);
+        var saved = await database.Workflows.GetAsync(review.UniverseSnapshotId);
+        Assert.Equal(review.ContentSha256, UniverseDiscoveryService.ReadPreview(saved!, review.UniverseSnapshotId).ContentSha256);
+
+        clock.Now = preparation.ExpiresAtUtc;
+        var expired = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.PreviewAcceptedPreparationAsync(request, handoff, handoffHash));
+        Assert.Contains("expired", expired.Message);
+        screens.Verify(screen => screen.ReviewAsync(strategy, It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        // Store the original and the same-stock unrelated preview with distinct source request fingerprints.
+        Task StoreAsync(UniversePreviewResponse value, string requestHash)
+        {
+            value = value with { ContentSha256 = UniverseDiscoveryService.ContentHash(value) };
+            return database.Workflows.SaveAsync(new UniversePreviewRecord
+            {
+                UniverseSnapshotId = value.UniverseSnapshotId, Horizon = value.Horizon, RequestSha256 = requestHash,
+                ContentSha256 = value.ContentSha256, ResolvedAtUtc = value.ResolvedAtUtc,
+                ExpiresAtUtc = value.ExpiresAtUtc, PreviewJson = JsonSerializer.Serialize(value)
+            });
+        }
     }
 
     // Confirmation compares the reviewed receipt and survives a new service and elapsed preview expiry.

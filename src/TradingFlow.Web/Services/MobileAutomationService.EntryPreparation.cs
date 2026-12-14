@@ -165,6 +165,7 @@ public sealed partial class MobileAutomationService
     /// resulting per-entry risk scale to order planning. Throws when required timeframe data is unavailable or the
     /// candidate decision does not trigger.
     /// </summary>
+    /// <summary>Evaluates a strategy-gated alert using the already verified paper universe evidence.</summary>
     private async Task<PreparedEntryExecution> PrepareStrategyEntryExecutionAsync(
         BacktestRunConfig runConfig,
         AuthorizedRuntimeStrategy runtimeStrategy,
@@ -214,12 +215,13 @@ public sealed partial class MobileAutomationService
             candidateExpiresAtUtc);
         var universeEvidence = new StrategyEligibilityEvidence(
             true,
-            "mobile_alert_universe",
-            discovery.AggregateId.ToString("N"),
+            session.StrategyScreen is null ? "mobile_alert_universe" : "reviewed_paper_screen",
+            session.StrategyScreen?.EvidenceHash ?? discovery.AggregateId.ToString("N"),
             decisionAtUtc,
             JsonSerializer.Serialize(new
             {
                 eligible = true,
+                session.StrategyScreen,
                 session.Source,
                 session.SourcePackage,
                 session.SourceTitle
@@ -494,9 +496,11 @@ public sealed partial class MobileAutomationService
     private static string[] ResolveRequiredTimeframes(StrategyDefinition strategy) =>
         StrategyDecisionRequestAssembler.ResolveRequiredTimeframes(strategy);
 
+    /// <summary>Keeps the approved discovery receipt on the durable automation run.</summary>
     private static ProductionRun CreateProductionRun(ExecutionRunContext context) => new()
     {
         RunId = context.RunId,
+        UniverseSnapshotId = context.UniverseSnapshotId,
         SchemaVersion = 1,
         ConfigHash = context.ConfigHash,
         CodeVersion = context.CodeVersion,

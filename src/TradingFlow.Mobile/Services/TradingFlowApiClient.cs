@@ -21,12 +21,15 @@ public sealed class TradingFlowApiClient
 
     private readonly CookieContainer cookies = new();
     private long sessionVersion;
+    private PaperUniverseReceipt? approvedPaperUniverse;
     private readonly SemaphoreSlim authenticationGate = new(1, 1);
     private bool changingAuthentication;
     public long SessionVersion => Interlocked.Read(ref sessionVersion);
     public string? CurrentUserName { get; private set; }
+    // Clears paper review ownership when changing accounts or backends.
     private void AdvanceSession(string? userName = null) {
         Interlocked.Increment(ref sessionVersion);CurrentUserName=userName;
+        Volatile.Write(ref approvedPaperUniverse, null);
         httpClient.CancelPendingRequests();streamClient.CancelPendingRequests();SessionChanged?.Invoke(this,EventArgs.Empty);
     }
     private readonly HttpClient httpClient;
@@ -191,8 +194,17 @@ public sealed class TradingFlowApiClient
                 item.CompletedTickerCount, item.TotalTickerCount, item.CurrentTicker, item.RecentEvents)).ToArray()
         };
     }
-    public async Task<BacktestJobSnapshot?> StartPaperRunAsync(StartPaperRunRequest request, CancellationToken cancellationToken = default) =>
-        ToJobCard(await Workflow.StartAsync(request, cancellationToken));
+    private sealed record PaperUniverseReceipt(long SessionVersion, Guid SnapshotId);
+
+    /// <summary>Keeps the accepted review available to strategy notifications on the same connection.</summary>
+    public async Task<BacktestJobSnapshot?> StartPaperRunAsync(StartPaperRunRequest request, CancellationToken cancellationToken = default)
+    {
+        var owner = SessionVersion;
+        var job = await Workflow.StartAsync(request, cancellationToken);
+        if (job.Provenance?.PaperMembership?.StrategyScreen is not null && owner == SessionVersion)
+            Volatile.Write(ref approvedPaperUniverse, new(owner, request.UniverseSnapshotId));
+        return ToJobCard(job);
+    }
 
     public async Task CancelPaperJobAsync(Guid jobId, CancellationToken cancellationToken = default) =>
         await Workflow.CancelAsync(jobId, cancellationToken);
@@ -202,8 +214,12 @@ public sealed class TradingFlowApiClient
         await EnsureSuccessAsync(response, cancellationToken);
     }
 
+    /// <summary>Forwards the accepted review ID. The server independently checks its strategy, membership and session.</summary>
     public async Task<MobileAutomationSessionSnapshot?> StartAutomationEntryAsync(MobileAutomationStartRequest request, CancellationToken cancellationToken = default)
     {
+        var review = Volatile.Read(ref approvedPaperUniverse);
+        if (request.EntryMode != "operator_direct" && request.ReviewedUniverseSnapshotId is null && review?.SessionVersion == SessionVersion)
+            request = request with { ReviewedUniverseSnapshotId = review.SnapshotId };
         using var response = await httpClient.PostAsJsonAsync($"{BaseUrl}/api/v1/automation/entry", request, cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<MobileAutomationSessionSnapshot>(cancellationToken);

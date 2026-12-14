@@ -14,7 +14,8 @@ namespace TradingFlow.Web.Services;
 
 public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunConfigWriter writer, SimpleYamlReader reader,
     TradingFlow.Domain.Execution.IOperationalTradingLimitStore tradingLimits,
-    TradingFlow.Backtesting.ConfiguredDataProviders? dataProviders = null, ResearchScreenSources? researchScreens = null) : IWorkflowRunConfiguration
+    TradingFlow.Backtesting.ConfiguredDataProviders? dataProviders = null, ResearchScreenSources? researchScreens = null,
+    PaperScreenReviewService? paperScreens = null) : IWorkflowRunConfiguration
 {
     /// <summary>
     /// Re-reads the research screen named by the source preview, refusing it when its manifest or ranked list differs from
@@ -25,10 +26,16 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         CancellationToken token)
     {
         var (screen, reference) = await ReadResearchScreenAsync(source, token);
+        RequireResearchScreenDefinition(request, source.Horizon, screen.Name, screen.Manifest, screen.RankedListSha256);
         var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
         var from = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(request.TestWindowStartUtc, zone).DateTime);
         var to = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(request.TestWindowEndUtc.AddTicks(-1), zone).DateTime);
-        return new(reference, screen.PoolSymbols(from, to), screen.EligibleSpan(from, to).StockSessions);
+        var (firstEligible, stockSessions) = screen.EligibleSpan(from, to);
+        var memberDates = screen.IsRanked
+            ? screen.Members.Where(member => member.Session >= from && member.Session <= to).Select(member => member.Session)
+            : firstEligible.Values;
+        var firstMemberSession = memberDates.Select(day => (DateOnly?)day).Min();
+        return new(reference, screen.PoolSymbols(from, to), stockSessions, firstMemberSession);
     }
 
     /// <summary>
@@ -47,11 +54,22 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
     }
 
     /// <summary>Identifies the source's exact manifests without opening member observations before admission.</summary>
-    public Task<ResearchScreenReference> ResolveResearchScreenReferenceAsync(UniversePreviewResponse source, CancellationToken token)
+    public Task<ResearchScreenReference> ResolveResearchScreenReferenceAsync(StartBacktestRequest request, UniversePreviewResponse source,
+        string? strategyHorizon, CancellationToken token)
     {
         var screens = researchScreens ?? throw new InvalidOperationException("Research screens are not available in this host.");
         var (name, manifestSha, rankedSha) = FrozenScreenIdentity(source);
-        return screens.ResolveReferenceFromMetadataAsync(name, manifestSha, rankedSha, token);
+        return screens.ResolveReferenceFromMetadataAsync(name, manifestSha, rankedSha, token,
+            manifest => RequireResearchScreenDefinition(request, strategyHorizon ?? source.Horizon, name, manifest, rankedSha));
+    }
+
+    /// <summary>Validates the historical rule against the exact selected review horizon and replay clock.</summary>
+    private static void RequireResearchScreenDefinition(StartBacktestRequest request, string horizon, string name,
+        TradingFlow.Engine.Universe.ResearchScreenManifest manifest, string membershipSha)
+    {
+        if (request.Strategies.Any(strategy => StrategyArtifactIdentity.UsesTechnicalNamespace(strategy.StrategyId)))
+            TradingFlow.Backtesting.HistoricalScreenAdmission.RequireDefinition(name, manifest, membershipSha,
+                request.TestWindowStartUtc, request.TestWindowEndUtc, horizon == "day", request.ExecutionReplayPolicyId);
     }
 
     /// <summary>Extracts the one immutable source identity already recorded by the stock preview.</summary>
@@ -373,6 +391,7 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
     }
 
     /// <summary>Writes the reviewed source identities without reading the editable sources again at confirmation.</summary>
+    /// <summary>Revalidates the reviewed session before writing the immutable paper request's runtime files.</summary>
     public async Task<IReadOnlyList<string>> WriteAsync(StartPaperRunRequest request, UniversePreviewResponse universe, string uniqueName, CancellationToken token)
     {
         var limits = await tradingLimits.GetAsync(request.Mode, token);
@@ -382,6 +401,10 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         var wishlist = universe.Members.Where(item => item.Sources.Any(source => source.SourceKind == DiscoverySourceKinds.Wishlist)).Select(item => item.Symbol).ToArray();
         var screener = universe.Members.Where(item => item.Sources.Any(source => source.SourceKind is "screener" or DiscoverySourceKinds.Finviz)).Select(item => item.Symbol).ToArray();
         var review = universe.PaperMembership;
+        if (paperScreens is not null)
+            await paperScreens.RequireCurrentAsync(request.Strategy, review?.StrategyScreen, token);
+        else if (StrategyArtifactIdentity.UsesTechnicalNamespace(request.Strategy.StrategyId))
+            throw new InvalidOperationException("The after-close screen verifier is unavailable. Technical paper runs require a verified review.");
         var group = review?.Sources.SingleOrDefault(source => source.SourceKind == DiscoverySourceKinds.Wishlist);
         var screen = review?.Sources.SingleOrDefault(source => source.SourceKind == DiscoverySourceKinds.Finviz);
         var hasGroup = group is not null || wishlist.Length > 0;

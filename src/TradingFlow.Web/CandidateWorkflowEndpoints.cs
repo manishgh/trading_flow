@@ -1,4 +1,6 @@
+using System.Security.Claims;
 using TradingFlow.Application.Candidates;
+using TradingFlow.Application.Preparation;
 using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Persistence;
 
@@ -7,18 +9,27 @@ namespace TradingFlow.Web;
 /// <summary>Application workflow routes; the calling group supplies operator authorization.</summary>
 public static class CandidateWorkflowEndpoints
 {
+    /// <summary>Maps authenticated discovery and candidate routes, including the owner-bound preparation review.</summary>
     public static RouteGroupBuilder MapCandidateWorkflowEndpoints(this RouteGroupBuilder group)
     {
         group.MapPost("/universes/preview", async (
             UniversePreviewRequest request,
             IUniverseDiscoveryService workflow,
+            HttpContext context,
             CancellationToken cancellationToken) =>
         {
             try
             {
-                return Results.Ok(await workflow.PreviewAsync(request, cancellationToken));
+                if (request.PaperPreparationKey is not { } key)
+                    return Results.Ok(await workflow.PreviewAsync(request, cancellationToken));
+
+                var owner = context.User.FindFirstValue(ClaimTypes.NameIdentifier)
+                    ?? throw new InvalidOperationException("Sign in again to review accepted preparation evidence.");
+                var preparation = context.RequestServices.GetRequiredService<PreparationService>();
+                var (handoff, hash) = await preparation.ReadAcceptedHandoffAsync(owner, key, cancellationToken);
+                return Results.Ok(await workflow.PreviewAcceptedPreparationAsync(request, handoff, hash, cancellationToken));
             }
-            catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException)
+            catch (Exception exception) when (exception is InvalidOperationException or InvalidDataException or KeyNotFoundException)
             {
                 return Results.BadRequest(new ApiErrorResponse(
                     ContractVersions.VersionOne,

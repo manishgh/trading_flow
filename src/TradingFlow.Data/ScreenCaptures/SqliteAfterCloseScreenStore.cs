@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Universe;
 
 namespace TradingFlow.Data.ScreenCaptures;
@@ -26,6 +27,8 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
     public async Task SaveAsync(SealedAfterCloseScreen snapshot, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
+        if (snapshot.EvidenceHash is not null && snapshot.GetEvidenceRejection() is { } rejection)
+            throw new InvalidDataException(rejection);
         await EnsureSchemaAsync(cancellationToken);
 
         await using var conn = new SqliteConnection(connectionString);
@@ -40,11 +43,11 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
                 INSERT INTO AfterCloseScreenRuns (
                     RunId, TargetSessionDate, CapturedAtUtc, Status, FailureReason,
                     FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson,
-                    SourceSessionDate, CompletedAtUtc)
+                    SourceSessionDate, CompletedAtUtc, EvidenceJson, EvidenceHash)
                 VALUES (
                     @runId, @targetDate, @capturedAt, @status, @failureReason,
                     @archiveRef, @payloadSha, @totalRows, @breadthJson, @profilesMetaJson,
-                    @sourceDate, @completedAt);
+                    @sourceDate, @completedAt, @evidenceJson, @evidenceHash);
                 """;
             cmd.Parameters.AddWithValue("@runId", snapshot.RunId.ToString("D"));
             cmd.Parameters.AddWithValue("@targetDate", snapshot.TargetSessionDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -62,7 +65,10 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
                 p.AlpacaVerifiedCount,
                 p.Status,
                 p.FailureReason,
-                p.ProfileHash)).ToArray();
+                p.ProfileHash,
+                p.StrategyIdentities,
+                p.MembershipHash,
+                p.RetryableFailure)).ToArray();
             cmd.Parameters.AddWithValue("@profilesMetaJson", JsonSerializer.Serialize(metas, JsonOptions));
             cmd.Parameters.AddWithValue("@sourceDate", snapshot.SourceSessionDate is { } src
                 ? src.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
@@ -70,6 +76,10 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
             cmd.Parameters.AddWithValue("@completedAt", snapshot.CompletedAtUtc is { } comp
                 ? comp.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
                 : DBNull.Value);
+            cmd.Parameters.AddWithValue("@evidenceJson", snapshot.Evidence is null
+                ? DBNull.Value
+                : JsonSerializer.Serialize(snapshot.Evidence, JsonOptions));
+            cmd.Parameters.AddWithValue("@evidenceHash", (object?)snapshot.EvidenceHash ?? DBNull.Value);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -114,10 +124,10 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
         cmd.CommandText = """
             SELECT RunId, TargetSessionDate, CapturedAtUtc, Status, FailureReason,
                    FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson,
-                   SourceSessionDate, CompletedAtUtc
+                   SourceSessionDate, CompletedAtUtc, EvidenceJson, EvidenceHash
             FROM AfterCloseScreenRuns
             WHERE TargetSessionDate = @targetDate
-            ORDER BY CapturedAtUtc DESC
+            ORDER BY (julianday(CapturedAtUtc) IS NULL), CapturedAtUtc DESC, rowid DESC
             LIMIT 1;
             """;
         cmd.Parameters.AddWithValue("@targetDate", targetSessionDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -135,15 +145,15 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
         cmd.CommandText = """
             SELECT RunId, TargetSessionDate, CapturedAtUtc, Status, FailureReason,
                    FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson,
-                   SourceSessionDate, CompletedAtUtc
+                   SourceSessionDate, CompletedAtUtc, EvidenceJson, EvidenceHash
             FROM AfterCloseScreenRuns
-            ORDER BY CapturedAtUtc DESC
+            ORDER BY (julianday(CapturedAtUtc) IS NULL), CapturedAtUtc DESC, rowid DESC
             LIMIT 1;
             """;
         return await ReadRunAsync(conn, cmd, cancellationToken);
     }
 
-    // Hydrates one run row plus its ordered StrategyScreenMembers rows.
+    // Hydrates a run for inspection even when its stored clocks or profile metadata cannot authorize use.
     private static async Task<SealedAfterCloseScreen?> ReadRunAsync(
         SqliteConnection conn,
         SqliteCommand runCmd,
@@ -161,6 +171,9 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
         ProfileMeta[] metas;
         DateOnly? sourceDate;
         DateTimeOffset? completedAt;
+        AfterCloseScreenEvidence? evidence;
+        string? evidenceHash;
+        string? malformedMetadata = null;
 
         await using (var reader = await runCmd.ExecuteReaderAsync(cancellationToken))
         {
@@ -169,21 +182,40 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
                 return null;
             }
 
-            runId = Guid.Parse(reader.GetString(0));
-            targetDate = DateOnly.ParseExact(reader.GetString(1), "yyyy-MM-dd", CultureInfo.InvariantCulture);
-            capturedAt = DateTimeOffset.Parse(reader.GetString(2), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            var rawRunId = reader.GetString(0);
+            Guid.TryParse(rawRunId, out runId);
+            targetDate = ParseStoredDate(reader.GetString(1)) ?? default;
+            capturedAt = ParseStoredTimestamp(reader.GetString(2)) ?? default;
             status = reader.GetString(3);
             failureReason = reader.IsDBNull(4) ? null : reader.GetString(4);
             archiveRef = reader.IsDBNull(5) ? null : reader.GetString(5);
             payloadSha = reader.IsDBNull(6) ? null : reader.GetString(6);
             totalRows = reader.GetInt32(7);
-            breadth = reader.IsDBNull(8) ? null : JsonSerializer.Deserialize<MarketBreadthObservation>(reader.GetString(8), JsonOptions);
-            metas = JsonSerializer.Deserialize<ProfileMeta[]>(reader.GetString(9), JsonOptions) ?? [];
-            sourceDate = reader.IsDBNull(10) ? null : DateOnly.ParseExact(reader.GetString(10), "yyyy-MM-dd", CultureInfo.InvariantCulture);
-            completedAt = reader.IsDBNull(11) ? null : DateTimeOffset.Parse(reader.GetString(11), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+            sourceDate = reader.IsDBNull(10) ? null : ParseStoredDate(reader.GetString(10));
+            completedAt = reader.IsDBNull(11) ? null : ParseStoredTimestamp(reader.GetString(11));
+            if (runId == Guid.Empty || targetDate == default || capturedAt == default ||
+                sourceDate is null && !reader.IsDBNull(10) || completedAt is null && !reader.IsDBNull(11))
+                malformedMetadata = $"Stored screen '{rawRunId}' has a malformed run ID, session date or timestamp. Run a fresh capture in the eligible window.";
+            evidenceHash = reader.IsDBNull(13) ? null : reader.GetString(13);
+
+            try
+            {
+                breadth = reader.IsDBNull(8) ? null : JsonSerializer.Deserialize<MarketBreadthObservation>(reader.GetString(8), JsonOptions);
+                metas = JsonSerializer.Deserialize<ProfileMeta[]>(reader.GetString(9), JsonOptions) ?? [];
+                evidence = reader.IsDBNull(12) ? null : JsonSerializer.Deserialize<AfterCloseScreenEvidence>(reader.GetString(12), JsonOptions);
+                if (metas.Any(meta => meta is null || String.IsNullOrWhiteSpace(meta.ProfileId) || meta.Strategies is null))
+                    throw new InvalidDataException("A profile header omitted its profile ID or strategy bindings.");
+            }
+            catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidDataException)
+            {
+                breadth = null;
+                evidence = null;
+                metas = [];
+                malformedMetadata ??= "Stored screen metadata is malformed. " + exception.Message;
+            }
         }
 
-        var membersByProfile = new Dictionary<string, List<RankedScreenCandidate>>(StringComparer.OrdinalIgnoreCase);
+        var membersByProfile = new Dictionary<string, List<RankedScreenCandidate>>(StringComparer.Ordinal);
         await using (var memCmd = conn.CreateCommand())
         {
             memCmd.CommandText = """
@@ -202,10 +234,12 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
                     list = [];
                     membersByProfile[pid] = list;
                 }
-                list.Add(new RankedScreenCandidate(
-                    reader.GetString(1),
-                    reader.GetInt32(2),
-                    Decimal.Parse(reader.GetString(3), CultureInfo.InvariantCulture)));
+                if (!Decimal.TryParse(reader.GetString(3), NumberStyles.Number, CultureInfo.InvariantCulture, out var score))
+                {
+                    malformedMetadata ??= $"Stored profile '{pid}' has an invalid member score.";
+                    continue;
+                }
+                list.Add(new RankedScreenCandidate(reader.GetString(1), reader.GetInt32(2), score));
             }
         }
 
@@ -215,15 +249,31 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
             m.FinvizPreFilterCount,
             m.AlpacaVerifiedCount,
             membersByProfile.TryGetValue(m.ProfileId, out var list) ? list : Array.Empty<RankedScreenCandidate>(),
-            String.IsNullOrWhiteSpace(m.Status) ? "succeeded" : m.Status,
+            String.IsNullOrWhiteSpace(m.Status) ? "unverified" : m.Status,
             m.FailureReason,
-            m.ProfileHash)).ToArray();
+            m.ProfileHash,
+            m.StrategyIdentities,
+            m.MembershipHash,
+            m.RetryableFailure)).ToArray();
 
-        return new SealedAfterCloseScreen(
+        var snapshot = new SealedAfterCloseScreen(
             runId, targetDate, capturedAt, status, failureReason,
             archiveRef, payloadSha, totalRows, breadth, profiles,
-            sourceDate, completedAt);
+            sourceDate, completedAt, evidence, evidenceHash);
+        var profileIds = profiles.Select(profile => profile.ProfileId).ToHashSet(StringComparer.Ordinal);
+        var rejection = malformedMetadata ?? (membersByProfile.Keys.Any(profile => !profileIds.Contains(profile))
+            ? "The stored screen contains member rows that do not belong to a profile in its evidence."
+            : snapshot.GetEvidenceRejection());
+        return snapshot with { RejectedEvidenceReason = rejection };
     }
+
+    // Leaves malformed New York session dates unavailable to callers without losing the row being inspected.
+    private static DateOnly? ParseStoredDate(string text) =>
+        DateOnly.TryParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var value) ? value : null;
+
+    // Leaves malformed capture timestamps unavailable while keeping older valid offset timestamps readable.
+    private static DateTimeOffset? ParseStoredTimestamp(string text) =>
+        DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var value) ? value : null;
 
     // Configures busy timeout and durable synchronous mode on standalone SQLite connections.
     private static async Task ConfigurePragmasAsync(SqliteConnection conn, CancellationToken cancellationToken)
@@ -261,7 +311,9 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
                         BreadthJson TEXT NULL,
                         ProfilesMetaJson TEXT NOT NULL,
                         SourceSessionDate TEXT NULL,
-                        CompletedAtUtc TEXT NULL
+                        CompletedAtUtc TEXT NULL,
+                        EvidenceJson TEXT NULL,
+                        EvidenceHash TEXT NULL
                     );
                     CREATE INDEX IF NOT EXISTS IX_AfterCloseScreenRuns_TargetDate
                         ON AfterCloseScreenRuns (TargetSessionDate, CapturedAtUtc DESC);
@@ -305,6 +357,8 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
 
         await TryAddColumnAsync(conn, tx, existing, "SourceSessionDate", "TEXT NULL", cancellationToken);
         await TryAddColumnAsync(conn, tx, existing, "CompletedAtUtc", "TEXT NULL", cancellationToken);
+        await TryAddColumnAsync(conn, tx, existing, "EvidenceJson", "TEXT NULL", cancellationToken);
+        await TryAddColumnAsync(conn, tx, existing, "EvidenceHash", "TEXT NULL", cancellationToken);
     }
 
     // Executes one additive ALTER TABLE ADD COLUMN if missing, ignoring idempotent duplicate-column races.
@@ -340,5 +394,8 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
         int AlpacaVerifiedCount,
         string? Status = null,
         string? FailureReason = null,
-        string? ProfileHash = null);
+        string? ProfileHash = null,
+        IReadOnlyList<StrategyArtifactIdentity>? StrategyIdentities = null,
+        string? MembershipHash = null,
+        bool RetryableFailure = false);
 }

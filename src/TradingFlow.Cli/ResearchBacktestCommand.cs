@@ -269,7 +269,7 @@ internal static partial class ResearchBacktestCommand
         config = reader.ReadBacktestRun(options.BacktestConfigPath);
         files.EnsureContains(ResearchFileStart.OptimizationInputs(configPath, config, options, includeObservations: false));
         var runner = new BacktestRunner(reader, artifacts);
-        var strategy = StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(runner.ReadResearchStrategy(options.BaseStrategyPath), artifacts);
+        var strategy = runner.ReadResearchRuntimeStrategy(options.BaseStrategyPath);
         var hash = EvidenceCanonicalJson.ComputeSha256(files.Files);
         var start = ResearchFileStart.Optimization("cli-optimization", retryKey ?? hash, "optimization", hash,
             ResearchFileStart.EngineCodeSha256(typeof(ResearchBacktestCommand).Assembly), config, options, strategy);

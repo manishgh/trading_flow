@@ -56,12 +56,13 @@ public sealed class ResearchScreenSources(ProjectPaths paths, IEvidenceCatalog? 
 
     /// <summary>Resolves the same frozen datasets without opening the ranked or eligible member observations.</summary>
     public async Task<ResearchScreenReference> ResolveReferenceFromMetadataAsync(string name, string manifestSha, string membershipSha,
-        CancellationToken token)
+        CancellationToken token, Action<ResearchScreenManifest>? requireDefinition = null)
     {
         var source = catalog ?? throw new InvalidOperationException("The evidence catalog is not available in this host.");
         var (manifest, sha, membership) = PublishedResearchScreen.ReadDefinition(FolderForKey(name), manifestSha);
         if (!membership.Equals(membershipSha, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"The ranked list changed since the plan was saved (research screen '{name}').");
+        requireDefinition?.Invoke(manifest);
         return ResolveReference(name, manifest, sha, membership, await source.FindDatasetsAsync(new(EvidenceDatasetKind.MarketBarsAsTraded), token));
     }
 

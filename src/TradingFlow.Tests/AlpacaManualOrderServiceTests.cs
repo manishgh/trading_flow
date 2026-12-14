@@ -87,7 +87,7 @@ public sealed class AlpacaManualOrderServiceTests
             .ReturnsAsync(new OrderSubmissionResult("broker", "actual-client", Guid.Parse("11111111-1111-1111-1111-111111111111"), fixture.Clock.Now));
         using var service = CreateService(ManualEntryPolicy.StrategyGated, submissions.Object);
         candidate.StrategySemanticVersion = "1.0.0";
-        await service.SubmitStrategyEntryAsync(fixture.Request with { Strategy = fixture.Request.Strategy with { SemanticVersion = "1.0.0" } }, Guid.NewGuid(), candidate, run, CancellationToken.None);
+        await service.SubmitStrategyEntryAsync(fixture.Request with { Strategy = fixture.Request.Strategy with { SemanticVersion = "1.0.0" } }, Guid.NewGuid(), candidate, run, null, CancellationToken.None);
         Assert.NotNull(captured);
         Assert.Null(captured.OperatorOverride);
         Assert.Equal(candidate.CandidateId, captured.Candidate.CandidateId);

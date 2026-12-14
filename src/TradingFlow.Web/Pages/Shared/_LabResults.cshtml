@@ -62,6 +62,14 @@
         <p class="note">Starting capital USD @result.StartingCapital.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)</p>
     }
     <p class="note">Each strategy and stock group has separate capital. Monthly percentages use that month's opening equity. The valuation method is shown for each result; realised closed-trade equity omits changes in open positions. Missing execution or valuation evidence is shown explicitly.</p>
+    @if (result.Validation.BiasRisk is { QualifiedScreenSymbols: { } qualified } screen)
+    {
+        var screenName = screen.UniverseName ?? (screen.UniverseSelectionMethod == "daily_ranking" ? "Daily eligibility and opening-volume ranking" : "Daily eligibility");
+        <p class="note">
+            @screenName · @qualified qualifying stocks.
+            @(screen.FirstQualifiedScreenSession is { } first ? $"First qualifying New York session {first:yyyy-MM-dd}." : "No selected stocks qualified in this window.")
+        </p>
+    }
     @if (lab.MonthlyRows.Count == 0)
     {
         <p class="empty-state">@lab.MonthlyUnavailable</p>

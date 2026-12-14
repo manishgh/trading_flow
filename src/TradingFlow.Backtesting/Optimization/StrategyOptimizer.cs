@@ -36,23 +36,25 @@ public sealed class StrategyOptimizer(SimpleYamlReader yamlReader, BacktestRunne
         if (evaluationCutoffUtc is not null && run.TimeWindow.Type.Equals("rolling", StringComparison.OrdinalIgnoreCase))
             run = run with { TimeWindow = run.TimeWindow with { End = run.TimeWindow.End ?? evaluationCutoffUtc } };
         ValidateConfiguration(config, run);
-        var baseStrategy = runner.ReadResearchStrategy(config.BaseStrategyPath);
+        var source = runner.ReadResearchRuntimeStrategy(config.BaseStrategyPath);
+        BacktestRunner.RequireTechnicalScreen(run, [source]);
         var resultOwner = durableAttemptRoot ?? Path.Combine(run.ResultsRoot, "optimization", config.RunName);
         var workspace = runner.CreateWorkspace(run, Path.Combine(resultOwner, "optimization.json"));
         var scoped = new StrategyOptimizer(yamlReader, workspace.Runner, _artifactWriter);
         return await workspace.ExecuteAsync(() => scoped.OptimizeCoreAsync(optimizationConfigPath, cancellationToken,
-            progress, optimizationProgress, durableAttemptRoot, evaluationCutoffUtc, workspace.Run, baseStrategy, captureResearchEvidence));
+            progress, optimizationProgress, durableAttemptRoot, evaluationCutoffUtc, workspace.Run, source, captureResearchEvidence));
     }
 
     /// <summary>Reuses prepared market state and evaluates one bounded parameter combination at a time.</summary>
     private async Task<OptimizationResult> OptimizeCoreAsync(string optimizationConfigPath, CancellationToken cancellationToken,
         IProgress<BacktestProgress>? progress, IProgress<OptimizationProgress>? optimizationProgress,
-        string? durableAttemptRoot, DateTimeOffset? evaluationCutoffUtc, BacktestRunConfig scopedRun, StrategyDefinition baseStrategy,
+        string? durableAttemptRoot, DateTimeOffset? evaluationCutoffUtc, BacktestRunConfig scopedRun, AuthorizedRuntimeStrategy source,
         bool captureResearchEvidence)
     {
         var startedAt = DateTimeOffset.UtcNow;
         var config = yamlReader.ReadOptimizationConfig(optimizationConfigPath);
         var backtestConfig = scopedRun;
+        var baseStrategy = source.Definition;
 
         var permutationCount = ValidateConfiguration(config, backtestConfig);
         var runs = new List<OptimizationRun>();
@@ -72,6 +74,7 @@ public sealed class StrategyOptimizer(SimpleYamlReader yamlReader, BacktestRunne
                         Stage = $"optimization_{update.Stage}",
                         Message = $"Reusable market state: {update.Message}"
                     })));
+        var runPermutation = await runner.BindPreparedOptimizationAsync(backtestConfig, source, preparedMarket, cancellationToken);
         progress?.Report(BacktestProgress.StageOnly(
             "optimization_prepare_market",
             "Reusable candle and indicator state is ready. Evaluating parameter combinations."));
@@ -110,14 +113,7 @@ public sealed class StrategyOptimizer(SimpleYamlReader yamlReader, BacktestRunne
                         Message = $"{permutationLabel}: {update.Message}"
                     }));
 
-            var result = await runner.RunPreparedAsync(
-                backtestConfig,
-                new[] { testStrategy },
-                DateTimeOffset.UtcNow,
-                runPath,
-                preparedMarket,
-                cancellationToken,
-                permutationProgress);
+            var result = await runPermutation(testStrategy, runPath, permutationProgress);
 
             var optimizationRun = new OptimizationRun(
                 0,

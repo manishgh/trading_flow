@@ -34,6 +34,7 @@ public sealed record EntryOrderSubmission(
     StrategyArtifactIdentity? ExitPolicyIdentity = null)
 {
     public OrderDecisionReference? DecisionReference { get; init; }
+    public PaperScreenReference? PaperScreen { get; init; }
 }
 
 public sealed record OrderSubmissionResult(
@@ -345,6 +346,7 @@ public sealed class OrderSubmissionService : IOrderSubmissionService
             takeProfitPrice = submission.Order.TakeProfitPrice,
             submission.AllowExtendedHoursTrading,
             strategyIdentity = submission.StrategyIdentity,
+            paperScreen = submission.PaperScreen,
             strategySelectionMode = submission.StrategySelectionMode,
             operatorOverride = submission.OperatorOverride is not null,
             operatorOverrideActor = submission.OperatorOverride?.Actor,

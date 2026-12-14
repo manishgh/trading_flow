@@ -25,6 +25,7 @@ public static class ResearchFileStart
     public static FrozenResearchStart Portfolio(string route, string key, string executionId, string inputSha256,
         string codeSha256, BacktestRunConfig run, IReadOnlyList<AuthorizedRuntimeStrategy> strategies)
     {
+        BacktestRunner.RequireTechnicalScreen(run, strategies);
         var variants = strategies.Select(strategy => Variant(run, strategy.Identity, strategy.Definition,
             EvidenceCanonicalJson.ComputeSha256(strategy.Identity), inputSha256, null, null)).ToArray();
         return new(ResearchStartIdentity.StartId(route, key), ResearchStartKind.Portfolio, inputSha256, codeSha256, variants,
@@ -35,6 +36,7 @@ public static class ResearchFileStart
     public static FrozenResearchStart Optimization(string route, string key, string executionId, string inputSha256,
         string codeSha256, BacktestRunConfig run, OptimizationConfig optimization, AuthorizedRuntimeStrategy baseStrategy)
     {
+        BacktestRunner.RequireTechnicalScreen(run, [baseStrategy]);
         var permutations = StrategyOptimizer.FreezePermutations(optimization, run);
         var variants = permutations.Select((parameters, index) => Variant(run, baseStrategy.Identity, baseStrategy.Definition,
             OptimizationVariantKey(index, parameters), inputSha256,

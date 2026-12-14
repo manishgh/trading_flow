@@ -87,7 +87,8 @@ public sealed class BollingerSqueezeRecipeTests
 
         var openingRange = artifacts
             .Where(artifact => artifact.Identity.StrategyId == "technical.opening-range-breakout").ToArray();
-        Assert.Equal(3, openingRange.Length);
+        Assert.Equal(new[] { "1.2.0", "2.0.0", "2.1.0", "3.0.0" },
+            openingRange.Select(artifact => artifact.Identity.SemanticVersion).Order(StringComparer.Ordinal));
         Assert.All(openingRange, artifact => {
             Assert.Null(catalog.GetDisabledReason(artifact));
             Assert.Contains(selectable, item => item.Identity == artifact.Identity);

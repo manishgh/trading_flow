@@ -2,6 +2,8 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
+using TradingFlow.Domain.Strategies;
+using TradingFlow.Engine.Universe;
 
 namespace TradingFlow.Engine.Execution;
 
@@ -107,6 +109,7 @@ public sealed class OrderDispatchService : IOrderDispatchService
     private readonly IEntryAdmissionControl? admission;
     private readonly IBrokerMutationCoordinator brokerMutations;
     private readonly AccountLossGuard? lossGuard;
+    private readonly IAfterCloseScreenVerifier? paperScreens;
     private readonly string ownerId =
         $"{Environment.MachineName}:{Environment.ProcessId}:{Guid.NewGuid():N}";
 
@@ -123,7 +126,8 @@ public sealed class OrderDispatchService : IOrderDispatchService
         ILogger<OrderDispatchService> logger,
         IEntryAdmissionControl? admission = null,
         IBrokerMutationCoordinator? brokerMutations = null,
-        AccountLossGuard? lossGuard = null)
+        AccountLossGuard? lossGuard = null,
+        IAfterCloseScreenVerifier? paperScreens = null)
     {
         this.intents = intents;
         this.dispatches = dispatches;
@@ -137,6 +141,7 @@ public sealed class OrderDispatchService : IOrderDispatchService
         this.brokerMutations = brokerMutations ?? new BrokerMutationCoordinator();
         this.admission = admission;
         this.lossGuard = lossGuard;
+        this.paperScreens = paperScreens;
     }
 
     public async Task<OrderSubmissionResult> DispatchAsync(
@@ -366,6 +371,9 @@ public sealed class OrderDispatchService : IOrderDispatchService
             $"dispatch {intent.Kind} {intent.ClientOrderId}");
         try
         {
+            if (intent.Kind == OrderIntentKind.StrategyEntry &&
+                (paperScreens is not null || StrategyArtifactIdentity.IsTechnicalStrategyId(intent.StrategyId)))
+                await RequireCurrentScreenAsync(intent, cancellationToken);
             intent = await dispatches.RecordDispatchAttemptAsync(
                 intent.IntentId,
                 lease.LeaseToken,
@@ -537,6 +545,50 @@ public sealed class OrderDispatchService : IOrderDispatchService
             intent.IntentId,
             acknowledged.Snapshot.BrokerTimestampUtc ?? receipt.BrokerAcceptedAtUtc,
             ResolveSubmittedOutsideRegularHours(intent.RequestJson));
+    }
+
+    /// <summary>After broker lookup, denies a first POST when the stored review no longer matches session, strategy or member proof.</summary>
+    private async Task RequireCurrentScreenAsync(OrderIntentRecord intent, CancellationToken cancellationToken)
+    {
+        PaperScreenReference? reference = null;
+        StrategyArtifactIdentity? strategy = null;
+        try
+        {
+            using var request = JsonDocument.Parse(intent.RequestJson);
+            if (request.RootElement.TryGetProperty("paperScreen", out var proof))
+                reference = proof.Deserialize<PaperScreenReference>();
+            if (request.RootElement.TryGetProperty("strategyIdentity", out var approved))
+                strategy = approved.Deserialize<StrategyArtifactIdentity>();
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException or InvalidOperationException)
+        {
+            throw new PaperEntryDispatchBlockedException(intent.IntentId, PaperScreenEntry.ReviewRequired,
+                "The durable entry has unreadable strategy or screen review evidence. Review the current session again.");
+        }
+
+        if (reference is null || strategy is null || strategy.StrategyId != intent.StrategyId ||
+            reference.TargetSessionDate != intent.SessionDate)
+            throw new PaperEntryDispatchBlockedException(intent.IntentId, PaperScreenEntry.ReviewRequired,
+                $"The durable entry requires a verified review for {intent.StrategyId} on the New York session {intent.SessionDate:yyyy-MM-dd}.");
+
+        if (paperScreens is null)
+            throw new PaperEntryDispatchBlockedException(intent.IntentId, PaperScreenEntry.Unavailable,
+                "The after-close screen verifier is unavailable. New technical entries require a verified capture.");
+
+        VerifiedAfterCloseScreen evidence;
+        try
+        {
+            evidence = await paperScreens.LoadAsync(timeProvider.GetUtcNow(), nextSessionForReview: false, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(exception, "Could not verify the current New York screen before dispatching {IntentId}.", intent.IntentId);
+            throw new PaperEntryDispatchBlockedException(intent.IntentId, PaperScreenEntry.Unavailable,
+                "The after-close screen could not be read. New entries require a verified capture.");
+        }
+        var refusal = PaperScreenEntry.Check(evidence, reference, strategy, intent.Symbol, out var detail);
+        if (refusal is not null)
+            throw new PaperEntryDispatchBlockedException(intent.IntentId, refusal, detail ?? refusal);
     }
 
     private static string AcknowledgementJournalBlockSource(Guid intentId) =>

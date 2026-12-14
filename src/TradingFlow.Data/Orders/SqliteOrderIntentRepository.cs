@@ -298,7 +298,7 @@ public sealed partial class SqliteOrderIntentRepository : IOrderIntentRepository
 
         var owningRun = await context.ProductionRuns
             .Where(record => record.RunId == intent.RunId)
-            .Select(record => new { record.Status, record.Profile })
+            .Select(record => new { record.Status, record.Profile, record.UniverseSnapshotId })
             .SingleAsync(cancellationToken);
         if (intent.Kind is OrderIntentKind.StrategyEntry or OrderIntentKind.OperatorEntry &&
             !owningRun.Status.Equals("running", StringComparison.Ordinal))
@@ -335,7 +335,8 @@ public sealed partial class SqliteOrderIntentRepository : IOrderIntentRepository
             if (intent.DispatchAttemptCount == 0)
             {
                 await RequirePaperEntryAuthorityAsync(context,
-                    new(intentId, intent.RunId, intent.Kind, intent.CandidateId, intent.CandidateTriggeredVersion, intent.Symbol),
+                    new(intentId, intent.RunId, intent.Kind, intent.CandidateId, intent.CandidateTriggeredVersion, intent.Symbol,
+                        owningRun.UniverseSnapshotId, intent.StrategyId, intent.RequestJson),
                     beforePost: true, cancellationToken);
                 await RequireAccountLossPermissionAsync(context, owningRun.Profile, intent.AccountId, intent.SessionDate,
                     intent.IntentId, nowUtc, cancellationToken);
@@ -728,7 +729,8 @@ public sealed partial class SqliteOrderIntentRepository : IOrderIntentRepository
             if (reservation.Kind == OrderIntentKind.OperatorEntry)
             {
                 await RequirePaperEntryAuthorityAsync(context,
-                    new(reservation.IntentId, run.RunId, reservation.Kind, null, null, reservation.Symbol),
+                    new(reservation.IntentId, run.RunId, reservation.Kind, null, null, reservation.Symbol,
+                        run.UniverseSnapshotId, reservation.StrategyId, reservation.RequestJson),
                     beforePost: false, cancellationToken);
                 await ReservePortfolioRiskAsync(
                     context,
@@ -795,7 +797,8 @@ public sealed partial class SqliteOrderIntentRepository : IOrderIntentRepository
                 }
 
                 await RequirePaperEntryAuthorityAsync(context,
-                    new(reservation.IntentId, run.RunId, reservation.Kind, candidateId, reservation.CandidateExpectedVersion, reservation.Symbol),
+                    new(reservation.IntentId, run.RunId, reservation.Kind, candidateId, reservation.CandidateExpectedVersion, reservation.Symbol,
+                        run.UniverseSnapshotId, reservation.StrategyId, reservation.RequestJson),
                     beforePost: false, cancellationToken);
                 await ReservePortfolioRiskAsync(
                     context,

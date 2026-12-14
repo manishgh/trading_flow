@@ -708,24 +708,14 @@ public sealed class SharedMultiBookReplayTests
         }
     }
 
-    // Loads an authorized backtest runtime strategy from the repository catalog, optionally deriving an ungated variant for synthetic tests.
+    // Copies the real recipe and execution profile into this synthetic replay's fixture identity.
     private static AuthorizedRuntimeStrategy LoadAuthorized(StrategyArtifactCatalog catalog, string strategyId, string version, bool stripRegime = false)
     {
         var artifact = catalog.GetSnapshot().ExecutableArtifacts.Single(item =>
             item.Identity.StrategyId == strategyId &&
             item.Identity.SemanticVersion == version);
-        if (stripRegime)
-        {
-            artifact = catalog.CreateDerivedArtifact(
-                artifact,
-                artifact.ResolvedStrategy with { Regime = null },
-                $"{version}-test-gate-off.1");
-        }
-        return new AuthorizedRuntimeStrategy(
-            artifact.Identity,
-            StrategySelectionMode.Backtest,
-            artifact.ResolvedStrategy,
-            artifact.AdmissionProfile);
+        var definition = stripRegime ? artifact.ResolvedStrategy with { Regime = null } : artifact.ResolvedStrategy;
+        return TestRepository.DiagnosticRuntime(artifact, definition, stripRegime ? $"{version}-test-gate-off.1" : version);
     }
 
     // Builds a realistic swing BacktestRunConfig from the real repository swing-backtest-profile.yaml.

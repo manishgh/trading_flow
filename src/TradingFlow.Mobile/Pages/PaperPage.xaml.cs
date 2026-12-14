@@ -336,7 +336,7 @@ public partial class PaperPage : ContentPage, IQueryAttributable
         }
     }
 
-    /// <summary>Retains an uncertain command for the same owner, and prevents late acceptance from restoring a prior account's run.</summary>
+    /// <summary>Reviews the exact nightly screen before confirmation and retains uncertain commands for the same account.</summary>
     private async void OnStartPaperRun(object? sender, EventArgs e)
     {
         var token = pageLifetime?.Token ?? new CancellationToken(true);
@@ -356,27 +356,36 @@ public partial class PaperPage : ContentPage, IQueryAttributable
             if (pendingRequest is null)
             {
                 var sources = new List<UniverseSourceSelectionRequest>();
-                if (WishlistPicker.SelectedItem is MobileWishlistResponse wishlist)
-                    sources.Add(new("wishlist", wishlist.Id.ToString(), wishlist.Id));
-                if (!String.IsNullOrWhiteSpace(ScreenerEntry.Text))
-                    sources.Add(new("finviz", ScreenerEntry.Text.Trim(), Query: ScreenerEntry.Text.Trim()));
-                Guid universeId;
-                if(preparationKey is not null) {
-                    var accepted=await api.Workflow.AcceptedPreparationAsync(preparationKey, token);
-                    RequireCurrentOwner(version, token);
-                    if(DateTimeOffset.UtcNow>=accepted.ExpiresAtUtc)throw new InvalidOperationException("Preparation expired. Collect a new morning review.");
-                    universeId=accepted.UniverseSnapshotId;
-                } else {
-                    var preview = await api.Workflow.PreviewAsync(new(ContractVersions.VersionOne,"swing",null,sources), token);
-                    RequireCurrentOwner(version, token);
-                    universeId = preview.UniverseSnapshotId;
+                if (preparationKey is null)
+                {
+                    if (WishlistPicker.SelectedItem is MobileWishlistResponse wishlist)
+                        sources.Add(new("wishlist", wishlist.Id.ToString(), wishlist.Id));
+                    if (!String.IsNullOrWhiteSpace(ScreenerEntry.Text))
+                        sources.Add(new("finviz", ScreenerEntry.Text.Trim(), Query: ScreenerEntry.Text.Trim()));
                 }
+                var identity = new StrategyReference(strategy.ArtifactStrategyId, strategy.SemanticVersion, strategy.ContentSha256);
+                var preview = await api.Workflow.PreviewAsync(new(ContractVersions.VersionOne, "swing", null, sources,
+                    PaperMembershipModes.FixedAtLaunch, identity, preparationKey), token);
+                RequireCurrentOwner(version, token);
+                var review = preview.PaperMembership?.StrategyScreen;
+                if (review?.Status is not ("verified" or "verified_empty"))
+                    throw new InvalidOperationException(review?.RefusalReason ?? "A verified after-close screen is required for the selected strategy.");
+                var eligible = review.EligibleSymbols.Count == 0 ? "No selected stocks qualified."
+                    : String.Join(", ", review.EligibleSymbols.Take(25)) +
+                      (review.EligibleSymbols.Count > 25 ? $" and {review.EligibleSymbols.Count - 25} more" : ".");
+                var confirmed = await DisplayAlertAsync("Review paper entries",
+                    $"{review.ProfileId} for the New York session {review.TargetSessionDate:yyyy-MM-dd}. " +
+                    $"Source session {review.SourceSessionDate:yyyy-MM-dd}. {review.MemberCount} verified members, " +
+                    $"{review.EligibleSymbols.Count} in the selected stocks. {eligible}", "Start run", "Cancel");
+                RequireCurrentOwner(version, token);
+                if (!confirmed) return;
                 pendingRequest = new(ContractVersions.VersionOne,
                     String.IsNullOrWhiteSpace(RunNameEntry.Text) ? $"paper_{DateTimeOffset.UtcNow:yyyyMMdd_HHmmss}" : RunNameEntry.Text.Trim(),
-                    universeId, new(strategy.ArtifactStrategyId, strategy.SemanticVersion, strategy.ContentSha256),
+                    preview.UniverseSnapshotId, identity,
                     NewsCheck.IsChecked, AllowExtendedHoursTradingCheck.IsChecked, EntryOrderTypePicker.SelectedItem?.ToString() ?? "limit",
                     OrderExpirationPicker.SelectedItem?.ToString() ?? "day", "strategy_validated", Guid.NewGuid().ToString("N"),
-                    PaperModePicker.SelectedIndex == 1 ? "paper_experiment" : "paper_shadow", config.FileName);
+                    PaperModePicker.SelectedIndex == 1 ? "paper_experiment" : "paper_shadow", config.FileName,
+                    preview.PaperMembership!.Mode, preview.ContentSha256);
             }
             var command = pendingRequest;
             var job = await api.StartPaperRunAsync(command, token);
@@ -391,6 +400,12 @@ public partial class PaperPage : ContentPage, IQueryAttributable
             }
         }
         catch (OperationCanceledException) { }
+        catch (HttpRequestException exception) when (exception.StatusCode == System.Net.HttpStatusCode.BadRequest)
+        {
+            if (!IsCurrentOwner(version, token)) return;
+            pendingRequest = null;
+            await DisplayAlertAsync("Paper", exception.Message + " Review again before starting.", "OK");
+        }
         catch (Exception exception)
         {
             if (!IsCurrentOwner(version, token)) return;

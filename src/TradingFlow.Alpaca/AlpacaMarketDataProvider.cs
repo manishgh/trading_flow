@@ -297,10 +297,11 @@ public sealed partial class AlpacaMarketDataProvider :
         while (retryCount < 3)
         {
             HttpResponseMessage response;
+            DateTimeOffset? requestedAtUtc = null;
             try
             {
                 response = await TradingFlow.Domain.Logging.ApiProfiler.ProfileAsync("Alpaca", url, "GET",
-                    () => _bulkhead.ExecuteAsync(ct => client.GetAsync(url, ct), cancellationToken));
+                    () => _bulkhead.ExecuteAsync(DispatchQueryAsync, cancellationToken));
             }
             catch (Polly.Bulkhead.BulkheadRejectedException)
             {
@@ -313,7 +314,11 @@ public sealed partial class AlpacaMarketDataProvider :
             {
                 // GetAsync has buffered the full body; run cancellation must not discard this newly received original.
                 var archivedResponse = await archiver.ArchiveAsync(
-                    response, artifactType, cancellationToken: CancellationToken.None);
+                    response, artifactType,
+                    attributes: _historicalCapture.Value is not null && requestedAtUtc is { } dispatched
+                        ? new Dictionary<string, string> { ["requestedAtUtc"] = dispatched.ToString("O", CultureInfo.InvariantCulture) }
+                        : null,
+                    cancellationToken: CancellationToken.None);
                 _historicalCapture.Value?.Responses.Add(archivedResponse.Archive);
                 cancellationToken.ThrowIfCancellationRequested();
                 
@@ -328,6 +333,13 @@ public sealed partial class AlpacaMarketDataProvider :
                 }
 
                 return archivedResponse;
+            }
+
+            // The archive clock for each strict historical page starts at dispatch, after the shared HTTP queue.
+            Task<HttpResponseMessage> DispatchQueryAsync(CancellationToken token)
+            {
+                if (_historicalCapture.Value is not null) requestedAtUtc = DateTimeOffset.UtcNow;
+                return client.GetAsync(url, token);
             }
         }
 

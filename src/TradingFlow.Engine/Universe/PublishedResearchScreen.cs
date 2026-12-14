@@ -141,6 +141,8 @@ public sealed record ResearchScreenManifest(
     public const int CurrentSchemaVersion = 1;
     public const string CodeVersionName = "research-daily-screen-manifest-v1";
     public const string FileName = "screen-manifest.json";
+    public const string EligibleListFileName = "eligible.csv";
+    public const string EligibleCountsFileName = "daily-counts.csv";
     public const string RankedListFileName = "ranked-daily-list.csv";
     public const string RankedCountsFileName = "ranked-daily-counts.csv";
 
@@ -200,7 +202,7 @@ public sealed record ResearchScreenManifest(
 /// </summary>
 public sealed class PublishedResearchScreen
 {
-    private const string EligibleFileName = "eligible.csv";
+    private const string EligibleFileName = ResearchScreenManifest.EligibleListFileName;
     private readonly IReadOnlyDictionary<string, HashSet<DateOnly>> eligibleDays;
 
     private PublishedResearchScreen(string folder, string manifestSha256, ResearchScreenManifest manifest,
@@ -243,7 +245,7 @@ public sealed class PublishedResearchScreen
     /// Reads and verifies a published screen. Refuses a manifest whose SHA-256 differs from <paramref name="expectedManifestSha256"/>
     /// (when given), an output whose bytes differ from the manifest, and a screen without a ranked list.
     /// </summary>
-    public static PublishedResearchScreen Read(string folder, string? expectedManifestSha256 = null)
+    public static PublishedResearchScreen Read(string folder, string? expectedManifestSha256 = null, bool verifyHistoricalMembership = false)
     {
         var full = Path.GetFullPath(folder);
         var (manifest, manifestSha, _) = ReadDefinition(full, expectedManifestSha256);
@@ -253,21 +255,72 @@ public sealed class PublishedResearchScreen
             if (manifest.To >= DateOnly.FromDateTime(lastFullyVisible.DateTime))
                 throw new InvalidDataException("The published screen includes protected membership dates. Use a separately published development-only list.");
         }
+        var membershipFile = manifest.RankingRules is null ? EligibleFileName : ResearchScreenManifest.RankedListFileName;
+        var verified = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var (name, sha) in manifest.Outputs)
         {
-            var actual = ResearchScreenManifest.Sha256(File.ReadAllBytes(Path.Combine(full, name)));
+            var bytes = File.ReadAllBytes(Path.Combine(full, name));
+            var actual = ResearchScreenManifest.Sha256(bytes);
             if (!actual.Equals(sha, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException((expectedManifestSha256 is null ? "The research screen changed after publication: "
                     : "The ranked list changed since the plan was saved: ") + $"'{name}' in research screen " +
                     $"'{Path.GetFileName(full)}' has SHA-256 {actual}, its manifest records {sha}.");
+            if (name == membershipFile || name == ResearchScreenManifest.RankedCountsFileName ||
+                verifyHistoricalMembership && (name == EligibleFileName || name == ResearchScreenManifest.EligibleCountsFileName))
+                verified.Add(name, bytes);
         }
+        var eligible = verified.TryGetValue(EligibleFileName, out var eligibleBytes)
+            ? ReadEligibleDays(eligibleBytes) : new Dictionary<string, HashSet<DateOnly>>();
+        if (verifyHistoricalMembership)
+            RequireEligibleCounts(manifest, verified, eligible);
         if (manifest.RankingRules is null)
-            return new(full, manifestSha, manifest, [], new Dictionary<DateOnly, int>(), ReadEligibleDays(Path.Combine(full, EligibleFileName)));
+            return new(full, manifestSha, manifest, [], new Dictionary<DateOnly, int>(), eligible);
         // The counts file is read only when the manifest fingerprints it; an unlisted file there is never trusted.
-        return new(full, manifestSha, manifest, ReadMembers(Path.Combine(full, ResearchScreenManifest.RankedListFileName)),
-            manifest.Outputs.ContainsKey(ResearchScreenManifest.RankedCountsFileName)
-                ? ReadQualified(Path.Combine(full, ResearchScreenManifest.RankedCountsFileName)) : new Dictionary<DateOnly, int>(),
-            new Dictionary<string, HashSet<DateOnly>>());
+        var members = ReadMembers(verified[membershipFile]);
+        var counts = verified.GetValueOrDefault(ResearchScreenManifest.RankedCountsFileName);
+        if (verifyHistoricalMembership)
+            RequireRankedCounts(manifest, counts, members, eligible);
+        return new(full, manifestSha, manifest, members, counts is null ? new Dictionary<DateOnly, int>() : ReadQualified(counts), eligible);
+    }
+
+    /// <summary>Checks published daily member counts when present and rejects any dated row outside the manifest.</summary>
+    private static void RequireEligibleCounts(ResearchScreenManifest manifest, IReadOnlyDictionary<string, byte[]> verified,
+        IReadOnlyDictionary<string, HashSet<DateOnly>> eligible)
+    {
+        var observed = eligible.Values.SelectMany(days => days).CountBy(day => day).ToDictionary();
+        if (observed.Keys.Any(day => day < manifest.From || day > manifest.To))
+            throw new InvalidDataException("The historical daily screen contains a member outside its declared date range.");
+        if (!verified.TryGetValue(ResearchScreenManifest.EligibleCountsFileName, out var bytes)) return;
+        var counts = ReadCsv(bytes, ResearchScreenManifest.EligibleCountsFileName, "session_date", "eligible")
+            .ToDictionary(row => Date(row[0]), row => Int(row[1]));
+        if (counts.Any(pair => pair.Key < manifest.From || pair.Key > manifest.To || pair.Value != observed.GetValueOrDefault(pair.Key)) ||
+            observed.Keys.Any(day => !counts.ContainsKey(day)))
+            throw new InvalidDataException("The historical daily screen's eligible counts do not match the dated member rows.");
+    }
+
+    /// <summary>Checks that the completed-opening list used only dated eligible stocks and matches its recorded counts.</summary>
+    private static void RequireRankedCounts(ResearchScreenManifest manifest, byte[]? bytes, IReadOnlyList<RankedSessionMember> members,
+        IReadOnlyDictionary<string, HashSet<DateOnly>> eligible)
+    {
+        if (bytes is null)
+            throw new InvalidDataException("The historical opening-volume ranking needs its published dated counts.");
+        var counts = ReadCsv(bytes, ResearchScreenManifest.RankedCountsFileName, "session_date", "qualified", "selected")
+            .ToDictionary(row => Date(row[0]), row => (Qualified: Int(row[1]), Selected: Int(row[2])));
+        var selected = members.ToLookup(member => member.Session);
+        var rules = manifest.RankingRules!;
+        if (counts.Count == 0 || counts.Any(pair => pair.Key < manifest.From || pair.Key > manifest.To ||
+                pair.Value.Selected < 0 || pair.Value.Selected > Math.Min(pair.Value.Qualified, rules.MaxPerSession) ||
+                pair.Value.Selected != selected[pair.Key].Count()) || selected.Any(day => !counts.ContainsKey(day.Key)))
+            throw new InvalidDataException("The historical opening-volume counts do not match the dated ranked members.");
+        foreach (var group in selected)
+        {
+            if (group.Select(member => member.Security.Symbol).Distinct(StringComparer.OrdinalIgnoreCase).Count() != group.Count() ||
+                group.Select(member => member.Security.IssuerId).Distinct(StringComparer.Ordinal).Count() != group.Count() ||
+                !group.Select(member => member.Rank).Order().SequenceEqual(Enumerable.Range(1, group.Count())) ||
+                group.Any(member => !eligible.TryGetValue(member.Security.Symbol, out var days) || !days.Contains(group.Key) ||
+                    member.OpeningVolume <= 0m || member.BaselineVolume <= 0m || member.RelativeVolume < rules.MinRelativeVolume))
+                throw new InvalidDataException($"The opening-volume ranking for {group.Key:yyyy-MM-dd} has inconsistent ranks, volume, or first-stage membership.");
+        }
     }
 
     /// <summary>
@@ -453,51 +506,55 @@ public sealed class PublishedResearchScreen
         .ToDictionary(item => item.Key, item => item.Days, StringComparer.OrdinalIgnoreCase));
 
     /// <summary>Streams eligible.csv (session_date, ticker, ...) into each stock's eligible sessions; a malformed row fails.</summary>
-    private static IReadOnlyDictionary<string, HashSet<DateOnly>> ReadEligibleDays(string path)
+    private static IReadOnlyDictionary<string, HashSet<DateOnly>> ReadEligibleDays(byte[] bytes)
     {
-        using var lines = File.ReadLines(path).GetEnumerator();
-        if (!lines.MoveNext()) throw new InvalidDataException($"{path} is empty.");
-        var header = lines.Current.Split(',');
+        using var reader = new StreamReader(new MemoryStream(bytes));
+        var header = (reader.ReadLine() ?? throw new InvalidDataException($"{EligibleFileName} is empty.")).Split(',');
         var (dateIndex, tickerIndex) = (Array.IndexOf(header, "session_date"), Array.IndexOf(header, "ticker"));
-        if (dateIndex < 0 || tickerIndex < 0) throw new InvalidDataException($"{path} has no session_date or ticker column.");
+        if (dateIndex < 0 || tickerIndex < 0) throw new InvalidDataException($"{EligibleFileName} has no session_date or ticker column.");
         var days = new Dictionary<string, HashSet<DateOnly>>(StringComparer.OrdinalIgnoreCase);
-        while (lines.MoveNext())
+        while (reader.ReadLine() is { } line)
         {
-            if (lines.Current.Length == 0) continue;
-            var cells = lines.Current.Split(',');
+            if (line.Length == 0) continue;
+            var cells = line.Split(',');
+            if (cells.Length <= Math.Max(dateIndex, tickerIndex) || String.IsNullOrWhiteSpace(cells[tickerIndex]))
+                throw new InvalidDataException($"{EligibleFileName} contains a row without a session date or ticker.");
             if (!days.TryGetValue(cells[tickerIndex], out var set)) days[cells[tickerIndex]] = set = [];
-            set.Add(Date(cells[dateIndex]));
+            if (!set.Add(Date(cells[dateIndex])))
+                throw new InvalidDataException($"{EligibleFileName} repeats {cells[tickerIndex]} on {cells[dateIndex]}.");
         }
         return days;
     }
 
     /// <summary>Parses ranked-daily-list.csv by its header names; a missing column or malformed value fails.</summary>
-    private static IReadOnlyList<RankedSessionMember> ReadMembers(string path)
+    private static IReadOnlyList<RankedSessionMember> ReadMembers(byte[] bytes)
     {
-        var rows = ReadCsv(path, "session_date", "rank", "symbol", "issuer_id", "opening_volume", "baseline_volume", "relative_volume",
+        var rows = ReadCsv(bytes, ResearchScreenManifest.RankedListFileName, "session_date", "rank", "symbol", "issuer_id", "opening_volume", "baseline_volume", "relative_volume",
             "proven_zero_baseline_sessions");
         return rows.Select(row => new RankedSessionMember(Date(row[0]), Int(row[1]), new UniverseSecurityIdentity(row[2], row[3], row[3]),
             Number(row[4]), Number(row[5]), Number(row[6]), Int(row[7]))).ToArray();
     }
 
-    /// <summary>Per-session qualified counts; an absent counts file leaves the counts empty.</summary>
-    private static IReadOnlyDictionary<DateOnly, int> ReadQualified(string path) => !File.Exists(path)
-        ? new Dictionary<DateOnly, int>()
-        : ReadCsv(path, "session_date", "qualified").ToDictionary(row => Date(row[0]), row => Int(row[1]));
+    /// <summary>Parses the verified total of qualifying stocks, including sessions with zero members.</summary>
+    private static IReadOnlyDictionary<DateOnly, int> ReadQualified(byte[] bytes) =>
+        ReadCsv(bytes, ResearchScreenManifest.RankedCountsFileName, "session_date", "qualified")
+            .ToDictionary(row => Date(row[0]), row => Int(row[1]));
 
-    /// <summary>Selected columns of a header-first comma-separated file.</summary>
-    private static IEnumerable<string[]> ReadCsv(string path, params string[] columns)
+    /// <summary>Reads selected columns directly from the comma-separated bytes whose fingerprint was verified.</summary>
+    private static IEnumerable<string[]> ReadCsv(byte[] bytes, string name, params string[] columns)
     {
-        using var lines = File.ReadLines(path).GetEnumerator();
-        if (!lines.MoveNext()) throw new InvalidDataException($"{path} is empty.");
-        var header = lines.Current.Split(',');
+        using var reader = new StreamReader(new MemoryStream(bytes));
+        var header = (reader.ReadLine() ?? throw new InvalidDataException($"{name} is empty.")).Split(',');
         var indexes = columns.Select(column => Array.IndexOf(header, column) is var index and >= 0
-            ? index : throw new InvalidDataException($"{path} has no {column} column.")).ToArray();
+            ? index : throw new InvalidDataException($"{name} has no {column} column.")).ToArray();
         var rows = new List<string[]>();
-        while (lines.MoveNext())
+        var lastIndex = indexes.Max();
+        while (reader.ReadLine() is { } line)
         {
-            if (lines.Current.Length == 0) continue;
-            var cells = lines.Current.Split(',');
+            if (line.Length == 0) continue;
+            var cells = line.Split(',');
+            if (cells.Length <= lastIndex)
+                throw new InvalidDataException($"{name} contains a row with missing fields.");
             rows.Add(indexes.Select(index => cells[index]).ToArray());
         }
         return rows;

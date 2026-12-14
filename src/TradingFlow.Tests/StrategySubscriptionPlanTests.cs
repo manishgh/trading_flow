@@ -68,20 +68,20 @@ public sealed class StrategySubscriptionPlanTests
             TimeWindow = run.TimeWindow with { WarmupSessions = 20 } }, [strategy], start, start.AddDays(8), calendar));
     }
 
-    // All 15 active catalog variants declare exact indicator masks, parity guards, catalyst windows, and admission profile keys.
+    // Enabled and disabled immutable recipes declare indicator masks, parity guards, catalyst windows, and admission profile keys.
     [Fact]
-    public void FeatureSets_AllFifteenActiveVariantsEnforceParityGuardsAndProfileKeys()
+    public void FeatureSets_AllCatalogVariantsEnforceParityGuardsAndProfileKeys()
     {
         var root = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
-        var active = catalog.GetSnapshot().ExecutableArtifacts
+        var curatedArtifacts = catalog.GetSnapshot().ExecutableArtifacts
             .Where(artifact => !artifact.Identity.SemanticVersion.Contains("-gate-", StringComparison.Ordinal))
             .ToArray();
 
-        Assert.Equal(17, active.Length);
+        Assert.Equal(21, curatedArtifacts.Length);
 
-        var runtimes = active.Select(artifact => new AuthorizedRuntimeStrategy(
+        var runtimes = curatedArtifacts.Select(artifact => new AuthorizedRuntimeStrategy(
             artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile)).ToArray();
         var plan = StrategySubscriptionPlan.Create(runtimes);
         var byKey = runtimes.Zip(plan.Consumers).ToDictionary(
@@ -89,13 +89,13 @@ public sealed class StrategySubscriptionPlanTests
             pair => pair.Second,
             StringComparer.Ordinal);
 
-        // Parity Guard 4: ORB 1.2.0 needs FiveMinuteRvol only; ORB 2.0.0 & 2.1.0 need zero 5m technicals and zero 5m snapshots.
+        // ORB 1.2.0 needs FiveMinuteRvol. The published recipes use their own completed-bar rules without 5m indicator snapshots.
         var orb12 = byKey["technical.opening-range-breakout@1.2.0"];
         Assert.Equal(IndicatorFeatureFlags.FiveMinuteRvol, orb12.Features.Flags);
         Assert.True(orb12.Features.RequiresFiveMinuteSnapshots);
         Assert.Equal(TimeSpan.Zero, orb12.Features.MaxCatalystLookback);
 
-        foreach (var version in new[] { "2.0.0", "2.1.0" })
+        foreach (var version in new[] { "2.0.0", "2.1.0", "3.0.0" })
         {
             var orbRecipe = byKey[$"technical.opening-range-breakout@{version}"];
             Assert.Equal(IndicatorFeatureFlags.None, orbRecipe.Features.Flags);
@@ -105,7 +105,7 @@ public sealed class StrategySubscriptionPlanTests
 
         // Parity Guards 1 & 2: every swing variant keeps Atr14 + DailyRvol and never requires 5m snapshots.
         var swingEntries = byKey.Where(pair => !pair.Key.StartsWith("technical.opening-range-breakout@", StringComparison.Ordinal)).ToArray();
-        Assert.Equal(14, swingEntries.Length);
+        Assert.Equal(17, swingEntries.Length);
         foreach (var (_, sub) in swingEntries)
         {
             Assert.True(sub.Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14));

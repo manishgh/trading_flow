@@ -75,6 +75,20 @@ public sealed record StrategyArtifactIdentity
     public string SemanticVersion { get; }
 
     public string ContentSha256 { get; }
+
+    /// <summary>Recognizes the technical strategy IDs whose entries require dated screening evidence.</summary>
+    public static bool UsesTechnicalNamespace(string strategyId) =>
+        strategyId.Trim().StartsWith("technical.", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Recognizes both canonical technical IDs and versioned research YAML aliases, including optimizer suffixes.</summary>
+    public static bool IsTechnicalStrategyId(string strategyId)
+    {
+        if (UsesTechnicalNamespace(strategyId)) return true;
+        var id = strategyId.Trim();
+        if (!id.StartsWith("research.", StringComparison.OrdinalIgnoreCase)) return false;
+        var version = id.IndexOf(".bt-v", "research.".Length, StringComparison.OrdinalIgnoreCase);
+        return version > "research.".Length && version + 5 < id.Length && Char.IsAsciiDigit(id[version + 5]);
+    }
 }
 
 public sealed record StrategyIndicatorProfile(

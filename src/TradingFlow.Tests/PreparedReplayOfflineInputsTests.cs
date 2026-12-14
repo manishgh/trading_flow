@@ -73,8 +73,9 @@ public sealed class PreparedReplayOfflineInputsTests
         var reader = new SimpleYamlReader();
         var catalog = RetiredStrategyFixtures.SetAsideEnabledCatalog(fixture.Root, reader);
         var strategyPath = RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v3.yaml");
-        var strategy = new StrategyRunArtifactValidator(reader, catalog)
-            .ReadAndValidateRuntimeArtifact(strategyPath, StrategySelectionMode.Backtest).Definition;
+        var sourceArtifact = catalog.RequireSourcePath(strategyPath);
+        var runtime = TestRepository.DiagnosticRuntime(sourceArtifact, sourceArtifact.ResolvedStrategy, sourceArtifact.Identity.SemanticVersion);
+        var strategy = runtime.Definition;
         var gap = OrbOpen.AddMinutes(90);
         var run = BacktestExecutionProfileResolver.Resolve(Profile(reader, fixture.Root), [strategy]) with
         {
@@ -101,7 +102,7 @@ public sealed class PreparedReplayOfflineInputsTests
         var originalArchives = ArchiveHashes(run.RawRoot);
         using var transport = new ThrowingReplayTransport();
         var runner = new BacktestRunner(reader, catalog, dataProviders: Providers(transport.CreateClient));
-        var result = await runner.RunAsync(run, [strategy], OrbOpen, Path.Combine(run.ResultsRoot, "book.json"),
+        var result = await runner.RunValidatedAsync(run, [runtime], OrbOpen, Path.Combine(run.ResultsRoot, "book.json"),
             default, preparedDataReference: reference);
 
         Assert.NotNull(result.PreparedMarketData);
@@ -242,17 +243,17 @@ public sealed class PreparedReplayOfflineInputsTests
         }
         finally
         {
-            ClearCatalogPool(fixture.CatalogPath, SqliteOpenMode.ReadOnly, SqliteCacheMode.Private);
-            ClearCatalogPool(fixture.CatalogPath, SqliteOpenMode.ReadWrite, SqliteCacheMode.Shared);
+            ClearCatalogPool(fixture.CatalogPath, SqliteOpenMode.ReadOnly);
+            ClearCatalogPool(fixture.CatalogPath, SqliteOpenMode.ReadWrite);
         }
     }
 
-    /// <summary>Drains only the fixture's production catalog connection pool before Windows removes its database.</summary>
-    private static void ClearCatalogPool(string path, SqliteOpenMode mode, SqliteCacheMode cache)
+    /// <summary>Releases only this fixture's catalog connections, matching the catalog's private-cache connection string.</summary>
+    private static void ClearCatalogPool(string path, SqliteOpenMode mode)
     {
         using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
         {
-            DataSource = path, Mode = mode, Cache = cache, Pooling = true
+            DataSource = path, Mode = mode, Cache = SqliteCacheMode.Private, Pooling = true
         }.ToString());
         SqliteConnection.ClearPool(connection);
     }
@@ -394,8 +395,7 @@ public sealed class PreparedReplayOfflineInputsTests
                     ? regime with { VixSeries = null, VixFullRiskBelow = null, VixNoLongsAbove = null, VixReducedRiskScale = null }
                     : null
             };
-        var derived = catalog.CreateDerivedArtifact(source, modified, stripAllRegime ? "1.0.0-test-gate-off.1" : "1.0.0-test-spy-qqq.1");
-        return new AuthorizedRuntimeStrategy(derived.Identity, StrategySelectionMode.Backtest, derived.ResolvedStrategy, derived.AdmissionProfile);
+        return TestRepository.DiagnosticRuntime(source, modified, stripAllRegime ? "1.0.0-test-gate-off.1" : "1.0.0-test-spy-qqq.1");
     }
 
     /// <summary>Uses the normal artifact catalog without enabling or changing any strategies.</summary>

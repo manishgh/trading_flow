@@ -2,11 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualBasic.FileIO;
+using TradingFlow.Engine.Storage;
 
 namespace TradingFlow.Finviz;
 
@@ -24,32 +27,96 @@ public sealed partial class FinvizClient
     /// Fetches and archives one broad Finviz Elite custom-column CSV snapshot of liquid US stocks.
     /// Fails closed when the auth token is missing or Finviz returns HTML instead of CSV.
     /// </summary>
-    public async Task<FinvizBroadSnapshot> GetBroadLiquidSnapshotAsync(
+    public Task<FinvizBroadSnapshot> GetBroadLiquidSnapshotAsync(
         string? filterQuery = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default) =>
+        GetBroadLiquidSnapshotAsync(filterQuery, TimeProvider.System, DateTimeOffset.MaxValue, cancellationToken);
+
+    // Archive exact bytes and request/receipt clocks, rejecting truncated or paginated exports before using any members.
+    public async Task<FinvizBroadSnapshot> GetBroadLiquidSnapshotAsync(
+        string? filterQuery, TimeProvider clock, DateTimeOffset targetOpenUtc, CancellationToken cancellationToken)
     {
         if (!IsConfigured)
         {
             throw new InvalidOperationException("Finviz Elite auth token is not configured (FINVIZ_API_KEY / Finviz:AuthToken).");
         }
 
-        var normalizedQuery = NormalizeScreenerFilterQuery(String.IsNullOrWhiteSpace(filterQuery) ? DefaultBroadLiquidQuery : filterQuery);
-        var separator = String.IsNullOrWhiteSpace(normalizedQuery) ? "" : "&";
-        var url = $"/export?{normalizedQuery}{separator}auth={Uri.EscapeDataString(_options.AuthToken)}";
-        var archived = await GetArchivedTextAsync(
-            url,
-            "broad_liquid_screener_csv",
-            "csv",
-            CreateQueryPresetId(normalizedQuery),
-            cancellationToken);
-        var rows = ParseBroadSnapshotCsv(archived.Text);
-        var sha256 = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(archived.Text)));
-        return new FinvizBroadSnapshot(
-            rows,
-            archived.Receipt.Manifest.ReceivedAtUtc,
-            normalizedQuery,
-            $"raw-archive:{archived.Receipt.Manifest.ArchiveId}",
-            sha256);
+        var normalizedQuery = NormalizeBroadLiquidQuery(filterQuery);
+        var deadline = clock.GetUtcNow().AddSeconds(30);
+        if (deadline > targetOpenUtc) deadline = targetOpenUtc;
+        var budget = deadline - clock.GetUtcNow();
+        if (budget <= TimeSpan.Zero)
+            throw new InvalidOperationException("The capture window closed before the Finviz request started.");
+        using var timeout = new CancellationTokenSource(budget, clock);
+        using var requestToken = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellationToken);
+        var uri = ScheduledRequestUri(normalizedQuery);
+        var url = $"{uri.PathAndQuery}&auth={Uri.EscapeDataString(_options.AuthToken)}";
+        var (response, dispatchedAt, failure) = await TrySendCsvExportAsync(url, uri, deadline, clock, requestToken.Token);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (response is null || dispatchedAt is not { } requestedAt)
+            throw new InvalidOperationException(failure ?? "Finviz broad snapshot did not provide an HTTP response.");
+
+        using (response)
+        {
+            var body = await ReadScheduledBodyAsync(response.Content, requestToken.Token);
+            var receivedAt = clock.GetUtcNow().ToUniversalTime();
+            var contentType = response.Content.Headers.ContentType?.ToString();
+            var receipt = await _rawArchiveWriter.ArchiveAsync(new RawArchiveRequest(
+                "finviz", "broad_liquid_screener_csv", receivedAt, "csv", contentType,
+                PresetId: CreateQueryPresetId(normalizedQuery),
+                Http: new RawArchiveHttpMetadata(uri, (int)response.StatusCode, CollectResponseHeaders(response)),
+                Attributes: new Dictionary<string, string>
+                {
+                    ["requestedAtUtc"] = requestedAt.ToString("O", CultureInfo.InvariantCulture),
+                    ["bodyDisposition"] = body.Disposition
+                }), body.Bytes, CancellationToken.None);
+            var reference = $"raw-archive:{receipt.Manifest.ArchiveId}";
+            cancellationToken.ThrowIfCancellationRequested();
+            if (response.StatusCode != HttpStatusCode.OK || body.Disposition != "complete" ||
+                response.Content.Headers.ContentRange is not null ||
+                contentType?.StartsWith("text/html", StringComparison.OrdinalIgnoreCase) == true ||
+                receivedAt >= deadline)
+                throw new InvalidDataException($"Finviz broad export is unusable (HTTP {(int)response.StatusCode}, body {body.Disposition}, received {receivedAt:O}; {reference}).");
+
+            var bytes = await ReadVerifiedPayloadAsync(receipt, requestToken.Token)
+                ?? throw new InvalidDataException($"Finviz broad export bytes do not match {reference}.");
+            try
+            {
+                var rows = ParseBroadSnapshotCsv(ScheduledCsvEncoding(contentType).GetString(bytes));
+                CheckBroadExportCoverage(response, rows.Count);
+                return new FinvizBroadSnapshot(rows, receivedAt, normalizedQuery, reference, receipt.Manifest.Sha256, requestedAt);
+            }
+            catch (Exception ex) when (ex is InvalidDataException or DecoderFallbackException)
+            {
+                throw new InvalidDataException($"{ex.Message} HTTP 200; {reference}.", ex);
+            }
+        }
+    }
+
+    // Permit only a custom stock-export selection and columns, excluding sort, page, count and saved-list parameters.
+    public static string NormalizeBroadLiquidQuery(string? query)
+    {
+        var normalized = NormalizeScreenerFilterQuery(String.IsNullOrWhiteSpace(query) ? DefaultBroadLiquidQuery : query);
+        var values = System.Web.HttpUtility.ParseQueryString(normalized);
+        if (values.Count != 3 || values.AllKeys.Any(key => key is not ("v" or "f" or "c")) ||
+            values["v"] != "152" || values.GetValues("f") is not [{ } filters] ||
+            !filters.Split(',').Contains("ind_stocksonly", StringComparer.Ordinal) ||
+            values.GetValues("c") is not [{ Length: > 0 }])
+            throw new InvalidDataException("Finviz broad snapshot requires one unpaginated v=152 stock export with an explicit column selection.");
+        return normalized;
+    }
+
+    // Verifies any announced provider row total and rejects continuation indicators before publishing a full export.
+    private static void CheckBroadExportCoverage(HttpResponseMessage response, int rows)
+    {
+        if (response.Headers.TryGetValues("Link", out var links) && links.Any(link =>
+                link.Contains("rel=\"next\"", StringComparison.OrdinalIgnoreCase) ||
+                link.Contains("rel=next", StringComparison.OrdinalIgnoreCase)) ||
+            response.Headers.TryGetValues("X-Next-Page", out var nextPages) && nextPages.Any(page => !String.IsNullOrWhiteSpace(page)))
+            throw new InvalidDataException("Finviz broad export has a continuation page.");
+        if (response.Headers.TryGetValues("X-Total-Count", out var counts) &&
+            (counts.ToArray() is not [var declared] || !Int32.TryParse(declared, NumberStyles.None, CultureInfo.InvariantCulture, out var total) || total != rows))
+            throw new InvalidDataException($"Finviz declared a different result count than the {rows} rows in the broad export.");
     }
 
     /// <summary>
@@ -61,10 +128,9 @@ public sealed partial class FinvizClient
     {
         var rows = new List<FinvizBroadSnapshotRow>();
         if (String.IsNullOrWhiteSpace(csvContent))
-        {
-            return rows;
-        }
+            throw new InvalidDataException("Finviz broad snapshot CSV had no header or rows.");
 
+        csvContent = csvContent.TrimStart('\uFEFF');
         if (csvContent.TrimStart().StartsWith("<", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidDataException("Finviz API returned HTML instead of CSV. Check Elite Auth Token or query syntax.");
@@ -78,69 +144,62 @@ public sealed partial class FinvizClient
             HasFieldsEnclosedInQuotes = true
         };
 
-        var header = parser.EndOfData ? Array.Empty<string>() : parser.ReadFields() ?? Array.Empty<string>();
-        var tickerIdx = FindHeaderIndexStrict(header, "ticker");
-        if (tickerIdx < 0)
-        {
-            throw new InvalidDataException("Finviz broad snapshot CSV header is missing required 'Ticker' column.");
-        }
+        var header = (ReadBroadFields(parser) ?? []).Select(NormalizeHeader).ToArray();
+        if (header.Any(String.IsNullOrEmpty) || header.Distinct(StringComparer.Ordinal).Count() != header.Length)
+            throw new InvalidDataException("Finviz broad snapshot CSV header has a blank or duplicate column.");
 
-        var companyIdx = FindHeaderIndexStrict(header, "company");
-        var sectorIdx = FindHeaderIndexStrict(header, "sector");
-        var capIdx = FindHeaderIndexStrict(header, "marketcap", "marketcapitalization");
-        var priceIdx = FindHeaderIndexStrict(header, "price");
-        var volIdx = FindHeaderIndexStrict(header, "volume");
-        var avgVolIdx = FindHeaderIndexStrict(header, "averagevolume", "avgvolume");
-        var relVolIdx = FindHeaderIndexStrict(header, "relativevolume", "relvolume", "relvol", "rvol");
-        var atrIdx = FindHeaderIndexStrict(header, "averagetruerange", "atr");
-        var volWIdx = FindHeaderIndexStrict(header, "volatilityweek");
-        var volMIdx = FindHeaderIndexStrict(header, "volatilitymonth");
-        var sma20Idx = FindHeaderIndexStrict(header, "20daysimplemovingaverage", "sma20");
-        var sma50Idx = FindHeaderIndexStrict(header, "50daysimplemovingaverage", "sma50");
-        var sma200Idx = FindHeaderIndexStrict(header, "200daysimplemovingaverage", "sma200");
-        var hi52Idx = FindHeaderIndexStrict(header, "52weekhigh", "high52w");
-        var lo52Idx = FindHeaderIndexStrict(header, "52weeklow", "low52w");
-        var perfQIdx = FindHeaderIndexStrict(header, "performancequarter", "perfquarter");
-        var perfHIdx = FindHeaderIndexStrict(header, "performancehalfyear", "perfhalfy", "perfhalf");
-        var perfYIdx = FindHeaderIndexStrict(header, "performanceyear", "perfyear");
+        var tickerIdx = RequiredColumn("ticker");
+        var companyIdx = RequiredColumn("company");
+        var sectorIdx = RequiredColumn("sector");
+        var capIdx = RequiredColumn("marketcap", "marketcapitalization");
+        var priceIdx = RequiredColumn("price");
+        var volIdx = RequiredColumn("volume");
+        var avgVolIdx = RequiredColumn("averagevolume", "avgvolume");
+        var relVolIdx = RequiredColumn("relativevolume", "relvolume", "relvol", "rvol");
+        var atrIdx = RequiredColumn("averagetruerange", "atr");
+        var volWIdx = RequiredColumn("volatilityweek");
+        var volMIdx = RequiredColumn("volatilitymonth");
+        var sma20Idx = RequiredColumn("20daysimplemovingaverage", "sma20");
+        var sma50Idx = RequiredColumn("50daysimplemovingaverage", "sma50");
+        var sma200Idx = RequiredColumn("200daysimplemovingaverage", "sma200");
+        var hi52Idx = RequiredColumn("52weekhigh", "high52w");
+        var lo52Idx = RequiredColumn("52weeklow", "low52w");
+        var perfQIdx = RequiredColumn("performancequarter", "perfquarter");
+        var perfHIdx = RequiredColumn("performancehalfyear", "perfhalfy", "perfhalf");
+        var perfYIdx = RequiredColumn("performanceyear", "perfyear");
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        while (!parser.EndOfData)
+        var rowNumberIdx = Array.IndexOf(header, "no");
+        while (ReadBroadFields(parser) is { } fields)
         {
-            string[]? fields;
-            try
-            {
-                fields = parser.ReadFields();
-            }
-            catch (MalformedLineException)
-            {
-                continue;
-            }
-
-            if (fields is null || fields.Length <= tickerIdx)
-            {
-                continue;
-            }
+            if (fields.Length != header.Length || !IsExportTicker(fields[tickerIdx]))
+                throw new InvalidDataException($"Finviz broad snapshot CSV row {rows.Count + 1} has invalid width or ticker.");
+            if (rowNumberIdx >= 0 && (!Int32.TryParse(fields[rowNumberIdx], out var rowNumber) || rowNumber != rows.Count + 1))
+                throw new InvalidDataException($"Finviz broad snapshot CSV numbering is not contiguous at row {rows.Count + 1}.");
 
             var ticker = fields[tickerIdx].Trim().ToUpperInvariant();
-            if (ticker.Length == 0 || !seen.Add(ticker))
-            {
-                continue;
-            }
+            if (!seen.Add(ticker))
+                throw new InvalidDataException($"Finviz broad snapshot CSV has duplicate ticker '{ticker}'.");
 
-            string? Text(int idx) => idx >= 0 && idx < fields.Length && !String.IsNullOrWhiteSpace(fields[idx]) && fields[idx].Trim() != "-"
-                ? fields[idx].Trim()
+            // Finviz represents missing data as a blank or dash, neither of which may be treated as zero.
+            string? Text(int index) => fields[index].Trim() is { Length: > 0 } value && value != "-" ? value : null;
+
+            // A present but malformed numeric value invalidates the response rather than silently dropping the security.
+            decimal? Number(int index, Func<string?, decimal?> parse) => Text(index) is { } value
+                ? parse(value) ?? throw new InvalidDataException($"Finviz broad snapshot CSV has invalid {header[index]} for {ticker}.")
                 : null;
-            decimal? Dec(int idx) => Text(idx) is { } s ? ParseNullableDecimal(s) : null;
+
+            // Most export columns use standard decimal or percentage notation.
+            decimal? Dec(int index) => Number(index, value => ParseNullableDecimal(value!));
 
             rows.Add(new FinvizBroadSnapshotRow(
                 Ticker: ticker,
                 Company: Text(companyIdx),
                 Sector: Text(sectorIdx),
-                MarketCapMillions: ParseMarketCapMillions(Text(capIdx)),
+                MarketCapMillions: Number(capIdx, ParseMarketCapMillions),
                 Price: Dec(priceIdx),
-                Volume: ParseRawShareCount(Text(volIdx)),
-                AverageVolumeShares: ParseFinvizAverageVolumeShares(Text(avgVolIdx)),
+                Volume: Number(volIdx, ParseRawShareCount),
+                AverageVolumeShares: Number(avgVolIdx, ParseFinvizAverageVolumeShares),
                 RelativeVolume: Dec(relVolIdx),
                 Atr: Dec(atrIdx),
                 VolatilityWeekPct: Dec(volWIdx),
@@ -156,6 +215,24 @@ public sealed partial class FinvizClient
         }
 
         return rows;
+
+        // Aliases must identify exactly one field, including when a provider sends two aliases in the same header.
+        int RequiredColumn(params string[] aliases)
+        {
+            var indices = Enumerable.Range(0, header.Length).Where(index => aliases.Contains(header[index])).ToArray();
+            return indices is [var index] ? index
+                : throw new InvalidDataException($"Finviz broad snapshot CSV requires exactly one {aliases[0]} column.");
+        }
+    }
+
+    // Retains malformed quoting as a structural export error, including for the header itself.
+    private static string[]? ReadBroadFields(TextFieldParser parser)
+    {
+        try { return parser.ReadFields(); }
+        catch (MalformedLineException exception)
+        {
+            throw new InvalidDataException($"Finviz broad snapshot CSV has malformed quoting at line {parser.ErrorLineNumber}.", exception);
+        }
     }
 
     // Finviz CSV exports Average Volume in thousands (bare numeric like "42565.00" = 42,565,000 shares), while

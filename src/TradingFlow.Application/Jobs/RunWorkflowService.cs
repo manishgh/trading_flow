@@ -8,6 +8,7 @@ using TradingFlow.Domain.Jobs;
 using TradingFlow.Domain.Persistence;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Research;
+using TradingFlow.Domain.Strategies;
 
 namespace TradingFlow.Application.Jobs;
 
@@ -46,7 +47,8 @@ public interface IWorkflowRunConfiguration
     Task<ResearchScreenPool> ResolveResearchScreenPoolAsync(StartBacktestRequest request, UniversePreviewResponse source, CancellationToken token) =>
         throw new InvalidOperationException("Research screens are not available in this host.");
     /// <summary>Resolves only frozen screen metadata before a research start is registered.</summary>
-    Task<ResearchScreenReference> ResolveResearchScreenReferenceAsync(UniversePreviewResponse source, CancellationToken token) =>
+    Task<ResearchScreenReference> ResolveResearchScreenReferenceAsync(StartBacktestRequest request, UniversePreviewResponse source,
+        string? strategyHorizon, CancellationToken token) =>
         throw new InvalidOperationException("Research screens are not available in this host.");
 }
 
@@ -77,7 +79,8 @@ public sealed partial class RunWorkflowService(
         var source = UniverseDiscoveryService.ReadPreview(stored, request.UniverseSnapshotId);
         ResearchScreenReference? screen = null;
         if (source.Members.Any(member => member.Sources.Any(item => item.SourceKind == DiscoverySourceKinds.ResearchScreen)))
-            screen = await configuration.ResolveResearchScreenReferenceAsync(source, token);
+            screen = await configuration.ResolveResearchScreenReferenceAsync(request, source, settings?.Horizon, token);
+        RequireHistoricalScreenChoice(request, screen, settings?.Horizon ?? source.Horizon);
         RequireRegimeScreenInputs(settings, screen);
         var variants = request.Strategies.Select(strategy => ResearchQueue.WorkflowVariant(strategy, request, screen, settings)).ToArray();
         var jobId = ResearchQueue.WorkflowJobId(request.IdempotencyKey);
@@ -118,6 +121,22 @@ public sealed partial class RunWorkflowService(
             request.CachePolicy is not ("use_cache" or "cache_only" or "refresh") || request.Strategies is null || request.Strategies.Count == 0 ||
             request.Strategies.Any(item => item is null) || request.Strategies.Distinct().Count() != request.Strategies.Count)
             throw new InvalidOperationException("Select valid backtest dates, distinct strategies, positive portfolio limits, cache policy and full retention.");
+    }
+
+    /// <summary>Keeps technical starts tied to an explicit published screen or the saved dated rules before creating trials.</summary>
+    internal static void RequireHistoricalScreenChoice(StartBacktestRequest request, ResearchScreenReference? screen, string horizon)
+    {
+        if (!request.Strategies.Any(strategy => StrategyArtifactIdentity.UsesTechnicalNamespace(strategy.StrategyId))) return;
+        if (screen is not null)
+        {
+            if (request.Eligibility is not null)
+                throw new InvalidDataException("A published research screen already supplies its frozen daily rules. Remove the replacement eligibility or ranking settings.");
+            return;
+        }
+        var eligibility = BacktestEligibility.ToRules(request.Eligibility, request.ExecutionReplayPolicyId)
+            ?? throw new InvalidDataException(HistoricalStrategyScreen.MissingScreenMessage);
+        HistoricalStrategyScreen.RequireDailyRules(eligibility, BacktestEligibility.ToRanking(request.Eligibility, request.ExecutionReplayPolicyId),
+            horizon == "day", request.ExecutionReplayPolicyId);
     }
 
     /// <summary>

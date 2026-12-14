@@ -278,7 +278,7 @@ public sealed class BacktestValidator
 
         return new(source, asOf, prices.Policy, staticSource || currentScreener || missingAsOf || researchScreen,
             prices.HasRawDaily || prices.HasRawSubDaily || prices.HasUnknown, warnings, name,
-            reporting.ResolvedScreenManifestSha256, method);
+            reporting.ResolvedScreenManifestSha256, method, reporting.FirstQualifiedScreenSession, reporting.QualifiedScreenSymbols);
     }
 
     // Describe the actual candidate-pool source, including the frequency of membership changes.

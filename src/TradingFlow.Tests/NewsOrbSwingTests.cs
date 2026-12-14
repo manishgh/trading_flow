@@ -405,10 +405,10 @@ public sealed class NewsOrbSwingTests
         var catalog = new StrategyArtifactCatalog(Root, Path.Combine(Root, "configs", "strategy-catalog.json"), reader);
         var artifacts = catalog.GetSnapshot().ExecutableArtifacts;
         var newsOrb = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.news-orb-swing" && a.Identity.SemanticVersion == "1.0.0");
-        Assert.Null(catalog.GetDisabledReason(newsOrb));
+        Assert.NotNull(catalog.GetDisabledReason(newsOrb));
         Assert.Equal("swing-daily-v2-as-traded-research-v1", newsOrb.AdmissionProfile.ProfileId);
         Assert.Equal("2.5.0", newsOrb.AdmissionProfile.Indicators.DerivedIndicatorProfileVersion);
-        Assert.Contains(catalog.GetSelectable(StrategySelectionMode.Backtest), a => a.Identity == newsOrb.Identity);
+        Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.Backtest), a => a.Identity == newsOrb.Identity);
         Assert.Empty(catalog.GetSelectable(StrategySelectionMode.RunPaperExperiment));
         Assert.Empty(catalog.GetSelectable(StrategySelectionMode.RunPaperShadow));
         Assert.Empty(catalog.GetSelectable(StrategySelectionMode.RunLive));
@@ -750,10 +750,11 @@ public sealed class NewsOrbSwingTests
             TimeWindow = baseProfile.TimeWindow with
             {
                 Type = "fixed",
-                Start = new DateTimeOffset(2026, 6, 1, 0, 0, 0, TimeSpan.Zero),
-                End = new DateTimeOffset(2026, 6, 30, 0, 0, 0, TimeSpan.Zero)
+                Start = new DateTimeOffset(2026, 6, 1, 4, 0, 0, TimeSpan.Zero),
+                End = new DateTimeOffset(2026, 7, 1, 4, 0, 0, TimeSpan.Zero)
             },
-            Providers = baseProfile.Providers with { EvidenceCatalog = catalogConfigWithout5m }
+            Providers = baseProfile.Providers with { EvidenceCatalog = catalogConfigWithout5m },
+            Universe = UniverseConfig.StaticUniverse with { RankedMembership = new(screen.ManifestPath, screen.ManifestSha256) }
         };
         var preparedService = new PreparedMarketDataService(
             ConfiguredDataProviders.FromEnvironment(),
@@ -1403,14 +1404,14 @@ public sealed class NewsOrbSwingTests
         // Both v2 artifacts bind to swing-daily-v2-as-traded-research-v1, derive from 1.0.0, and stay research-only.
         foreach (var (v2, v1) in new[] { (longV2, longV1), (shortV2, shortV1) })
         {
-            Assert.Null(catalog.GetDisabledReason(v2));
+            Assert.NotNull(catalog.GetDisabledReason(v2));
             Assert.Equal(StrategyLifecycleState.Research, v2.EffectiveLifecycle);
             Assert.Equal("swing-daily-v2-as-traded-research-v1", v2.AdmissionProfile.ProfileId);
             Assert.Equal(v1.Identity, v2.DerivedFromIdentity);
             Assert.True(v2.ResolvedStrategy.EntryRules.UsePreviousSessionCloseNewsWindow);
             Assert.True(v2.ResolvedStrategy.EntryRules.VetoContradictoryGuidance);
             Assert.True(v2.ResolvedStrategy.ExitRules.UsesMtr14);
-            Assert.Contains(catalog.GetSelectable(StrategySelectionMode.Backtest), a => a.Identity == v2.Identity);
+            Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.Backtest), a => a.Identity == v2.Identity);
 
             var tmp = Path.Combine(Path.GetTempPath(), $"tf-newsorb-v2-rt-{Guid.NewGuid():N}.yaml");
             try
@@ -1566,16 +1567,7 @@ public sealed class NewsOrbSwingTests
             Regime = null,
             EntryRules = rubberArtifact.ResolvedStrategy.EntryRules with { VetoFreshNewsHours = 72m }
         };
-        var hash = EvidenceCanonicalJson.ComputeSha256(new CanonicalStrategyDocument(
-            rubberArtifact.Identity.StrategyId,
-            rubberArtifact.Identity.SemanticVersion,
-            definition,
-            rubberArtifact.AdmissionProfile));
-        var runtimeStrategy = new AuthorizedRuntimeStrategy(
-            new StrategyArtifactIdentity(rubberArtifact.Identity.StrategyId, rubberArtifact.Identity.SemanticVersion, hash),
-            StrategySelectionMode.Backtest,
-            definition,
-            rubberArtifact.AdmissionProfile);
+        var runtimeStrategy = TestRepository.DiagnosticRuntime(rubberArtifact, definition, rubberArtifact.Identity.SemanticVersion);
 
         // (a) Truthful [windowStart - 96h, windowEnd] cache with a pre-window catalyst at windowStart - 48h (strictly
         // inside [windowStart - 96h, windowStart - 24h]) succeeds and rejects the May 1 reclaim with fresh_news_veto.

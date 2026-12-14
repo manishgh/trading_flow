@@ -364,10 +364,11 @@ public sealed class AlpacaManualOrderService : IDisposable, IReviewedOrderBroker
             limitPrice, result.IntentId, result.ClientOrderId);
     }
 
+    /// <summary>Routes a reviewed technical entry through the durable dispatcher with its original screen proof.</summary>
     public async Task<ManualOrderResult> SubmitStrategyEntryAsync(
         TradingFlow.Contracts.V1.PreviewOrderRequest request, Guid intentId,
         TradingFlow.Domain.Persistence.CandidateRecord candidate, TradingFlow.Domain.Persistence.ProductionRun run,
-        CancellationToken cancellationToken)
+        PaperScreenReference? paperScreen, CancellationToken cancellationToken)
     {
         var (_, provider) = GetClients();
         var identity = new TradingFlow.Domain.Strategies.StrategyArtifactIdentity(
@@ -385,7 +386,8 @@ public sealed class AlpacaManualOrderService : IDisposable, IReviewedOrderBroker
             new ExecutionRunContext(run.RunId, run.Profile, run.ConfigHash, run.CodeVersion, run.StartedAtUtc, run.UniverseSnapshotId, run.DecisionRunId),
             request.Strategy.StrategyId, "buy", "limit", "day", ExecutionRunContextFactory.ResolveSessionDate(now, "America/New_York"), now,
             new FinalizedOrder(request.Symbol, request.Strategy.StrategyId, Decimal.ToInt32(request.Quantity), request.LimitPrice!.Value,
-                request.StopLossPrice, request.TakeProfitPrice!.Value, now), request.AllowExtendedHoursTrading, identity, selection), provider, cancellationToken);
+                request.StopLossPrice, request.TakeProfitPrice!.Value, now), request.AllowExtendedHoursTrading, identity, selection)
+            { PaperScreen = paperScreen }, provider, cancellationToken);
         return new ManualOrderResult(result.BrokerOrderId, request.Symbol, "buy", request.Quantity, request.LimitPrice.Value, result.IntentId, result.ClientOrderId);
     }
     private (AlpacaTradingRestClient Trading, AlpacaBrokerClient Provider) GetClients()

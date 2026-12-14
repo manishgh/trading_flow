@@ -50,4 +50,5 @@ public sealed record FinvizBroadSnapshot(
     DateTimeOffset ReceivedAtUtc,
     string NormalizedQuery,
     string RawReference,
-    string PayloadSha256);
+    string PayloadSha256,
+    DateTimeOffset? RequestedAtUtc = null);

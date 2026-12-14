@@ -61,7 +61,7 @@
         paperStart.hidden = true;
     }
 
-    // The reviewed union and mode come from the server response that the start command names.
+    // Display the original discovery receipt and the independently screened intersection for this strategy.
     function showPaperStockReview(universe) {
         const review = universe.paperMembership;
         const summary = document.createElement('p');
@@ -76,11 +76,21 @@
                 : 'Stock group · ' + source.memberCount + ' stocks';
             sourceList.append(item);
         }
+        const screen = review?.strategyScreen;
+        const screenDetails = document.createElement('p');
         const members = document.createElement('p');
-        members.textContent = symbols.join(' · ');
-        paperStockReview.replaceChildren(summary, sourceList, members);
+        const canStart = screen?.status === 'verified' || screen?.status === 'verified_empty';
+        if (canStart) {
+            screenDetails.textContent = `${screen.profileId} · source session ${screen.sourceSessionDate} · New York target session ${screen.targetSessionDate} · ${screen.finvizCount} Finviz candidates · ${screen.memberCount} verified members · ${screen.eligibleSymbols.length} in the reviewed stock group · completed ${new Date(screen.completedAtUtc).toISOString()}`;
+            members.textContent = screen.status === 'verified_empty' ? 'The verified profile has no qualifying stocks.'
+                : screen.eligibleSymbols.length ? screen.eligibleSymbols.join(' · ') : 'None of the selected stocks qualified for this profile.';
+        } else {
+            screenDetails.textContent = screen?.refusalReason || 'A verified screen is required for the selected strategy.';
+        }
+        paperStockReview.replaceChildren(summary, sourceList, screenDetails, members);
         paperStockReview.hidden = false;
-        paperStart.hidden = false;
+        paperStart.hidden = !canStart;
+        return canStart;
     }
     function clearValidation() {
         if (!validation) return;
@@ -170,7 +180,9 @@
         if (!response.ok) {
             let message = "Request failed (" + response.status + ")";
             try { const error = await response.json(); message = error.message || message; } catch {}
-            throw new Error(message);
+            const failure = new Error(message);
+            failure.httpStatus = response.status;
+            throw failure;
         }
         return response.json();
     }
@@ -504,11 +516,10 @@
                         sources.push({ sourceKind: 'finviz', sourceKey: get('ScreenerFilter'), query: get('ScreenerFilter') });
                     }
                 }
-                const membershipMode = get('PaperMembershipMode') || 'fixed_at_launch';
-                const universe = preparationKey ? await api("preparation/accepted?key="+encodeURIComponent(preparationKey)) :
-                    await api("universes/preview", { contractVersion: "1.0", horizon: horizons[0], sources,
-                        ...(kind === 'paper' ? { paperMembershipMode: membershipMode } : {}) });
-                if(preparationKey && Date.now()>=Date.parse(universe.expiresAtUtc))throw new Error("Preparation snapshot expired. Select a current stock source and preview again.");
+                const membershipMode = preparationKey ? 'fixed_at_launch' : (get('PaperMembershipMode') || 'fixed_at_launch');
+                const universe = await api("universes/preview", { contractVersion: "1.0", horizon: horizons[0], sources,
+                    ...(kind === 'paper' ? { paperMembershipMode: membershipMode, paperStrategy: identities[0],
+                        paperPreparationKey: preparationKey || undefined } : {}) });
                 const base = {
                     contractVersion: "1.0", runName: get("RunName").trim() || kind + "_" + Date.now(),
                     universeSnapshotId: universe.universeSnapshotId, idempotencyKey: crypto.randomUUID(),
@@ -524,12 +535,15 @@
                         ...(dailyEligibility() ? { eligibility: dailyEligibility() } : {}),
                         ...(decisionContextEvidence ? { decisionContextEvidence } : {}) };
                 } else {
+                    if (!showPaperStockReview(universe)) {
+                        status.textContent = 'New entries require a verified strategy screen. Preview again after the reported issue is resolved.';
+                        return;
+                    }
                     pending = { ...base, strategy: identities[0], newsEnabled: data.getAll("NewsEnabled").includes("true"),
                         allowExtendedHoursTrading: data.getAll("AllowExtendedHoursTrading").includes("true"),
                         entryOrderType: get("EntryOrderType"), timeInForce: get("OrderExpiration"), executionPolicy: "strategy_validated", mode,
-                        ...(!preparationKey ? { paperMembershipMode: universe.paperMembership.mode, universeContentSha256: universe.contentSha256 } : {}) };
-                    showPaperStockReview(universe);
-                    status.textContent = 'Review the stock membership, then start the strategy run.';
+                        paperMembershipMode: universe.paperMembership.mode, universeContentSha256: universe.contentSha256 };
+                    status.textContent = 'Review the eligible stocks and New York session, then start the strategy run.';
                     return;
                 }
             }
@@ -597,7 +611,13 @@
             link.textContent = " Open run";
             status.append(link);
         } catch (error) {
-            status.textContent = error.message + " Retry keeps the same command; edit the form to start a new request.";
+            if (kind === 'paper' && error.httpStatus === 400) {
+                pending = undefined;
+                clearPaperStockReview();
+                status.textContent = error.message + " Preview again before starting.";
+            } else {
+                status.textContent = error.message + " Retry keeps the same command; edit the form to start a new request.";
+            }
             form.inert = false;
             if (kind === 'backtest') showValidation([['', status.textContent]]);
         }

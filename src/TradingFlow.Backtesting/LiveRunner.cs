@@ -20,6 +20,7 @@ using Microsoft.Extensions.Logging;
 using TradingFlow.Engine.Execution;
 using System.Runtime.CompilerServices;
 using TradingFlow.Domain.Discovery;
+using TradingFlow.Engine.Universe;
 
 namespace TradingFlow.Backtesting;
 
@@ -51,13 +52,17 @@ public sealed partial class LiveRunner(
     IVixCloseSource? vixCloses = null,
     // Read-only point-in-time earnings schedule lookup for strategies with pre-earnings blackout or close rules.
     IEarningsScheduleLookup? earningsScheduleLookup = null,
-    // Sealed after-close Finviz + Alpaca per-strategy screen snapshots and causal T-1 market breadth.
-    TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens = null)
+    // The verified capture is re-read independently of the immutable reviewed job.
+    IAfterCloseScreenVerifier? afterCloseScreenVerifier = null,
+    PaperScreenReference? reviewedScreen = null,
+    IReadOnlySet<string>? reviewedEligibleTickers = null)
 {
     private readonly IStrategyDecisionContextProvider? _configuredDecisionContextProvider = decisionContextProvider;
     private IStrategyDecisionContextProvider? _decisionContextProvider;
     private readonly IEarningsScheduleLookup? _earningsScheduleLookup = earningsScheduleLookup;
-    private readonly TradingFlow.Engine.Universe.IAfterCloseScreenStore? _afterCloseScreens = afterCloseScreens;
+    private readonly IAfterCloseScreenVerifier? _afterCloseScreenVerifier = afterCloseScreenVerifier;
+    private readonly PaperScreenReference? _reviewedScreen = reviewedScreen;
+    private readonly IReadOnlySet<string>? _reviewedEligibleTickers = reviewedEligibleTickers;
     private readonly CandlePipelineEngine _candlePipeline = new(candleStore);
     private readonly TechnicalExecutionEngine _technicalExecutionEngine = new();
     private readonly ExecutionAuditor _auditor = new();
@@ -364,16 +369,9 @@ public sealed partial class LiveRunner(
 
             var tickerFailures = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(
                 StringComparer.OrdinalIgnoreCase);
-            var pollAfterCloseScreen = await LoadPollAfterCloseScreenAsync(end, cancellationToken);
+            var pollAfterCloseScreen = new Lazy<Task<VerifiedAfterCloseScreen?>>(
+                () => LoadPollAfterCloseScreenAsync(end, cancellationToken));
             var iterationTickers = new HashSet<string>(lastDiscoveryTickers, StringComparer.OrdinalIgnoreCase);
-            if (IsAfterCloseStrategyScreenRun(run))
-            {
-                iterationTickers.Clear();
-                if (pollAfterCloseScreen is { IsUsable: true })
-                {
-                    iterationTickers.UnionWith(pollAfterCloseScreen.AllVerifiedTickers());
-                }
-            }
             iterationTickers.UnionWith(activeExposureTickers);
             if (iterationTickers.Count == 0)
             {
@@ -536,9 +534,7 @@ public sealed partial class LiveRunner(
                         pendingOpenBuyNotional,
                         tickerFailures,
                         cancellationToken,
-                        progress,
-                        pollAfterCloseScreen,
-                        end);
+                        progress);
                 }
                 catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {

@@ -1,3 +1,6 @@
+using TradingFlow.Domain.Research;
+using TradingFlow.Domain.Strategies;
+
 namespace TradingFlow.Tests;
 
 internal static class TestRepository
@@ -61,6 +64,16 @@ internal static class TestRepository
                 entry.AsObject().Remove("enabled");
                 entry.AsObject().Remove("disabledReason");
             }
+    }
+
+    /// <summary>Copies an exact recipe and admission profile into a synthetic replay identity with no operator-catalog authority.</summary>
+    public static AuthorizedRuntimeStrategy DiagnosticRuntime(StrategyArtifact source, StrategyDefinition definition, string version)
+    {
+        definition = definition with { StrategyId = $"fixture.{source.Identity.StrategyId}" };
+        var hash = EvidenceCanonicalJson.ComputeSha256(new CanonicalStrategyDocument(definition.StrategyId, version, definition,
+            source.AdmissionProfile));
+        return new AuthorizedRuntimeStrategy(new StrategyArtifactIdentity(definition.StrategyId, version, hash),
+            StrategySelectionMode.Backtest, definition, source.AdmissionProfile);
     }
 
     private static bool IsRepositoryRoot(string? path)

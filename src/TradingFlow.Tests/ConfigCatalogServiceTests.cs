@@ -22,8 +22,7 @@ public sealed class ConfigCatalogServiceTests
 
         var strategies = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest);
 
-        // Batch 2 cleanup: all 26 failed/superseded recipes and temporary gate variants were removed from the catalog;
-        // only the 17 active research/candidate recipes and required lineage ancestors remain.
+        // The normal selector exposes only the currently enabled research versions, including ORB 3.0.0.
         Assert.Equal(
             new[]
             {
@@ -39,14 +38,13 @@ public sealed class ConfigCatalogServiceTests
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
                 "technical.opening-range-breakout@3.0.0",
-                "technical.post-earnings-drift@1.0.0",
                 "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             strategies
                 .Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
-        Assert.Equal(6, catalog.GetDisabledResearchStrategies().Count);
+        Assert.Equal(7, catalog.GetDisabledResearchStrategies().Count);
     }
 
     [Fact]

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using TradingFlow.Data.Csv;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Market;
@@ -43,6 +44,9 @@ public sealed partial class PreparedMarketDataService
             if (run.Engine.MaxRetainedReplayBars <= 0 || run.TimeWindow.Start is null || run.TimeWindow.End is null ||
                 !run.TimeWindow.Type.Equals("fixed", StringComparison.OrdinalIgnoreCase) || run.TimeWindow.End < run.TimeWindow.Start)
                 throw new InvalidDataException("Prepared book requires ordered fixed UTC bounds and a positive replay bar allowance.");
+            var reader = new SimpleYamlReader();
+            var strategies = book.Strategies?.ToArray() ?? run.Strategies.Select(reader.ReadStrategy).ToArray();
+            BacktestRunner.RequireTechnicalScreen(run, strategies);
             if (run.Universe is { IsHistoricalScreener: true, UsesFinvizScreen: true })
                 throw new InvalidDataException("Resolve the Finviz candidate snapshot before admitting a prepared comparison.");
             if (providerFactory is null && run.Provider.Equals("finviz", StringComparison.OrdinalIgnoreCase))
@@ -57,6 +61,8 @@ public sealed partial class PreparedMarketDataService
                     ? dataProviders.DescribePreparedMarket(run, archive)
                     : dataProviders.CreateMarket(run, archive, run.NormalizedRoot);
             }
+            if (run.Universe?.DailyEligibility is not null && strategies.Any(strategy => strategy.RequiresHistoricalScreen()))
+                HistoricalScreenAdmission.RequireRawSip(provider);
             var descriptor = (provider as IMarketDataCacheSourceDescriptorProvider)?.CacheSourceDescriptor;
             if (descriptor is null && provider is IMarketDataProvenanceProvider provenance)
                 descriptor = new(provenance.MarketDataProvenance.ProviderIdentity,
@@ -79,8 +85,6 @@ public sealed partial class PreparedMarketDataService
                 foreach (var interval in intervals) Add(ticker, interval, stockStarts.GetValueOrDefault(ticker, start), end);
             if (run.Validation.Benchmark.Enabled && !String.IsNullOrWhiteSpace(run.Validation.Benchmark.Ticker))
                 foreach (var interval in intervals) Add(run.Validation.Benchmark.Ticker, interval, start, end);
-            var reader = new SimpleYamlReader();
-            var strategies = book.Strategies?.ToArray() ?? run.Strategies.Select(reader.ReadStrategy).ToArray();
             BacktestWarmupResolver.ValidateFrozen(run, strategies);
             if (run.Provider.Equals("evidence_catalog", StringComparison.OrdinalIgnoreCase) &&
                 (strategies.Any(strategy => strategy.EntryRules.OpeningRangeMinutes > 0) ||

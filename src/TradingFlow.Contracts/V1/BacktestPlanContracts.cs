@@ -45,7 +45,8 @@ public sealed record ResearchScreenReference(string ScreenName, string ManifestS
 /// <see cref="StockSessions"/> (eligible-list screens) is the pool times sessions actually requested: each stock's sessions
 /// from its first eligible day to the window end, before the warm-up added in front of each stock.
 /// </summary>
-public sealed record ResearchScreenPool(ResearchScreenReference Reference, IReadOnlyList<string> Symbols, long StockSessions = 0);
+public sealed record ResearchScreenPool(ResearchScreenReference Reference, IReadOnlyList<string> Symbols, long StockSessions = 0,
+    DateOnly? FirstMemberSession = null);
 
 /// <summary>A named stock group with its own starting capital for each selected strategy.</summary>
 public sealed record BacktestCohort(string Name, IReadOnlyList<string> Symbols, decimal StartingCapital);

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using TradingFlow.Contracts.Preparation;
 using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Discovery;
 using TradingFlow.Domain.Persistence;
@@ -47,6 +48,18 @@ public interface IUniverseDiscoveryService
     Task<UniversePreviewResponse> PreviewAsync(
         UniversePreviewRequest request,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Reviews a retained handoff already looked up for the signed-in owner.</summary>
+    Task<UniversePreviewResponse> PreviewAcceptedPreparationAsync(
+        UniversePreviewRequest request, PreparationHandoff handoff, string requestSha256,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>Resolves the session-bound screen for the exact strategy selected in a paper review.</summary>
+public interface IPaperScreenReviewProvider
+{
+    Task<PaperStrategyScreenReview> ReviewAsync(
+        StrategyReference strategy, IReadOnlyList<string> permittedSymbols, CancellationToken cancellationToken);
 }
 
 public interface ICandidateWorkflow
@@ -62,12 +75,15 @@ public sealed class UniverseDiscoveryService(
     IDiscoveryRepository repository,
     IUniversePreviewRepository previews,
     IApplicationEventRepository events,
-    TimeProvider timeProvider) : IUniverseDiscoveryService
+    TimeProvider timeProvider,
+    IPaperScreenReviewProvider? paperScreens = null) : IUniverseDiscoveryService
 {
     /// <summary>Freezes current evidence and each paper selection before any start can review the union.</summary>
     public async Task<UniversePreviewResponse> PreviewAsync(UniversePreviewRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (request.PaperPreparationKey is not null)
+            throw new InvalidOperationException("Accepted preparation requires its original owner-verified handoff.");
         if (request.ContractVersion != ContractVersions.VersionOne ||
             request.Horizon?.ToLowerInvariant() is not ("swing" or "day") ||
             request.Sources is null || request.Sources.Count == 0 || request.Sources.Any(source => source is null))
@@ -123,14 +139,66 @@ public sealed class UniverseDiscoveryService(
             throw new InvalidOperationException("The selected sources produced no unexpired stocks.");
         var response = ToResponse(snapshotId, resolvedAt, members, cutoff, horizon);
         if (paperMode is not null)
+            response = await AttachPaperReviewAsync(request, response, paperSources, cancellationToken);
+        return await SavePreviewAsync(request, response, cancellationToken);
+    }
+
+    /// <summary>Freezes a screened paper review with the accepted membership and its original source clocks and expiry.</summary>
+    public async Task<UniversePreviewResponse> PreviewAcceptedPreparationAsync(
+        UniversePreviewRequest request, PreparationHandoff handoff, string requestSha256,
+        CancellationToken cancellationToken = default)
+    {
+        if (request.ContractVersion != ContractVersions.VersionOne || request.Horizon != "swing" || request.AsOfUtc is not null ||
+            request.PaperMembershipMode != PaperMembershipModes.FixedAtLaunch || request.Sources is not { Count: 0 } ||
+            String.IsNullOrWhiteSpace(request.PaperPreparationKey))
+            throw new InvalidOperationException("Accepted preparation requires fixed swing membership and cannot be combined with other stock sources.");
+
+        var stored = await previews.GetAsync(handoff.UniverseSnapshotId, cancellationToken)
+            ?? throw new InvalidOperationException("The accepted preparation snapshot is missing.");
+        var preparation = ReadPreview(stored, handoff.UniverseSnapshotId);
+        var now = timeProvider.GetUtcNow().ToUniversalTime();
+        if (stored.RequestSha256 != requestSha256 || preparation.Horizon != "swing" || preparation.PaperMembership is not null ||
+            preparation.ResolvedAtUtc > now || preparation.ExpiresAtUtc != handoff.ExpiresAtUtc ||
+            !preparation.Members.Select(member => member.Symbol).SequenceEqual(handoff.Symbols, StringComparer.Ordinal) ||
+            preparation.Members.Any(member => member.Sources is not { Count: > 0 } || member.Sources.Any(source =>
+                source.IsDiagnostic || source.ObservedAtUtc > preparation.DecisionCutoffUtc || source.ExpiresAtUtc < preparation.ExpiresAtUtc)))
+            throw new InvalidOperationException("The stored preview does not match the accepted preparation's retained stock and source evidence.");
+        if (preparation.ExpiresAtUtc <= now)
+            throw new InvalidOperationException("The accepted preparation expired. Review a new preparation or select a current stock group.");
+
+        PaperMembershipSource[] selections = [new(handoff.UniverseSnapshotId, DiscoverySourceKinds.Wishlist,
+            handoff.WishlistId.ToString("D"), handoff.WishlistId, null, null, preparation.ResolvedAtUtc,
+            preparation.ExpiresAtUtc, preparation.Members.Count, $"preparation:{handoff.ReviewId:D}", false)];
+        var response = await AttachPaperReviewAsync(request, preparation with { UniverseSnapshotId = Guid.NewGuid(), ResolvedAtUtc = now },
+            selections, cancellationToken);
+        if (response.ExpiresAtUtc <= timeProvider.GetUtcNow())
+            throw new InvalidOperationException("The accepted preparation expired while reviewing the nightly screen. Review a new preparation or select a current stock group.");
+        return await SavePreviewAsync(request, response, cancellationToken);
+    }
+
+    // Adds strategy-specific screening to the frozen original stock selection without removing its source evidence.
+    private async Task<UniversePreviewResponse> AttachPaperReviewAsync(
+        UniversePreviewRequest request, UniversePreviewResponse response, IReadOnlyList<PaperMembershipSource> paperSources,
+        CancellationToken cancellationToken)
+    {
+        var strategyScreen = paperScreens is null ? null : await paperScreens.ReviewAsync(
+            request.PaperStrategy ?? throw new InvalidOperationException("Select the exact paper strategy before reviewing its nightly screen."),
+            response.Members.Select(member => member.Symbol).ToArray(), cancellationToken);
+        response = response with
         {
-            response = response with
-            {
-                ExpiresAtUtc = paperSources.Min(source => source.ExpiresAtUtc),
-                PaperMembership = new(paperMode, paperSources)
-            };
-            response = response with { ContentSha256 = ContentHash(response) };
-        }
+            ExpiresAtUtc = paperSources.Min(source => source.ExpiresAtUtc),
+            PaperMembership = new(request.PaperMembershipMode!, paperSources, strategyScreen)
+        };
+        return response with { ContentSha256 = ContentHash(response) };
+    }
+
+    // Persists and audits the exact review sent to the client without retaining the preparation lookup key in the preview.
+    private async Task<UniversePreviewResponse> SavePreviewAsync(
+        UniversePreviewRequest request, UniversePreviewResponse response, CancellationToken cancellationToken)
+    {
+        var snapshotId = response.UniverseSnapshotId;
+        var resolvedAt = response.ResolvedAtUtc;
+        var horizon = response.Horizon;
         await previews.SaveAsync(new UniversePreviewRecord
         {
             UniverseSnapshotId = snapshotId,
@@ -169,7 +237,7 @@ public sealed class UniverseDiscoveryService(
 
     /// <summary>Includes review selections in the fingerprint while preserving older preview fingerprints.</summary>
     public static string ContentHash(UniversePreviewResponse response) =>
-        Sha256(JsonSerializer.Serialize(response with { ContentSha256 = String.Empty }));
+        response.ComputeContentSha256();
 
     /// <summary>Rejects changed membership, clocks or horizon when restoring retained source evidence.</summary>
     public static UniversePreviewResponse ReadPreview(UniversePreviewRecord record, Guid snapshotId)

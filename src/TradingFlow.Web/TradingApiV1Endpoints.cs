@@ -344,7 +344,6 @@ public static class TradingApiV1Endpoints
         group.MapPost("/automation/entry", async (
             MobileAutomationStartRequest request,
             ConfigCatalogService catalog,
-            RunConfigWriter configWriter,
             MobileAutomationService automation,
             CancellationToken cancellationToken) =>
         {
@@ -364,34 +363,14 @@ public static class TradingApiV1Endpoints
                 return Results.Conflict("no_paper_eligible_strategy");
             }
 
-            string generatedConfigPath;
             try
             {
-                generatedConfigPath = configWriter.SaveTempConfig(
-                    request.ConfigPath,
-                    [request.Ticker.Trim().ToUpperInvariant()],
-                    selectedPaperStrategy.Artifact,
-                    StrategySelectionMode.RunPaperShadow,
-                    orderExpiration: "day",
-                    entryOrderType: request.EntryOrderType,
-                    allowExtendedHoursTrading: request.AllowExtendedHoursTrading,
-                    resolvedScreenerQuery: string.Empty,
-                     runName: string.IsNullOrWhiteSpace(request.RunName)
-                         ? $"mobile_auto_{DateTimeOffset.UtcNow:yyyyMMdd_HHmmss}"
-                         : request.RunName.Trim(),
-                     newsEnabled: false,
-                     universeSource: "alert",
-                     selectedSourceTickers: [request.Ticker.Trim().ToUpperInvariant()]);
+                return Results.Ok(await automation.StartAsync(request, cancellationToken));
             }
             catch (InvalidOperationException exception)
             {
                 return Results.BadRequest(exception.Message);
             }
-
-            var started = await automation.StartAsync(
-                request with { ConfigPath = generatedConfigPath },
-                cancellationToken);
-            return Results.Ok(started);
         });
 
         group.MapPost("/automation/sessions/{sessionId:guid}/cancel", (Guid sessionId, MobileAutomationService automation) =>

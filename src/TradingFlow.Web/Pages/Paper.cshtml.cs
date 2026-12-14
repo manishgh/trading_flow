@@ -22,6 +22,7 @@ public sealed class PaperModel : PageModel
     private readonly StrategyCatalogViewService? strategyCatalogView;
     private readonly ExperimentSleeveReadService? experimentSleeves;
     private readonly TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService? afterCloseScreen;
+    private readonly TimeProvider timeProvider;
     private readonly ILogger<PaperModel> logger;
 
     public PaperModel(
@@ -35,7 +36,8 @@ public sealed class PaperModel : PageModel
         ILogger<PaperModel> logger,
         StrategyCatalogViewService? strategyCatalogView = null,
         ExperimentSleeveReadService? experimentSleeves = null,
-        TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService? afterCloseScreen = null)
+        TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService? afterCloseScreen = null,
+        TimeProvider? timeProvider = null)
     {
         this.catalog = catalog;
         this.paperEnvironment = paperEnvironment;
@@ -48,6 +50,7 @@ public sealed class PaperModel : PageModel
         this.strategyCatalogView = strategyCatalogView;
         this.experimentSleeves = experimentSleeves;
         this.afterCloseScreen = afterCloseScreen;
+        this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     [BindProperty] public string ConfigPath { get; set; } = String.Empty;
@@ -85,6 +88,8 @@ public sealed class PaperModel : PageModel
     public ExperimentSleeveOverview ExternalSleeves { get; private set; } =
         new([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
     public TradingFlow.Engine.Universe.SealedAfterCloseScreen? LatestAfterCloseScreen { get; private set; }
+    public TradingFlow.Engine.Universe.VerifiedAfterCloseScreen? AfterCloseScreenReview { get; private set; }
+    public string? AfterCloseScreenInspectionError { get; private set; }
     public RunConfigSummary Selected { get; private set; } = null!;
     public Wishlist? SelectedWishlist { get; private set; }
     public PaperEnvironmentSnapshot? PaperSnapshot { get; private set; }
@@ -225,6 +230,7 @@ public sealed class PaperModel : PageModel
         SelectedStrategyUsesNews = selectedStrategy is not null && StrategyCapabilityInspector.UsesNews(selectedStrategy.Definition);
     }
 
+    // Loads the normal Paper page state and uses the order-review verifier for the screen shown to the operator.
     private async Task LoadAsync(
         string? configPath,
         string? strategyPath,
@@ -240,7 +246,7 @@ public sealed class PaperModel : PageModel
             ?? new ExperimentSleeveOverview([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
         if (afterCloseScreen is not null)
         {
-            LatestAfterCloseScreen = await afterCloseScreen.GetLatestAsync(cancellationToken);
+            await LoadAfterCloseScreenAsync(afterCloseScreen, cancellationToken);
         }
 
         if (Configs.Count == 0)
@@ -259,6 +265,24 @@ public sealed class PaperModel : PageModel
                 StringComparison.OrdinalIgnoreCase))
                 ? strategyPath
                 : String.Empty;
+    }
+
+    // Keeps a screen refusal visible when an optional read of older attempts also fails.
+    private async Task LoadAfterCloseScreenAsync(
+        TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService service, CancellationToken cancellationToken)
+    {
+        AfterCloseScreenReview = await service.LoadAsync(timeProvider.GetUtcNow(), true, cancellationToken);
+        LatestAfterCloseScreen = AfterCloseScreenReview.Screen;
+        if (LatestAfterCloseScreen is not null) return;
+        try
+        {
+            LatestAfterCloseScreen = await service.GetLatestAsync(cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(exception, "The Paper page could not read previous after-close screen attempts.");
+            AfterCloseScreenInspectionError = $"Could not read the previous saved screen attempts. {exception.Message}";
+        }
     }
 
     private async Task LoadWishlistsAsync(Guid? wishlistId, CancellationToken cancellationToken)

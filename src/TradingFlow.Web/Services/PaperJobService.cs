@@ -76,8 +76,7 @@ public sealed class PaperJobService : IDurableJobHandler
     private readonly IPaperRunLifecycleRepository? runLifecycle;
     private readonly IVixCloseSource? vixCloses;
     private readonly IEarningsScheduleLookup? earningsScheduleLookup;
-    private readonly TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens;
-    private readonly TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions? finvizCaptureOptions;
+    private readonly TradingFlow.Engine.Universe.IAfterCloseScreenVerifier? afterCloseScreenVerifier;
 
     // Compose the paper worker and its lease-fenced journal without starting runtime work.
     public PaperJobService(
@@ -111,9 +110,8 @@ public sealed class PaperJobService : IDurableJobHandler
         IVixCloseSource? vixCloses = null,
         // Read-only point-in-time earnings schedule lookup backed by tradingflow.db EarningsCalendarEvents.
         IEarningsScheduleLookup? earningsScheduleLookup = null,
-        // Sealed after-close Finviz + Alpaca per-strategy screen snapshots and causal T-1 market breadth.
-        TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens = null,
-        TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions? finvizCaptureOptions = null)
+        // Disabled collection withholds new entries while the worker keeps processing exposure.
+        TradingFlow.Engine.Universe.IAfterCloseScreenVerifier? afterCloseScreenVerifier = null)
     {
         this.yamlReader = yamlReader;
         _ = alpacaCredentials;
@@ -143,8 +141,7 @@ public sealed class PaperJobService : IDurableJobHandler
         this.jobOptions = (jobOptions ?? PaperJobServiceOptions.Default).Validate();
         this.vixCloses = vixCloses;
         this.earningsScheduleLookup = earningsScheduleLookup;
-        this.afterCloseScreens = afterCloseScreens;
-        this.finvizCaptureOptions = finvizCaptureOptions;
+        this.afterCloseScreenVerifier = afterCloseScreenVerifier;
     }
 
     public string JobType => "paper";
@@ -460,7 +457,9 @@ public sealed class PaperJobService : IDurableJobHandler
                 productionRun.Profile,
                 productionRun.ConfigHash,
                 productionRun.CodeVersion,
-                productionRun.StartedAtUtc);
+                productionRun.StartedAtUtc,
+                productionRun.UniverseSnapshotId,
+                productionRun.DecisionRunId);
 
             var closeQuantity = Math.Min(scopedQuantity, (int)Math.Floor(brokerPosition.Qty));
             var submitted = await orderSubmissionService.SubmitPositionExitAsync(
@@ -709,6 +708,7 @@ public sealed class PaperJobService : IDurableJobHandler
                 }
             }
 
+            var screenReview = request.Workflow?.Provenance.PaperMembership?.StrategyScreen;
             var runner = new LiveRunner(
                 provider,
                 newsProvider,
@@ -733,7 +733,9 @@ public sealed class PaperJobService : IDurableJobHandler
                 exitOnly: continuation is not null,
                 vixCloses: vixCloses,
                 earningsScheduleLookup: earningsScheduleLookup,
-                afterCloseScreens: finvizCaptureOptions is null || finvizCaptureOptions.Enabled ? afterCloseScreens : null);
+                afterCloseScreenVerifier: afterCloseScreenVerifier,
+                reviewedScreen: PaperScreenReviewService.ToReference(screenReview),
+                reviewedEligibleTickers: screenReview?.EligibleSymbols.ToHashSet(StringComparer.OrdinalIgnoreCase));
 
             var progress = new Progress<string>(msg =>
             {

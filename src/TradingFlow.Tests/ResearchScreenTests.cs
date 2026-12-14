@@ -25,8 +25,7 @@ public sealed class ResearchScreenTests
         MinAverageShareVolume: 1_000_000m, AtrPeriod: 14, MinAtr: 0.5m, MinHistorySessions: 14);
     private static readonly DailyRankingRules Ranking = new(DailyRankingRules.FirstFiveMinuteRelativeVolume, 14, VolumeBaselineAverage.Mean, 1m, 2);
 
-    // The manifest names every input dataset, rule value and output fingerprint; one changed byte in the ranked list, or a
-    // manifest other than the one a plan recorded, is refused.
+    // Checks that the manifest fingerprints both screening stages and rejects a changed list or manifest.
     [Fact]
     public async Task Manifest_FingerprintsEveryOutputAndAChangedRankedListIsRefused()
     {
@@ -39,7 +38,8 @@ public sealed class ResearchScreenTests
         Assert.Equal(ResearchScreenRuleValues.From(Rules), screen.Manifest.ScreenRules);
         Assert.Equal(ResearchRankingRuleValues.From(Ranking), screen.Manifest.RankingRules);
         Assert.Equal(await ResearchScreenManifest.Sha256FileAsync(Path.Combine(folder, "ranked-daily-list.csv"), default), screen.RankedListSha256);
-        Assert.Equal(["ranked-daily-counts.csv", "ranked-daily-exclusions.csv", "ranked-daily-list.csv"], screen.Manifest.Outputs.Keys.Order());
+        Assert.Equal(["daily-counts.csv", "eligible.csv", "ranked-daily-counts.csv", "ranked-daily-exclusions.csv", "ranked-daily-list.csv"],
+            screen.Manifest.Outputs.Keys.Order());
         var wrongPlan = Assert.Throws<InvalidDataException>(() => PublishedResearchScreen.Read(folder, new string('0', 64)));
         Assert.Contains("ranked list changed since the plan was saved", wrongPlan.Message, StringComparison.Ordinal);
         await File.AppendAllTextAsync(Path.Combine(folder, "ranked-daily-list.csv"), "2026-10-02,1,XYZ,sec-xyz,alpaca_security_id,1,1,1,0\n");
@@ -447,16 +447,21 @@ internal static class SyntheticScreen
         MinAverageShareVolume: 1_000_000m, AtrPeriod: 14, MinAtr: 0.5m, MinHistorySessions: 14);
     internal static readonly DailyRankingRules Ranking = new(DailyRankingRules.FirstFiveMinuteRelativeVolume, 14, VolumeBaselineAverage.Mean, 1m, 2);
 
-    /// <summary>Writes the ranked list (rank by order within each session) and the manifest; returns the folder.</summary>
+    /// <summary>Publishes the dated daily filter and completed-opening ranking for the same synthetic members.</summary>
     public static async Task<string> PublishAsync(string folder, IReadOnlyList<(string Session, string Symbol, string SecurityId)> members)
     {
         Directory.CreateDirectory(folder);
-        var lines = members.GroupBy(member => member.Session).SelectMany(group => group.Select((member, index) =>
+        var sessions = members.GroupBy(member => member.Session).ToArray();
+        await File.WriteAllLinesAsync(Path.Combine(folder, ResearchScreenManifest.EligibleListFileName), new[] { "session_date,ticker" }
+            .Concat(members.Select(member => $"{member.Session},{member.Symbol}")));
+        await File.WriteAllLinesAsync(Path.Combine(folder, ResearchScreenManifest.EligibleCountsFileName), new[] { "session_date,eligible" }
+            .Concat(sessions.Select(session => $"{session.Key},{session.Count()}")));
+        var lines = sessions.SelectMany(group => group.Select((member, index) =>
             $"{member.Session},{index + 1},{member.Symbol},{member.SecurityId},alpaca_security_id,200000,100000,2,0"));
-        await File.WriteAllLinesAsync(Path.Combine(folder, "ranked-daily-list.csv"),
+        await File.WriteAllLinesAsync(Path.Combine(folder, ResearchScreenManifest.RankedListFileName),
             new[] { "session_date,rank,symbol,issuer_id,issuer_identity_basis,opening_volume,baseline_volume,relative_volume,proven_zero_baseline_sessions" }.Concat(lines));
-        await File.WriteAllLinesAsync(Path.Combine(folder, "ranked-daily-counts.csv"), new[] { "session_date,eligible,qualified,selected" }
-            .Concat(members.GroupBy(member => member.Session).Select(group => $"{group.Key},{group.Count()},{group.Count()},{group.Count()}")));
+        await File.WriteAllLinesAsync(Path.Combine(folder, ResearchScreenManifest.RankedCountsFileName), new[] { "session_date,eligible,qualified,selected" }
+            .Concat(sessions.Select(group => $"{group.Key},{group.Count()},{group.Count()},{group.Count()}")));
         await File.WriteAllLinesAsync(Path.Combine(folder, "ranked-daily-exclusions.csv"), ["session_date,symbol,reason"]);
         var dates = members.Select(member => DateOnly.Parse(member.Session)).ToArray();
         await ResearchScreenManifest.PublishAsync(folder, new("daily", "actions", "opening", "sessions"), Rules, Ranking, dates.Min(), dates.Max(),

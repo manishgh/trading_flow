@@ -459,9 +459,7 @@ builder.Services.AddSingleton(serviceProvider =>
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortPaperBroker, TradingFlow.Web.Services.CohortPaper.AlpacaCohortPaperBroker>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortSignalSource, TradingFlow.Web.Services.CohortPaper.MarketPredictorCohortSignalSource>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.CohortPaperExecutionEngine>();
-builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.CohortPaperHostedService>();
-builder.Services.AddHostedService(serviceProvider =>
-    serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperHostedService>());
+builder.Services.AddCohortPaperHosting();
 // Desk picker: generic built-in Finviz presets stay hidden unless Desk:ShowBuiltInFinvizSignals is true.
 builder.Services.AddSingleton(new TradingFlow.Web.Services.Desk.DeskOptions(
     ShowBuiltInFinvizSignals: Boolean.TryParse(builder.Configuration["Desk:ShowBuiltInFinvizSignals"], out var showBuiltInSignals) && showBuiltInSignals,
@@ -778,6 +776,11 @@ builder.Services.AddTradingFlowRuntimeHostedServices(new RuntimeHostedServiceOpt
 builder.Services.AddSingleton<TradingFlow.Engine.Universe.IAfterCloseScreenStore>(
     new TradingFlow.Data.ScreenCaptures.SqliteAfterCloseScreenStore(dbPath));
 builder.Services.AddSingleton<TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService>();
+builder.Services.AddSingleton<TradingFlow.Engine.Universe.IAfterCloseScreenVerifier>(services =>
+    services.GetRequiredService<TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService>());
+builder.Services.AddSingleton<PaperScreenReviewService>();
+builder.Services.AddSingleton<TradingFlow.Application.Candidates.IPaperScreenReviewProvider>(services =>
+    services.GetRequiredService<PaperScreenReviewService>());
 builder.Services.AddFinvizScreenCapture(new TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions(
     finvizCaptureRequested, marketFeedsEnabled, !String.IsNullOrWhiteSpace(finvizApiKey), uiTestMode));
 // Sealed daily options readings (vix-and-options-plan.md step 4): off unless the host asks for them.
@@ -969,12 +972,27 @@ app.MapGet("/api/v1/cohort-paper/status", (TradingFlow.Web.Services.CohortPaper.
     .RequireAuthorization();
 app.MapGet("/api/paper/after-close-screen", async (
     TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService service,
+    TimeProvider clock,
     CancellationToken ct) =>
 {
-    var latest = await service.GetLatestAsync(ct);
-    return latest is null
-        ? Results.Ok(new { status = "not_captured_yet" })
-        : Results.Ok(latest);
+    var review = await service.LoadAsync(clock.GetUtcNow(), nextSessionForReview: true, ct);
+    var eligibleProfiles = review.RefusalReason is null
+        ? review.Screen?.Profiles.Count(profile => profile.IsUsable &&
+            review.ProfileRefusals?.ContainsKey(profile.ProfileId) != true) ?? 0
+        : 0;
+    return Results.Ok(new
+    {
+        status = eligibleProfiles == 0 ? "unavailable" :
+            eligibleProfiles == review.Screen!.Profiles.Count ? "verified" : "partial",
+        review.RefusalReason,
+        review.SourceSessionDate,
+        review.TargetSessionDate,
+        review.CaptureStartUtc,
+        review.TargetOpenUtc,
+        review.ProfileRefusals,
+        eligibleProfiles,
+        storedAttempt = review.Screen
+    });
 }).RequireAuthorization();
 app.MapPost("/api/paper/after-close-screen/run", async (
     TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService service,

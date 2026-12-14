@@ -90,7 +90,9 @@ public sealed record MobileAutomationStartRequest(
     string? SourceMessage,
     string EntryMode = "validate_strategy",
     bool AllowExtendedHoursTrading = false,
-    string EntryOrderType = "limit");
+    string EntryOrderType = "limit",
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? ReviewedUniverseSnapshotId = null);
 
 public sealed record MobileAutomationSessionSnapshot(
     Guid SessionId,
@@ -121,7 +123,11 @@ public sealed record MobileAutomationSessionSnapshot(
     string? SourceMessage,
     bool ExitSafetyOrdersSubmitted = false,
     string? ExecutionConfigHash = null,
-    string? ExecutionCodeVersion = null)
+    string? ExecutionCodeVersion = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    TradingFlow.Contracts.V1.PaperStrategyScreenReview? StrategyScreen = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    Guid? UniverseSnapshotId = null)
 {
     public string ProgressText => $"{Ticker} {Status} - {CurrentStage}";
     public string LatestEvent => Events.LastOrDefault() ?? "No events yet.";

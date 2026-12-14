@@ -31,10 +31,12 @@ public sealed class OrderWorkflowService(
     IOrderEventRepository orderEvents,
     BrokerAccountBindingOptions accountBinding,
     IHttpContextAccessor operatorContext,
-    TimeProvider timeProvider) : IOrderWorkflowService
+    TimeProvider timeProvider,
+    PaperScreenReviewService? paperScreens = null) : IOrderWorkflowService
 {
     private static readonly TimeSpan ConfirmationLease = TimeSpan.FromSeconds(20);
 
+    /// <summary>Freezes the strategy's screened membership alongside the reviewed order and risk terms.</summary>
     public async Task<OrderPreviewResponse> PreviewAsync(PreviewOrderRequest request, CancellationToken cancellationToken = default)
     {
         ValidateRequest(request);
@@ -50,9 +52,22 @@ public sealed class OrderWorkflowService(
             return Read<OrderPreviewResponse>(existing.PreviewJson);
         }
         await ValidateBindingsAsync(request, cancellationToken);
+        PaperStrategyScreenReview? screen = null;
+        if (request.ExecutionPolicy == "strategy_validated" &&
+            (paperScreens is not null || StrategyArtifactIdentity.UsesTechnicalNamespace(request.Strategy.StrategyId)))
+        {
+            if (paperScreens is null)
+                throw new InvalidOperationException("The after-close screen verifier is unavailable. Technical entries require a verified review.");
+            screen = await paperScreens.ReviewAsync(request.Strategy, [request.Symbol], cancellationToken);
+            if (screen.RefusalReason is { } refusal)
+                throw new InvalidOperationException(refusal);
+            if (screen.EligibleSymbols.Count != 1)
+                throw new InvalidOperationException($"{request.Symbol} did not qualify for {screen.ProfileId} on the New York session {screen.TargetSessionDate:yyyy-MM-dd}.");
+        }
         var draft = new ManualOrderDraft(request.Symbol, request.Side, request.Quantity, request.LimitPrice!.Value,
             request.StopLossPrice, request.TakeProfitPrice, "swing", request.AllowExtendedHoursTrading);
-        var manual = await tickets.PreviewWorkflowAsync(draft, request.ExecutionPolicy == "strategy_validated", Sha256(requestJson), cancellationToken);
+        var manual = await tickets.PreviewWorkflowAsync(draft, request.ExecutionPolicy == "strategy_validated",
+            ScreenBindingHash(Sha256(requestJson), screen), cancellationToken);
         if (!manual.CanSubmit || String.IsNullOrWhiteSpace(manual.TicketToken) || manual.QuoteTimestampUtc is null)
             throw new InvalidOperationException(String.Join("; ", manual.Rejections));
         var response = new OrderPreviewResponse(ContractVersions.VersionOne, manual.TicketId, manual.TicketToken,
@@ -61,7 +76,7 @@ public sealed class OrderWorkflowService(
             request.LimitPrice, request.StopLossPrice, request.TakeProfitPrice, manual.Notional,
             (request.LimitPrice.Value - request.StopLossPrice) * request.Quantity,
             Sha256(JsonSerializer.Serialize(new { feed = "sip", request.Symbol, manual.QuoteTimestampUtc, manual.BidPrice, manual.AskPrice })),
-            manual.QuoteTimestampUtc.Value, manual.RiskSnapshotSha256, request.ExecutionPolicy, request.IdempotencyKey, []);
+            manual.QuoteTimestampUtc.Value, manual.RiskSnapshotSha256, request.ExecutionPolicy, request.IdempotencyKey, [], screen);
         var saved = await previews.SaveAsync(new OrderPreviewRecord
         {
             PreviewId = response.PreviewId, TokenSha256 = Sha256(response.PreviewToken), RequestSha256 = Sha256(requestJson),
@@ -71,6 +86,7 @@ public sealed class OrderWorkflowService(
         return Read<OrderPreviewResponse>(saved.PreviewJson);
     }
 
+    /// <summary>Revalidates the original review before new submission and preserves durable outcome lookup on retries.</summary>
     public async Task<OrderCommandResponse> ConfirmAsync(ConfirmOrderRequest request, CancellationToken cancellationToken = default)
     {
         RequireCommand(request.ContractVersion, request.IdempotencyKey);
@@ -95,14 +111,24 @@ public sealed class OrderWorkflowService(
         {
             if (stored.ExpiresAtUtc <= timeProvider.GetUtcNow()) throw new InvalidOperationException("Order preview expired; review again.");
             var binding = await ValidateBindingsAsync(bound, cancellationToken);
-            await tickets.RevalidateWorkflowAsync(request.PreviewToken, bound.ExecutionPolicy == "strategy_validated", stored.RequestSha256, review.RiskSnapshotVersion, cancellationToken);
+            if (bound.ExecutionPolicy == "strategy_validated" &&
+                (paperScreens is not null || StrategyArtifactIdentity.UsesTechnicalNamespace(bound.Strategy.StrategyId)))
+            {
+                if (paperScreens is null)
+                    throw new InvalidOperationException("The after-close screen verifier is unavailable. Technical entries require a verified review.");
+                await paperScreens.RequireCurrentAsync(bound.Strategy, review.StrategyScreen, cancellationToken, bound.Symbol,
+                    nextSessionForReview: false);
+            }
+            await tickets.RevalidateWorkflowAsync(request.PreviewToken, bound.ExecutionPolicy == "strategy_validated",
+                ScreenBindingHash(stored.RequestSha256, review.StrategyScreen), review.RiskSnapshotVersion, cancellationToken);
             // EntryGateChain then rechecks candidate version, strategy authorization,
             // quote, account and portfolio risk before atomic reservation/consumption.
             if (!await previews.TryBeginSubmissionAsync(stored.PreviewId, claim.LeaseToken!.Value, timeProvider.GetUtcNow(), cancellationToken))
                 return await ExistingOutcomeAsync(claim.Preview, bound.AccountId, bound.Symbol, "buy", bound.Quantity, cancellationToken);
             submitted = true;
             if (bound.ExecutionPolicy == "strategy_validated")
-                await broker.SubmitStrategyEntryAsync(bound, stored.PreviewId, binding.Candidate!, binding.Run!, cancellationToken);
+                await broker.SubmitStrategyEntryAsync(bound, stored.PreviewId, binding.Candidate!, binding.Run!,
+                    PaperScreenReviewService.ToReference(review.StrategyScreen), cancellationToken);
             else
                 await broker.SubmitLimitOrderAsync(bound.Symbol, "buy", bound.Quantity, bound.LimitPrice!.Value, bound.StopLossPrice,
                     bound.TakeProfitPrice, "swing", cancellationToken, bound.AllowExtendedHoursTrading, stored.PreviewId);
@@ -110,13 +136,17 @@ public sealed class OrderWorkflowService(
         }
         catch (Exception exception) when (exception is InvalidOperationException or UnauthorizedAccessException)
         {
-            if (submitted && exception is not EntryGateRejectedException)
+            if (submitted && exception is not (EntryGateRejectedException or PaperEntryDispatchBlockedException))
                 return await ExistingOutcomeAsync(claim.Preview, bound.AccountId, bound.Symbol, "buy", bound.Quantity, cancellationToken);
             return await FinishAsync(claim.Preview, Rejected(stored, bound.AccountId, bound.Symbol, "buy", bound.Quantity,
-                "preview_revalidation_failed", exception.Message), cancellationToken);
+                (exception as PaperEntryDispatchBlockedException)?.ReasonCode ?? "preview_revalidation_failed", exception.Message), cancellationToken);
         }
         // Cancellation/transport exceptions leave confirming intact for reconciliation.
     }
+
+    /// <summary>Binds the server's exact screen evidence into the protected confirmation ticket.</summary>
+    private static string ScreenBindingHash(string requestHash, PaperStrategyScreenReview? screen) =>
+        screen is null ? requestHash : Sha256(JsonSerializer.Serialize(new { requestHash, screen }));
 
     public async Task<OrderCommandResponse> CancelAsync(CancelOrderRequest request, CancellationToken cancellationToken = default)
     {

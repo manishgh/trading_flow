@@ -1,81 +1,95 @@
+using System.Globalization;
+using TradingFlow.Alpaca;
 using TradingFlow.Application.Preparation;
 using TradingFlow.Contracts.Preparation;
-using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
-using TradingFlow.Engine.Market;
-using TradingFlow.Engine.Regime;
+using TradingFlow.Domain.Research;
+using TradingFlow.Domain.Strategies;
+using TradingFlow.Engine.Configuration;
+using TradingFlow.Engine.Storage;
 using TradingFlow.Engine.Universe;
 using TradingFlow.Finviz;
 
 namespace TradingFlow.Web.Services.ScreenCaptures;
 
-/// <summary>
-/// Orchestrates the after-close two-stage strategy-specific screening pipeline:
-/// (1) resolves source (last completed close) and target (next trading session) strictly from the exchange calendar,
-///     refusing intraday captures while regular trading is open or invalid/premature explicit targets without poisoning SQLite,
-/// (2) fetches ONE archived Finviz Elite v=152 broad liquid snapshot and computes causal T-1 market breadth,
-/// (3) applies each strategy profile's strictly-looser Finviz pre-filter and verifies candidates on completed raw
-///     Alpaca SIP daily bars anchored to SourceSessionDate with freshness &amp; comparable 3-window RS validation, and
-/// (4) seals per-strategy candidate lists, profile hashes, completion time, and partial/failure states in SQLite.
-/// </summary>
-public sealed class AfterCloseStrategyScreenService(
+/// <summary>Collects and seals one calendar-bound Finviz and raw SIP screen for the next trading session.</summary>
+public sealed partial class AfterCloseStrategyScreenService(
     ProjectPaths paths,
     FinvizClient finvizClient,
     PaperRuntimeFactory runtimeFactory,
     IAfterCloseScreenStore store,
     IPreparationCalendar calendar,
     TimeProvider clock,
-    ILogger<AfterCloseStrategyScreenService> logger) : IDisposable
+    ILogger<AfterCloseStrategyScreenService> logger,
+    FinvizScreenCaptureOptions options,
+    AlpacaCredentialProvider credentials,
+    StrategyArtifactCatalog artifacts) : IAfterCloseScreenVerifier, IDisposable
 {
     public const string DefaultCatalogRelativePath = "configs/paper/strategy-screening-profiles.json";
+    private const int AlpacaHistoryCalendarDays = 400;
+    private static readonly TimeSpan PostCloseDelay = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan FailureRetryCooldown = TimeSpan.FromMinutes(10);
     private readonly SemaphoreSlim runLock = new(1, 1);
+    private (DateOnly Target, DateTimeOffset CompletedAt)? lastRetryableAttempt;
 
-    // Optional test seams (null in production) allowing deterministic offline tests of refusal/failure/freshness paths.
+    // Test seams exercise the same publication, credential, clock and verification paths without network calls.
     internal Func<string, CancellationToken, Task<FinvizBroadSnapshot>>? FinvizFetcherOverride { get; init; }
-    internal Func<IReadOnlyList<string>, DateOnly, DateTimeOffset, CancellationToken, Task<Dictionary<string, IReadOnlyList<OhlcvBar>>>>? AlpacaFetcherOverride { get; init; }
+    internal Func<IReadOnlyList<string>, DateOnly, DateTimeOffset, CancellationToken, Task<AlpacaScreenInput>>? AlpacaFetcherOverride { get; init; }
 
-    /// <summary>Loads the latest sealed after-close snapshot for operator inspection on /Paper.</summary>
+    /// <summary>Loads the latest sealed attempt for inspection, including unverified older rows.</summary>
     public Task<SealedAfterCloseScreen?> GetLatestAsync(CancellationToken cancellationToken = default) =>
         store.LoadLatestAsync(cancellationToken);
 
-    /// <summary>Loads the sealed after-close snapshot targeting a specific New York trading session.</summary>
+    /// <summary>Loads an attempt for inspection. Consumers use LoadAsync to authorize entries.</summary>
     public Task<SealedAfterCloseScreen?> GetForSessionAsync(DateOnly targetSessionDate, CancellationToken cancellationToken = default) =>
         store.LoadForSessionAsync(targetSessionDate, cancellationToken);
 
-    /// <summary>
-    /// Executes one after-close Finviz + raw Alpaca strategy-specific screen pass and seals the outcome in SQLite.
-    /// Pre-fetch refusals (intraday open session, unavailable calendar, invalid target) return Status="refused" without
-    /// overwriting SQLite; provider failures never shadow an already-usable snapshot for the same target session.
-    /// </summary>
-    public async Task<SealedAfterCloseScreen> RunAfterCloseAsync(
-        DateOnly? explicitTargetSessionDate = null,
-        CancellationToken cancellationToken = default)
+    /// <summary>Manual and scheduled requests use the same permission gate, exchange clock and in-host capture lock.</summary>
+    public async Task<SealedAfterCloseScreen> RunAfterCloseAsync(DateOnly? explicitTargetSessionDate = null, CancellationToken cancellationToken = default) =>
+        (await RunCaptureAsync(explicitTargetSessionDate, cancellationToken)).Screen;
+
+    // Rechecks the start clock, current catalog and stored result inside the capture lock before issuing provider requests.
+    private async Task<CaptureResult> RunCaptureAsync(
+        DateOnly? explicitTargetSessionDate, CancellationToken cancellationToken)
     {
         await runLock.WaitAsync(cancellationToken);
         try
         {
-            var startedAtUtc = clock.GetUtcNow();
+            var startedAt = clock.GetUtcNow().ToUniversalTime();
             var runId = Guid.NewGuid();
-            DateOnly sourceSession;
-            DateOnly targetSession;
-
+            SessionBounds bounds;
+            StrategyScreeningCatalog catalog;
             try
             {
-                (sourceSession, targetSession) = await ResolveSessionBoundsAsync(startedAtUtc, explicitTargetSessionDate, cancellationToken);
+                EnsureCapturePermissions();
+                bounds = await ResolveCaptureWindowAsync(startedAt, explicitTargetSessionDate, cancellationToken);
+                catalog = LoadCatalog();
             }
-            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
-                var fallbackTarget = explicitTargetSessionDate
-                    ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(startedAtUtc, VixRegime.NewYorkTimeZone).DateTime);
-                logger.LogWarning(ex, "After-close strategy screen refused before provider fetch for target session {TargetSession}.", fallbackTarget);
-                // Do not persist pre-fetch refusals so they can never shadow an existing sealed snapshot in SQLite.
-                return new SealedAfterCloseScreen(
-                    runId, fallbackTarget, startedAtUtc, "refused", ex.Message,
-                    null, null, 0, null, Array.Empty<ProfileScreenOutcome>(),
-                    SourceSessionDate: null, CompletedAtUtc: clock.GetUtcNow());
+                var target = explicitTargetSessionDate ?? ToNewYorkDate(startedAt);
+                return new CaptureResult(new SealedAfterCloseScreen(runId, target, startedAt, "refused", exception.Message,
+                    null, null, 0, null, [], CompletedAtUtc: clock.GetUtcNow().ToUniversalTime()), false);
             }
 
-            return await ExecuteAndSealCaptureAsync(runId, sourceSession, targetSession, startedAtUtc, cancellationToken);
+            SealedAfterCloseScreen? previous;
+            try
+            {
+                previous = await store.LoadForSessionAsync(bounds.Target.Date, cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                return StorageRefusal(runId, bounds, startedAt, "read", exception);
+            }
+            var review = CheckCurrentScreen(previous, bounds, catalog, startedAt);
+            if (previous is not null && review.RefusalReason is null && CanReuseAttempt(previous, catalog, review.ProfileRefusals))
+                return new CaptureResult(previous, false);
+            if (RetryAfter(previous, bounds, catalog, startedAt) is { } retryAt)
+                return new CaptureResult(new SealedAfterCloseScreen(runId, bounds.Target.Date, startedAt, "refused",
+                    $"The previous capture failed to verify all required evidence. Retry after {retryAt:O} if the target session is still closed.",
+                    null, null, 0, null, [], bounds.Source.Date), false);
+
+            return await CaptureAndSaveAsync(runId, bounds, startedAt, catalog, review, cancellationToken);
         }
         finally
         {
@@ -83,460 +97,368 @@ public sealed class AfterCloseStrategyScreenService(
         }
     }
 
-    // Executes Finviz fetch, raw Alpaca bar verification, freshness checks, and atomic SQLite publication without
-    // letting a transient retry failure overwrite an already-usable sealed snapshot for targetSession.
-    private async Task<SealedAfterCloseScreen> ExecuteAndSealCaptureAsync(
-        Guid runId,
-        DateOnly sourceSession,
-        DateOnly targetSession,
-        DateTimeOffset startedAtUtc,
-        CancellationToken cancellationToken)
+    // Checks both persisted and in-host transient failures, including non-reusable retries that preserved the prior screen,
+    // without blocking immediate recapture when stored evidence is damaged.
+    private DateTimeOffset? RetryAfter(SealedAfterCloseScreen? previous, SessionBounds bounds, StrategyScreeningCatalog catalog, DateTimeOffset now)
     {
-        var catalogPath = paths.ResolveRepositoryPath(DefaultCatalogRelativePath);
+        if (lastRetryableAttempt is { } last && last.Target == bounds.Target.Date &&
+            last.CompletedAt <= now && now - last.CompletedAt < FailureRetryCooldown)
+            return last.CompletedAt + FailureRetryCooldown;
+        if (previous is not null && previous.SourceSessionDate == bounds.Source.Date &&
+            (IsRetryable(previous) ||
+             (previous.GetEvidenceRejection() is null && previous.Profiles.Any(profile => !profile.IsUsable) && !CanReuseAttempt(previous, catalog, null))) &&
+            previous.CompletedAtUtc is { } completed && completed <= now && now - completed < FailureRetryCooldown)
+            return completed + FailureRetryCooldown;
+        return null;
+    }
+
+    // Captures provider evidence and preserves prior verified profiles when the retry cannot reproduce them.
+    private async Task<CaptureResult> CaptureAndSaveAsync(Guid runId, SessionBounds bounds, DateTimeOffset startedAt,
+        StrategyScreeningCatalog catalog, VerifiedAfterCloseScreen review, CancellationToken cancellationToken)
+    {
+        using var timeout = new CancellationTokenSource(bounds.Target.OpenUtc - startedAt, clock);
+        using var captureToken = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellationToken);
+        var snapshot = await CaptureAsync(runId, bounds, startedAt, catalog, captureToken.Token, cancellationToken);
+        var previous = review.RefusalReason is null ? review.Screen : null;
+        var lostProfiles = WouldLoseProfiles(previous, review.ProfileRefusals, snapshot);
+        if (lostProfiles || IsRetryable(snapshot) || !CanReuseAttempt(snapshot, catalog, null))
+            lastRetryableAttempt = (bounds.Target.Date, clock.GetUtcNow());
+
+        if (lostProfiles)
+        {
+            logger.LogWarning("Kept after-close screen {ExistingRunId} for {Session} because attempt {AttemptId} lost a previously verified profile.",
+                previous?.RunId, bounds.Target.Date, snapshot.RunId);
+        }
+        else
+        {
+            try { await store.SaveAsync(snapshot, cancellationToken); }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                lastRetryableAttempt = (bounds.Target.Date, clock.GetUtcNow());
+                return StorageRefusal(runId, bounds, startedAt, "save", exception) with { PerformedCapture = true };
+            }
+        }
+        return new CaptureResult(snapshot, true);
+    }
+
+    // Returns a readable refusal when SQLite cannot be accessed instead of repeating provider work or returning a page error.
+    private CaptureResult StorageRefusal(Guid runId, SessionBounds bounds, DateTimeOffset startedAt, string operation, Exception exception)
+    {
+        logger.LogWarning(exception, "Could not {Operation} after-close screen {RunId} for {Session}.", operation, runId, bounds.Target.Date);
+        return new CaptureResult(new SealedAfterCloseScreen(runId, bounds.Target.Date, startedAt, "refused",
+            $"Could not {operation} the stored after-close screen for {bounds.Target.Date:yyyy-MM-dd}. {exception.Message}",
+            null, null, 0, null, [], bounds.Source.Date), false);
+    }
+
+    // Provider failures and profiles missing recoverable inputs use the same cooling period for both entry points.
+    private static bool IsRetryable(SealedAfterCloseScreen snapshot) =>
+        snapshot.Status == "failed" && snapshot.Evidence is null || snapshot.Profiles.Any(profile => profile.RetryableFailure);
+
+    // Polls through the same capture lock and retry cooldown used by the manual Paper action.
+    internal async Task<bool> TryRunScheduledAsync(CancellationToken cancellationToken) =>
+        (await RunCaptureAsync(null, cancellationToken)).PerformedCapture;
+
+    // Collects one Finviz response, fetches the union once and seals even failed profile outcomes against the same source session.
+    private async Task<SealedAfterCloseScreen> CaptureAsync(
+        Guid runId, SessionBounds bounds, DateTimeOffset startedAt, StrategyScreeningCatalog catalog,
+        CancellationToken captureToken, CancellationToken callerToken)
+    {
+        FinvizBroadSnapshot? finviz = null;
         try
         {
-            var catalog = StrategyScreeningCatalog.Load(catalogPath);
-            var (finvizSnapshot, candidates, breadth) = await FetchAndValidateFinvizAsync(catalog, targetSession, cancellationToken);
-
-            var preFilteredByProfile = new Dictionary<string, IReadOnlyList<RankedScreenCandidate>>(StringComparer.OrdinalIgnoreCase);
-            var unionTickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var profile in catalog.Profiles)
-            {
-                var pre = AfterCloseScreenEvaluator.ApplyFinvizPreFilter(candidates, catalog.BreadthBase, profile.FinvizPreFilter);
-                preFilteredByProfile[profile.ProfileId] = pre;
-                foreach (var item in pre) unionTickers.Add(item.Ticker);
-            }
-
-            var alpacaBarsByTicker = await FetchAndValidateAlpacaBarsAsync(
-                unionTickers.OrderBy(t => t, StringComparer.Ordinal).ToArray(),
-                sourceSession,
-                startedAtUtc,
-                cancellationToken);
-
-            var outcomes = EvaluateProfiles(catalog, candidates, preFilteredByProfile, alpacaBarsByTicker, sourceSession);
-            var (runStatus, runFailureReason) = ComputeRunStatus(outcomes);
-            var completedAtUtc = clock.GetUtcNow();
-
-            var sealedRun = new SealedAfterCloseScreen(
-                runId,
-                targetSession,
-                startedAtUtc,
-                runStatus,
-                runFailureReason,
-                finvizSnapshot.RawReference,
-                finvizSnapshot.PayloadSha256,
-                finvizSnapshot.Rows.Count,
-                breadth,
-                outcomes,
-                SourceSessionDate: sourceSession,
-                CompletedAtUtc: completedAtUtc);
-
-            await SaveWithoutShadowingUsableAsync(sealedRun, cancellationToken);
-            logger.LogInformation(
-                "Sealed after-close strategy screen {RunId} (status={Status}, source={SourceSession}, target={TargetSession}): FinvizRows={Rows}, UnionTickers={Union}, Breadth={BreadthPct}% ({Above50}/{Liquid}), Profiles={Profiles}.",
-                runId, runStatus, sourceSession, targetSession, finvizSnapshot.Rows.Count, unionTickers.Count,
-                breadth.PctAboveSma50, breadth.AboveSma50Count, breadth.LiquidCount,
-                String.Join(", ", outcomes.Select(o => $"{o.ProfileId}:{o.Status}:{o.FinvizPreFilterCount}->{o.AlpacaVerifiedCount}")));
-            return sealedRun;
+            var query = FinvizClient.NormalizeBroadLiquidQuery(catalog.BroadFinvizQuery);
+            finviz = FinvizFetcherOverride is { } fetchFinviz
+                ? await fetchFinviz(query, captureToken)
+                : await finvizClient.GetBroadLiquidSnapshotAsync(query, clock, bounds.Target.OpenUtc, captureToken);
+            var candidates = ValidateFinviz(finviz, query, startedAt);
+            var breadth = ComputeBreadth(candidates, bounds.Target.Date, catalog.BreadthBase);
+            var inputs = PrepareProfiles(catalog, candidates);
+            var tickers = inputs.SelectMany(profile => profile.Candidates).Select(item => item.Ticker)
+                .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+            var market = await LoadAlpacaInputsAsync(tickers, bounds.Source, startedAt, captureToken);
+            var profiles = inputs.Select(input => EvaluateProfile(input, market)).ToArray();
+            var completedAt = clock.GetUtcNow().ToUniversalTime();
+            if (completedAt >= bounds.Target.OpenUtc || captureToken.IsCancellationRequested)
+                throw new InvalidOperationException($"Capture did not complete before {bounds.Target.Date:yyyy-MM-dd} opened at {bounds.Target.OpenUtc:O}.");
+            var evidence = new AfterCloseScreenEvidence(bounds.Source.CloseUtc.ToUniversalTime(), bounds.Target.OpenUtc.ToUniversalTime(),
+                finviz.RequestedAtUtc!.Value.ToUniversalTime(), finviz.ReceivedAtUtc.ToUniversalTime(),
+                EvidenceCanonicalJson.ComputeSha256(query), "alpaca_historical_bars_v2", "sip", "raw", market.Pages);
+            var failures = profiles.Where(profile => !profile.IsUsable).Select(profile => profile.ProfileId).ToArray();
+            var status = failures.Length == 0 ? "succeeded" : failures.Length == profiles.Length ? "failed" : "partial";
+            var reason = failures.Length == 0 ? null : $"Required evidence was unavailable for {String.Join(", ", failures)}.";
+            var snapshot = new SealedAfterCloseScreen(runId, bounds.Target.Date, startedAt, status, reason,
+                finviz.RawReference, finviz.PayloadSha256, finviz.Rows.Count, breadth, profiles,
+                bounds.Source.Date, completedAt, evidence);
+            snapshot = snapshot with { EvidenceHash = snapshot.ComputeEvidenceHash() };
+            if (snapshot.GetEvidenceRejection() is { } rejection)
+                throw new InvalidDataException(rejection);
+            logger.LogInformation("After-close capture {RunId} {Status} for {SourceSession} through {TargetSession}: {FinvizRows} Finviz rows, {AlpacaSymbols} SIP symbols, {AlpacaPages} archived SIP pages.",
+                runId, status, bounds.Source.Date, bounds.Target.Date, finviz.Rows.Count, tickers.Length, market.Pages.Count);
+            return snapshot;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+        catch (Exception exception) when (!callerToken.IsCancellationRequested)
         {
-            logger.LogError(ex, "After-close strategy screen failed for source={SourceSession}, target={TargetSession}.", sourceSession, targetSession);
-            var failedRun = new SealedAfterCloseScreen(
-                runId, targetSession, startedAtUtc, "failed", ex.Message,
-                null, null, 0, null, Array.Empty<ProfileScreenOutcome>(),
-                SourceSessionDate: sourceSession, CompletedAtUtc: clock.GetUtcNow());
-            await SaveWithoutShadowingUsableAsync(failedRun, cancellationToken);
-            return failedRun;
+            var reason = captureToken.IsCancellationRequested
+                ? $"The capture did not finish before the next exchange open at {bounds.Target.OpenUtc:O}."
+                : exception.Message;
+            logger.LogWarning(exception, "After-close capture {RunId} failed for source {SourceSession} and target {TargetSession}.",
+                runId, bounds.Source.Date, bounds.Target.Date);
+            return new SealedAfterCloseScreen(runId, bounds.Target.Date, startedAt, "failed", reason,
+                finviz?.RawReference, finviz?.PayloadSha256, finviz?.Rows.Count ?? 0, null, [],
+                bounds.Source.Date, clock.GetUtcNow().ToUniversalTime());
         }
     }
 
-    // Fetches and validates the single Finviz broad liquid snapshot, rejecting empty or zero-liquid exports.
-    private async Task<(FinvizBroadSnapshot Snapshot, BroadSnapshotCandidate[] Candidates, MarketBreadthObservation Breadth)>
-        FetchAndValidateFinvizAsync(StrategyScreeningCatalog catalog, DateOnly targetSession, CancellationToken cancellationToken)
+    // Checks host-level permissions before any calendar or market-data request, including requests from the Paper button and API.
+    private void EnsureCapturePermissions()
     {
-        var snapshot = FinvizFetcherOverride is not null
-            ? await FinvizFetcherOverride(catalog.BroadFinvizQuery, cancellationToken)
-            : await finvizClient.GetBroadLiquidSnapshotAsync(catalog.BroadFinvizQuery, cancellationToken);
+        if (!options.Enabled) throw new InvalidOperationException(options.DisabledReason);
+        if (!credentials.IsConfigured) throw new InvalidOperationException("Alpaca SIP credentials are missing.");
+        if (!finvizClient.IsConfigured) throw new InvalidOperationException("Finviz Elite export credential is missing.");
+    }
 
+    // A structural Finviz failure applies to every profile because all depend on the same broad export.
+    private static BroadSnapshotCandidate[] ValidateFinviz(FinvizBroadSnapshot snapshot, string query, DateTimeOffset startedAt)
+    {
+        if (snapshot.RequestedAtUtc is not { } requested || requested < startedAt || snapshot.ReceivedAtUtc < requested ||
+            snapshot.NormalizedQuery != query || !SealedAfterCloseScreen.IsSha256(snapshot.PayloadSha256) ||
+            !snapshot.RawReference.StartsWith("raw-archive:", StringComparison.Ordinal))
+            throw new InvalidDataException("Finviz export request, receipt or archive fingerprint does not match this capture.");
         if (snapshot.Rows.Count == 0)
-        {
-            throw new InvalidOperationException("Finviz broad liquid snapshot returned zero rows; withholding all profiles.");
-        }
+            throw new InvalidDataException("Finviz returned a header-only broad export without verified market coverage.");
 
-        var candidates = snapshot.Rows.Select(r => new BroadSnapshotCandidate(
-            r.Ticker, r.MarketCapMillions, r.Price, r.AverageDollarVolume, r.VolatilityWeekPct,
-            r.Sma50Pct, r.Sma200Pct, r.High52WPct, r.Low52WPct, r.RsProxyScore)).ToArray();
+        return snapshot.Rows.Select(row => new BroadSnapshotCandidate(row.Ticker, row.MarketCapMillions,
+            row.Price, row.AverageDollarVolume, row.VolatilityWeekPct, row.Sma50Pct, row.Sma200Pct,
+            row.High52WPct, row.Low52WPct, row.RsProxyScore)).ToArray();
+    }
 
-        var breadth = AfterCloseScreenEvaluator.ComputeBroadMarketBreadth(candidates, targetSession, catalog.BreadthBase);
+    // Publish breadth only if every liquid observation has the fields its denominator and classifications require.
+    private static MarketBreadthObservation? ComputeBreadth(
+        BroadSnapshotCandidate[] rows, DateOnly target, BreadthBaseConfig rules)
+    {
+        var breadth = AfterCloseScreenEvaluator.ComputeBroadMarketBreadth(rows, target, rules);
         if (breadth.LiquidCount == 0)
-        {
-            throw new InvalidOperationException("Finviz broad liquid snapshot contained zero liquid stocks matching breadth base rules; export appears malformed or incomplete.");
-        }
-
-        return (snapshot, candidates, breadth);
+            throw new InvalidDataException("Finviz broad snapshot contained zero liquid stocks meeting the breadth base thresholds.");
+        return rows.Any(row => row.Price is null || row.AverageDollarVolume is null ||
+            row.Price >= rules.MinPrice && row.AverageDollarVolume >= rules.MinAverageDollarVolume &&
+            (row.Sma50Pct is null || row.Sma200Pct is null || row.High52WPct is null || row.Low52WPct is null))
+            ? null : breadth;
     }
 
-    // Fetches completed raw Alpaca SIP daily bars anchored to sourceSession and verifies that bars actually settled
-    // through sourceSession so stale T-2 bars can never be sealed as sourceSession.
-    private async Task<Dictionary<string, IReadOnlyList<OhlcvBar>>> FetchAndValidateAlpacaBarsAsync(
-        IReadOnlyList<string> unionTickers,
-        DateOnly sourceSession,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
+    // Resolves approved identity bindings independently so one unmapped or unverifiable profile cannot supply members.
+    private ProfileInput[] PrepareProfiles(StrategyScreeningCatalog catalog, BroadSnapshotCandidate[] candidates)
     {
-        if (unionTickers.Count == 0)
+        var available = artifacts.GetSnapshot().ExecutableArtifacts.ToLookup(
+            item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}", StringComparer.Ordinal);
+        return catalog.Profiles.Select(profile =>
         {
-            return new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase);
-        }
-
-        var barsByTicker = AlpacaFetcherOverride is not null
-            ? await AlpacaFetcherOverride(unionTickers, sourceSession, nowUtc, cancellationToken)
-            : await FetchCompletedPriorDailyBarsAsync(unionTickers, sourceSession, nowUtc, cancellationToken);
-
-        if (barsByTicker.Count == 0)
-        {
-            throw new InvalidOperationException(
-                $"Alpaca SIP raw daily bars returned zero symbols for all {unionTickers.Count} pre-filtered candidates through {sourceSession:yyyy-MM-dd}; withholding all profiles.");
-        }
-
-        DateOnly? latestBarDate = null;
-        foreach (var series in barsByTicker.Values)
-        {
-            if (series.Count == 0) continue;
-            var d = ToNewYorkDate(series[^1].Timestamp);
-            if (latestBarDate is null || d > latestBarDate.Value) latestBarDate = d;
-        }
-
-        if (latestBarDate is null || latestBarDate.Value < sourceSession)
-        {
-            throw new InvalidOperationException(
-                $"Alpaca SIP daily bars have not settled for {sourceSession:yyyy-MM-dd} yet (latest bar date returned: {latestBarDate?.ToString("yyyy-MM-dd") ?? "none"}); withholding all profiles.");
-        }
-
-        return barsByTicker;
+            var binding = ResolveBindings(profile, available);
+            var issue = binding.Rejection ?? GetFinvizProfileRejection(profile, candidates);
+            var shortlist = issue is null
+                ? AfterCloseScreenEvaluator.ApplyFinvizPreFilter(candidates, catalog.BreadthBase, profile.FinvizPreFilter)
+                : [];
+            var retryable = issue is not null && binding.Rejection is null &&
+                profile.FinvizPreFilter.MinRsProxyPercentile is null && profile.AlpacaScreen.MinBroadPercentile is null;
+            return new ProfileInput(profile, binding.Identities, shortlist, issue, retryable);
+        }).ToArray();
     }
 
-    // Evaluates each profile against completed raw Alpaca bars, verifying per-profile settled-bar coverage and using
-    // comparable 3-window RS math against Finviz's broad 3-window RS percentile floor.
-    private static List<ProfileScreenOutcome> EvaluateProfiles(
-        StrategyScreeningCatalog catalog,
-        BroadSnapshotCandidate[] candidates,
-        IReadOnlyDictionary<string, IReadOnlyList<RankedScreenCandidate>> preFilteredByProfile,
-        IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> alpacaBarsByTicker,
-        DateOnly sourceSession)
+    // Resolves each configured strategy to exactly one unchanged, enabled canonical application artifact.
+    private (StrategyArtifactIdentity[] Identities, string? Rejection) ResolveBindings(
+        StrategyScreeningProfile profile, ILookup<string, StrategyArtifact> available)
     {
-        var outcomes = new List<ProfileScreenOutcome>(catalog.Profiles.Count);
-        foreach (var profile in catalog.Profiles)
+        var identities = new List<StrategyArtifactIdentity>(profile.Strategies.Count);
+        foreach (var binding in profile.Strategies)
         {
-            var pre = preFilteredByProfile[profile.ProfileId];
-            var profileHash = profile.ComputeProfileHash();
+            if (available[binding].Take(2).ToArray() is not [var artifact])
+                return ([], $"Strategy binding {binding} is missing or ambiguous in the immutable strategy catalog.");
+            if (artifacts.GetDisabledReason(artifact) is { } disabled) return ([], disabled);
+            identities.Add(artifact.Identity);
+        }
+        return (identities.ToArray(), null);
+    }
 
-            // Guard against partial Alpaca outages misclassifying missing bars as a verified-empty screen.
-            if (pre.Count > 0 && !HasAnySettledBarForSession(pre, alpacaBarsByTicker, sourceSession))
-            {
-                outcomes.Add(new ProfileScreenOutcome(
-                    profile.ProfileId,
-                    profile.Strategies,
-                    pre.Count,
-                    0,
-                    Array.Empty<RankedScreenCandidate>(),
-                    Status: "failed",
-                    FailureReason: $"Alpaca SIP returned no settled daily bars on {sourceSession:yyyy-MM-dd} for any of the {pre.Count} pre-filtered candidate(s) in this profile.",
-                    ProfileHash: profileHash));
-                continue;
-            }
+    // Matching formula coefficients alone cannot establish equivalence across Finviz performance periods and raw SIP sessions.
+    private static string? GetFinvizProfileRejection(StrategyScreeningProfile profile, BroadSnapshotCandidate[] candidates)
+    {
+        if (profile.FinvizPreFilter.MinRsProxyPercentile is not null || profile.AlpacaScreen.MinBroadPercentile is not null)
+            return "The exact relative-strength reference population is unverified. Finviz quarter, half-year and year returns do not establish the same raw SIP session windows, price adjustment or population as the strategy.";
+        var unknown = candidates.FirstOrDefault(row => HasRequiredFinvizValueMissing(row, profile.FinvizPreFilter));
+        return unknown is null ? null : $"Finviz is missing a required pre-filter field for {unknown.Ticker}; this profile's selection coverage is unverified.";
+    }
 
-            if (profile.AlpacaScreen.RankBy == ResearchScreenLiquidityTier.MinerviniRs &&
-                profile.AlpacaScreen.MinBroadPercentile is { } minPct)
-            {
-                var rsFloor = AfterCloseScreenEvaluator.ComputeBroadRsFloor(candidates, catalog.BreadthBase, minPct);
-                if (rsFloor is null)
-                {
-                    outcomes.Add(new ProfileScreenOutcome(
-                        profile.ProfileId,
-                        profile.Strategies,
-                        pre.Count,
-                        0,
-                        Array.Empty<RankedScreenCandidate>(),
-                        Status: "failed",
-                        FailureReason: "Broad-market 3-window RS baseline was empty; profile withheld.",
-                        ProfileHash: profileHash));
-                    continue;
-                }
+    // A missing value matters only if available Finviz values have not already ruled out this stock.
+    private static bool HasRequiredFinvizValueMissing(BroadSnapshotCandidate row, FinvizPreFilterRules rules)
+    {
+        if (row.Price < rules.MinPrice || rules.MinMarketCapMillions is { } cap && row.MarketCapMillions < cap ||
+            rules.MinAverageDollarVolume is { } adv && row.AverageDollarVolume < adv ||
+            rules.RequireAboveSma200 && row.Sma200Pct <= 0m || rules.RequireAboveSma50 && row.Sma50Pct <= 0m ||
+            rules.RequireBelowSma50 && row.Sma50Pct >= 0m ||
+            rules.MaxDistanceBelow52WHighPct is { } distance && row.High52WPct < -distance ||
+            rules.MaxWeeklyVolatilityPct is { } maxVol && row.VolatilityWeekPct > maxVol)
+            return false;
+        return row.Price is null || row.AverageDollarVolume is null ||
+            rules.MinMarketCapMillions is not null && row.MarketCapMillions is null ||
+            rules.RequireAboveSma200 && row.Sma200Pct is null ||
+            (rules.RequireAboveSma50 || rules.RequireBelowSma50) && row.Sma50Pct is null ||
+            rules.MaxDistanceBelow52WHighPct is not null && row.High52WPct is null ||
+            rules.MaxWeeklyVolatilityPct is not null && row.VolatilityWeekPct is null;
+    }
 
-                var verified = AfterCloseScreenEvaluator.VerifyOnAlpacaBars(
-                    profile.AlpacaScreen,
-                    pre.Select(p => p.Ticker).ToArray(),
-                    alpacaBarsByTicker,
-                    rsFloor.Value,
-                    useThreeWindowRsBaseline: true);
+    // Withholds a profile if any shortlisted stock lacks the completed SIP sessions its rules read.
+    private static ProfileScreenOutcome EvaluateProfile(ProfileInput input, AlpacaScreenInput market)
+    {
+        var profile = input.Profile;
+        var profileHash = profile.ComputeProfileHash();
+        var required = profile.AlpacaScreen.ToDailyScreenRules().PriorSessionsNeeded;
+        var issue = input.Rejection;
+        foreach (var candidate in input.Candidates)
+        {
+            if (issue is not null) break;
+            if (market.Rejections.TryGetValue(candidate.Ticker, out issue)) break;
+            if (!market.Bars.TryGetValue(candidate.Ticker, out var bars))
+                issue = $"Alpaca SIP returned no raw daily bars for {candidate.Ticker}; this is missing evidence, not proof of short listing history.";
+            else if (bars.Count < required)
+                issue = $"Alpaca SIP raw daily bars for {candidate.Ticker} cover {bars.Count} consecutive New York sessions through {ToNewYorkDate(bars[^1].Timestamp):yyyy-MM-dd}; this profile requires {required}. The capture has no listing-date evidence to account for the missing earlier sessions.";
+        }
+        if (issue is not null)
+            return new ProfileScreenOutcome(profile.ProfileId, profile.Strategies, input.Candidates.Count, 0,
+                [], "failed", issue, profileHash, input.Identities,
+                RetryableFailure: input.Rejection is null || input.RetryableFailure);
 
-                outcomes.Add(new ProfileScreenOutcome(
-                    profile.ProfileId,
-                    profile.Strategies,
-                    pre.Count,
-                    verified.Count,
-                    verified,
-                    Status: "succeeded",
-                    FailureReason: null,
-                    ProfileHash: profileHash));
-            }
+        var verified = AfterCloseScreenEvaluator.VerifyOnAlpacaBars(profile.AlpacaScreen,
+            input.Candidates.Select(candidate => candidate.Ticker).ToArray(), market.Bars);
+        return new ProfileScreenOutcome(profile.ProfileId, profile.Strategies, input.Candidates.Count, verified.Count,
+            verified, ProfileHash: profileHash, StrategyIdentities: input.Identities,
+            MembershipHash: ProfileScreenOutcome.ComputeMembershipHash(verified));
+    }
+
+    // Keeps a successful same-catalog profile visible if a later transient retry cannot reproduce it.
+    private static bool WouldLoseProfiles(SealedAfterCloseScreen? previous, IReadOnlyDictionary<string, string>? previousRefusals,
+        SealedAfterCloseScreen replacement) =>
+        previous is { IsUsable: true } && previous.Profiles.Any(profile => profile.IsUsable &&
+            previousRefusals?.ContainsKey(profile.ProfileId) != true &&
+            replacement.Profiles.All(candidate => candidate.ProfileId != profile.ProfileId || !candidate.IsUsable));
+
+    // Reuses a settled result with current rule hashes, including profiles conclusively withheld because no exact rank was proved.
+    private static bool CanReuseAttempt(SealedAfterCloseScreen previous, StrategyScreeningCatalog catalog,
+        IReadOnlyDictionary<string, string>? refusals) => previous.Profiles.Count == catalog.Profiles.Count &&
+        catalog.Profiles.All(current => previous.Profiles.Any(profile => profile.ProfileId == current.ProfileId &&
+            current.ComputeProfileHash() == profile.ProfileHash && !profile.RetryableFailure &&
+            (profile.IsUsable ? refusals?.ContainsKey(profile.ProfileId) != true
+                : current.FinvizPreFilter.MinRsProxyPercentile is not null || current.AlpacaScreen.MinBroadPercentile is not null)));
+
+    // Captures provider-backed pagination and validates the observed suffix against the exchange calendar.
+    private async Task<AlpacaScreenInput> LoadAlpacaInputsAsync(IReadOnlyList<string> tickers, PreparationSession sourceSession,
+        DateTimeOffset asOf, CancellationToken cancellationToken)
+    {
+        if (tickers.Count == 0)
+            return new AlpacaScreenInput(new Dictionary<string, IReadOnlyList<OhlcvBar>>(), [],
+                new Dictionary<string, string>());
+        var source = sourceSession.Date;
+        var start = source.AddDays(-AlpacaHistoryCalendarDays);
+        var calendarRange = await LoadCalendarAsync(start, source, cancellationToken);
+        var expected = calendarRange.Sessions.Where(session => session.TradingDay).OrderBy(session => session.Date).ToArray();
+        if (AlpacaFetcherOverride is { } fetch)
+        {
+            var capture = await fetch(tickers, source, asOf, cancellationToken);
+            return ValidateAlpacaSeries(capture.Bars.Values.SelectMany(series => series), capture.Pages, expected, source);
+        }
+        if (runtimeFactory.CreateAlpacaSipProvider() is not AlpacaMarketDataProvider provider ||
+            provider.MarketDataProvenance is not { ProviderIdentity: "alpaca_historical_bars_v2", DataFeed: "sip", AdjustmentPolicy: "raw" })
+            throw new InvalidOperationException("After-close screening requires the Alpaca historical SIP provider with raw, as-traded prices.");
+
+        var captured = await provider.CaptureHistoricalBarsBatchAsync(tickers, "1d",
+            PreparationCalendarAdapter.Utc(start, TimeOnly.MinValue), sourceSession.CloseUtc,
+            (long)tickers.Count * expected.Length, cancellationToken);
+        if (!captured.Evidence.PaginationCompleted || captured.Evidence.Responses.Count == 0)
+            throw new InvalidDataException("Alpaca did not finish the raw SIP daily-bar pages.");
+        var pages = captured.Evidence.Responses.Select(page => DescribeAlpacaPage(page.Manifest)).ToArray();
+        return ValidateAlpacaSeries(captured.Bars, pages, expected, source);
+    }
+
+    // Retains each page's dispatch and receipt clocks with its archived response identity and status.
+    private static AfterCloseProviderPage DescribeAlpacaPage(RawArchiveManifest manifest)
+    {
+        if (!manifest.Attributes.TryGetValue("requestedAtUtc", out var request) ||
+            !DateTimeOffset.TryParseExact(request, "O", CultureInfo.InvariantCulture, DateTimeStyles.None, out var requestedAt) ||
+            manifest.Http?.StatusCode is not { } http)
+            throw new InvalidDataException("An archived Alpaca SIP daily-bar page omitted its dispatch clock or HTTP status.");
+        return new AfterCloseProviderPage($"raw-archive:{manifest.ArchiveId}", manifest.Sha256,
+            requestedAt.ToUniversalTime(), manifest.ReceivedAtUtc.ToUniversalTime(), http);
+    }
+
+    // Gives each profile only complete series and attaches explicit refusal reasons for invalid symbols.
+    private static AlpacaScreenInput ValidateAlpacaSeries(IEnumerable<OhlcvBar> input,
+        IReadOnlyList<AfterCloseProviderPage> pages, PreparationSession[] expected, DateOnly source)
+    {
+        var bars = new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.Ordinal);
+        var rejections = new Dictionary<string, string>(StringComparer.Ordinal);
+        var dates = expected.Select(session => session.Date).ToArray();
+        foreach (var series in input.GroupBy(bar => bar.Ticker, StringComparer.Ordinal))
+        {
+            var sorted = series.OrderBy(bar => bar.Timestamp).ToArray();
+            if (GetAlpacaSeriesRejection(series.Key, sorted, dates, source) is { } issue)
+                rejections[series.Key] = issue;
             else
-            {
-                var verified = AfterCloseScreenEvaluator.VerifyOnAlpacaBars(
-                    profile.AlpacaScreen,
-                    pre.Select(p => p.Ticker).ToArray(),
-                    alpacaBarsByTicker);
-
-                outcomes.Add(new ProfileScreenOutcome(
-                    profile.ProfileId,
-                    profile.Strategies,
-                    pre.Count,
-                    verified.Count,
-                    verified,
-                    Status: "succeeded",
-                    FailureReason: null,
-                    ProfileHash: profileHash));
-            }
+                bars[series.Key] = sorted;
         }
 
-        return outcomes;
+        return new AlpacaScreenInput(bars, pages, rejections);
     }
 
-    // Checks that at least one pre-filtered ticker in a profile has a settled daily bar on sourceSession.
-    private static bool HasAnySettledBarForSession(
-        IReadOnlyList<RankedScreenCandidate> preFiltered,
-        IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> alpacaBarsByTicker,
-        DateOnly sourceSession)
+    // Verifies continuity through the source close; a short prefix remains unproved until profile evaluation.
+    private static string? GetAlpacaSeriesRejection(string ticker, OhlcvBar[] bars, DateOnly[] expected, DateOnly source)
     {
-        foreach (var candidate in preFiltered)
-        {
-            if (alpacaBarsByTicker.TryGetValue(candidate.Ticker, out var bars) &&
-                bars.Count > 0 &&
-                ToNewYorkDate(bars[^1].Timestamp) == sourceSession)
-            {
-                return true;
-            }
-        }
-        return false;
+        var dates = bars.Select(bar => ToNewYorkDate(bar.Timestamp)).ToArray();
+        if (dates.Length == 0 || dates[^1] != source)
+            return $"Alpaca SIP raw daily bars for {ticker} do not include the {source:yyyy-MM-dd} New York close (last observed {dates.LastOrDefault():yyyy-MM-dd}).";
+        if (bars.Any(bar => bar is not { Timeframe: "1d", DataFeed: "sip", AdjustmentPolicy: "raw" } ||
+                            bar.Low <= 0m || bar.High < Math.Max(bar.Open, bar.Close) ||
+                            bar.Low > Math.Min(bar.Open, bar.Close) || bar.Volume < 0m))
+            return $"Alpaca returned invalid or non-raw SIP daily prices for {ticker}.";
+        if (dates.Length > expected.Length || !dates.SequenceEqual(expected.TakeLast(dates.Length)))
+            return $"Alpaca SIP raw daily bars for {ticker} have a missing, duplicate, or unexpected exchange date through {source:yyyy-MM-dd}.";
+        return null;
     }
 
-    // Derives top-level run status ("succeeded", "partial", or "failed") from per-profile verification outcomes.
-    private static (string Status, string? FailureReason) ComputeRunStatus(IReadOnlyList<ProfileScreenOutcome> outcomes)
-    {
-        var failed = outcomes.Where(o => !o.IsUsable).ToArray();
-        if (failed.Length == 0)
-        {
-            return ("succeeded", null);
-        }
-
-        var failedIds = String.Join(", ", failed.Select(f => f.ProfileId));
-        if (failed.Length == outcomes.Count)
-        {
-            return ("failed", $"All screening profiles failed verification: {failedIds}.");
-        }
-
-        return ("partial", $"Withheld failed profile(s): {failedIds}.");
-    }
-
-    // Persists the snapshot unless a failed or degraded partial attempt would shadow/downgrade an already-usable
-    // or complete post-close snapshot for the same target session.
-    private async Task SaveWithoutShadowingUsableAsync(SealedAfterCloseScreen snapshot, CancellationToken cancellationToken)
-    {
-        var existing = await store.LoadForSessionAsync(snapshot.TargetSessionDate, cancellationToken);
-        if (existing is { IsUsable: true })
-        {
-            var wouldShadowWithFailure = !snapshot.IsUsable;
-            var wouldDowngradeComplete = snapshot.SourceSessionDate is { } src &&
-                existing.IsPostCloseFor(src, snapshot.TargetSessionDate) &&
-                !snapshot.IsPostCloseFor(src, snapshot.TargetSessionDate);
-            if (wouldShadowWithFailure || wouldDowngradeComplete)
-            {
-                logger.LogWarning(
-                    "Preserving existing snapshot {ExistingRunId} (status={ExistingStatus}) for target session {TargetSession} rather than shadowing/downgrading with {NewRunId} (status={NewStatus}).",
-                    existing.RunId, existing.Status, snapshot.TargetSessionDate, snapshot.RunId, snapshot.Status);
-                return;
-            }
-        }
-
-        await store.SaveAsync(snapshot, cancellationToken);
-    }
-
-    // Resolves the last completed trading session (SourceSessionDate) and immediate next trading session (TargetSessionDate)
-    // strictly from the authoritative exchange calendar. Refuses open-session intraday captures (to prevent mixing live
-    // intraday Finviz quotes with prior-close Alpaca bars), calendar outages, non-trading days, and premature/historical targets.
-    internal async Task<(DateOnly SourceSessionDate, DateOnly TargetSessionDate)> ResolveSessionBoundsAsync(
-        DateTimeOffset nowUtc,
-        DateOnly? explicitTargetSessionDate,
-        CancellationToken cancellationToken)
-    {
-        var nyToday = ToNewYorkDate(nowUtc);
-        PreparationCalendar cal;
-        try
-        {
-            cal = await calendar.LoadAsync(nyToday.AddDays(-10), nyToday.AddDays(14), cancellationToken);
-        }
-        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
-        {
-            throw new InvalidOperationException(
-                $"Exchange calendar is unavailable for {nyToday:yyyy-MM-dd}; refusing to guess trading sessions ({ex.Message}).", ex);
-        }
-
-        var todaySession = cal.Sessions.FirstOrDefault(s => s.Date == nyToday);
-        if (todaySession is { TradingDay: true } && nowUtc >= todaySession.OpenUtc && nowUtc < todaySession.CloseUtc)
-        {
-            throw new InvalidOperationException(
-                $"Regular market session {nyToday:yyyy-MM-dd} is currently open (closes at {todaySession.CloseUtc:HH:mm} UTC); refusing after-close capture until market close so intraday Finviz data cannot contaminate prior-close screening.");
-        }
-
-        var latestClosed = cal.Sessions
-            .Where(s => s.TradingDay && s.CloseUtc <= nowUtc)
-            .OrderByDescending(s => s.Date)
-            .FirstOrDefault()
-            ?? throw new InvalidOperationException($"Exchange calendar returned no completed trading session on or before {nyToday:yyyy-MM-dd}.");
-
-        var nextAfterLatestClosed = cal.Sessions
-            .Where(s => s.TradingDay && s.Date > latestClosed.Date)
-            .OrderBy(s => s.Date)
-            .FirstOrDefault()
-            ?? throw new InvalidOperationException($"Exchange calendar returned no trading session after {latestClosed.Date:yyyy-MM-dd}.");
-
-        if (explicitTargetSessionDate is { } requested)
-        {
-            var requestedSession = cal.Sessions.FirstOrDefault(s => s.Date == requested && s.TradingDay);
-            if (requestedSession is null)
-            {
-                throw new InvalidOperationException(
-                    $"Requested target session {requested:yyyy-MM-dd} is not a scheduled trading day in the exchange calendar.");
-            }
-
-            if (requested != nextAfterLatestClosed.Date)
-            {
-                var detail = requested > nextAfterLatestClosed.Date
-                    ? "before the prior trading session closes"
-                    : "for a historical/already-passed session using live Finviz data";
-                throw new InvalidOperationException(
-                    $"Cannot capture screen for {requested:yyyy-MM-dd} {detail} (latest completed session is {latestClosed.Date:yyyy-MM-dd}, only eligible target is {nextAfterLatestClosed.Date:yyyy-MM-dd}).");
-            }
-        }
-
-        return (latestClosed.Date, nextAfterLatestClosed.Date);
-    }
-
-    // Fetches 400 calendar days (~270 sessions) of raw as-traded daily SIP bars anchored to sourceSessionDate
-    // and keeps strictly completed bars (barDate <= sourceSessionDate).
-    private async Task<Dictionary<string, IReadOnlyList<OhlcvBar>>> FetchCompletedPriorDailyBarsAsync(
-        IReadOnlyList<string> unionTickers,
-        DateOnly sourceSessionDate,
-        DateTimeOffset nowUtc,
-        CancellationToken cancellationToken)
-    {
-        var result = new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase);
-        if (unionTickers.Count == 0) return result;
-
-        var provider = runtimeFactory.CreateAlpacaSipProvider();
-        var startUtc = new DateTimeOffset(sourceSessionDate.AddDays(-400).ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
-        var grouped = new Dictionary<string, List<OhlcvBar>>(StringComparer.OrdinalIgnoreCase);
-
-        const int batchSize = 100;
-        for (var offset = 0; offset < unionTickers.Count; offset += batchSize)
-        {
-            var batch = unionTickers.Skip(offset).Take(batchSize).ToArray();
-            await foreach (var bar in provider.GetBarsAsync(batch, ["1d"], startUtc, nowUtc, cancellationToken))
-            {
-                var barDate = ToNewYorkDate(bar.Timestamp);
-                if (barDate > sourceSessionDate) continue;
-                if (!grouped.TryGetValue(bar.Ticker, out var list))
-                {
-                    list = new List<OhlcvBar>(280);
-                    grouped[bar.Ticker] = list;
-                }
-                list.Add(bar);
-            }
-        }
-
-        foreach (var (ticker, list) in grouped)
-        {
-            result[ticker] = list.OrderBy(b => b.Timestamp).ToArray();
-        }
-
-        return result;
-    }
-
-    private static DateOnly ToNewYorkDate(DateTimeOffset utcTimestamp) =>
-        DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(utcTimestamp, VixRegime.NewYorkTimeZone).DateTime);
-
-    /// <summary>Releases the run serialization gate owned by this service.</summary>
+    /// <summary>Releases the capture lock owned by this service.</summary>
     public void Dispose() => runLock.Dispose();
+
+    internal sealed record AlpacaScreenInput(
+        IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> Bars,
+        IReadOnlyList<AfterCloseProviderPage> Pages,
+        IReadOnlyDictionary<string, string> Rejections);
+
+    private sealed record ProfileInput(StrategyScreeningProfile Profile, StrategyArtifactIdentity[] Identities,
+        IReadOnlyList<RankedScreenCandidate> Candidates, string? Rejection, bool RetryableFailure);
+
+    private sealed record CaptureResult(SealedAfterCloseScreen Screen, bool PerformedCapture);
 }
 
-/// <summary>
-/// Dedicated background scheduler that runs <see cref="AfterCloseStrategyScreenService"/> once each trading day
-/// at 15 minutes after regular market close (16:15 NY on regular sessions, 13:15 NY on early-close sessions).
-/// Only skips when all profiles succeeded post-close for (SourceSession=today, TargetSession=nextSession), and applies
-/// a 10-minute cooldown after failed attempts so provider outages never cause 1-minute retry storms.
-/// </summary>
+/// <summary>Polls the same permission and capture-window logic as the manual route.</summary>
 public sealed class AfterCloseStrategyScreenHostedService(
     AfterCloseStrategyScreenService screenService,
-    IAfterCloseScreenStore store,
-    IPreparationCalendar calendar,
     FinvizScreenCaptureOptions options,
     TimeProvider clock,
     ILogger<AfterCloseStrategyScreenHostedService> logger) : BackgroundService
 {
-    internal static readonly TimeSpan FailureRetryCooldown = TimeSpan.FromMinutes(10);
-    private DateTimeOffset? lastFailedAttemptUtc;
-
+    // Retry while the target exchange session has not opened, with the service serializing competing manual work.
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         if (!options.Enabled) return;
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(1), clock);
         do
         {
-            try
+            try { await TryRunIfDueAsync(stoppingToken); }
+            catch (Exception exception) when (!stoppingToken.IsCancellationRequested)
             {
-                await TryRunIfDueAsync(stoppingToken);
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
-            {
-                logger.LogError(ex, "After-close strategy screen scheduler pass failed.");
+                logger.LogError(exception, "After-close strategy screen scheduler pass failed.");
             }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    // Fires once per trading day at CloseUtc + 15m; retries partial/failed runs after FailureRetryCooldown.
-    internal async Task<bool> TryRunIfDueAsync(CancellationToken cancellationToken)
-    {
-        var nowUtc = clock.GetUtcNow();
-        var nyToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(nowUtc, VixRegime.NewYorkTimeZone).DateTime);
-        var cal = await calendar.LoadAsync(nyToday, nyToday.AddDays(14), cancellationToken);
-        var today = cal.Sessions.FirstOrDefault(s => s.Date == nyToday);
-        if (today is not { TradingDay: true } || nowUtc < today.CloseUtc.AddMinutes(15))
-        {
-            return false;
-        }
-
-        var nextSession = cal.Sessions
-            .Where(s => s.Date > nyToday && s.TradingDay)
-            .OrderBy(s => s.Date)
-            .FirstOrDefault();
-        if (nextSession is null) return false;
-
-        var existing = await store.LoadForSessionAsync(nextSession.Date, cancellationToken);
-        if (existing is not null && existing.IsPostCloseFor(today.Date, nextSession.Date))
-        {
-            lastFailedAttemptUtc = null;
-            return false;
-        }
-
-        if (lastFailedAttemptUtc is { } lastFail && nowUtc - lastFail < FailureRetryCooldown)
-        {
-            return false;
-        }
-
-        var outcome = await screenService.RunAfterCloseAsync(nextSession.Date, cancellationToken);
-        lastFailedAttemptUtc = outcome.IsPostCloseFor(today.Date, nextSession.Date) ? null : nowUtc;
-        return true;
-    }
+    // Delegates to the shared capture path so early closes and holiday retries use the same clock as the button.
+    internal Task<bool> TryRunIfDueAsync(CancellationToken cancellationToken) =>
+        screenService.TryRunScheduledAsync(cancellationToken);
 }

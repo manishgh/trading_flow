@@ -2,6 +2,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using TradingFlow.Contracts.V1;
 using TradingFlow.Data.Context;
 using TradingFlow.Data.Discovery;
 using TradingFlow.Data.Jobs;
@@ -993,6 +994,89 @@ public sealed class SqliteDurabilityTests
         Assert.NotNull(stored);
         Assert.Equal(0, stored.DispatchAttemptCount);
         Assert.Equal(adopt ? OrderState.Acked : OrderState.Expired, (await events.GetCurrentAsync(reserved.ClientOrderId))!.State);
+        broker.Verify(client => client.SubmitOrderAsync(It.IsAny<BrokerEntryOrder>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    // A standalone reviewed entry cannot POST after its original receipt expires. Broker adoption still works.
+    public async Task StandaloneReviewExpiryFencesFirstPostButAllowsAdoption(bool adopt)
+    {
+        await using var database = new TemporarySqliteDatabase();
+        var options = database.CreateOptions(withDurabilityInterceptor: true);
+        var factory = new TestDbContextFactory(options);
+        var run = CreateRun(Guid.NewGuid());
+        var snapshotId = Guid.NewGuid();
+        run.UniverseSnapshotId = snapshotId;
+        var candidate = Guid.NewGuid();
+        var hash = new string('f', 64);
+        await SeedTriggeredCandidateAsync(options, run, candidate, "MSFT", hash);
+
+        var reservation = CreateCandidateReservation(Guid.NewGuid(), candidate, "MSFT", hash);
+        var identity = new StrategyArtifactIdentity(reservation.StrategyId, "1.0.0", new string('d', 64));
+        var proof = new PaperScreenReference(Guid.NewGuid(), reservation.SessionDate.AddDays(-1), reservation.SessionDate,
+            identity, "fixture", hash, hash, hash, hash);
+        var review = new PaperStrategyScreenReview(new StrategyReference(identity.StrategyId, identity.SemanticVersion, identity.ContentSha256),
+            "verified", null, proof.RunId, proof.SourceSessionDate, proof.TargetSessionDate, proof.ProfileId,
+            hash, hash, hash, hash, null, null, null, null, 1, 1, 1, [reservation.Symbol]);
+        var observed = DateTimeOffset.UtcNow.AddMinutes(-2);
+        var expires = observed.AddMinutes(5);
+        var source = new UniverseSourceEvidenceResponse("wishlist", "reviewed", observed, expires, hash, false);
+        var universe = new UniversePreviewResponse(ContractVersions.VersionOne, snapshotId, "swing", observed, expires, "",
+            [new UniverseMemberResponse(reservation.Symbol, "ready", [source])], [], observed,
+            new PaperMembershipReview(PaperMembershipModes.FixedAtLaunch, [], review));
+        universe = universe with { ContentSha256 = universe.ComputeContentSha256() };
+        await using (var context = factory.CreateDbContext())
+        {
+            context.UniversePreviews.Add(new UniversePreviewRecord
+            {
+                UniverseSnapshotId = snapshotId, Horizon = universe.Horizon, RequestSha256 = hash,
+                ContentSha256 = universe.ContentSha256, ResolvedAtUtc = observed, ExpiresAtUtc = expires,
+                PreviewJson = System.Text.Json.JsonSerializer.Serialize(universe)
+            });
+            await context.SaveChangesAsync();
+        }
+
+        var clock = new FixedTimeProvider(CandidateReservationTime);
+        var intents = new SqliteOrderIntentRepository(factory, clock);
+        var events = new SqliteOrderEventRepository(factory);
+        var request = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            symbol = reservation.Symbol, quantity = reservation.RequestedQuantity, takeProfitPrice = 104m,
+            submitOutsideRegularHours = false, strategyIdentity = identity, paperScreen = proof
+        });
+        var reserved = (await intents.ReserveAsync(run, reservation with { RequestJson = request })).Intent;
+        var broker = CreateDispatchBroker(reserved, brokerOrder: null, "unused");
+        broker.Setup(client => client.GetOrderByClientOrderIdAsync(reserved.ClientOrderId, It.IsAny<CancellationToken>()))
+            .Returns(async (string _, CancellationToken token) =>
+            {
+                // Simulate the receipt's elapsed deadline during lookup, leaving the candidate and screen proof unchanged.
+                var elapsed = observed.AddMinutes(1);
+                var expired = universe with { ExpiresAtUtc = elapsed,
+                    Members = [new UniverseMemberResponse(reservation.Symbol, "ready", [source with { ExpiresAtUtc = elapsed }])] };
+                expired = expired with { ContentSha256 = expired.ComputeContentSha256() };
+                await using var context = factory.CreateDbContext();
+                var row = await context.UniversePreviews.SingleAsync(token);
+                row.ExpiresAtUtc = elapsed;
+                row.ContentSha256 = expired.ContentSha256;
+                row.PreviewJson = System.Text.Json.JsonSerializer.Serialize(expired);
+                await context.SaveChangesAsync(token);
+                return adopt ? CreateMatchingBrokerOrder(reserved, "existing-at-broker", "new") : null;
+            });
+        var dispatcher = CreateDispatcher(intents, events, clock);
+
+        if (adopt)
+        {
+            Assert.Equal("existing-at-broker", (await dispatcher.DispatchAsync(reserved.IntentId, broker.Object)).BrokerOrderId);
+        }
+        else
+        {
+            var refusal = await Assert.ThrowsAsync<PaperEntryDispatchBlockedException>(() => dispatcher.DispatchAsync(reserved.IntentId, broker.Object));
+            Assert.Equal("paper_reviewed_discovery_not_current", refusal.ReasonCode);
+            Assert.Contains("original reviewed paper stock group was valid", refusal.Message);
+        }
+        Assert.Equal(0, (await intents.GetByIntentIdAsync(reserved.IntentId))!.DispatchAttemptCount);
         broker.Verify(client => client.SubmitOrderAsync(It.IsAny<BrokerEntryOrder>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 

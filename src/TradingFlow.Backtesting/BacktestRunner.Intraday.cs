@@ -218,9 +218,7 @@ public sealed partial class BacktestRunner
             JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }), token);
     }
 
-    // Same per-day rule as the daily paths: a candidate whose stock did not qualify on its entry day (UTC date, which equals
-    // the New York date during regular hours) never reaches the order replay. No membership means every candidate proceeds.
-    // A ranked membership (known at 09:35) also refuses an entry decided before it was known.
+    // Checks the active order time against the candidate's New York session and the first completed opening interval.
     private static (IReadOnlyList<BacktestCandidateTrade> Eligible, IReadOnlyList<BacktestCandidateTrade> NotEligible) SplitByDailyEligibility(
         IReadOnlyList<BacktestCandidateTrade> candidates, UniverseMembership? membership)
     {

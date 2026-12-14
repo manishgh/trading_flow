@@ -21,6 +21,25 @@ namespace TradingFlow.Backtesting;
 // Technical-exit, pre-earnings exit, and bidirectional broker trailing-stop handling (LiveRunner partial split).
 public sealed partial class LiveRunner
 {
+    // Checks the entry's immutable identity when available; older entries recorded the raw YAML identifier.
+    internal static bool OwnsTechnicalExit(OrderIntentRecord intent, StrategyDefinition strategy, StrategyArtifactIdentity? authorized)
+    {
+        var matchesLegacy = intent.StrategyId.Equals(strategy.StrategyId, StringComparison.Ordinal);
+        if (authorized is null) return matchesLegacy;
+        if (!matchesLegacy && intent.StrategyId != authorized.StrategyId) return false;
+        try
+        {
+            using var request = JsonDocument.Parse(intent.RequestJson);
+            if (request.RootElement.TryGetProperty("strategyIdentity", out var identity) && identity.ValueKind != JsonValueKind.Null)
+                return identity.Deserialize<StrategyArtifactIdentity>() == authorized;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
+        {
+            return matchesLegacy;
+        }
+        return matchesLegacy;
+    }
+
     // Evaluates technical, time, pre-earnings, and continuous adverse-news reversal exits for a run-owned open long or
     // short position and updates protective broker trailing stops (raising sell stops for longs; lowering buy stops for shorts).
     private async Task<bool> TrySubmitTechnicalExitAsync(
@@ -79,8 +98,7 @@ public sealed partial class LiveRunner
         var entryIntent = await _orderIntents.GetByClientOrderIdAsync(
             ownedPosition.PositionGenerationClientOrderId,
             cancellationToken);
-        if (entryIntent is null ||
-            !entryIntent.StrategyId.Equals(strategy.StrategyId, StringComparison.Ordinal))
+        if (entryIntent is null || !OwnsTechnicalExit(entryIntent, strategy, runtimeStrategies.GetValueOrDefault(strategy)?.Identity))
         {
             logger.LogDebug(
                 "Open position for {Ticker} is not owned by strategy {StrategyId}; technical exit evaluation skipped.",

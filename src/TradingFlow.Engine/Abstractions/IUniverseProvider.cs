@@ -64,9 +64,9 @@ public sealed class UniverseMembership
     /// </summary>
     public bool IsMemberAt(string ticker, DateTimeOffset entryUtc)
     {
-        if (KnownFromNewYorkTime is not { } knownFrom) return IsMember(ticker, DateOnly.FromDateTime(entryUtc.UtcDateTime));
         var local = TimeZoneInfo.ConvertTime(entryUtc, NewYork);
-        return IsMember(ticker, DateOnly.FromDateTime(local.DateTime)) && local.TimeOfDay >= knownFrom;
+        return IsMember(ticker, DateOnly.FromDateTime(local.DateTime)) &&
+            (KnownFromNewYorkTime is not { } knownFrom || local.TimeOfDay >= knownFrom);
     }
 
     // Looked up once: IsMemberAt runs for every candidate of a run.

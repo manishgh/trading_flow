@@ -232,6 +232,12 @@ public sealed record BiasRiskConfig(
 
     [System.Text.Json.Serialization.JsonIgnore]
     public string? ResolvedScreenManifestSha256 { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public DateOnly? FirstQualifiedScreenSession { get; init; }
+
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int? QualifiedScreenSymbols { get; init; }
 }
 
 public sealed record ExecutionConfig(

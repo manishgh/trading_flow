@@ -3,11 +3,29 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using TradingFlow.Web.Services;
 using TradingFlow.Web.Services.Charts;
+using TradingFlow.Web.Services.CohortPaper;
 
 namespace TradingFlow.Tests;
 
 public sealed class ProductionCompositionTests
 {
+    [Fact]
+    // The isolated cohort worker retains its own registration slot and single status/host instance.
+    public void CohortPaperHostingKeepsItsSingletonAndOriginalRegistrationSlot()
+    {
+        var services = new ServiceCollection();
+        services.AddCohortPaperHosting();
+        services.AddTradingFlowRuntimeHostedServices(new RuntimeHostedServiceOptions(true, false));
+
+        var singleton = Assert.Single(services, item => item.ServiceType == typeof(CohortPaperHostedService));
+        Assert.Equal(ServiceLifetime.Singleton, singleton.Lifetime);
+        Assert.Equal(typeof(CohortPaperHostedService), singleton.ImplementationType);
+        var hosted = services.Where(item => item.ServiceType == typeof(IHostedService)).ToArray();
+        Assert.Equal(ServiceLifetime.Singleton, hosted[0].Lifetime);
+        Assert.Equal(typeof(CohortPaperHostedService), hosted[0].ImplementationFactory!.Method.ReturnType);
+        Assert.Equal(typeof(ProductionHostRunService), hosted[1].ImplementationType);
+    }
+
     [Fact]
     public void Etoro_RemainsReferenceSource_AndIsExcludedFromProductionComposition()
     {

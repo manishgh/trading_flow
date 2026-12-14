@@ -272,8 +272,8 @@ public sealed class OrderWorkflowIntegrityTests
                 new EntryGateOptions(20, 2000, 100, 15, 25, 100, 20), admission.Object, new TradingEnvironmentService(), fixture.Clock,
                 new EphemeralDataProtectionProvider(), fixture.Principal);
             fixture.Broker.Setup(item => item.SubmitStrategyEntryAsync(It.IsAny<PreviewOrderRequest>(), It.IsAny<Guid>(),
-                It.IsAny<CandidateRecord>(), It.IsAny<ProductionRun>(), It.IsAny<CancellationToken>()))
-                .Returns<PreviewOrderRequest, Guid, CandidateRecord, ProductionRun, CancellationToken>(async (request, id, candidate, persistedRun, cancellationToken) =>
+                It.IsAny<CandidateRecord>(), It.IsAny<ProductionRun>(), It.IsAny<PaperScreenReference?>(), It.IsAny<CancellationToken>()))
+                .Returns<PreviewOrderRequest, Guid, CandidateRecord, ProductionRun, PaperScreenReference?, CancellationToken>(async (request, id, candidate, persistedRun, screen, cancellationToken) =>
                 {
                     fixture.Submissions++;
                     fixture.SubmittedCandidate = candidate;

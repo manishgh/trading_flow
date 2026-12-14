@@ -16,7 +16,7 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Fourteen active swing artifacts (including Checkpoint 4-5 v1.1/v1.2/v3/v3.1) and the three exact opening-range versions.
+                // Preserve both selectable and disabled immutable strategy identities.
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.1.0",
@@ -44,6 +44,21 @@ public sealed class StrategyArtifactCatalogTests
                 .Select(artifact => $"{artifact.Identity.StrategyId}@{artifact.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
         Assert.Empty(snapshot.ArchivedArtifacts);
+        Assert.Equal(
+            new[]
+            {
+                "technical.bollinger-squeeze-breakout@1.1.0",
+                "technical.ema21-trend-pullback@3.0.0",
+                "technical.news-orb-breakdown@1.0.0",
+                "technical.news-orb-breakdown@2.0.0",
+                "technical.news-orb-swing@1.0.0",
+                "technical.news-orb-swing@2.0.0",
+                "technical.post-earnings-drift@1.0.0"
+            },
+            snapshot.ExecutableArtifacts
+                .Where(artifact => !IsTemporaryVariant(artifact.Identity) && catalog.GetDisabledReason(artifact) is not null)
+                .Select(artifact => $"{artifact.Identity.StrategyId}@{artifact.Identity.SemanticVersion}")
+                .Order(StringComparer.Ordinal));
         Assert.All(
             snapshot.ExecutableArtifacts,
             artifact =>
@@ -82,7 +97,6 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.opening-range-breakout@2.0.0",
                 "technical.opening-range-breakout@2.1.0",
                 "technical.opening-range-breakout@3.0.0",
-                "technical.post-earnings-drift@1.0.0",
                 "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
