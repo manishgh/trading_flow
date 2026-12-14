@@ -77,6 +77,7 @@ public sealed class PaperJobService : IDurableJobHandler
     private readonly IVixCloseSource? vixCloses;
     private readonly IEarningsScheduleLookup? earningsScheduleLookup;
     private readonly TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens;
+    private readonly TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions? finvizCaptureOptions;
 
     // Compose the paper worker and its lease-fenced journal without starting runtime work.
     public PaperJobService(
@@ -111,7 +112,8 @@ public sealed class PaperJobService : IDurableJobHandler
         // Read-only point-in-time earnings schedule lookup backed by tradingflow.db EarningsCalendarEvents.
         IEarningsScheduleLookup? earningsScheduleLookup = null,
         // Sealed after-close Finviz + Alpaca per-strategy screen snapshots and causal T-1 market breadth.
-        TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens = null)
+        TradingFlow.Engine.Universe.IAfterCloseScreenStore? afterCloseScreens = null,
+        TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions? finvizCaptureOptions = null)
     {
         this.yamlReader = yamlReader;
         _ = alpacaCredentials;
@@ -142,6 +144,7 @@ public sealed class PaperJobService : IDurableJobHandler
         this.vixCloses = vixCloses;
         this.earningsScheduleLookup = earningsScheduleLookup;
         this.afterCloseScreens = afterCloseScreens;
+        this.finvizCaptureOptions = finvizCaptureOptions;
     }
 
     public string JobType => "paper";
@@ -730,7 +733,7 @@ public sealed class PaperJobService : IDurableJobHandler
                 exitOnly: continuation is not null,
                 vixCloses: vixCloses,
                 earningsScheduleLookup: earningsScheduleLookup,
-                afterCloseScreens: afterCloseScreens);
+                afterCloseScreens: finvizCaptureOptions is null || finvizCaptureOptions.Enabled ? afterCloseScreens : null);
 
             var progress = new Progress<string>(msg =>
             {

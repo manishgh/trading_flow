@@ -684,7 +684,7 @@ public sealed partial class LiveRunner
 
     // Phase 2 ranked live submission: sorts all qualified entries from Phase 1 by PortfolioCandidateRanker score
     // descending, then ticker (OrdinalIgnoreCase) and strategy ID (Ordinal) ascending — matching backtest admission
-    // order identically — and submits sequentially so cash reserve, session quota, and per-ticker open caps favor top setups.
+    // order identically — rechecks strategy-screen membership right before broker submission, and submits sequentially.
     private async Task SubmitRankedLiveEntriesAsync(
         BacktestRunConfig run,
         ConcurrentBag<PendingRankedLiveEntry> pendingEntries,
@@ -695,12 +695,19 @@ public sealed partial class LiveRunner
         PendingOpenEntryNotionalEstimate pendingOpenBuyNotional,
         ConcurrentDictionary<string, string> tickerFailures,
         CancellationToken cancellationToken,
-        IProgress<string>? progress)
+        IProgress<string>? progress,
+        TradingFlow.Engine.Universe.SealedAfterCloseScreen? pollAfterCloseScreen = null,
+        DateTimeOffset? pollAsOfUtc = null)
     {
         if (pendingEntries.IsEmpty)
         {
             return;
         }
+
+        // Re-read the sealed after-close screen immediately before broker submission so any mid-poll invalidation is caught.
+        var submitAfterCloseScreen = _afterCloseScreens is not null
+            ? await LoadPollAfterCloseScreenAsync(pollAsOfUtc ?? _timeProvider.GetUtcNow(), cancellationToken)
+            : pollAfterCloseScreen;
 
         var intraPollActiveCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         foreach (var activeTicker in activeTickers)
@@ -717,6 +724,26 @@ public sealed partial class LiveRunner
         foreach (var entry in rankedEntries)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var preSubmitScreenRejection = GetAfterCloseStrategyScreenRejection(
+                run, entry.Strategy, entry.Ticker, submitAfterCloseScreen);
+            if (preSubmitScreenRejection is not null)
+            {
+                logger.LogInformation(
+                    "Blocked live entry for {Ticker} {StrategyName} at pre-submit screen recheck: {Reason}.",
+                    entry.Ticker,
+                    entry.Strategy.StrategyName,
+                    preSubmitScreenRejection);
+                await SaveLiveEntryRejectionAuditAsync(
+                    run.RunName,
+                    entry.Ticker,
+                    entry.Strategy.StrategyName,
+                    entry.DecisionTimestamp,
+                    preSubmitScreenRejection,
+                    entry.SignalJson,
+                    cancellationToken);
+                continue;
+            }
+
             var currentTickerActiveCount = intraPollActiveCounts.GetValueOrDefault(entry.Ticker);
             if (run.Portfolio.MaxOpenTradesPerTicker > 0 &&
                 currentTickerActiveCount >= run.Portfolio.MaxOpenTradesPerTicker)
@@ -994,17 +1021,14 @@ public sealed partial class LiveRunner
     public const string StrategyScreenNotEligibleReason = "strategy_screen_not_eligible";
     public const string StrategyScreenUnavailableReason = "strategy_screen_unavailable_for_session";
 
-    // Loads today's NY trading session's sealed after-close screen snapshot once per poll when opted in or when any
-    // strategy requires causal T-1 market breadth. Fails closed (returns null) if no store or no snapshot exists.
+    // Loads today's NY trading session's sealed after-close screen snapshot once per poll whenever an after-close
+    // screen store is configured (enforcing both broad-policy screened runs and Wishlist ∩ Strategy Screen intersection).
+    // Fails closed (returns null) if no store or no snapshot exists.
     private async Task<TradingFlow.Engine.Universe.SealedAfterCloseScreen?> LoadPollAfterCloseScreenAsync(
-        BacktestRunConfig run,
-        StrategyDefinition[] strategies,
         DateTimeOffset asOfUtc,
         CancellationToken cancellationToken)
     {
-        var needsScreen = IsAfterCloseStrategyScreenRun(run) ||
-            strategies.Any(s => s.Regime is { IsActive: true, UsesMarketBreadth: true });
-        if (!needsScreen || _afterCloseScreens is null) return null;
+        if (_afterCloseScreens is null) return null;
         var nyToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(asOfUtc, VixRegime.NewYorkTimeZone).DateTime);
         try
         {
@@ -1017,27 +1041,25 @@ public sealed partial class LiveRunner
         }
     }
 
-    // Returns true when the paper run explicitly opted into per-strategy after-close screening.
+    // Returns true when the paper run explicitly opted into broad-policy per-strategy after-close screening.
     internal static bool IsAfterCloseStrategyScreenRun(BacktestRunConfig run) =>
         run.Universe?.ResolvedSource?.Equals(AfterCloseStrategyScreenSource, StringComparison.OrdinalIgnoreCase) == true ||
         run.Universe?.CandidateSource?.Equals(AfterCloseStrategyScreenSource, StringComparison.OrdinalIgnoreCase) == true;
 
-    // Enforces per-strategy candidate isolation for runs using after_close_strategy_screen.
-    // Fails closed if the session snapshot is missing/failed or the ticker is not on that strategy's verified list.
+    // Enforces per-strategy candidate isolation whenever after_close_strategy_screen is selected OR an after-close
+    // screen store is configured on the runner (so wishlist runs intersect Wishlist ∩ Strategy Screen without ever
+    // expanding beyond the wishlist). Fails closed if the snapshot or bound profile failed, is missing, or unmapped.
     internal string? GetAfterCloseStrategyScreenRejection(
         BacktestRunConfig run,
         StrategyDefinition strategy,
         string ticker,
         TradingFlow.Engine.Universe.SealedAfterCloseScreen? screen)
     {
-        if (!IsAfterCloseStrategyScreenRun(run)) return null;
+        if (!IsAfterCloseStrategyScreenRun(run) && _afterCloseScreens is null) return null;
         if (screen is not { IsUsable: true }) return StrategyScreenUnavailableReason;
-        var canonicalId = runtimeStrategies.TryGetValue(strategy, out var runtime)
-            ? runtime.Identity.StrategyId
-            : strategy.StrategyId;
-        var canonicalVersion = runtimeStrategies.TryGetValue(strategy, out var rtVer)
-            ? rtVer.Identity.SemanticVersion
-            : null;
+        var hasRuntime = runtimeStrategies.TryGetValue(strategy, out var runtime);
+        var canonicalId = hasRuntime ? runtime!.Identity.StrategyId : strategy.StrategyId;
+        var canonicalVersion = hasRuntime ? runtime!.Identity.SemanticVersion : null;
         if (!screen.TryGetEligibleTickersForStrategy(canonicalId, canonicalVersion, out var eligible))
             return StrategyScreenUnavailableReason;
         return eligible.Contains(ticker) ? null : StrategyScreenNotEligibleReason;

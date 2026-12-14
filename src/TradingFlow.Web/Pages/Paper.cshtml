@@ -215,6 +215,10 @@
                 <button type="submit" class="btn btn-secondary btn-sm">Run screen now</button>
             </form>
         </div>
+        @if (TempData["AfterCloseScreenNotice"] is string screenNotice && !String.IsNullOrWhiteSpace(screenNotice))
+        {
+            <p class="paper-note" style="color:var(--danger, #b42318);"><strong>Last attempt:</strong> @screenNotice</p>
+        }
         @if (Model.LatestAfterCloseScreen is null)
         {
             <p class="muted">No after-close Finviz + Alpaca strategy screen captured yet. Scheduled automatically at 16:15 NY after market close, or click <strong>Run screen now</strong>.</p>
@@ -222,19 +226,24 @@
         else
         {
             var snap = Model.LatestAfterCloseScreen;
+            var snapBadgeCss = snap.Status.Equals("succeeded", StringComparison.OrdinalIgnoreCase) ? "completed" : "failed";
             <p class="muted paper-note">
+                @if (snap.SourceSessionDate is { } srcDate)
+                {
+                    <span>Source close: <strong>@srcDate.ToString("yyyy-MM-dd")</strong> · </span>
+                }
                 Target session: <strong>@snap.TargetSessionDate.ToString("yyyy-MM-dd")</strong> ·
-                Status: <span class="status @(snap.IsUsable ? "completed" : "failed")">@snap.Status</span> ·
-                Captured: @Model.FormatLocalTime(snap.CapturedAtUtc)
+                Status: <span class="status @snapBadgeCss">@snap.Status</span> ·
+                Completed: @Model.FormatLocalTime(snap.CompletedAtUtc ?? snap.CapturedAtUtc)
                 @if (snap.Breadth is { } br)
                 {
                     <br />
                     <span>Broad T-1 breadth: <strong>@br.PctAboveSma50.ToString("F1")%</strong> above SMA50 (@br.AboveSma50Count / @br.LiquidCount liquid stocks) · Finviz rows: @snap.FinvizTotalRows</span>
                 }
-                @if (!snap.IsUsable && !String.IsNullOrWhiteSpace(snap.FailureReason))
+                @if (!snap.Status.Equals("succeeded", StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(snap.FailureReason))
                 {
                     <br />
-                    <span>Failure: @snap.FailureReason</span>
+                    <span>Refusal / failure: @snap.FailureReason</span>
                 }
             </p>
             @if (snap.Profiles.Count > 0)
@@ -242,13 +251,23 @@
                 <div class="table-scroll">
                     <table class="grid-table data-table">
                         <thead>
-                            <tr><th scope="col">Profile</th><th scope="col" class="num">Finviz Pre-Filter</th><th scope="col" class="num">Alpaca Verified</th></tr>
+                            <tr><th scope="col">Profile</th><th scope="col">State</th><th scope="col" class="num">Finviz Pre-Filter</th><th scope="col" class="num">Alpaca Verified</th></tr>
                         </thead>
                         <tbody>
                             @foreach (var p in snap.Profiles)
                             {
+                                var stateLabel = !p.IsUsable ? "failed" : p.IsVerifiedEmpty ? "verified empty" : "ready";
+                                var stateCss = !p.IsUsable ? "failed" : "completed";
                                 <tr>
-                                    <td><strong>@p.ProfileId</strong><div class="muted" style="font-size:0.8em;">@String.Join(", ", p.Strategies)</div></td>
+                                    <td>
+                                        <strong>@p.ProfileId</strong>
+                                        <div class="muted" style="font-size:0.8em;">@String.Join(", ", p.Strategies)</div>
+                                        @if (!p.IsUsable && !String.IsNullOrWhiteSpace(p.FailureReason))
+                                        {
+                                            <div class="muted" style="font-size:0.8em;color:var(--danger, #b42318);">@p.FailureReason</div>
+                                        }
+                                    </td>
+                                    <td><span class="status @stateCss">@stateLabel</span></td>
                                     <td class="num">@p.FinvizPreFilterCount</td>
                                     <td class="num"><strong>@p.AlpacaVerifiedCount</strong></td>
                                 </tr>

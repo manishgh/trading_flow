@@ -364,7 +364,7 @@ public sealed partial class LiveRunner(
 
             var tickerFailures = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(
                 StringComparer.OrdinalIgnoreCase);
-            var pollAfterCloseScreen = await LoadPollAfterCloseScreenAsync(run, strategies, end, cancellationToken);
+            var pollAfterCloseScreen = await LoadPollAfterCloseScreenAsync(end, cancellationToken);
             var iterationTickers = new HashSet<string>(lastDiscoveryTickers, StringComparer.OrdinalIgnoreCase);
             if (IsAfterCloseStrategyScreenRun(run))
             {
@@ -536,7 +536,9 @@ public sealed partial class LiveRunner(
                         pendingOpenBuyNotional,
                         tickerFailures,
                         cancellationToken,
-                        progress);
+                        progress,
+                        pollAfterCloseScreen,
+                        end);
                 }
                 catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
                 {

@@ -209,7 +209,12 @@ public sealed class PaperModel : PageModel
     {
         if (afterCloseScreen is not null)
         {
-            await afterCloseScreen.RunAfterCloseAsync(cancellationToken: cancellationToken);
+            var result = await afterCloseScreen.RunAfterCloseAsync(cancellationToken: cancellationToken);
+            if (!result.Status.Equals("succeeded", StringComparison.OrdinalIgnoreCase) &&
+                !String.IsNullOrWhiteSpace(result.FailureReason))
+            {
+                TempData["AfterCloseScreenNotice"] = $"{result.Status}: {result.FailureReason}";
+            }
         }
         return RedirectToPage();
     }

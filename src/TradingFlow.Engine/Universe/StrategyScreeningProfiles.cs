@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using TradingFlow.Domain.Market;
@@ -32,19 +34,27 @@ public sealed record StrategyScreeningCatalog(
     }
 
     /// <summary>Finds the first profile bound to <paramref name="strategyId"/> (or exact <c>strategyId@version</c>).</summary>
-    public StrategyScreeningProfile? FindProfileForStrategy(string strategyId, string? semanticVersion = null)
+    public StrategyScreeningProfile? FindProfileForStrategy(string strategyId, string? semanticVersion = null) =>
+        MatchByStrategy(Profiles, p => p.Strategies, strategyId, semanticVersion);
+
+    /// <summary>Shared strategy-binding lookup preferring exact <c>strategyId@version</c> before unversioned <c>strategyId</c>.</summary>
+    public static T? MatchByStrategy<T>(
+        IReadOnlyList<T> items,
+        Func<T, IReadOnlyList<string>> getStrategies,
+        string strategyId,
+        string? semanticVersion) where T : class
     {
         var exact = String.IsNullOrWhiteSpace(semanticVersion) ? null : $"{strategyId}@{semanticVersion}";
         if (exact is not null)
         {
-            var exactMatch = Profiles.FirstOrDefault(p => p.Strategies.Any(s => s.Equals(exact, StringComparison.OrdinalIgnoreCase)));
+            var exactMatch = items.FirstOrDefault(p => getStrategies(p).Any(s => s.Equals(exact, StringComparison.OrdinalIgnoreCase)));
             if (exactMatch is not null) return exactMatch;
         }
 
-        return Profiles.FirstOrDefault(p => p.Strategies.Any(s => s.Equals(strategyId, StringComparison.OrdinalIgnoreCase)));
+        return items.FirstOrDefault(p => getStrategies(p).Any(s => s.Equals(strategyId, StringComparison.OrdinalIgnoreCase)));
     }
 
-    /// <summary>Validates that the catalog has a non-empty broad query, valid breadth base, and valid profile bounds.</summary>
+    /// <summary>Validates broad query, breadth base, unique profile IDs, unique strategy bindings, and profile bounds.</summary>
     public void Validate()
     {
         if (String.IsNullOrWhiteSpace(BroadFinvizQuery))
@@ -54,11 +64,17 @@ public sealed record StrategyScreeningCatalog(
         if (Profiles is null || Profiles.Count == 0)
             throw new InvalidOperationException("Strategy screening catalog must declare at least one profile.");
         var seenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seenBindings = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var profile in Profiles)
         {
             profile.Validate();
             if (!seenIds.Add(profile.ProfileId))
                 throw new InvalidOperationException($"Duplicate screening profileId '{profile.ProfileId}'.");
+            foreach (var binding in profile.Strategies)
+            {
+                if (!seenBindings.Add(binding.Trim()))
+                    throw new InvalidOperationException($"Strategy binding '{binding}' is mapped to multiple screening profiles.");
+            }
         }
     }
 }
@@ -80,6 +96,16 @@ public sealed record StrategyScreeningProfile(
             throw new InvalidOperationException($"Screening profile '{ProfileId}' must map at least one strategy.");
         FinvizPreFilter.Validate(ProfileId);
         AlpacaScreen.Validate(ProfileId);
+    }
+
+    private static readonly JsonSerializerOptions HashJsonOptions = new(JsonSerializerDefaults.Web);
+
+    /// <summary>Computes a deterministic SHA-256 fingerprint of this profile's bindings and screening thresholds.</summary>
+    public string ComputeProfileHash()
+    {
+        var json = JsonSerializer.Serialize(this, HashJsonOptions);
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json));
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 }
 
@@ -164,10 +190,35 @@ public sealed record RankedScreenCandidate(string Ticker, int Rank, decimal Scor
 
 /// <summary>
 /// Pure, deterministic after-close screening engine shared by the nightly runner and focused parity tests.
-/// Uses the exact same <see cref="DailyScreen.Evaluate"/> and 4-quarter Minervini RS math as Phase 1 backtests.
+/// Uses the shared <see cref="DailyScreen.Evaluate"/> rules plus comparable 3-window RS (matching Finviz's broad
+/// RS baseline) or 4-quarter Minervini RS math.
 /// </summary>
 public static class AfterCloseScreenEvaluator
 {
+    /// <summary>
+    /// Computes the broad-market RS percentile floor over all liquid rows meeting <paramref name="breadthBase"/>.
+    /// Returns null when no liquid rows have a valid RS score so callers fail closed.
+    /// </summary>
+    public static decimal? ComputeBroadRsFloor(
+        IReadOnlyList<BroadSnapshotCandidate> allRows,
+        BreadthBaseConfig breadthBase,
+        decimal minPercentile)
+    {
+        var broadScores = allRows
+            .Where(r => r.Price >= breadthBase.MinPrice &&
+                        r.AverageDollarVolume >= breadthBase.MinAverageDollarVolume &&
+                        r.RsProxyScore is not null)
+            .Select(r => r.RsProxyScore!.Value)
+            .OrderBy(v => v)
+            .ToArray();
+        if (broadScores.Length == 0)
+        {
+            return null;
+        }
+
+        var idx = Math.Clamp((int)Math.Floor((double)(minPercentile / 100m) * (broadScores.Length - 1)), 0, broadScores.Length - 1);
+        return broadScores[idx];
+    }
     /// <summary>
     /// Computes causal T-1 broad-market breadth (% of liquid US stocks above SMA50 and Stage-2 proxy)
     /// over the full broad Finviz snapshot for the upcoming trading session <paramref name="targetSessionDate"/>.
@@ -213,20 +264,11 @@ public static class AfterCloseScreenEvaluator
         decimal? rsFloor = null;
         if (rules.MinRsProxyPercentile is { } minPct)
         {
-            var broadScores = allRows
-                .Where(r => r.Price >= breadthBase.MinPrice &&
-                            r.AverageDollarVolume >= breadthBase.MinAverageDollarVolume &&
-                            r.RsProxyScore is not null)
-                .Select(r => r.RsProxyScore!.Value)
-                .OrderBy(v => v)
-                .ToArray();
-            if (broadScores.Length == 0)
+            rsFloor = ComputeBroadRsFloor(allRows, breadthBase, minPct);
+            if (rsFloor is null)
             {
                 return Array.Empty<RankedScreenCandidate>();
             }
-
-            var idx = Math.Clamp((int)Math.Floor((double)(minPct / 100m) * (broadScores.Length - 1)), 0, broadScores.Length - 1);
-            rsFloor = broadScores[idx];
         }
 
         var useRsRank = rules.MinRsProxyPercentile is not null;
@@ -259,14 +301,17 @@ public static class AfterCloseScreenEvaluator
 
     /// <summary>
     /// Verifies pre-filtered candidates authoritatively on completed T-1 Alpaca SIP daily bars using the exact shared
-    /// <see cref="DailyScreen.Evaluate"/> and 4-quarter Minervini weighted RS formula (0.40*R63 + 0.20*R126 + 0.20*R189 + 0.20*R252).
+    /// <see cref="DailyScreen.Evaluate"/> and relative-strength formula. When <paramref name="useThreeWindowRsBaseline"/>
+    /// is true, uses the 3-window formula (0.50*R63 + 0.25*R126 + 0.25*R252) so broad-market Finviz percentile cutoffs
+    /// are compared strictly apples-to-apples; otherwise uses the 4-quarter Minervini RS formula.
     /// Fails closed per ticker whenever Alpaca history is missing or shorter than required.
     /// </summary>
     public static IReadOnlyList<RankedScreenCandidate> VerifyOnAlpacaBars(
         AlpacaAuthoritativeScreenRules rules,
         IReadOnlyCollection<string> preFilteredTickers,
         IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> completedPriorBarsByTicker,
-        decimal? broadMarketRsFloor = null)
+        decimal? broadMarketRsFloor = null,
+        bool useThreeWindowRsBaseline = false)
     {
         var dailyRules = rules.ToDailyScreenRules();
         var useRs = rules.RankBy == ResearchScreenLiquidityTier.MinerviniRs;
@@ -289,7 +334,9 @@ public static class AfterCloseScreenEvaluator
             decimal score;
             if (useRs)
             {
-                var rs = ComputeMinerviniRsFromPriorBars(priorBars);
+                var rs = useThreeWindowRsBaseline
+                    ? ComputeThreeWindowRsFromPriorBars(priorBars)
+                    : ComputeMinerviniRsFromPriorBars(priorBars);
                 if (rs is null) continue;
                 if (broadMarketRsFloor is { } floor && rs.Value < floor) continue;
                 score = rs.Value;
@@ -308,6 +355,23 @@ public static class AfterCloseScreenEvaluator
             .Take(rules.MaxSymbols)
             .Select((item, i) => new RankedScreenCandidate(item.Ticker, i + 1, Math.Round(item.Score, 4)))
             .ToArray();
+    }
+
+    /// <summary>
+    /// Computes the 3-window weighted relative strength strictly over completed T-1 prior bars
+    /// (0.50*R63 + 0.25*R126 + 0.25*R252), matching Finviz's broad-market 3-window RS baseline apples-to-apples.
+    /// </summary>
+    public static decimal? ComputeThreeWindowRsFromPriorBars(IReadOnlyList<OhlcvBar> priorBars)
+    {
+        if (priorBars.Count < 253) return null;
+        var latest = priorBars[^1].Close;
+        var c63 = priorBars[^64].Close;
+        var c126 = priorBars[^127].Close;
+        var c252 = priorBars[^253].Close;
+        if (latest <= 0m || c63 <= 0m || c126 <= 0m || c252 <= 0m) return null;
+        return 0.50m * (latest / c63 - 1m)
+             + 0.25m * (latest / c126 - 1m)
+             + 0.25m * (latest / c252 - 1m);
     }
 
     /// <summary>

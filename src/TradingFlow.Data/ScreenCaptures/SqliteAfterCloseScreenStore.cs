@@ -9,7 +9,7 @@ namespace TradingFlow.Data.ScreenCaptures;
 /// Additive SQLite store for after-close Finviz + Alpaca strategy-specific screen snapshots inside tradingflow.db.
 /// Creates only its own two tables (AfterCloseScreenRuns, StrategyScreenMembers) and never modifies existing operator tables.
 /// </summary>
-public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
+public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDisposable
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
     private readonly string connectionString;
@@ -39,10 +39,12 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
             cmd.CommandText = """
                 INSERT INTO AfterCloseScreenRuns (
                     RunId, TargetSessionDate, CapturedAtUtc, Status, FailureReason,
-                    FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson)
+                    FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson,
+                    SourceSessionDate, CompletedAtUtc)
                 VALUES (
                     @runId, @targetDate, @capturedAt, @status, @failureReason,
-                    @archiveRef, @payloadSha, @totalRows, @breadthJson, @profilesMetaJson);
+                    @archiveRef, @payloadSha, @totalRows, @breadthJson, @profilesMetaJson,
+                    @sourceDate, @completedAt);
                 """;
             cmd.Parameters.AddWithValue("@runId", snapshot.RunId.ToString("D"));
             cmd.Parameters.AddWithValue("@targetDate", snapshot.TargetSessionDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture));
@@ -53,8 +55,21 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
             cmd.Parameters.AddWithValue("@payloadSha", (object?)snapshot.FinvizPayloadSha256 ?? DBNull.Value);
             cmd.Parameters.AddWithValue("@totalRows", snapshot.FinvizTotalRows);
             cmd.Parameters.AddWithValue("@breadthJson", snapshot.Breadth is null ? DBNull.Value : JsonSerializer.Serialize(snapshot.Breadth, JsonOptions));
-            var metas = snapshot.Profiles.Select(p => new ProfileMeta(p.ProfileId, p.Strategies, p.FinvizPreFilterCount, p.AlpacaVerifiedCount)).ToArray();
+            var metas = snapshot.Profiles.Select(p => new ProfileMeta(
+                p.ProfileId,
+                p.Strategies,
+                p.FinvizPreFilterCount,
+                p.AlpacaVerifiedCount,
+                p.Status,
+                p.FailureReason,
+                p.ProfileHash)).ToArray();
             cmd.Parameters.AddWithValue("@profilesMetaJson", JsonSerializer.Serialize(metas, JsonOptions));
+            cmd.Parameters.AddWithValue("@sourceDate", snapshot.SourceSessionDate is { } src
+                ? src.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+                : DBNull.Value);
+            cmd.Parameters.AddWithValue("@completedAt", snapshot.CompletedAtUtc is { } comp
+                ? comp.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture)
+                : DBNull.Value);
             await cmd.ExecuteNonQueryAsync(cancellationToken);
         }
 
@@ -94,10 +109,12 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
         await EnsureSchemaAsync(cancellationToken);
         await using var conn = new SqliteConnection(connectionString);
         await conn.OpenAsync(cancellationToken);
+        await ConfigurePragmasAsync(conn, cancellationToken);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT RunId, TargetSessionDate, CapturedAtUtc, Status, FailureReason,
-                   FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson
+                   FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson,
+                   SourceSessionDate, CompletedAtUtc
             FROM AfterCloseScreenRuns
             WHERE TargetSessionDate = @targetDate
             ORDER BY CapturedAtUtc DESC
@@ -113,10 +130,12 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
         await EnsureSchemaAsync(cancellationToken);
         await using var conn = new SqliteConnection(connectionString);
         await conn.OpenAsync(cancellationToken);
+        await ConfigurePragmasAsync(conn, cancellationToken);
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = """
             SELECT RunId, TargetSessionDate, CapturedAtUtc, Status, FailureReason,
-                   FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson
+                   FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, BreadthJson, ProfilesMetaJson,
+                   SourceSessionDate, CompletedAtUtc
             FROM AfterCloseScreenRuns
             ORDER BY CapturedAtUtc DESC
             LIMIT 1;
@@ -140,6 +159,8 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
         int totalRows;
         MarketBreadthObservation? breadth;
         ProfileMeta[] metas;
+        DateOnly? sourceDate;
+        DateTimeOffset? completedAt;
 
         await using (var reader = await runCmd.ExecuteReaderAsync(cancellationToken))
         {
@@ -158,6 +179,8 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
             totalRows = reader.GetInt32(7);
             breadth = reader.IsDBNull(8) ? null : JsonSerializer.Deserialize<MarketBreadthObservation>(reader.GetString(8), JsonOptions);
             metas = JsonSerializer.Deserialize<ProfileMeta[]>(reader.GetString(9), JsonOptions) ?? [];
+            sourceDate = reader.IsDBNull(10) ? null : DateOnly.ParseExact(reader.GetString(10), "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            completedAt = reader.IsDBNull(11) ? null : DateTimeOffset.Parse(reader.GetString(11), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
         }
 
         var membersByProfile = new Dictionary<string, List<RankedScreenCandidate>>(StringComparer.OrdinalIgnoreCase);
@@ -191,11 +214,15 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
             m.Strategies,
             m.FinvizPreFilterCount,
             m.AlpacaVerifiedCount,
-            membersByProfile.TryGetValue(m.ProfileId, out var list) ? list : Array.Empty<RankedScreenCandidate>())).ToArray();
+            membersByProfile.TryGetValue(m.ProfileId, out var list) ? list : Array.Empty<RankedScreenCandidate>(),
+            String.IsNullOrWhiteSpace(m.Status) ? "succeeded" : m.Status,
+            m.FailureReason,
+            m.ProfileHash)).ToArray();
 
         return new SealedAfterCloseScreen(
             runId, targetDate, capturedAt, status, failureReason,
-            archiveRef, payloadSha, totalRows, breadth, profiles);
+            archiveRef, payloadSha, totalRows, breadth, profiles,
+            sourceDate, completedAt);
     }
 
     // Configures busy timeout and durable synchronous mode on standalone SQLite connections.
@@ -206,7 +233,7 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
         await pragma.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    // Creates additive SQLite tables once per process without altering any existing operator tables.
+    // Creates additive SQLite tables and upgrades missing nullable columns once per process without touching other tables.
     private async Task EnsureSchemaAsync(CancellationToken cancellationToken)
     {
         if (schemaInitialized) return;
@@ -216,32 +243,42 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
             if (schemaInitialized) return;
             await using var conn = new SqliteConnection(connectionString);
             await conn.OpenAsync(cancellationToken);
-            await using var cmd = conn.CreateCommand();
-            cmd.CommandText = """
-                CREATE TABLE IF NOT EXISTS AfterCloseScreenRuns (
-                    RunId TEXT PRIMARY KEY,
-                    TargetSessionDate TEXT NOT NULL,
-                    CapturedAtUtc TEXT NOT NULL,
-                    Status TEXT NOT NULL,
-                    FailureReason TEXT NULL,
-                    FinvizArchiveRef TEXT NULL,
-                    FinvizPayloadSha256 TEXT NULL,
-                    FinvizTotalRows INTEGER NOT NULL,
-                    BreadthJson TEXT NULL,
-                    ProfilesMetaJson TEXT NOT NULL
-                );
-                CREATE INDEX IF NOT EXISTS IX_AfterCloseScreenRuns_TargetDate
-                    ON AfterCloseScreenRuns (TargetSessionDate, CapturedAtUtc DESC);
-                CREATE TABLE IF NOT EXISTS StrategyScreenMembers (
-                    RunId TEXT NOT NULL,
-                    ProfileId TEXT NOT NULL,
-                    Ticker TEXT NOT NULL,
-                    Rank INTEGER NOT NULL,
-                    Score TEXT NOT NULL,
-                    PRIMARY KEY (RunId, ProfileId, Ticker)
-                );
-                """;
-            await cmd.ExecuteNonQueryAsync(cancellationToken);
+            await ConfigurePragmasAsync(conn, cancellationToken);
+            await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(System.Data.IsolationLevel.Serializable, cancellationToken);
+            await using (var cmd = conn.CreateCommand())
+            {
+                cmd.Transaction = tx;
+                cmd.CommandText = """
+                    CREATE TABLE IF NOT EXISTS AfterCloseScreenRuns (
+                        RunId TEXT PRIMARY KEY,
+                        TargetSessionDate TEXT NOT NULL,
+                        CapturedAtUtc TEXT NOT NULL,
+                        Status TEXT NOT NULL,
+                        FailureReason TEXT NULL,
+                        FinvizArchiveRef TEXT NULL,
+                        FinvizPayloadSha256 TEXT NULL,
+                        FinvizTotalRows INTEGER NOT NULL,
+                        BreadthJson TEXT NULL,
+                        ProfilesMetaJson TEXT NOT NULL,
+                        SourceSessionDate TEXT NULL,
+                        CompletedAtUtc TEXT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS IX_AfterCloseScreenRuns_TargetDate
+                        ON AfterCloseScreenRuns (TargetSessionDate, CapturedAtUtc DESC);
+                    CREATE TABLE IF NOT EXISTS StrategyScreenMembers (
+                        RunId TEXT NOT NULL,
+                        ProfileId TEXT NOT NULL,
+                        Ticker TEXT NOT NULL,
+                        Rank INTEGER NOT NULL,
+                        Score TEXT NOT NULL,
+                        PRIMARY KEY (RunId, ProfileId, Ticker)
+                    );
+                    """;
+                await cmd.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            await EnsureAdditiveColumnsAsync(conn, tx, cancellationToken);
+            await tx.CommitAsync(cancellationToken);
             schemaInitialized = true;
         }
         finally
@@ -250,5 +287,58 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore
         }
     }
 
-    private sealed record ProfileMeta(string ProfileId, IReadOnlyList<string> Strategies, int FinvizPreFilterCount, int AlpacaVerifiedCount);
+    // Safely appends new nullable audit columns to existing AfterCloseScreenRuns tables inside the schema transaction,
+    // handling concurrent multi-process duplicate-column races idempotently without dropping or rewriting rows.
+    private static async Task EnsureAdditiveColumnsAsync(SqliteConnection conn, SqliteTransaction tx, CancellationToken cancellationToken)
+    {
+        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        await using (var info = conn.CreateCommand())
+        {
+            info.Transaction = tx;
+            info.CommandText = "PRAGMA table_info(AfterCloseScreenRuns);";
+            await using var reader = await info.ExecuteReaderAsync(cancellationToken);
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                existing.Add(reader.GetString(1));
+            }
+        }
+
+        await TryAddColumnAsync(conn, tx, existing, "SourceSessionDate", "TEXT NULL", cancellationToken);
+        await TryAddColumnAsync(conn, tx, existing, "CompletedAtUtc", "TEXT NULL", cancellationToken);
+    }
+
+    // Executes one additive ALTER TABLE ADD COLUMN if missing, ignoring idempotent duplicate-column races.
+    private static async Task TryAddColumnAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        HashSet<string> existing,
+        string columnName,
+        string columnType,
+        CancellationToken cancellationToken)
+    {
+        if (existing.Contains(columnName)) return;
+        try
+        {
+            await using var alter = conn.CreateCommand();
+            alter.Transaction = tx;
+            alter.CommandText = $"ALTER TABLE AfterCloseScreenRuns ADD COLUMN {columnName} {columnType};";
+            await alter.ExecuteNonQueryAsync(cancellationToken);
+        }
+        catch (SqliteException ex) when (ex.Message.Contains("duplicate column name", StringComparison.OrdinalIgnoreCase))
+        {
+            // Another process completed the identical additive migration concurrently.
+        }
+    }
+
+    /// <summary>Releases the schema initialization gate owned by this repository instance.</summary>
+    public void Dispose() => schemaLock.Dispose();
+
+    private sealed record ProfileMeta(
+        string ProfileId,
+        IReadOnlyList<string> Strategies,
+        int FinvizPreFilterCount,
+        int AlpacaVerifiedCount,
+        string? Status = null,
+        string? FailureReason = null,
+        string? ProfileHash = null);
 }

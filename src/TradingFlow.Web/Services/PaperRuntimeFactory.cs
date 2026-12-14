@@ -19,6 +19,10 @@ public sealed class PaperRuntimeFactory
     private readonly ProjectPaths paths;
     private readonly ConfiguredDataProviders dataProviders;
     private readonly IRawArchiveWriter rawArchiveWriter;
+    private readonly SocketsHttpHandler alpacaScreenHandler = new()
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+    };
 
     /// <summary>Retains the host's archive owner and delegates raw adapter construction to the common factory.</summary>
     public PaperRuntimeFactory(
@@ -58,15 +62,19 @@ public sealed class PaperRuntimeFactory
     /// <summary>Uses the shared raw market adapter with this host's explicit credentials and archive owner.</summary>
     public IMarketDataProvider CreateProvider(BacktestRunConfig run) => dataProviders.CreateMarket(run, rawArchiveWriter);
 
-    /// <summary>Creates an Alpaca SIP daily/intraday market-data provider using this host's paper credentials and raw archive.</summary>
+    /// <summary>As-traded price policy used by after-close screening so selection matches raw backtest bars.</summary>
+    internal const string ScreenBarAdjustmentPolicy = "raw";
+
+    /// <summary>Creates an Alpaca SIP daily/intraday market-data provider using raw as-traded prices and a shared pooled SocketsHttpHandler (fresh HttpClient headers per call, zero socket leak).</summary>
     public IMarketDataProvider CreateAlpacaSipProvider() => new TradingFlow.Alpaca.AlpacaMarketDataProvider(
-        new HttpClient(),
+        new HttpClient(alpacaScreenHandler, disposeHandler: false),
         TradingFlow.Alpaca.AlpacaOptions.Create(ProductionProfile.Paper) with
         {
             KeyId = alpacaCredentials.KeyId,
             SecretKey = alpacaCredentials.SecretKey
         },
-        rawArchiveWriter);
+        rawArchiveWriter,
+        adjustmentPolicy: ScreenBarAdjustmentPolicy);
 
     /// <summary>Uses the same provider, budget and sentiment deadline as research and CLI execution.</summary>
     public ICatalystProvider? CreateNewsProvider(BacktestRunConfig run) => dataProviders.CreateNews(run, rawArchiveWriter);
