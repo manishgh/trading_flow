@@ -140,7 +140,7 @@
         <div class="orders-strip-item">
             <span class="micro-label">Sleeves</span>
             <strong class="metric-value">
-                <a asp-page="/Paper">@Model.ActiveWebPaperRunsCount web · @activeExternalCount CLI</a>
+                <a asp-page="/Paper">@Model.ActiveWebPaperRunsCount web@(Model.CohortActiveSleevesCount > 0 ? $" · {Model.CohortActiveSleevesCount} ML" : "") · @activeExternalCount CLI</a>
             </strong>
         </div>
     }
@@ -149,7 +149,7 @@
 <div class="orders-body">
     @if (Model.EnvironmentState.IsEnabled && Model.EnvironmentState.Environment == TradingFlow.Web.Services.TradingEnvironment.Paper)
     {
-    <section id="TradingPositions" class="trading-positions" data-trading-positions data-source="@Model.Source" data-read-at="@(Model.PositionAccountAvailable ? Model.PositionAccountReadAtUtc?.ToUniversalTime().ToString("O") : null)" data-env="@Model.Env" data-can-review="@mutationsAllowed.ToString().ToLowerInvariant()" data-external-sleeves="@System.Text.Json.JsonSerializer.Serialize(Model.ExternalSleeves.SymbolToSleeve)" aria-labelledby="TradingPositionsTitle">
+    <section id="TradingPositions" class="trading-positions" data-trading-positions data-source="@Model.Source" data-read-at="@(Model.PositionAccountAvailable ? Model.PositionAccountReadAtUtc?.ToUniversalTime().ToString("O") : null)" data-env="@Model.Env" data-can-review="@mutationsAllowed.ToString().ToLowerInvariant()" data-external-sleeves="@System.Text.Json.JsonSerializer.Serialize(Model.ExternalSleeves.SymbolToSleeve)" data-cohort-sleeves="@System.Text.Json.JsonSerializer.Serialize(Model.CohortSymbolToSleeve)" aria-labelledby="TradingPositionsTitle">
         <div class="execution-section-head orders-positions-head">
             <h2 id="TradingPositionsTitle">Positions <span class="execution-count" data-position-count>@(Model.PositionSlotsUsed?.ToString() ?? "Unknown")</span></h2>
             <p class="note" data-position-status role="status" aria-live="polite" data-state="@(Model.PositionAccountAvailable ? "loading" : "stale")">@Model.PositionAccountDetail · @(Model.PositionAccountReadAtUtc?.ToUniversalTime().ToString("dd MMM HH:mm:ss") ?? "Read time unavailable") UTC</p>
@@ -238,22 +238,27 @@
                                 <a data-position-chart asp-page="/Chart" asp-route-symbol="@trade.Ticker" stock-chart-symbol="@trade.Ticker" asp-route-env="@Model.Env" aria-label="Open chart for @trade.Ticker"><strong>@trade.Ticker</strong></a>
                                 <span class="cell-sub">@trade.Status</span>
                             </td>
-                            <td><span class="tag tag-neutral" data-trade-source>@SourceBadge(trade.Source)</span></td>
+                            @{
+                                var cohortSleeve = Model.CohortSymbolToSleeve.TryGetValue(trade.Ticker, out var mlSleeve) ? mlSleeve : null;
+                                var attributedSleeve = String.IsNullOrEmpty(trade.StrategyName) && cohortSleeve is null
+                                    ? Model.ExternalSleeves.FindSleeveForSymbol(trade.Ticker)
+                                    : null;
+                            }
+                            <td><span class="tag tag-neutral" data-trade-source>@(cohortSleeve is not null ? "ML Cohort" : SourceBadge(trade.Source))</span></td>
                             <td class="num" data-trade-quantity>@trade.Quantity.ToString("0.####")</td>
                             <td class="num" data-trade-entry>@(trade.EntryPrice?.ToString("C2") ?? "Unavailable")</td>
                             <td class="num" data-trade-current>@(trade.CurrentPrice?.ToString("C2") ?? "Unavailable")</td>
                             <td class="num" data-trade-value>@Money(trade.Holding.MarketValue)</td>
                             <td class="num @SignedClass(trade.UnrealizedPl)" data-trade-pl>@SignedMoney(trade.UnrealizedPl)</td>
                             <td class="num @SignedClass(trade.UnrealizedPl)" data-trade-pl-pct>@SignedPercent(trade.UnrealizedPlPct)</td>
-                            @{
-                                var attributedSleeve = String.IsNullOrEmpty(trade.StrategyName)
-                                    ? Model.ExternalSleeves.FindSleeveForSymbol(trade.Ticker)
-                                    : null;
-                            }
                             <td data-trade-strategy>
                                 @if (!String.IsNullOrEmpty(trade.StrategyName))
                                 {
                                     @trade.StrategyName
+                                }
+                                else if (cohortSleeve is not null)
+                                {
+                                    <span class="tf-pill tf-pill--accent" title="Managed by automated ML CohortPaper sleeve">ML Cohort · @cohortSleeve</span>
                                 }
                                 else if (attributedSleeve is not null)
                                 {

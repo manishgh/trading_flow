@@ -319,6 +319,101 @@
         }
     </section>
 
+    @if (Model.CohortPaperConfig is { } cohortCfg)
+    {
+        var cp = Model.CohortPaper;
+        var modeBadgeClass = !cohortCfg.Enabled ? "tag tag-outline" : cohortCfg.DryRun ? "tf-pill tf-pill--warn" : "tf-pill tf-pill--accent";
+        var modeBadgeText = !cohortCfg.Enabled ? "DISABLED" : cohortCfg.DryRun ? "DRY-RUN" : "PAPER LIVE";
+        <section class="paper-card panel" aria-labelledby="ml-cohort-sleeves-title" data-ml-cohort-panel>
+            <div class="paper-card-head">
+                <h2 id="ml-cohort-sleeves-title">ML Cohort paper sleeves</h2>
+                <span class="@modeBadgeClass">@modeBadgeText</span>
+            </div>
+            @if (cp is null)
+            {
+                <p class="muted paper-note">
+                    Waiting for first Market Predictor poll (@cohortCfg.Sleeves.Count(s => s.Enabled) enabled sleeve(s), window 09:45–15:45 NY).
+                </p>
+            }
+            else
+            {
+                <p class="muted paper-note">
+                    Window: <strong>@cp.MarketWindow</strong> ·
+                    Observed: @Model.FormatLocalTime(cp.ObservedAtUtc)
+                    @if (!String.IsNullOrWhiteSpace(cp.Summary))
+                    {
+                        <br />
+                        <span>@cp.Summary</span>
+                    }
+                </p>
+                @if (cp.Sleeves.Count > 0)
+                {
+                    <div class="table-scroll">
+                        <table class="grid-table data-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">Sleeve</th>
+                                    <th scope="col">State / Parity</th>
+                                    <th scope="col" class="num">Deployed / Budget</th>
+                                    <th scope="col" class="num">Lots</th>
+                                    <th scope="col">Snapshot</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var sleeve in cp.Sleeves)
+                                {
+                                    var stateCss = sleeve.State is "active" or "macro_stress_defensive" or "rotating_from_defensive"
+                                        ? "completed"
+                                        : sleeve.State == "disabled" ? "neutral" : "failed";
+                                    var parityLabel = sleeve.BundleScorerParity == true ? "Parity OK"
+                                        : sleeve.BundleScorerParity == false ? "Parity false"
+                                        : "Parity unknown";
+                                    var parityCss = sleeve.BundleScorerParity == true ? "tf-pill tf-pill--accent" : "tf-pill tf-pill--warn";
+                                    <tr>
+                                        <td>
+                                            <strong>@sleeve.DisplayName</strong>
+                                            <div class="muted" style="font-size:0.8em;">@sleeve.Cohort</div>
+                                        </td>
+                                        <td>
+                                            <span class="status @stateCss">@sleeve.State</span>
+                                            @if (sleeve.State != "disabled")
+                                            {
+                                                <div style="margin-top:2px;"><span class="@parityCss">@parityLabel</span></div>
+                                            }
+                                            @if (sleeve.MacroStressActive)
+                                            {
+                                                <div style="margin-top:2px;"><span class="tf-pill tf-pill--warn">Macro Shield -> SPY</span></div>
+                                            }
+                                        </td>
+                                        <td class="num">
+                                            <strong>@sleeve.DeployedMarketValueUsd.ToString("C0")</strong>
+                                            <div class="muted" style="font-size:0.8em;">of @sleeve.BudgetUsd.ToString("C0")</div>
+                                        </td>
+                                        <td class="num">@sleeve.HeldLots.Count</td>
+                                        <td>
+                                            @if (!String.IsNullOrWhiteSpace(sleeve.DecisionDate))
+                                            {
+                                                <span>@sleeve.DecisionDate &rarr; @(sleeve.IntendedEntryDate ?? "—")</span>
+                                            }
+                                            else
+                                            {
+                                                <span class="muted">—</span>
+                                            }
+                                            @if (!String.IsNullOrWhiteSpace(sleeve.Detail))
+                                            {
+                                                <div class="muted" style="font-size:0.8em;">@sleeve.Detail</div>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            }
+        </section>
+    }
+
     <section class="paper-card panel" aria-labelledby="paper-runs-title">
         <div class="paper-card-head">
             <h2 id="paper-runs-title">Running &amp; recent</h2>

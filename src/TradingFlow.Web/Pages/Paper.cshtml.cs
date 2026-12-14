@@ -6,6 +6,7 @@ using TradingFlow.Domain.Strategies;
 using TradingFlow.Domain.Wishlists;
 using TradingFlow.Web.Models;
 using TradingFlow.Web.Services;
+using TradingFlow.Web.Services.CohortPaper;
 using TradingFlow.Web.Services.Wishlists;
 
 namespace TradingFlow.Web.Pages;
@@ -22,6 +23,8 @@ public sealed class PaperModel : PageModel
     private readonly StrategyCatalogViewService? strategyCatalogView;
     private readonly ExperimentSleeveReadService? experimentSleeves;
     private readonly TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService? afterCloseScreen;
+    private readonly CohortPaperHostedService? cohortPaperService;
+    private readonly CohortPaperOptions? cohortPaperOptions;
     private readonly TimeProvider timeProvider;
     private readonly ILogger<PaperModel> logger;
 
@@ -37,7 +40,9 @@ public sealed class PaperModel : PageModel
         StrategyCatalogViewService? strategyCatalogView = null,
         ExperimentSleeveReadService? experimentSleeves = null,
         TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService? afterCloseScreen = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        CohortPaperHostedService? cohortPaperService = null,
+        CohortPaperOptions? cohortPaperOptions = null)
     {
         this.catalog = catalog;
         this.paperEnvironment = paperEnvironment;
@@ -50,6 +55,8 @@ public sealed class PaperModel : PageModel
         this.strategyCatalogView = strategyCatalogView;
         this.experimentSleeves = experimentSleeves;
         this.afterCloseScreen = afterCloseScreen;
+        this.cohortPaperService = cohortPaperService;
+        this.cohortPaperOptions = cohortPaperOptions;
         this.timeProvider = timeProvider ?? TimeProvider.System;
     }
 
@@ -90,6 +97,8 @@ public sealed class PaperModel : PageModel
     public TradingFlow.Engine.Universe.SealedAfterCloseScreen? LatestAfterCloseScreen { get; private set; }
     public TradingFlow.Engine.Universe.VerifiedAfterCloseScreen? AfterCloseScreenReview { get; private set; }
     public string? AfterCloseScreenInspectionError { get; private set; }
+    public CohortPaperStatus? CohortPaper { get; private set; }
+    public CohortPaperOptions? CohortPaperConfig => cohortPaperOptions;
     public RunConfigSummary Selected { get; private set; } = null!;
     public Wishlist? SelectedWishlist { get; private set; }
     public PaperEnvironmentSnapshot? PaperSnapshot { get; private set; }
@@ -244,6 +253,7 @@ public sealed class PaperModel : PageModel
         DiskPaperSleeves = strategyCatalogView?.ReadPaperSleeveConfigs() ?? [];
         ExternalSleeves = experimentSleeves?.ReadOverview()
             ?? new ExperimentSleeveOverview([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+        CohortPaper = cohortPaperService?.LatestStatus;
         if (afterCloseScreen is not null)
         {
             await LoadAfterCloseScreenAsync(afterCloseScreen, cancellationToken);

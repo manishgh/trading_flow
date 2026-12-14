@@ -6,6 +6,7 @@ using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
 using TradingFlow.Web.Services;
+using TradingFlow.Web.Services.CohortPaper;
 using TradingFlow.Web.Services.Wishlists;
 
 namespace TradingFlow.Web.Pages;
@@ -26,7 +27,9 @@ public sealed class OrdersModel(
     TradingLimitsService limits,
     RuntimeHostedServiceOptions runtime,
     ExperimentSleeveReadService? externalSleeves = null,
-    StrategyCatalogViewService? strategyCatalogView = null) : PageModel
+    StrategyCatalogViewService? strategyCatalogView = null,
+    CohortPaperStateStore? cohortPaperState = null,
+    CohortPaperOptions? cohortPaperOptions = null) : PageModel
 {
     public static IReadOnlyList<(string Key, string Label)> Filters { get; } =
     [
@@ -111,9 +114,12 @@ public sealed class OrdersModel(
     public ExperimentSleeveOverview ExternalSleeves { get; private set; } =
         new([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
 
-    /// <summary>Count of active Web PaperJob runs and configured on-disk paper sleeve YAMLs for the Morning Check strip.</summary>
+    /// <summary>Count of active Web PaperJob runs, ML Cohort sleeves, and configured on-disk paper sleeve YAMLs for the Morning Check strip.</summary>
     public int ActiveWebPaperRunsCount { get; private set; }
+    public int CohortActiveSleevesCount { get; private set; }
     public int ConfiguredPaperSleeveCount { get; private set; }
+    public IReadOnlyDictionary<string, string> CohortSymbolToSleeve { get; private set; } =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>True when open positions exceed the saved paper account's concurrent-position cap.</summary>
     public bool PositionSlotsOverCap =>
@@ -235,6 +241,10 @@ public sealed class OrdersModel(
         ActiveWebPaperRunsCount = paperJobs.List().Count(job =>
             job.Status.Equals("running", StringComparison.OrdinalIgnoreCase) ||
             job.Status.Equals("queued", StringComparison.OrdinalIgnoreCase));
+        CohortActiveSleevesCount = cohortPaperOptions is { Enabled: true }
+            ? cohortPaperOptions.Sleeves.Count(sleeve => sleeve.Enabled)
+            : 0;
+        CohortSymbolToSleeve = BuildCohortSymbolMap(cohortPaperState);
         ConfiguredPaperSleeveCount = strategyCatalogView?.ReadPaperSleeveConfigs().Count ?? 0;
 
         OperationalStatus = await operationalStatus.GetAsync(
@@ -257,6 +267,32 @@ public sealed class OrdersModel(
         PositionProtection.TryGetValue(ticker, out var found)
             ? found
             : new PositionProtection(ticker, false, false, "Protection has not been read.");
+
+    private static IReadOnlyDictionary<string, string> BuildCohortSymbolMap(CohortPaperStateStore? store)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (store is null) return map;
+        try
+        {
+            var doc = store.Load();
+            foreach (var (cohort, sleeve) in doc.Sleeves)
+            {
+                foreach (var lot in sleeve.Lots)
+                {
+                    if (String.IsNullOrWhiteSpace(lot.Symbol)) continue;
+                    var sym = lot.Symbol.Trim().ToUpperInvariant();
+                    map[sym] = map.TryGetValue(sym, out var existing) && !existing.Equals(cohort, StringComparison.OrdinalIgnoreCase)
+                        ? $"{existing} + {cohort}"
+                        : cohort;
+                }
+            }
+        }
+        catch
+        {
+            // Attribution is display-only; never block broker account rendering.
+        }
+        return map;
+    }
 
     /// <summary>
     /// Closes a tracked paper position after the operator confirms the reviewed exit dialog.

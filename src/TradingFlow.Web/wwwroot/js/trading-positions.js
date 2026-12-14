@@ -14,8 +14,9 @@
     const dialog = document.getElementById('ExitReviewDialog');
     const canReview = root.dataset.canReview === 'true';
     const source = root.dataset.source || 'all';
-    // Read-only symbol -> PaperExperiment sleeve map serialized by Orders.cshtml so live polling preserves CLI sleeve attribution.
+    // Read-only symbol -> PaperExperiment and ML Cohort sleeve maps serialized by Orders.cshtml so live polling preserves sleeve attribution.
     let externalSleeves = {};
+    let cohortSleeves = {};
     try {
         if (root.dataset.externalSleeves) {
             externalSleeves = JSON.parse(root.dataset.externalSleeves) || {};
@@ -23,14 +24,23 @@
     } catch {
         externalSleeves = {};
     }
-    const lookupExternalSleeve = ticker => {
+    try {
+        if (root.dataset.cohortSleeves) {
+            cohortSleeves = JSON.parse(root.dataset.cohortSleeves) || {};
+        }
+    } catch {
+        cohortSleeves = {};
+    }
+    const lookupMap = (map, ticker) => {
         if (!ticker) return null;
         const key = String(ticker).trim().toUpperCase();
-        for (const [symbol, sleeve] of Object.entries(externalSleeves)) {
+        for (const [symbol, sleeve] of Object.entries(map)) {
             if (symbol.toUpperCase() === key) return sleeve;
         }
         return null;
     };
+    const lookupExternalSleeve = ticker => lookupMap(externalSleeves, ticker);
+    const lookupCohortSleeve = ticker => lookupMap(cohortSleeves, ticker);
     let loading = false;
     let readAt = root.dataset.readAt || null;
     let activeRequest;
@@ -214,8 +224,19 @@
         cells[6].className = `num ${signedClass(trade.unrealizedPl)}`;
         cells[7].textContent = signedPercent(trade.unrealizedPlPct);
         cells[7].className = `num ${signedClass(trade.unrealizedPl)}`;
+        const cohortSleeve = lookupCohortSleeve(trade.ticker);
+        const sourceTag = cells[1].querySelector('[data-trade-source]');
+        if (sourceTag && cohortSleeve) {
+            sourceTag.textContent = 'ML Cohort';
+        }
         if (trade.strategyName) {
             cells[8].textContent = trade.strategyName;
+        } else if (cohortSleeve) {
+            const pill = document.createElement('span');
+            pill.className = 'tf-pill tf-pill--accent';
+            pill.title = 'Managed by automated ML CohortPaper sleeve';
+            pill.textContent = `ML Cohort · ${cohortSleeve}`;
+            cells[8].replaceChildren(pill);
         } else {
             const sleeve = lookupExternalSleeve(trade.ticker);
             if (sleeve) {
