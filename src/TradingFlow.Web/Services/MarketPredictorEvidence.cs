@@ -195,7 +195,8 @@ public sealed record CohortMacroRegime(
     [property: JsonPropertyName("macro_2of3_stress")] bool? Macro2Of3Stress,
     [property: JsonPropertyName("vix_backwardation")] bool? VixBackwardation,
     [property: JsonPropertyName("available")] bool? Available,
-    [property: JsonPropertyName("reason")] string? Reason);
+    [property: JsonPropertyName("reason")] string? Reason,
+    [property: JsonPropertyName("bundle_scorer_parity")] bool? BundleScorerParity = null);
 
 /// <summary>One ranked candidate from a verified pre-entry shadow snapshot (research only, never an order).</summary>
 public sealed record CohortShadowCandidate(

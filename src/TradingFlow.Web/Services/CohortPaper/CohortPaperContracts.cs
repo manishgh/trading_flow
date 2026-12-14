@@ -161,7 +161,8 @@ public sealed record CohortSleeveStatus(
     bool MacroStressActive,
     IReadOnlyList<CohortHeldLot> HeldLots,
     IReadOnlyList<CohortPlannedAction> Actions,
-    string Detail);
+    string Detail,
+    bool? BundleScorerParity = null);
 
 public sealed record CohortPaperStatus(
     bool Enabled,

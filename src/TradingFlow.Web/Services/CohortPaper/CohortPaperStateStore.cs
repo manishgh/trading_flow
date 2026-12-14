@@ -50,23 +50,48 @@ public sealed class CohortPaperStateStore
         }
     }
 
-    /// <summary>
-    /// Builds a deterministic Alpaca client_order_id (&lt;= 48 chars) unique per
-    /// (cohort, sessionDate, symbol, side, sequence) so restarts never duplicate orders.
-    /// </summary>
-    public static string BuildClientOrderId(string cohort, DateOnly sessionDate, string symbol, string side, int sequence = 0)
+    public IReadOnlySet<string> GetOwnedSymbols()
+    {
+        var doc = Load();
+        var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var sleeve in doc.Sleeves.Values)
+        {
+            foreach (var lot in sleeve.Lots)
+            {
+                if (!String.IsNullOrWhiteSpace(lot.Symbol))
+                    set.Add(lot.Symbol.Trim());
+            }
+        }
+        return set;
+    }
+
+    public static string BuildSleeveOrderPrefix(string cohort)
     {
         var tag = cohort.Equals("sp500", StringComparison.OrdinalIgnoreCase)
             ? "SP5"
             : cohort.Equals("midcap_liquid", StringComparison.OrdinalIgnoreCase)
                 ? "MID"
                 : new string(cohort.Where(Char.IsLetterOrDigit).Take(3).ToArray()).ToUpperInvariant();
+        return $"TFCOH-{tag}-";
+    }
+
+    public static bool IsCohortOrderId(string? clientOrderId) =>
+        !String.IsNullOrWhiteSpace(clientOrderId) &&
+        clientOrderId.StartsWith("TFCOH-", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Builds a deterministic Alpaca client_order_id (&lt;= 48 chars) unique per
+    /// (cohort, sessionDate, symbol, side, sequence) so restarts never duplicate orders.
+    /// </summary>
+    public static string BuildClientOrderId(string cohort, DateOnly sessionDate, string symbol, string side, int sequence = 0)
+    {
+        var prefix = BuildSleeveOrderPrefix(cohort);
         var cleanSym = new string(symbol.ToUpperInvariant().Where(c => Char.IsLetterOrDigit(c) || c == '.').ToArray());
         var sideChar = side.Equals("buy", StringComparison.OrdinalIgnoreCase) ? "B" : "S";
         var id = String.Format(
             CultureInfo.InvariantCulture,
-            "TFCOH-{0}-{1:yyyyMMdd}-{2}-{3}{4}",
-            tag,
+            "{0}{1:yyyyMMdd}-{2}-{3}{4}",
+            prefix,
             sessionDate,
             cleanSym,
             sideChar,

@@ -137,7 +137,7 @@ public sealed class CohortPaperExecutionEngineTests : IDisposable
             {
                 ["sp500"] = new CohortMonitorResult("sp500", "available", null, "2026-12-11", "2026-12-14",
                     CohortMonitorResult.LiveSourceMode, new string('a', 64), new string('b', 64),
-                    new CohortMacroRegime("2026-12-11", false, true, true, null),
+                    new CohortMacroRegime("2026-12-11", false, true, true, null, true),
                 [
                     new CohortMonitorItem("CEG", "monitored", true, "2026-12-10", "ticker:CEG", "Utilities",
                         200m, 0.025m, 100_000_000m, -0.05m, 0.04m, false, true, 1.5m, false, false, null,
@@ -183,6 +183,146 @@ public sealed class CohortPaperExecutionEngineTests : IDisposable
         Assert.Empty(broker.SubmittedOrders);
     }
 
+    [Fact]
+    public async Task RunCycle_BlocksNewBuysWhenBundleScorerParityIsFalse_WhileAllowingExits()
+    {
+        var nowUtc = OpenUtc.AddMinutes(20); // 09:50 NY
+        var store = new CohortPaperStateStore(tempDir);
+        var initialState = new CohortPaperStateDocument();
+        initialState.Sleeves["midcap_liquid"] = new CohortSleeveState
+        {
+            Cohort = "midcap_liquid",
+            Lots = [new CohortHeldLot("BADNEWS", 20, new DateOnly(2026, 12, 10), 100m, 90m, "TFCOH-MID-20261210-BADNEWS-B0", false)]
+        };
+        store.Save(initialState);
+
+        var broker = new FakeCohortBroker(nowUtc, isOpen: true, AccountId)
+        {
+            Positions = { new("BADNEWS", 20m, 2000m, 100m, 0m) },
+            Quotes =
+            {
+                ["BADNEWS"] = new("BADNEWS", 100.00m, 100.10m, nowUtc.AddSeconds(-4)),
+                ["MSTR"] = new("MSTR", 199.90m, 200.00m, nowUtc.AddSeconds(-4))
+            }
+        };
+
+        var signals = new FakeCohortSignalSource
+        {
+            Shortlists =
+            {
+                ["midcap_liquid"] = MakeShortlist("midcap_liquid",
+                    [MakeCand("MSTR", "BUY", refClose: 200m, atrPct: 0.03m, dtc: 3.0m)],
+                    bundleScorerParity: false)
+            },
+            Monitors =
+            {
+                ["midcap_liquid"] = new CohortMonitorResult("midcap_liquid", "available", null, "2026-12-11", "2026-12-14",
+                    CohortMonitorResult.LiveSourceMode, new string('a', 64), new string('b', 64),
+                    new CohortMacroRegime("2026-12-11", false, false, true, null, false),
+                [
+                    new CohortMonitorItem("BADNEWS", "monitored", true, "2026-12-10", "ticker:BADNEWS", "Technology",
+                        100m, 0.03m, 80_000_000m, -0.05m, 0.04m, false, false, 2.0m, false, false, null,
+                        null, null, "SELL_NEGATIVE_NEWS", "Adverse guidance cut", [], false)
+                ])
+            }
+        };
+
+        var opts = MakeOptions(dryRun: false, sleeves: [CohortPaperOptions.DefaultSleeves[1]]);
+        var engine = new CohortPaperExecutionEngine(opts, broker, signals, store, new FixedTimeProvider(nowUtc), NullLogger<CohortPaperExecutionEngine>.Instance);
+
+        var status = await engine.RunCycleAsync(CancellationToken.None);
+
+        // Exit must still execute even when parity is false
+        var submitted = Assert.Single(broker.SubmittedOrders);
+        Assert.Equal("sell", submitted.Side);
+        Assert.Equal("BADNEWS", submitted.Symbol);
+
+        // New BUY must be fail-closed blocked
+        var sleeve = Assert.Single(status.Sleeves);
+        Assert.Equal("parity_blocked", sleeve.State);
+        Assert.Equal(false, sleeve.BundleScorerParity);
+        Assert.Contains("bundle_scorer_parity", sleeve.Detail);
+    }
+
+    [Fact]
+    public async Task RunCycle_SkipsDisabledSleeve()
+    {
+        var nowUtc = OpenUtc.AddMinutes(20);
+        var broker = new FakeCohortBroker(nowUtc, isOpen: true, AccountId)
+        {
+            Quotes = { ["MSTR"] = new("MSTR", 199.90m, 200.00m, nowUtc.AddSeconds(-4)) }
+        };
+        var signals = new FakeCohortSignalSource
+        {
+            Shortlists =
+            {
+                ["sp500"] = MakeShortlist("sp500", [MakeCand("MSTR", "BUY", refClose: 200m)])
+            }
+        };
+
+        var disabledSp500 = CohortPaperOptions.DefaultSleeves[0] with { Enabled = false };
+        var opts = MakeOptions(dryRun: false, sleeves: [disabledSp500]);
+        var engine = new CohortPaperExecutionEngine(opts, broker, signals, new CohortPaperStateStore(tempDir), new FixedTimeProvider(nowUtc), NullLogger<CohortPaperExecutionEngine>.Instance);
+
+        var status = await engine.RunCycleAsync(CancellationToken.None);
+
+        Assert.Empty(broker.SubmittedOrders);
+        var sleeve = Assert.Single(status.Sleeves);
+        Assert.Equal("disabled", sleeve.State);
+    }
+
+    [Fact]
+    public async Task RunCycle_DualSleeveDefensiveSpyParkAndReconcileWithoutCollision()
+    {
+        var nowUtc = OpenUtc.AddMinutes(20);
+        var broker = new FakeCohortBroker(nowUtc, isOpen: true, AccountId)
+        {
+            Quotes = { ["SPY"] = new("SPY", 600.00m, 600.00m, nowUtc.AddSeconds(-4)) }
+        };
+
+        var signals = new FakeCohortSignalSource
+        {
+            Shortlists =
+            {
+                ["sp500"] = MakeShortlist("sp500", [MakeCand("CEG", "SELL_MACRO_PANIC", refClose: 200m, vixBack: true)], macro2of3Stress: true),
+                ["midcap_liquid"] = MakeShortlist("midcap_liquid", [MakeCand("MSTR", "SELL_MACRO_PANIC", refClose: 200m, vixBack: true)], macro2of3Stress: true)
+            }
+        };
+
+        var store = new CohortPaperStateStore(tempDir);
+        var opts = MakeOptions(dryRun: false, sleeves: CohortPaperOptions.DefaultSleeves);
+        var engine = new CohortPaperExecutionEngine(opts, broker, signals, store, new FixedTimeProvider(nowUtc), NullLogger<CohortPaperExecutionEngine>.Instance);
+
+        // Cycle 1: Both sleeves independently park into defensive SPY without colliding
+        await engine.RunCycleAsync(CancellationToken.None);
+        Assert.Equal(2, broker.SubmittedOrders.Count);
+        Assert.All(broker.SubmittedOrders, o =>
+        {
+            Assert.Equal("SPY", o.Symbol);
+            Assert.Equal("buy", o.Side);
+        });
+        var sp5Qty = broker.SubmittedOrders[0].WholeQuantity;
+        var midQty = broker.SubmittedOrders[1].WholeQuantity;
+        Assert.True(sp5Qty > 0 && midQty > 0);
+
+        // Cycle 2: Both SPY orders fill into a single combined broker position; reconcile keeps both sleeve ledgers intact
+        broker.Positions.Add(new("SPY", sp5Qty + midQty, (sp5Qty + midQty) * 600m, 600m, 0m));
+        await engine.RunCycleAsync(CancellationToken.None);
+        var stateAfterReconcile = store.Load();
+        Assert.Equal(sp5Qty, Assert.Single(stateAfterReconcile.Sleeves["sp500"].Lots).Quantity);
+        Assert.Equal(midQty, Assert.Single(stateAfterReconcile.Sleeves["midcap_liquid"].Lots).Quantity);
+
+        // Cycle 3: Stress clears ONLY for sp500; sp500 sells its SPY lot and must NOT cancel midcap's open SPY order
+        var midOpenOrderId = Guid.NewGuid().ToString();
+        broker.OpenOrders.Add(new(midOpenOrderId, "TFCOH-MID-20261214-SPY-S0", "SPY", "sell", "limit", "simple", "new", midQty, 0m, null, 600m, null));
+        signals.Shortlists["sp500"] = MakeShortlist("sp500", [MakeCand("AAPL", "BUY", refClose: 200m)], macro2of3Stress: false);
+        broker.Quotes["AAPL"] = new("AAPL", 199.90m, 200.00m, nowUtc.AddSeconds(-4));
+
+        await engine.RunCycleAsync(CancellationToken.None);
+        Assert.DoesNotContain(midOpenOrderId, broker.CanceledOrderIds);
+        Assert.Contains(broker.SubmittedOrders, o => o.Symbol == "SPY" && o.Side == "sell" && o.WholeQuantity == sp5Qty);
+    }
+
     private CohortPaperOptions MakeOptions(bool dryRun, IReadOnlyList<CohortSleeveConfig> sleeves) => new(
         Enabled: true, DryRun: dryRun, ExpectedAccountId: AccountId, StateDirectory: tempDir,
         OpeningBufferMinutes: 15, ClosingCutoffMinutes: 15, BuyLimitCollarPct: 0.0020m,
@@ -190,12 +330,16 @@ public sealed class CohortPaperExecutionEngineTests : IDisposable
         MaxAdverseGapPct: -0.05m, MaxBidAskSpreadPct: 0.015m, QuoteMaxAgeSeconds: 60,
         PollIntervalSeconds: 60, Sleeves: sleeves);
 
-    private static CohortShadowShortlist MakeShortlist(string cohort, IReadOnlyList<CohortShadowCandidate> cands) => new(
+    private static CohortShadowShortlist MakeShortlist(
+        string cohort,
+        IReadOnlyList<CohortShadowCandidate> cands,
+        bool? bundleScorerParity = true,
+        bool macro2of3Stress = false) => new(
         cohort, "2026-12-11", "2026-12-14",
         new DateTimeOffset(2026, 12, 11, 21, 30, 0, TimeSpan.Zero), OpenUtc,
         "prospective_shadow_only", true, false,
         new string('b', 64), new string('a', 64),
-        new CohortMacroRegime("2026-12-11", false, cands.Any(c => c.VixBackwardation == true), true, null),
+        new CohortMacroRegime("2026-12-11", macro2of3Stress, cands.Any(c => c.VixBackwardation == true), true, null, bundleScorerParity),
         cands);
 
     private static CohortShadowCandidate MakeCand(
@@ -264,6 +408,6 @@ public sealed class CohortPaperExecutionEngineTests : IDisposable
             Task.FromResult(Shortlists.TryGetValue(cohort, out var s) ? s : CohortShadowShortlist.Unavailable(cohort, "unavailable", "missing"));
 
         public Task<CohortMonitorResult> MonitorAsync(string cohort, IReadOnlyList<CohortMonitorPosition> positions, IReadOnlyList<string> watchlist, CancellationToken ct) =>
-            Task.FromResult(Monitors.TryGetValue(cohort, out var m) ? m : new CohortMonitorResult(cohort, "available", null, "2026-12-11", "2026-12-14", CohortMonitorResult.LiveSourceMode, new string('a', 64), new string('b', 64), new CohortMacroRegime("2026-12-11", false, false, true, null), []));
+            Task.FromResult(Monitors.TryGetValue(cohort, out var m) ? m : new CohortMonitorResult(cohort, "available", null, "2026-12-11", "2026-12-14", CohortMonitorResult.LiveSourceMode, new string('a', 64), new string('b', 64), new CohortMacroRegime("2026-12-11", false, false, true, null, true), []));
     }
 }

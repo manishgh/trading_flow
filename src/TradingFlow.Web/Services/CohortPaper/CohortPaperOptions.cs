@@ -10,7 +10,8 @@ public sealed record CohortSleeveConfig(
     decimal CatastrophicStopAtrMultiple,
     string DefensiveAsset = "SPY",
     decimal MaxFinraDaysToCover = 10m,
-    int HoldRankBuffer = 50);
+    int HoldRankBuffer = 50,
+    bool Enabled = true);
 
 /// <summary>
 /// Hard-locked Alpaca Paper-only cohort execution policy.
@@ -32,7 +33,8 @@ public sealed record CohortPaperOptions(
     decimal MaxBidAskSpreadPct,
     int QuoteMaxAgeSeconds,
     int PollIntervalSeconds,
-    IReadOnlyList<CohortSleeveConfig> Sleeves)
+    IReadOnlyList<CohortSleeveConfig> Sleeves,
+    bool RequireBundleScorerParity = true)
 {
     public static IReadOnlyList<CohortSleeveConfig> DefaultSleeves { get; } =
     [
@@ -45,17 +47,19 @@ public sealed record CohortPaperOptions(
             CatastrophicStopAtrMultiple: 3.0m,
             DefensiveAsset: "SPY",
             MaxFinraDaysToCover: 10m,
-            HoldRankBuffer: 50),
+            HoldRankBuffer: 50,
+            Enabled: true),
         new CohortSleeveConfig(
             Cohort: "midcap_liquid",
-            DisplayName: "100% Mid-Cap Liquid (Macro 2-of-3 + DTC)",
+            DisplayName: "100% Mid-Cap Liquid (Stage-2 SEC+FRED ML + Macro 2-of-3 + DTC)",
             BudgetUsd: 50_000m,
             MaxPositions: 15,
             MaxSinglePositionWeight: 0.08m,
-            CatastrophicStopAtrMultiple: 3.5m,
+            CatastrophicStopAtrMultiple: 3.0m,
             DefensiveAsset: "SPY",
             MaxFinraDaysToCover: 10m,
-            HoldRankBuffer: 50)
+            HoldRankBuffer: 50,
+            Enabled: true)
     ];
 
     public static CohortPaperOptions FromConfiguration(IConfiguration configuration, string dataRoot)
@@ -63,6 +67,7 @@ public sealed record CohortPaperOptions(
         var section = configuration.GetSection("CohortPaper");
         var enabled = Boolean.TryParse(section["Enabled"], out var parsedEnabled) && parsedEnabled;
         var dryRun = !Boolean.TryParse(section["DryRun"], out var parsedDryRun) || parsedDryRun;
+        var requireParity = !Boolean.TryParse(section["RequireBundleScorerParity"], out var parsedParity) || parsedParity;
         var expectedAccountId = (section["ExpectedAccountId"] ?? configuration["Alpaca:ExpectedAccountId"] ?? String.Empty).Trim();
         var stateDir = Path.Combine(dataRoot, "cohort-paper");
 
@@ -75,6 +80,7 @@ public sealed record CohortPaperOptions(
                 var cohort = (child["Cohort"] ?? String.Empty).Trim();
                 if (String.IsNullOrWhiteSpace(cohort)) continue;
                 var defaults = DefaultSleeves.FirstOrDefault(s => s.Cohort.Equals(cohort, StringComparison.OrdinalIgnoreCase));
+                var sleeveEnabled = !Boolean.TryParse(child["Enabled"], out var parsedSleeveEnabled) || parsedSleeveEnabled;
                 sleeves.Add(new CohortSleeveConfig(
                     Cohort: cohort,
                     DisplayName: child["DisplayName"] ?? defaults?.DisplayName ?? cohort,
@@ -84,7 +90,8 @@ public sealed record CohortPaperOptions(
                     CatastrophicStopAtrMultiple: Decimal.TryParse(child["CatastrophicStopAtrMultiple"], out var sm) && sm >= 1.5m ? sm : (defaults?.CatastrophicStopAtrMultiple ?? 3.0m),
                     DefensiveAsset: (child["DefensiveAsset"] ?? defaults?.DefensiveAsset ?? "SPY").Trim().ToUpperInvariant(),
                     MaxFinraDaysToCover: Decimal.TryParse(child["MaxFinraDaysToCover"], out var dtc) && dtc > 0m ? dtc : (defaults?.MaxFinraDaysToCover ?? 10m),
-                    HoldRankBuffer: Int32.TryParse(child["HoldRankBuffer"], out var hrb) && hrb >= 15 ? hrb : (defaults?.HoldRankBuffer ?? 50)));
+                    HoldRankBuffer: Int32.TryParse(child["HoldRankBuffer"], out var hrb) && hrb >= 15 ? hrb : (defaults?.HoldRankBuffer ?? 50),
+                    Enabled: sleeveEnabled));
             }
         }
         else
@@ -107,6 +114,7 @@ public sealed record CohortPaperOptions(
             MaxBidAskSpreadPct: Decimal.TryParse(section["MaxBidAskSpreadPct"], out var msp) && msp > 0m ? msp : 0.015m,
             QuoteMaxAgeSeconds: Int32.TryParse(section["QuoteMaxAgeSeconds"], out var qma) && qma > 0 ? qma : 60,
             PollIntervalSeconds: Int32.TryParse(section["PollIntervalSeconds"], out var pis) && pis >= 15 ? pis : 60,
-            Sleeves: sleeves);
+            Sleeves: sleeves,
+            RequireBundleScorerParity: requireParity);
     }
 }
