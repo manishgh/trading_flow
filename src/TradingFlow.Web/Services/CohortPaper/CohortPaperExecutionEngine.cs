@@ -249,7 +249,11 @@ public sealed class CohortPaperExecutionEngine(
             bundleParity);
     }
 
-    private static bool IsMacroStressActive(string cohort, CohortShadowShortlist shortlist, CohortMonitorResult? monitor)
+    /// <summary>
+    /// Evaluates whether the cohort's macro stress shield is active on the given snapshot or monitor response
+    /// (Macro 2-of-3 stress for <c>midcap_liquid</c>, VIX term-structure backwardation for <c>sp500</c>, or explicit stress actions).
+    /// </summary>
+    internal static bool IsMacroStressActive(string cohort, CohortShadowShortlist shortlist, CohortMonitorResult? monitor)
     {
         var candidates = shortlist.Candidates ?? [];
         if (cohort.Equals("midcap_liquid", StringComparison.OrdinalIgnoreCase))
@@ -290,6 +294,38 @@ public sealed class CohortPaperExecutionEngine(
         return null;
     }
 
+    /// <summary>
+    /// Checks pure signal and guardrail eligibility on a ranked shadow candidate before sleeve/broker conflict checks.
+    /// Returns null when eligible for a BUY, or the exact skip/veto code when disqualified.
+    /// </summary>
+    internal static string? EvaluateSignalEligibility(CohortSleeveConfig cfg, CohortShadowCandidate cand)
+    {
+        if (!String.Equals(cand.CombinedSignalAction, "BUY", StringComparison.OrdinalIgnoreCase))
+            return $"action={cand.CombinedSignalAction ?? "none"}";
+        if (cand.BinaryBiotech == true) return "binary_biotech";
+        if (cand.OvernightEarningsBinary == true) return "overnight_earnings_binary";
+        if (cand.FinraDtcVeto == true || (cand.FinraDaysToCover is { } dtc && dtc > cfg.MaxFinraDaysToCover))
+            return cand.FinraDaysToCover is { } dtcVal
+                ? String.Create(CultureInfo.InvariantCulture, $"finra_dtc_veto ({dtcVal:0.0}d)")
+                : "finra_dtc_veto";
+        if (cand.CatalystNewsSignal?.NegativeNewsOrFilingTrigger == true || cand.CatalystNewsSignal?.NegativeShockTrigger == true)
+            return "negative_catalyst";
+        return null;
+    }
+
+    /// <summary>
+    /// Computes the clamped catastrophic OTO stop distance fraction (6%..22%) from 14-day ATR fraction (clamped 1.5%..6.0%).
+    /// </summary>
+    internal static decimal ComputeStopDistancePct(CohortSleeveConfig cfg, decimal? atr14Pct)
+    {
+        var atrPct = Math.Clamp(atr14Pct ?? 0.025m, 0.015m, 0.06m);
+        return Math.Clamp(cfg.CatastrophicStopAtrMultiple * atrPct, 0.06m, 0.22m);
+    }
+
+    /// <summary>
+    /// Evaluates full candidate eligibility against signal guardrails, sleeve lot/order history,
+    /// cross-sleeve symbol reservations, and foreign broker positions or open orders.
+    /// </summary>
     private static string? EvaluateCandidateEligibility(
         CohortSleeveConfig cfg,
         CohortShadowCandidate cand,
@@ -299,14 +335,8 @@ public sealed class CohortPaperExecutionEngine(
         IReadOnlyList<CohortOrderSnapshot> openOrders,
         DateOnly sessionDate)
     {
-        if (!String.Equals(cand.CombinedSignalAction, "BUY", StringComparison.OrdinalIgnoreCase))
-            return $"action={cand.CombinedSignalAction ?? "none"}";
-        if (cand.BinaryBiotech == true) return "binary_biotech";
-        if (cand.OvernightEarningsBinary == true) return "overnight_earnings_binary";
-        if (cand.FinraDtcVeto == true || (cand.FinraDaysToCover is { } dtc && dtc > cfg.MaxFinraDaysToCover))
-            return $"finra_dtc_veto ({cand.FinraDaysToCover:0.0}d)";
-        if (cand.CatalystNewsSignal?.NegativeNewsOrFilingTrigger == true || cand.CatalystNewsSignal?.NegativeShockTrigger == true)
-            return "negative_catalyst";
+        if (EvaluateSignalEligibility(cfg, cand) is { } signalRejection)
+            return signalRejection;
         if (currentSleeve.Lots.Any(l => l.Symbol.Equals(cand.Ticker, StringComparison.OrdinalIgnoreCase)))
             return "already_held_in_sleeve";
         if (currentSleeve.Orders.Any(o => o.SessionDate == sessionDate && o.Symbol.Equals(cand.Ticker, StringComparison.OrdinalIgnoreCase)))
@@ -321,6 +351,10 @@ public sealed class CohortPaperExecutionEngine(
         return null;
     }
 
+    /// <summary>
+    /// Validates live NBBO quote freshness, spread and gap-collar limits, sizes whole-share collared Day Limit quantity,
+    /// attaches the clamped OTO catastrophic stop, and plans or submits the entry order idempotently.
+    /// </summary>
     private async Task<CohortPlannedAction> ExecuteOrPlanStockBuyAsync(
         CohortSleeveConfig cfg,
         CohortSleeveState sleeveState,
@@ -359,7 +393,7 @@ public sealed class CohortPaperExecutionEngine(
             return new CohortPlannedAction("buy", cand.Ticker, 0, limitPrice, null, "insufficient_budget_for_whole_share", "skipped");
 
         var atrPct = Math.Clamp(cand.Atr14Pct ?? 0.025m, 0.015m, 0.06m);
-        var stopDistPct = Math.Clamp(cfg.CatastrophicStopAtrMultiple * atrPct, 0.06m, 0.22m);
+        var stopDistPct = ComputeStopDistancePct(cfg, cand.Atr14Pct);
         var stopPrice = RoundDownCent(limitPrice * (1m - stopDistPct));
 
         var clientOrderId = CohortPaperStateStore.BuildClientOrderId(cfg.Cohort, sessionDate, cand.Ticker, "buy");

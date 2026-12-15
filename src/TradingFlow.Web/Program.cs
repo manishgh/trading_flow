@@ -384,6 +384,7 @@ builder.Services.AddSingleton<TradingEnvironmentService>();
 builder.Services.AddSingleton<OperationalStatusService>();
 builder.Services.AddSingleton<WorkspaceStatusService>();
 builder.Services.AddSingleton<OperationsHealthService>();
+builder.Services.AddScoped<SystemDiagnosticsReadService>();
 builder.Services.AddSingleton<ScreenerSyncService>();
 builder.Services.AddSingleton<IScreenerSnapshotSource>(services => services.GetRequiredService<ScreenerSyncService>());
 builder.Services.AddSingleton<IPaperRunUniverseSnapshotResolver, PaperRunUniverseSnapshotResolver>();

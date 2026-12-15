@@ -25,6 +25,7 @@
     { label: "News", hint: "News feed with sentiment and evidence", path: "/News" },
     { label: "Stock groups", hint: "Followed stocks and saved screens", path: "/Wishlists" },
     { label: "System · Health & Evidence", hint: "Subsystems, entry restrictions, screens and 5m builder", path: "/Operations" },
+    { label: "System · Diagnostics", hint: "Capital & symbol isolation, 3-cohort candidates, after-close screen and paper jobs", path: "/Diagnostics" },
     { label: "Account loss review", hint: "Paper account loss limit review", path: "/AccountLossReview" }
   ];
 

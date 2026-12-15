@@ -211,9 +211,12 @@
     <section class="paper-card panel" aria-labelledby="after-close-screen-title">
         <div class="paper-card-head">
             <h2 id="after-close-screen-title">After-close strategy screen</h2>
-            <form method="post" asp-page-handler="RunAfterCloseScreen" style="margin:0;">
-                <button type="submit" class="btn btn-secondary btn-sm">Run screen now</button>
-            </form>
+            <div style="display:flex;gap:8px;align-items:center;">
+                <a class="btn btn-secondary btn-sm" asp-page="/Diagnostics">Diagnostics</a>
+                <form method="post" asp-page-handler="RunAfterCloseScreen" style="margin:0;">
+                    <button type="submit" class="btn btn-secondary btn-sm">Run screen now</button>
+                </form>
+            </div>
         </div>
         @if (TempData["AfterCloseScreenNotice"] is string screenNotice && !String.IsNullOrWhiteSpace(screenNotice))
         {
@@ -327,7 +330,10 @@
         <section class="paper-card panel" aria-labelledby="ml-cohort-sleeves-title" data-ml-cohort-panel>
             <div class="paper-card-head">
                 <h2 id="ml-cohort-sleeves-title">ML Cohort paper sleeves</h2>
-                <span class="@modeBadgeClass">@modeBadgeText</span>
+                <div style="display:flex;gap:8px;align-items:center;">
+                    <a class="btn btn-secondary btn-sm" asp-page="/Diagnostics">Inspect candidates</a>
+                    <span class="@modeBadgeClass">@modeBadgeText</span>
+                </div>
             </div>
             @if (cp is null)
             {

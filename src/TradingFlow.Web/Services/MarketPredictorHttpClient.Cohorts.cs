@@ -286,6 +286,81 @@ public sealed partial class MarketPredictorHttpClient
             first.SnapshotManifestSha256, first.LiveScoresSha256, first.MacroRegime, items);
     }
 
+    /// <summary>
+    /// Verifies the active 3-cohort research API (<c>GET /v1/research/cohorts</c> and the latest
+    /// SHA-256 shadow snapshot) when the retired legacy single-model <c>/v1/health/ready</c> route returns 503.
+    /// Fails closed to "attention" if any cohort bundle fails integrity or no verified shadow snapshot exists.
+    /// </summary>
+    internal async Task<MarketPredictorHealth> GetResearchCohortsHealthAsync(
+        int legacyStatusCode,
+        string? legacyReason,
+        CancellationToken cancellationToken)
+    {
+        var (catalog, failure) = await SendResearchAsync(
+            () => new HttpRequestMessage(HttpMethod.Get, "v1/research/cohorts"),
+            PredictorJsonContext.Default.CohortCatalogResponse,
+            "cohort-catalog",
+            cancellationToken);
+        if (failure is { } failed)
+        {
+            var fallback = legacyReason ?? $"Prediction readiness returned HTTP {legacyStatusCode}.";
+            var detail = failed.Reason.Contains("HTTP 404", StringComparison.Ordinal)
+                ? fallback
+                : $"{fallback} Research cohort check: {failed.Reason}";
+            return new MarketPredictorHealth("attention", detail);
+        }
+
+        if (!String.Equals(catalog!.Boundary, "research_only", StringComparison.Ordinal) ||
+            catalog.Actionable is not false ||
+            catalog.Cohorts is null)
+        {
+            return new MarketPredictorHealth("attention",
+                "Market Predictor /v1/research/cohorts did not declare boundary=research_only and actionable=false.");
+        }
+
+        foreach (var cohortName in MarketPredictorCohorts.All)
+        {
+            var state = catalog.Cohorts.FirstOrDefault(c => String.Equals(c.Cohort, cohortName, StringComparison.Ordinal));
+            if (state is null || state.ResearchOnly is not true || state.Actionable is not false ||
+                state.IntegrityVerified is not true || state.Available is not true ||
+                !IsSha256(state.BundleManifestSha256))
+            {
+                return new MarketPredictorHealth("attention",
+                    $"Market Predictor cohort '{cohortName}' is not verified/available: {state?.Reason ?? "missing or unverified bundle manifest"}.");
+            }
+        }
+
+        var shadowTasks = MarketPredictorCohorts.All
+            .ToDictionary(cohort => cohort, cohort => GetLatestShadowAsync(cohort, 1, cancellationToken), StringComparer.Ordinal);
+        await Task.WhenAll(shadowTasks.Values);
+
+        foreach (var cohortName in MarketPredictorCohorts.All)
+        {
+            var cohortShadow = await shadowTasks[cohortName];
+            if (!cohortShadow.IsAvailable)
+            {
+                return new MarketPredictorHealth("attention",
+                    $"Three-cohort bundle is verified, but latest shadow snapshot for '{cohortName}' is unavailable: {cohortShadow.AvailabilityReason}");
+            }
+            if (cohortShadow.MacroRegime?.BundleScorerParity == false)
+            {
+                return new MarketPredictorHealth("attention",
+                    $"Market Predictor shadow snapshot for '{cohortName}' ({cohortShadow.DecisionDate ?? "n/a"}) reported bundle_scorer_parity=false; new ML entries are blocked.");
+            }
+        }
+
+        var shadow = await shadowTasks[MarketPredictorCohorts.MidcapLiquid];
+        var shortSha = shadow.SnapshotManifestSha256 is { Length: >= 12 } sha ? sha[..12] : "n/a";
+        var parity = shadow.MacroRegime?.BundleScorerParity switch
+        {
+            true => "true",
+            false => "false",
+            null => "n/a"
+        };
+        return new MarketPredictorHealth("ready",
+            $"Verified 3-cohort research service ready (decision {shadow.DecisionDate ?? "n/a"} -> entry {shadow.IntendedEntryDate ?? "n/a"}, parity={parity}, snapshot {shortSha}).");
+    }
+
     /// <summary>Canonical US symbol syntax accepted by the research routes: a letter, then up to 14 letters, digits, '.' or '-'.</summary>
     private static bool IsCohortTicker(string? symbol) =>
         symbol is { Length: >= 1 and <= 15 } && Char.IsAsciiLetterUpper(symbol[0]) &&

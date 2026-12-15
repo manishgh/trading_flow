@@ -189,14 +189,35 @@ public sealed record CohortCatalystSignal(
     [property: JsonPropertyName("binary_biotech")] bool? BinaryBiotech,
     [property: JsonPropertyName("reasons")] IReadOnlyList<string>? Reasons);
 
-/// <summary>The snapshot-level macro regime the nightly scorer recorded for its decision date.</summary>
+/// <summary>Alpaca SIP bar-collection audit recorded inside a nightly shadow snapshot's macro summary.</summary>
+public sealed record CohortBarsAudit(
+    [property: JsonPropertyName("bars_source")] string? BarsSource,
+    [property: JsonPropertyName("batches_attempted")] int? BatchesAttempted,
+    [property: JsonPropertyName("batches_failed")] int? BatchesFailed,
+    [property: JsonPropertyName("symbols_requested")] int? SymbolsRequested,
+    [property: JsonPropertyName("symbols_returned")] int? SymbolsReturned);
+
+/// <summary>Alpaca news-collection audit recorded inside a nightly shadow snapshot's macro summary.</summary>
+public sealed record CohortNewsAudit(
+    [property: JsonPropertyName("news_source")] string? NewsSource,
+    [property: JsonPropertyName("batches_attempted")] int? BatchesAttempted,
+    [property: JsonPropertyName("batches_failed")] int? BatchesFailed,
+    [property: JsonPropertyName("symbols_requested")] int? SymbolsRequested,
+    [property: JsonPropertyName("articles_returned")] int? ArticlesReturned);
+
+/// <summary>The snapshot-level macro regime and feed audit the nightly scorer recorded for its decision date.</summary>
 public sealed record CohortMacroRegime(
     [property: JsonPropertyName("decision_date")] string? DecisionDate,
     [property: JsonPropertyName("macro_2of3_stress")] bool? Macro2Of3Stress,
     [property: JsonPropertyName("vix_backwardation")] bool? VixBackwardation,
     [property: JsonPropertyName("available")] bool? Available,
     [property: JsonPropertyName("reason")] string? Reason,
-    [property: JsonPropertyName("bundle_scorer_parity")] bool? BundleScorerParity = null);
+    [property: JsonPropertyName("bundle_scorer_parity")] bool? BundleScorerParity = null,
+    [property: JsonPropertyName("finra_dtc_covered_symbols")] int? FinraDtcCoveredSymbols = null,
+    [property: JsonPropertyName("finra_dtc_veto_count")] int? FinraDtcVetoCount = null,
+    [property: JsonPropertyName("active_exclusions_count")] int? ActiveExclusionsCount = null,
+    [property: JsonPropertyName("bars_audit")] CohortBarsAudit? BarsAudit = null,
+    [property: JsonPropertyName("news_audit")] CohortNewsAudit? NewsAudit = null);
 
 /// <summary>One ranked candidate from a verified pre-entry shadow snapshot (research only, never an order).</summary>
 public sealed record CohortShadowCandidate(
@@ -348,10 +369,30 @@ internal sealed record CohortMonitorResponseWire(
     [property: JsonPropertyName("monitored_positions")] IReadOnlyList<CohortMonitorItem>? MonitoredPositions,
     [property: JsonPropertyName("monitored_watchlist")] IReadOnlyList<CohortMonitorItem>? MonitoredWatchlist);
 
+/// <summary>One research cohort's bundle integrity and OOS coverage reported by <c>GET /v1/research/cohorts</c>.</summary>
+public sealed record CohortCatalogItem(
+    [property: JsonPropertyName("cohort")] string? Cohort,
+    [property: JsonPropertyName("horizon_sessions")] int? HorizonSessions,
+    [property: JsonPropertyName("model_name")] string? ModelName,
+    [property: JsonPropertyName("research_only")] bool? ResearchOnly,
+    [property: JsonPropertyName("actionable")] bool? Actionable,
+    [property: JsonPropertyName("acceptance_passed")] bool? AcceptancePassed,
+    [property: JsonPropertyName("integrity_verified")] bool? IntegrityVerified,
+    [property: JsonPropertyName("available")] bool? Available,
+    [property: JsonPropertyName("bundle_manifest_sha256")] string? BundleManifestSha256,
+    [property: JsonPropertyName("reason")] string? Reason);
+
+/// <summary>Catalog response from <c>GET /v1/research/cohorts</c> (always research_only, actionable=false).</summary>
+public sealed record CohortCatalogResponse(
+    [property: JsonPropertyName("boundary")] string? Boundary,
+    [property: JsonPropertyName("actionable")] bool? Actionable,
+    [property: JsonPropertyName("cohorts")] IReadOnlyList<CohortCatalogItem>? Cohorts);
+
 [JsonSerializable(typeof(PredictorRequest))]
 [JsonSerializable(typeof(PredictorResponse))]
 [JsonSerializable(typeof(PredictorHealthResponse))]
 [JsonSerializable(typeof(CohortShadowShortlist))]
 [JsonSerializable(typeof(CohortMonitorRequestWire))]
 [JsonSerializable(typeof(CohortMonitorResponseWire))]
+[JsonSerializable(typeof(CohortCatalogResponse))]
 internal sealed partial class PredictorJsonContext : JsonSerializerContext;

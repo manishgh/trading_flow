@@ -299,6 +299,7 @@ public sealed class OperationsHealthService
             now);
     }
 
+    /// <summary>Projects Market Predictor readiness, covering both legacy swing serving and verified 3-cohort research snapshots.</summary>
     private static SubsystemHealth BuildPredictorRow(MarketPredictorHealth model, DateTimeOffset now)
     {
         var ready = String.Equals(model.Status, "ready", StringComparison.OrdinalIgnoreCase);
@@ -308,8 +309,7 @@ public sealed class OperationsHealthService
             "MarketPredictorHttpClient",
             notConfigured ? SubsystemState.NotApplicable : ready ? SubsystemState.Healthy : SubsystemState.Failing,
             notConfigured ? "Not configured" : ready ? "Ready" : "Attention",
-            $"{model.Detail} Contract {MarketPredictorHttpClient.SupportedContract}; swing evidence only. " +
-            "Model output is read-only evidence and cannot authorise an entry.",
+            $"{model.Detail} Read-only research/cohort evidence (actionable=false); model output cannot authorise an entry without normal gate checks.",
             now);
     }
 

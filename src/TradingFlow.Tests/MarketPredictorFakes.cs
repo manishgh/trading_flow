@@ -25,6 +25,15 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
     public Dictionary<string, HttpStatusCode> Failures { get; } = new(StringComparer.Ordinal);
 
     public bool? MacroStress { get; set; } = false;
+    public bool? VixBackwardation { get; set; }
+    public bool? BundleScorerParity { get; set; } = true;
+    public bool ServeCohortCatalog { get; set; } = true;
+    public string? FailingCatalogCohort { get; set; }
+    public HttpStatusCode LegacyHealthStatus { get; set; } = HttpStatusCode.ServiceUnavailable;
+    public string LegacyHealthBody { get; set; } = """{"status":"not_ready","reason":"Legacy single-model serving retired; use /v1/research/cohorts."}""";
+    public string LegacyHealthMediaType { get; set; } = "application/json";
+    public string CatalogBoundary { get; set; } = "research_only";
+    public bool NullAuditSubfields { get; set; }
     public string SourceMode { get; set; } = "live_shadow_snapshot";
     public List<(HttpMethod Method, string PathAndQuery, string? Body, string? Authorization)> Requests { get; } = [];
 
@@ -59,6 +68,10 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
         Requests.Add((request.Method, path, body, request.Headers.Authorization?.ToString()));
         foreach (var (key, status) in Failures)
             if (path.Contains(key, StringComparison.Ordinal)) return new HttpResponseMessage(status);
+        if (path == "/v1/health/ready")
+            return new HttpResponseMessage(LegacyHealthStatus) { Content = new StringContent(LegacyHealthBody, Encoding.UTF8, LegacyHealthMediaType) };
+        if (path == "/v1/research/cohorts" && ServeCohortCatalog)
+            return Json(CohortCatalogJson(FailingCatalogCohort, CatalogBoundary));
         if (path.StartsWith("/v1/research/cohorts/latest-shadow", StringComparison.Ordinal))
             return Json(Shortlist(QueryValue(path, "cohort")));
         if (path == "/v1/research/cohorts/monitor")
@@ -70,8 +83,26 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
     {
         var tickers = Shortlists.GetValueOrDefault(cohort) ?? [];
         var specs = Cohorts.GetValueOrDefault(cohort);
-        return ShortlistJson(cohort, tickers.Select(ticker => (ticker, specs?.GetValueOrDefault(ticker) ?? new MonitorSpec())).ToArray());
+        return ShortlistJson(cohort, tickers.Select(ticker => (ticker, specs?.GetValueOrDefault(ticker) ?? new MonitorSpec())).ToArray(),
+            MacroStress, VixBackwardation, BundleScorerParity, NullAuditSubfields);
     }
+
+    /// <summary>Builds a simulated <c>/v1/research/cohorts</c> catalog payload, optionally marking one cohort failed or altering the boundary.</summary>
+    public static string CohortCatalogJson(string? failingCohort = null, string boundary = "research_only") => new JsonObject
+    {
+        ["boundary"] = boundary,
+        ["actionable"] = false,
+        ["cohorts"] = new JsonArray(MarketPredictorCohorts.All.Select(cohort => (JsonNode)new JsonObject
+        {
+            ["cohort"] = cohort,
+            ["research_only"] = true,
+            ["actionable"] = false,
+            ["integrity_verified"] = !String.Equals(cohort, failingCohort, StringComparison.Ordinal),
+            ["available"] = !String.Equals(cohort, failingCohort, StringComparison.Ordinal),
+            ["reason"] = String.Equals(cohort, failingCohort, StringComparison.Ordinal) ? "manifest_hash_mismatch" : null,
+            ["bundle_manifest_sha256"] = SnapshotSha
+        }).ToArray())
+    }.ToJsonString();
 
     private string Monitor(JsonNode request)
     {
@@ -99,7 +130,17 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
     }
 
     /// <summary>A verified latest-shadow body for <paramref name="cohort"/>.</summary>
-    public static string ShortlistJson(string cohort, params (string Ticker, MonitorSpec Spec)[] candidates) => new JsonObject
+    public static string ShortlistJson(string cohort, params (string Ticker, MonitorSpec Spec)[] candidates) =>
+        ShortlistJson(cohort, candidates, macroStress: false, vixBackwardation: null, bundleScorerParity: true);
+
+    /// <summary>A verified latest-shadow body for <paramref name="cohort"/> with explicit macro and feed audit fields.</summary>
+    public static string ShortlistJson(
+        string cohort,
+        IReadOnlyList<(string Ticker, MonitorSpec Spec)> candidates,
+        bool? macroStress,
+        bool? vixBackwardation,
+        bool? bundleScorerParity,
+        bool nullAuditSubfields = false) => new JsonObject
     {
         ["boundary"] = "research_only",
         ["cohort"] = cohort,
@@ -112,6 +153,34 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
         ["actionable"] = false,
         ["bundle_manifest_sha256"] = SnapshotSha,
         ["snapshot_manifest_sha256"] = SnapshotSha,
+        ["macro_regime_summary"] = new JsonObject
+        {
+            ["decision_date"] = SessionDate,
+            ["macro_2of3_stress"] = macroStress,
+            ["vix_backwardation"] = vixBackwardation,
+            ["available"] = true,
+            ["reason"] = null,
+            ["bundle_scorer_parity"] = bundleScorerParity,
+            ["finra_dtc_covered_symbols"] = nullAuditSubfields ? null : 482,
+            ["finra_dtc_veto_count"] = nullAuditSubfields ? null : 9,
+            ["active_exclusions_count"] = nullAuditSubfields ? null : 14,
+            ["bars_audit"] = new JsonObject
+            {
+                ["bars_source"] = nullAuditSubfields ? null : "alpaca_sip",
+                ["batches_attempted"] = nullAuditSubfields ? null : 6,
+                ["batches_failed"] = nullAuditSubfields ? null : 0,
+                ["symbols_requested"] = nullAuditSubfields ? null : 500,
+                ["symbols_returned"] = nullAuditSubfields ? null : 499
+            },
+            ["news_audit"] = new JsonObject
+            {
+                ["news_source"] = nullAuditSubfields ? null : "alpaca_news",
+                ["batches_attempted"] = nullAuditSubfields ? null : 5,
+                ["batches_failed"] = nullAuditSubfields ? null : 0,
+                ["symbols_requested"] = nullAuditSubfields ? null : 500,
+                ["articles_returned"] = nullAuditSubfields ? null : 312
+            }
+        },
         ["ranked_candidates"] = new JsonArray(candidates.Select((candidate, index) =>
         {
             var node = Guardrails(candidate.Ticker, candidate.Spec);

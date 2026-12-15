@@ -340,6 +340,11 @@ public sealed partial class MarketPredictorHttpClient
         }
     }
 
+    /// <summary>
+    /// Checks Market Predictor service readiness. Probes <c>/v1/health/ready</c> first; when the legacy
+    /// single-model route reports not ready (HTTP 503 after Wave 4B retirement), verifies the active
+    /// 3-cohort research catalog (<c>/v1/research/cohorts</c>) and latest SHA-256 shadow snapshot fail-closed.
+    /// </summary>
     public async Task<MarketPredictorHealth> GetHealthAsync(CancellationToken cancellationToken)
     {
         if (!options.IsConfigured)
@@ -351,26 +356,38 @@ public sealed partial class MarketPredictorHttpClient
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(options.RequestTimeout);
-            using var lease = RentClient();
-            using var response = await lease.Client.GetAsync("v1/health/ready", timeout.Token);
-            var payload = await response.Content.ReadFromJsonAsync(
-                PredictorJsonContext.Default.PredictorHealthResponse,
-                timeout.Token);
-            var status = payload?.Status?.Trim().ToLowerInvariant();
-            if (response.IsSuccessStatusCode && status == "ready")
+            int legacyStatusCode;
+            string? legacyReason;
+            using (var lease = RentClient())
+            using (var response = await lease.Client.GetAsync("v1/health/ready", timeout.Token))
             {
-                return new MarketPredictorHealth("ready", payload?.Reason ?? "Prediction service reports ready.");
+                PredictorHealthResponse? payload = null;
+                try
+                {
+                    payload = await response.Content.ReadFromJsonAsync(
+                        PredictorJsonContext.Default.PredictorHealthResponse,
+                        timeout.Token);
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    // Plain-text or HTML 502/503 responses must still fall through to the 3-cohort research check.
+                }
+                var status = payload?.Status?.Trim().ToLowerInvariant();
+                if (response.IsSuccessStatusCode && status == "ready")
+                {
+                    return new MarketPredictorHealth("ready", payload?.Reason ?? "Prediction service reports ready.");
+                }
+                legacyStatusCode = (int)response.StatusCode;
+                legacyReason = payload?.Reason;
             }
 
-            return new MarketPredictorHealth(
-                "attention",
-                payload?.Reason ?? $"Prediction readiness returned HTTP {(int)response.StatusCode}.");
+            return await GetResearchCohortsHealthAsync(legacyStatusCode, legacyReason, timeout.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             return new MarketPredictorHealth("attention", "Prediction readiness check timed out.");
         }
-        catch (Exception exception) when (exception is HttpRequestException or JsonException)
+        catch (Exception exception) when (exception is HttpRequestException or JsonException or NotSupportedException)
         {
             logger.LogWarning(exception, "Market Predictor readiness check failed.");
             return new MarketPredictorHealth("attention", "Prediction readiness is unavailable.");

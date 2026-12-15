@@ -17,7 +17,7 @@
         : IsCurrent("/Orders", "/OrderTicket", "/Paper", "/PaperJob") ? "Trading"
         : IsCurrent("/Strategies", "/Backtests", "/Audit") ? "Research"
         : IsCurrent("/Earnings", "/News") ? "Catalysts"
-        : IsCurrent("/Operations", "/AccountLossReview") ? "System" : "Desk";
+        : IsCurrent("/Operations", "/Diagnostics", "/AccountLossReview") ? "System" : "Desk";
     var destinations = new[] {
         ("Desk", "/Desk", "columns-3"),
         ("Trading", "/Orders", "briefcase"),
@@ -37,13 +37,13 @@
             ("Decision Audit", "/Audit", new[] { "/Audit" }) },
         "Catalysts" => new[] { ("Earnings", "/Earnings", new[] { "/Earnings" }), ("News", "/News", new[] { "/News" }) },
         "System" => isAdmin
-            ? new[] { ("Health & Evidence", "/Operations", new[] { "/Operations" }), ("Account loss review", "/AccountLossReview", new[] { "/AccountLossReview" }) }
-            : new[] { ("Health & Evidence", "/Operations", new[] { "/Operations" }) },
+            ? new[] { ("Health & Evidence", "/Operations", new[] { "/Operations" }), ("Diagnostics", "/Diagnostics", new[] { "/Diagnostics" }), ("Account loss review", "/AccountLossReview", new[] { "/AccountLossReview" }) }
+            : new[] { ("Health & Evidence", "/Operations", new[] { "/Operations" }), ("Diagnostics", "/Diagnostics", new[] { "/Diagnostics" }) },
         _ => Array.Empty<(string, string, string[])>()
     };
     var systemPages = isAdmin
-        ? new[] { ("Health & Evidence", "/Operations"), ("Account loss review", "/AccountLossReview") }
-        : new[] { ("Health & Evidence", "/Operations") };
+        ? new[] { ("Health & Evidence", "/Operations"), ("Diagnostics", "/Diagnostics"), ("Account loss review", "/AccountLossReview") }
+        : new[] { ("Health & Evidence", "/Operations"), ("Diagnostics", "/Diagnostics") };
     // Preserve the current screen and filters when changing the account environment.
     string EnvironmentUrl(string slug) {
         var query = Context.Request.Query.ToDictionary(x => x.Key, x => (string?)x.Value.ToString(), StringComparer.OrdinalIgnoreCase);

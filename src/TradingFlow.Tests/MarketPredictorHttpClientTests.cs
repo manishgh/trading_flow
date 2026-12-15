@@ -129,6 +129,76 @@ public sealed class MarketPredictorHttpClientTests
     }
 
     [Fact]
+    public async Task GetHealthAsync_WhenLegacyReadyReturns503_VerifiesThreeCohortCatalogAndAllLatestShadows()
+    {
+        var fake = new FakeMarketPredictor();
+        fake.Shortlists["sp500"] = ["NVDA"];
+        fake.Shortlists["midcap_liquid"] = ["ANET"];
+        fake.Shortlists["catalyst_earnings"] = ["CRM"];
+
+        var health = await fake.CreateClient().GetHealthAsync(CancellationToken.None);
+
+        Assert.Equal("ready", health.Status);
+        Assert.Contains("Verified 3-cohort research service ready", health.Detail);
+        Assert.Contains("2026-12-09 -> entry 2026-12-10", health.Detail);
+        Assert.Contains("parity=true", health.Detail);
+        Assert.Contains("snapshot aaaaaaaaaaaa", health.Detail);
+        Assert.All(fake.Requests.Where(r => r.PathAndQuery.StartsWith("/v1/research/", StringComparison.Ordinal)),
+            req => Assert.Equal("Bearer test-token", req.Authorization));
+        Assert.Contains(fake.Requests, r => r.PathAndQuery == "/v1/research/cohorts");
+        foreach (var cohort in MarketPredictorCohorts.All)
+        {
+            Assert.Contains(fake.Requests, r => r.PathAndQuery == $"/v1/research/cohorts/latest-shadow?cohort={cohort}&top_k=1");
+        }
+
+        // Plain-text 503 with Content-Type: text/plain must not throw NotSupportedException.
+        fake.LegacyHealthBody = "503 Service Unavailable";
+        fake.LegacyHealthMediaType = "text/plain";
+        var plainText503 = await fake.CreateClient().GetHealthAsync(CancellationToken.None);
+        Assert.Equal("ready", plainText503.Status);
+
+        var shadow = await fake.CreateClient().GetLatestShadowAsync("midcap_liquid", 5, CancellationToken.None);
+        Assert.Equal(482, shadow.MacroRegime?.FinraDtcCoveredSymbols);
+        Assert.Equal(9, shadow.MacroRegime?.FinraDtcVetoCount);
+        Assert.Equal(14, shadow.MacroRegime?.ActiveExclusionsCount);
+        Assert.Equal(499, shadow.MacroRegime?.BarsAudit?.SymbolsReturned);
+        Assert.Equal(312, shadow.MacroRegime?.NewsAudit?.ArticlesReturned);
+    }
+
+    [Fact]
+    public async Task GetHealthAsync_WhenCohortIntegrityBoundaryParityOrShadowFails_FailsClosedToAttention()
+    {
+        var brokenCohort = new FakeMarketPredictor { FailingCatalogCohort = "catalyst_earnings" };
+        var brokenHealth = await brokenCohort.CreateClient().GetHealthAsync(CancellationToken.None);
+        Assert.Equal("attention", brokenHealth.Status);
+        Assert.Contains("catalyst_earnings", brokenHealth.Detail);
+        Assert.Contains("manifest_hash_mismatch", brokenHealth.Detail);
+
+        var badBoundary = new FakeMarketPredictor { CatalogBoundary = "actionable_live" };
+        var badBoundaryHealth = await badBoundary.CreateClient().GetHealthAsync(CancellationToken.None);
+        Assert.Equal("attention", badBoundaryHealth.Status);
+        Assert.Contains("boundary=research_only", badBoundaryHealth.Detail);
+
+        var parityFailed = new FakeMarketPredictor { BundleScorerParity = false };
+        var parityFailedHealth = await parityFailed.CreateClient().GetHealthAsync(CancellationToken.None);
+        Assert.Equal("attention", parityFailedHealth.Status);
+        Assert.Contains("bundle_scorer_parity=false", parityFailedHealth.Detail);
+
+        var sp500ShadowFailed = new FakeMarketPredictor();
+        sp500ShadowFailed.Failures["cohort=sp500"] = HttpStatusCode.Conflict;
+        var sp500FailedHealth = await sp500ShadowFailed.CreateClient().GetHealthAsync(CancellationToken.None);
+        Assert.Equal("attention", sp500FailedHealth.Status);
+        Assert.Contains("sp500", sp500FailedHealth.Detail);
+        Assert.Contains("HTTP 409", sp500FailedHealth.Detail);
+
+        var unauthorized = new FakeMarketPredictor();
+        unauthorized.Failures["/v1/research/cohorts"] = HttpStatusCode.Unauthorized;
+        var unauthorizedHealth = await unauthorized.CreateClient().GetHealthAsync(CancellationToken.None);
+        Assert.Equal("attention", unauthorizedHealth.Status);
+        Assert.Contains("HTTP 401", unauthorizedHealth.Detail);
+    }
+
+    [Fact]
     public async Task GetBatchAsync_ScoresEveryRequestedSymbolFromOneRequest()
     {
         var handler = new StubHandler(_ => JsonResponse(ValidSwingPayload(Now.AddSeconds(-5), "MU", "NVDA")));

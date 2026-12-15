@@ -1,0 +1,472 @@
+@page "/Diagnostics"
+@using System.Globalization
+@using TradingFlow.Web.Services
+@model TradingFlow.Web.Pages.DiagnosticsModel
+@{
+    ViewData["Title"] = "Diagnostics";
+    ViewData["MainClass"] = "shell-flush operations-page diagnostics-page";
+    var report = Model.Report;
+}
+
+@functions {
+    private static readonly CultureInfo UsCulture = CultureInfo.GetCultureInfo("en-US");
+
+    // Formats nullable USD dollar figures using US currency grouping, or "unknown" when unreadable.
+    static string FormatUsd(decimal? value, string digits = "C2") =>
+        value is { } v ? v.ToString(digits, UsCulture) : "unknown";
+
+    // Formats nullable decimal fractions as invariant percentages, preserving explicit missingness as "—".
+    static string FormatPct(decimal? fraction, string digits = "0.0%") =>
+        fraction is { } v ? v.ToString(digits, CultureInfo.InvariantCulture) : "—";
+
+    // Formats nullable signed percentage bounds (such as gap collars) without coercing missing values to zero.
+    static string FormatSignedPct(decimal? fraction) =>
+        fraction is { } v ? v.ToString("+0.0%;-0.0%;0.0%", CultureInfo.InvariantCulture) : "—";
+
+    // Renders a 12-character prefix of a SHA-256 hex digest, or "—" when absent.
+    static string ShortSha(string? sha) =>
+        String.IsNullOrWhiteSpace(sha) ? "—" : (sha.Length >= 12 ? sha[..12] : sha);
+
+    // Maps semantic candidate disposition tones (pass/warn/fail/neutral) to workspace status pill classes.
+    static string ToneTagClass(string tone) => tone switch
+    {
+        "pass" => "status completed",
+        "warn" => "tf-pill tf-pill--warn",
+        "fail" => "status failed",
+        _ => "tag tag-outline"
+    };
+
+    // Maps automated CohortPaper sleeve operating roles to header badge classes.
+    static string RoleBadgeClass(string role) => role switch
+    {
+        "PAPER LIVE" => "tf-pill tf-pill--accent",
+        "DRY-RUN" => "tf-pill tf-pill--warn",
+        _ => "tag tag-outline"
+    };
+}
+
+<div class="page-head">
+    <div>
+        <span class="eyebrow">System · Read-only inspection</span>
+        <h1>Diagnostics</h1>
+        <p class="standfirst">
+            Unified read-only audit of broker cash &amp; symbol isolation, Market Predictor 3-cohort candidates,
+            after-close technical screening profiles, and active paper strategy runs. Opening this screen never mutates state or places orders.
+        </p>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+        <a class="btn btn-secondary btn-sm" asp-page="/Operations">Health &amp; Evidence</a>
+        <a class="btn btn-secondary btn-sm" asp-page="/Paper">Strategy runs</a>
+    </div>
+</div>
+
+@if (report is null)
+{
+    <p class="empty-state">Diagnostics report has not loaded.</p>
+}
+else
+{
+    var cap = report.Capital;
+    <p class="muted" style="margin: 0 0 12px;" data-diagnostics-clocks>
+        Observed: <strong>@report.ObservedAtUtc.UtcDateTime.ToString("yyyy-MM-dd HH:mm:ss") UTC</strong> ·
+        New York: <strong>@report.NewYorkTime.ToString("yyyy-MM-dd HH:mm:ss") ET</strong> ·
+        Operator local: <strong>@Model.FormatLocalTime(report.ObservedAtUtc)</strong>
+    </p>
+
+    @* SECTION A: Capital, Cash & Symbol Isolation Ledger *@
+    <section class="paper-card panel" aria-labelledby="DiagCapitalHeading" data-diagnostics-capital style="margin-bottom: 18px;">
+        <div class="paper-card-head">
+            <h2 id="DiagCapitalHeading">A · Capital, cash &amp; symbol isolation ledger</h2>
+            <span class="@RoleBadgeClass(cap.CohortPaperMode)">CohortPaper: @cap.CohortPaperMode (@cap.CohortMarketWindow)</span>
+        </div>
+
+        @if (cap.MarginWarning is not null)
+        {
+            <div class="paper-validation" role="alert" data-diagnostics-margin-warning style="margin: 10px 0; padding: 10px 12px; border-left: 3px solid var(--danger, #b42318);">
+                <strong>Margin &amp; cash budget notice:</strong> @cap.MarginWarning
+            </div>
+        }
+
+        @if (cap.SymbolCollisions.Count > 0)
+        {
+            <div class="paper-validation" role="alert" data-diagnostics-symbol-collisions style="margin: 10px 0; padding: 10px 12px; border-left: 3px solid var(--danger, #b42318);">
+                <strong>Symbol isolation collision detected (@cap.SymbolCollisions.Count):</strong>
+                <ul style="margin: 6px 0 0 18px;">
+                    @foreach (var collision in cap.SymbolCollisions)
+                    {
+                        <li>@collision</li>
+                    }
+                </ul>
+            </div>
+        }
+
+        <div class="metric-strip operations-summary" style="margin: 10px 0;">
+            <div class="@(cap.AccountAvailable ? null : "is-attention")">
+                <span class="micro-label">Broker cash / equity</span>
+                <strong class="summary-value">@FormatUsd(cap.CashUsd)</strong>
+                <span class="summary-detail">Equity @FormatUsd(cap.EquityUsd) · Invested @FormatUsd(cap.InvestedUsd) · BP @FormatUsd(cap.BuyingPowerUsd)</span>
+            </div>
+            <div class="@(cap.MarginWarning is not null ? "is-attention" : null)">
+                <span class="micro-label">ML sleeves (deployed + staged)</span>
+                <strong class="summary-value">@FormatUsd(cap.DeployedMlUsd + cap.StagedMlTargetUsd)</strong>
+                <span class="summary-detail">Deployed @FormatUsd(cap.DeployedMlUsd) · Staged @FormatUsd(cap.StagedMlTargetUsd) · Configured @FormatUsd(cap.ConfiguredMlBudgetUsd)</span>
+            </div>
+            <div class="@(cap.ProjectedCashAfterMlUsd is < 0m ? "is-attention" : null)">
+                <span class="micro-label">Projected cash after ML</span>
+                <strong class="summary-value">@FormatUsd(cap.ProjectedCashAfterMlUsd)</strong>
+                <span class="summary-detail">@cap.AccountDetail</span>
+            </div>
+            <div class="@(cap.SymbolCollisions.Count > 0 || cap.AdmissionStatus != "allowed" ? "is-attention" : null)">
+                <span class="micro-label">Isolation &amp; entry gate</span>
+                <strong class="summary-value">@cap.IsolatedSymbols.Count isolated · @(cap.SymbolCollisions.Count) collisions</strong>
+                <span class="summary-detail">Session: @cap.MarketSession · Gate: @cap.AdmissionStatus (@cap.AdmissionDetail)</span>
+            </div>
+        </div>
+
+        <p class="muted paper-note" data-diagnostics-isolated-symbols>
+            <strong>Isolated ML sleeve symbols (<code>IIsolatedSleeveSymbolLedger</code>):</strong>
+            @(cap.IsolatedSymbols.Count == 0 ? "none currently reserved" : String.Join(", ", cap.IsolatedSymbols))
+            @if (cap.BrokerHoldings.Count > 0)
+            {
+                <br />
+                <span>
+                    <strong>Live broker positions (@cap.BrokerHoldings.Count):</strong>
+                    @String.Join(" · ", cap.BrokerHoldings.Select(h => $"{h.Symbol} ({h.Quantity:0.##} sh, MV {FormatUsd(h.MarketValue)}, P&L {FormatUsd(h.UnrealizedPl)})"))
+                </span>
+            }
+        </p>
+    </section>
+
+    @* SECTION B: ML CohortPaper & Market Predictor Candidate Inspector *@
+    <section class="paper-card panel" aria-labelledby="DiagCohortsHeading" data-diagnostics-cohorts style="margin-bottom: 18px;">
+        <div class="paper-card-head">
+            <h2 id="DiagCohortsHeading">B · Market Predictor 3-cohort &amp; CohortPaper candidate inspector</h2>
+            <span class="tag tag-outline">research_only=true · actionable=false</span>
+        </div>
+
+        @foreach (var panel in report.Cohorts)
+        {
+            var parityText = panel.BundleScorerParity switch { true => "verified (true)", false => "FAILED (false)", null => "unknown" };
+            var parityClass = panel.BundleScorerParity == true ? "status completed" : panel.IsAvailable ? "status failed" : "tag tag-outline";
+            <article style="border-top: 1px solid var(--border-subtle, rgba(128,128,128,0.2)); padding-top: 14px; margin-top: 14px;" data-cohort-panel="@panel.Cohort">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;">
+                    <div>
+                        <h3 class="section-heading" style="margin:0;">@panel.DisplayName (<code>@panel.Cohort</code>)</h3>
+                        <p class="muted paper-note" style="margin: 4px 0;">
+                            @if (!panel.IsAvailable)
+                            {
+                                <span class="status failed">unavailable (@panel.AvailabilityStatus)</span>
+                                <span> · @panel.AvailabilityReason</span>
+                            }
+                            else
+                            {
+                                <span>Decision <strong>@(panel.DecisionDate ?? "—")</strong> -&gt; Entry <strong>@(panel.IntendedEntryDate ?? "—")</strong> · </span>
+                                <span>Snapshot <code>@ShortSha(panel.SnapshotManifestSha256)</code> · </span>
+                                <span>Bundle parity: <span class="@parityClass">@parityText</span> · </span>
+                                <span>Macro shield: <strong>@(panel.MacroStressActive ? "ACTIVE (DEFENSIVE)" : "clear")</strong></span>
+                                <span>(2-of-3=@(panel.Macro2Of3Stress?.ToString() ?? "n/a"), VIX backw=@(panel.VixBackwardation?.ToString() ?? "n/a"))</span>
+                            }
+                        </p>
+                    </div>
+                    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
+                        <span class="@RoleBadgeClass(panel.SleeveRole)">@panel.SleeveRole</span>
+                        @if (panel.ConfiguredBudgetUsd is { } budget)
+                        {
+                            <span class="tag tag-neutral">
+                                Deployed @FormatUsd(panel.DeployedUsd, "C0") + Staged @FormatUsd(panel.EstimatedStagedBuyUsd, "C0") / @FormatUsd(budget, "C0")
+                                (@panel.HeldLotCount/@(panel.MaxPositions?.ToString(CultureInfo.InvariantCulture) ?? "—") lots)
+                            </span>
+                        }
+                    </div>
+                </div>
+
+                @if (panel.IsAvailable)
+                {
+                    <p class="muted paper-note" style="margin: 4px 0 8px;">
+                        @if (panel.BarsAudit is { } bars)
+                        {
+                            <span>Bars (<code>@(bars.BarsSource ?? "unknown")</code>): <strong>@(bars.SymbolsReturned?.ToString(CultureInfo.InvariantCulture) ?? "—")/@(bars.SymbolsRequested?.ToString(CultureInfo.InvariantCulture) ?? "—")</strong> symbols, @(bars.BatchesFailed is { } bFail ? $"{bFail.ToString(CultureInfo.InvariantCulture)} failed batch(es)" : "failed batches: —") · </span>
+                        }
+                        @if (panel.NewsAudit is { } news)
+                        {
+                            <span>News (<code>@(news.NewsSource ?? "unknown")</code>): <strong>@(news.ArticlesReturned?.ToString(CultureInfo.InvariantCulture) ?? "—")</strong> articles across @(news.SymbolsRequested?.ToString(CultureInfo.InvariantCulture) ?? "—") symbols, @(news.BatchesFailed is { } nFail ? $"{nFail.ToString(CultureInfo.InvariantCulture)} failed batch(es)" : "failed batches: —") · </span>
+                        }
+                        <span>FINRA DTC covered: <strong>@(panel.FinraDtcCoveredSymbols?.ToString(CultureInfo.InvariantCulture) ?? "—")</strong> (vetoes: @(panel.FinraDtcVetoCount?.ToString(CultureInfo.InvariantCulture) ?? "—")) · </span>
+                        <span>Active exclusions: <strong>@(panel.ActiveExclusionsCount?.ToString(CultureInfo.InvariantCulture) ?? "—")</strong></span>
+                        @if (!String.IsNullOrWhiteSpace(panel.SleeveDetail))
+                        {
+                            <br />
+                            <span>Sleeve status (<code>@(panel.SleeveState ?? "n/a")</code>): @panel.SleeveDetail</span>
+                        }
+                    </p>
+
+                    @if (panel.HeldLots.Count > 0)
+                    {
+                        <p class="paper-note" style="margin: 4px 0 8px;">
+                            <strong>Held sleeve lots (@panel.HeldLots.Count):</strong>
+                            @String.Join(" · ", panel.HeldLots.Select(lot => $"{lot.Symbol} ({lot.Quantity} sh @ {FormatUsd(lot.EntryPrice)}, stop {(lot.StopLossPrice is { } sp ? FormatUsd(sp) : "none")}, entry {lot.EntryDate:yyyy-MM-dd})"))
+                        </p>
+                    }
+
+                    <details open="@(panel.SleeveRole is "PAPER LIVE" or "DRY-RUN")">
+                        <summary style="cursor:pointer;font-weight:600;margin:6px 0;">
+                            Ranked candidates (@panel.Candidates.Count shown · @panel.Candidates.Count(c => c.EstimatedTargetUsd is > 0m) staged/preview BUY)
+                        </summary>
+                        <div class="table-scroll" style="margin-top: 8px;">
+                            <table class="grid-table data-table">
+                                <thead>
+                                    <tr>
+                                        <th scope="col" class="num">#</th>
+                                        <th scope="col">Ticker</th>
+                                        <th scope="col" class="num">Score</th>
+                                        <th scope="col">Signal</th>
+                                        <th scope="col" class="num">Ref Close</th>
+                                        <th scope="col" class="num">ATR14%</th>
+                                        <th scope="col" class="num">DTC</th>
+                                        <th scope="col">Gap Collar</th>
+                                        <th scope="col">Earnings / Catalyst</th>
+                                        <th scope="col">Disposition</th>
+                                        <th scope="col" class="num">Est. Target / Stop</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in panel.Candidates)
+                                    {
+                                        <tr>
+                                            <td class="num">@(row.Rank?.ToString() ?? "—")</td>
+                                            <td>
+                                                <strong>@row.Ticker</strong>
+                                                @if (!String.IsNullOrWhiteSpace(row.Sector))
+                                                {
+                                                    <span class="cell-sub">@row.Sector</span>
+                                                }
+                                            </td>
+                                            <td class="num">@(row.Score is { } sc ? sc.ToString("0.0000", CultureInfo.InvariantCulture) : "—")</td>
+                                            <td><code>@(row.CombinedSignalAction ?? "—")</code></td>
+                                            <td class="num">@(row.RefCloseUsd is { } px ? FormatUsd(px) : "—")</td>
+                                            <td class="num">@FormatPct(row.Atr14Pct)</td>
+                                            <td class="num">
+                                                @(row.FinraDaysToCover is { } dtc ? dtc.ToString("0.1", CultureInfo.InvariantCulture) + "d" : "—")
+                                                @if (row.FinraDtcVeto == true)
+                                                {
+                                                    <span class="status failed">VETO</span>
+                                                }
+                                            </td>
+                                            <td class="num">@FormatSignedPct(row.MaxUnfavorableGapPct) .. @FormatSignedPct(row.MaxChaseGapPct)</td>
+                                            <td>
+                                                @(row.CatalystState ?? "—")
+                                                @if (row.OvernightEarningsBinary == true || !String.IsNullOrWhiteSpace(row.UpcomingEarningsDate))
+                                                {
+                                                    <span class="cell-sub">Earn: @(row.UpcomingEarningsDate ?? "binary")</span>
+                                                }
+                                            </td>
+                                            <td>
+                                                <span class="@ToneTagClass(row.DispositionTone)">@row.Disposition</span>
+                                                <span class="cell-sub">@row.Detail</span>
+                                            </td>
+                                            <td class="num">
+                                                @if (row.EstimatedTargetUsd is { } tgt)
+                                                {
+                                                    <strong>@FormatUsd(tgt, "C0")</strong>
+                                                    <span class="cell-sub">Stop @(row.EstimatedStopUsd is { } st ? FormatUsd(st) : "—")</span>
+                                                }
+                                                else
+                                                {
+                                                    <span>—</span>
+                                                }
+                                            </td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                }
+            </article>
+        }
+    </section>
+
+    @* SECTION C: Nightly After-Close Technical Screen Drill-Down *@
+    var scr = report.AfterCloseScreen;
+    var scrBadge = scr.StateLabel is "verified" or "partial" ? "status completed" : "status failed";
+    <section class="paper-card panel" aria-labelledby="DiagScreenHeading" data-diagnostics-screen style="margin-bottom: 18px;">
+        <div class="paper-card-head">
+            <h2 id="DiagScreenHeading">C · Nightly after-close technical screen drill-down</h2>
+            <span class="@scrBadge">@scr.StateLabel</span>
+        </div>
+
+        <p class="muted paper-note">
+            Source close: <strong>@(scr.SourceSessionDate?.ToString("yyyy-MM-dd") ?? "—")</strong> ·
+            Target session: <strong>@(scr.TargetSessionDate?.ToString("yyyy-MM-dd") ?? "—")</strong> ·
+            Completed: <strong>@(scr.CompletedAtUtc is { } comp ? $"{comp.UtcDateTime:yyyy-MM-dd HH:mm:ss} UTC" : "—")</strong> ·
+            Finviz rows: <strong>@scr.FinvizTotalRows</strong> ·
+            Evidence SHA-256: <code>@ShortSha(scr.EvidenceHash)</code>
+            @if (scr.BreadthPctAboveSma50 is { } pct50)
+            {
+                <br />
+                <span>Broad T-1 breadth: <strong>@pct50.ToString("0.0", CultureInfo.InvariantCulture)%</strong> above SMA50 (@(scr.BreadthAboveSma50Count?.ToString(CultureInfo.InvariantCulture) ?? "—") / @(scr.BreadthLiquidCount?.ToString(CultureInfo.InvariantCulture) ?? "—") liquid US stocks)</span>
+            }
+            @if (!String.IsNullOrWhiteSpace(scr.RefusalReason))
+            {
+                <br />
+                <span style="color:var(--danger, #b42318);"><strong>Screen notice / refusal:</strong> @scr.RefusalReason</span>
+            }
+        </p>
+
+        @if (scr.Profiles.Count == 0)
+        {
+            <p class="empty-state">No after-close screening profiles are available to display.</p>
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="grid-table data-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Profile &amp; bound strategies</th>
+                            <th scope="col">State</th>
+                            <th scope="col" class="num">Finviz Pre-Filter</th>
+                            <th scope="col" class="num">Alpaca SIP Verified</th>
+                            <th scope="col">Verified members / refusal detail</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var prof in scr.Profiles)
+                        {
+                            <tr>
+                                <td>
+                                    <strong>@prof.ProfileId</strong>
+                                    <span class="cell-sub">@String.Join(", ", prof.Strategies)</span>
+                                </td>
+                                <td><span class="status @(prof.IsVerified ? "completed" : "failed")">@prof.StateLabel</span></td>
+                                <td class="num">@prof.FinvizPreFilterCount</td>
+                                <td class="num"><strong>@(prof.IsVerified ? prof.AlpacaVerifiedCount.ToString() : "—")</strong></td>
+                                <td>
+                                    @if (!String.IsNullOrWhiteSpace(prof.RefusalReason))
+                                    {
+                                        <span style="color:var(--danger, #b42318);">@prof.RefusalReason</span>
+                                    }
+                                    @if (prof.VerifiedMembers.Count > 0)
+                                    {
+                                        <details>
+                                            <summary style="cursor:pointer;">Inspect @prof.VerifiedMembers.Count ranked member(s)</summary>
+                                            <p class="paper-note" style="margin: 6px 0 0;">
+                                                @String.Join(" · ", prof.VerifiedMembers.Select(m => $"#{m.Rank} {m.Ticker} ({m.Score:0.####})"))
+                                            </p>
+                                        </details>
+                                    }
+                                    else if (String.IsNullOrWhiteSpace(prof.RefusalReason))
+                                    {
+                                        <span class="muted">0 stocks qualified after raw SIP verification.</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+
+    @* SECTION D: Running Technical Jobs Warm-Up & Gate Breakdown *@
+    <section class="paper-card panel" aria-labelledby="DiagJobsHeading" data-diagnostics-jobs>
+        <div class="paper-card-head">
+            <h2 id="DiagJobsHeading">D · Running &amp; recent technical paper jobs warm-up &amp; gate breakdown</h2>
+            <span class="tag tag-outline">@report.PaperJobs.Count job(s)</span>
+        </div>
+
+        @if (report.PaperJobs.Count == 0)
+        {
+            <p class="empty-state">No running or recent technical paper jobs recorded.</p>
+        }
+        else
+        {
+            <div class="table-scroll">
+                <table class="grid-table data-table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Run &amp; strategy</th>
+                            <th scope="col">Status / stage</th>
+                            <th scope="col" class="num">Universe / warm-up</th>
+                            <th scope="col">Pipeline &amp; screen binding</th>
+                            <th scope="col">Recent decision audits (last 50)</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var job in report.PaperJobs)
+                        {
+                            var jobCss = job.Status.Equals("running", StringComparison.OrdinalIgnoreCase) || job.Status.Equals("completed", StringComparison.OrdinalIgnoreCase)
+                                ? "status completed"
+                                : job.Status.Equals("failed", StringComparison.OrdinalIgnoreCase) ? "status failed" : "tag tag-outline";
+                            var screenBinding = job.MembershipReview?.StrategyScreen;
+                            <tr>
+                                <td>
+                                    <a asp-page="/PaperJob" asp-route-id="@job.JobId"><strong>@job.RunName</strong></a>
+                                    <span class="cell-sub">@(job.StrategySummary ?? "strategy config unavailable")</span>
+                                    @if (job.StartingCapitalUsd is { } startCap)
+                                    {
+                                        <span class="cell-sub">Cap @FormatUsd(startCap, "C0") · Max @(job.MaxConcurrentPositions?.ToString() ?? "—") pos</span>
+                                    }
+                                    @if (job.OpenPositionSymbols.Count > 0)
+                                    {
+                                        <span class="cell-sub">Open: @String.Join(", ", job.OpenPositionSymbols)</span>
+                                    }
+                                </td>
+                                <td>
+                                    <span class="@jobCss">@job.Status</span>
+                                    <span class="cell-sub">@job.CurrentStage</span>
+                                    @if (job.StartedAt is { } started)
+                                    {
+                                        <span class="cell-sub">Started @Model.FormatLocalTime(started)</span>
+                                    }
+                                    @if (!String.IsNullOrWhiteSpace(job.ErrorMessage))
+                                    {
+                                        <span class="cell-sub" style="color:var(--danger, #b42318);">@job.ErrorMessage</span>
+                                    }
+                                </td>
+                                <td class="num">
+                                    <strong>@job.CompletedTickerCount / @job.TotalTickerCount</strong>
+                                    @if (job.MembershipReview is { } mem)
+                                    {
+                                        <span class="cell-sub">@mem.Mode</span>
+                                    }
+                                </td>
+                                <td>
+                                    <span class="@(job.EntriesStopped ? "status failed" : "muted")">@job.PipelineHealthSummary</span>
+                                    @if (screenBinding is not null)
+                                    {
+                                        <span class="cell-sub">
+                                            Profile <code>@(screenBinding.ProfileId ?? "none")</code> · @screenBinding.Status
+                                            (@(screenBinding.EligibleSymbols.Count) eligible)
+                                        </span>
+                                        @if (!String.IsNullOrWhiteSpace(screenBinding.RefusalReason))
+                                        {
+                                            <span class="cell-sub" style="color:var(--danger, #b42318);">@screenBinding.RefusalReason</span>
+                                        }
+                                    }
+                                    @if (!String.IsNullOrWhiteSpace(job.LastPipelineFailure))
+                                    {
+                                        <span class="cell-sub" style="color:var(--danger, #b42318);">@job.LastPipelineFailure</span>
+                                    }
+                                </td>
+                                <td>
+                                    <span>
+                                        Accepted: <strong>@job.AcceptedAuditCount</strong> ·
+                                        Rejected: <strong>@job.RejectedAuditCount</strong> ·
+                                        NoSignal: <strong>@job.NoSignalAuditCount</strong>
+                                    </span>
+                                    @if (job.TopRejections.Count > 0)
+                                    {
+                                        <span class="cell-sub">
+                                            Top gates: @String.Join(" · ", job.TopRejections.Select(r => $"{r.Reason} ({r.Count})"))
+                                        </span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </section>
+}
