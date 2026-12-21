@@ -1,5 +1,4 @@
 using System.Text;
-using System.Security.Cryptography;
 using TradingFlow.Domain.Research;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Configuration;
@@ -14,34 +13,19 @@ namespace TradingFlow.Tests;
 /// </summary>
 public sealed class KeptStrategyIdentityTests
 {
-    /// <summary>Pins each restored production source to its original Git bytes, including line endings and both dedicated run profiles.</summary>
+    // The pre-Phase-2 site build (19 Dec 2026) and research registry agree on these exact versions.
+    // Resolve only the active catalog so a retired test copy cannot conceal a changed strategy.
     [Theory]
-    [InlineData("strategies/opening-range-breakout.bt-v3.yaml", "dc5f730fadfdee72bbf845e47a9a85b4cf261493adc8025e29fffdb15c333797")]
-    [InlineData("strategies/opening-range-breakout.bt-v4.yaml", "5f6d15bbaef00f75a9a0af1543fc48765b3e08e42956f3661c7857ad18a82ad0")]
-    [InlineData("strategies/opening-range-breakout.bt-v5.yaml", "8ee0c89282806383569ebbdacf1926623743717fe442f9038fc188a8efa5626f")]
-    [InlineData("orb-published-recipe-profile.yaml", "1f986bbeed6d89d77bafe8ef5244d8db0d14cf90be46499f4020fd65bec4ff56")]
-    [InlineData("orb-published-recipe-whole-market-profile.yaml", "0803c1f6bf1d9fb28f1e3aa8595372873fe352132fc6b3589a1fe9fc8142d320")]
-    public void RestoredOpeningRangeSources_KeepOriginalBytes(string relativePath, string expectedHash)
+    [InlineData("technical.bollinger-squeeze-breakout", "1.2.0", "d4a3d0e13f1eb0fb40432495c6da95eab217b9e928ee81803e7c5a5b2d63b8ea")]
+    [InlineData("technical.bollinger-squeeze-breakdown", "1.0.0", "2f72d5dff08f71c823c887999cb763f70dfee95eddde13885ca59c8977a205e5")]
+    [InlineData("technical.rubber-band-reclaim", "2.0.0", "b43a0d0f01de6ec3c1b8f6d1bfbdccb0b7f206462b238ed3ac9bb5d6e0f0a5df")]
+    [InlineData("technical.ema21-trend-pullback", "3.1.0", "d69853290d13cf0d7b1a4bd2456e88af83e2746d43a088eb4442051b29a18de5")]
+    [InlineData("technical.minervini-vcp", "1.0.0", "895f2d20fa04da13628277b165f15473a5e2c60a7cd5a5072a35cd60b1deb9db")]
+    public void PhaseTwoOptions_PreserveExistingCatalogRules(string id, string version, string expectedHash)
     {
-        var path = Path.Combine(TestRepository.FindRoot(), "configs", "backtest", relativePath);
-        Assert.Equal(expectedHash, Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))));
-    }
-
-    /// <summary>Checks the restored production catalog itself against the recorded exact identities and its no-VIX research scope.</summary>
-    [Theory]
-    [InlineData("1.2.0", "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4")]
-    [InlineData("2.0.0", "83b58ddd3b6b2017c717066e98ce92b513537b9aa467283b32f72375ded14429")]
-    [InlineData("2.1.0", "b71cf7b8a017004937efb28d6d25c57d931061c522a7444067d2463e6ac33750")]
-    public void RestoredOpeningRangeCatalog_KeepsExactResearchIdentityWithoutVix(string version, string expectedHash)
-    {
-        var catalog = CreateCatalog();
-        var artifact = Assert.Single(catalog.GetSelectable(StrategySelectionMode.Backtest), item =>
-            item.Identity.StrategyId == "technical.opening-range-breakout" && item.Identity.SemanticVersion == version);
+        var artifact = Assert.Single(CreateCatalog().GetSnapshot().ExecutableArtifacts,
+            item => item.Identity.StrategyId == id && item.Identity.SemanticVersion == version);
         Assert.Equal(expectedHash, artifact.Identity.ContentSha256);
-        Assert.Equal(StrategyArtifactDisposition.Research, artifact.Disposition);
-        Assert.False(artifact.ResolvedStrategy.Regime?.UsesVix ?? false);
-        Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.RunPaperShadow), item => item.Identity == artifact.Identity);
-        Assert.DoesNotContain(catalog.GetSelectable(StrategySelectionMode.RunLive), item => item.Identity == artifact.Identity);
     }
 
     // Content hashes recorded in the retirement ledger (7 Nov) and for the published versions (8 Nov); any change needs a new semantic version.

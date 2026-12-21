@@ -225,35 +225,38 @@ public sealed class Stage2AndMinerviniVcpTests
         var artifacts = catalog.GetSnapshot().ExecutableArtifacts;
 
         var vcpArtifact = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.minervini-vcp" && a.Identity.SemanticVersion == "1.0.0");
-        var ema32Artifact = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.ema21-trend-pullback" && a.Identity.SemanticVersion == "3.2.0");
 
         Assert.NotNull(vcpArtifact.ResolvedStrategy.EntryRules.VcpContraction);
         Assert.Equal(65, vcpArtifact.ResolvedStrategy.EntryRules.VcpContraction!.BaseLookbackBars);
         Assert.Equal(8, vcpArtifact.ResolvedStrategy.EntryRules.VcpContraction!.TightWindowBars);
         Assert.Equal(8m, vcpArtifact.ResolvedStrategy.EntryRules.VcpContraction!.MaxStopPct);
-        Assert.True(ema32Artifact.ResolvedStrategy.Regime!.RequireBenchmarkAboveEma21);
-        Assert.Equal(50m, ema32Artifact.ResolvedStrategy.Regime!.MinMarketBreadthAboveSma50Pct);
 
-        // Existing strategies MUST retain their exact legacy SHA-256 content hashes (no accidental field emission).
-        var bb10 = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.0.0");
-        Assert.Equal("ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d", bb10.Identity.ContentSha256);
-        var ema11 = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.ema21-trend-pullback" && a.Identity.SemanticVersion == "1.1.0");
-        Assert.Equal("445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec", ema11.Identity.ContentSha256);
+        // Existing kept strategies MUST retain their exact legacy SHA-256 content hashes (no accidental field emission).
+        var bbShort = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakdown" && a.Identity.SemanticVersion == "1.0.0");
+        Assert.Equal("2f72d5dff08f71c823c887999cb763f70dfee95eddde13885ca59c8977a205e5", bbShort.Identity.ContentSha256);
 
-        // Verify RunConfigWriter emits and SimpleYamlReader round-trips both new strategies identically.
+        // Verify RunConfigWriter emits and SimpleYamlReader round-trips Minervini VCP and Regime EMA21/breadth fields identically.
+        var regimeProbe = vcpArtifact.ResolvedStrategy with
+        {
+            Regime = vcpArtifact.ResolvedStrategy.Regime! with
+            {
+                RequireBenchmarkAboveEma21 = true,
+                MinMarketBreadthAboveSma50Pct = 50m
+            }
+        };
         var tempDir = Path.Combine(Path.GetTempPath(), "tf-vcp-roundtrip-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempDir);
         try
         {
-            foreach (var artifact in new[] { vcpArtifact, ema32Artifact })
+            foreach (var strategy in new[] { vcpArtifact.ResolvedStrategy, regimeProbe })
             {
-                var yaml = RunConfigWriter.SerializeStrategyYaml(artifact.ResolvedStrategy);
-                var path = Path.Combine(tempDir, $"{artifact.Identity.StrategyId}.yaml");
+                var yaml = RunConfigWriter.SerializeStrategyYaml(strategy);
+                var path = Path.Combine(tempDir, $"{Guid.NewGuid():N}.yaml");
                 File.WriteAllText(path, yaml);
                 var reloaded = reader.ReadStrategy(path);
-                Assert.Equal(artifact.ResolvedStrategy.EntryRules.VcpContraction, reloaded.EntryRules.VcpContraction);
-                Assert.Equal(artifact.ResolvedStrategy.Regime?.RequireBenchmarkAboveEma21, reloaded.Regime?.RequireBenchmarkAboveEma21);
-                Assert.Equal(artifact.ResolvedStrategy.Regime?.MinMarketBreadthAboveSma50Pct, reloaded.Regime?.MinMarketBreadthAboveSma50Pct);
+                Assert.Equal(strategy.EntryRules.VcpContraction, reloaded.EntryRules.VcpContraction);
+                Assert.Equal(strategy.Regime?.RequireBenchmarkAboveEma21, reloaded.Regime?.RequireBenchmarkAboveEma21);
+                Assert.Equal(strategy.Regime?.MinMarketBreadthAboveSma50Pct, reloaded.Regime?.MinMarketBreadthAboveSma50Pct);
             }
         }
         finally

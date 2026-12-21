@@ -22,29 +22,20 @@ public sealed class ConfigCatalogServiceTests
 
         var strategies = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest);
 
-        // The normal selector exposes only the currently enabled research versions, including ORB 3.0.0.
+        // The normal selector exposes the focused 5-strategy swing catalog.
         Assert.Equal(
             new[]
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
-                "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
-                "technical.ema21-trend-pullback@1.0.0",
-                "technical.ema21-trend-pullback@1.1.0",
                 "technical.ema21-trend-pullback@3.1.0",
-                "technical.ema21-trend-pullback@3.2.0",
                 "technical.minervini-vcp@1.0.0",
-                "technical.opening-range-breakout@1.2.0",
-                "technical.opening-range-breakout@2.0.0",
-                "technical.opening-range-breakout@2.1.0",
-                "technical.opening-range-breakout@3.0.0",
-                "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             strategies
                 .Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
-        Assert.Equal(7, catalog.GetDisabledResearchStrategies().Count);
+        Assert.Empty(catalog.GetDisabledResearchStrategies());
     }
 
     [Fact]

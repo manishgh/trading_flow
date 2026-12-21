@@ -179,7 +179,7 @@ public sealed class EventPortfolioSourceBindingTests
         var result = await new StrategyOptimizer(reader, runner).OptimizeAsync(configuration, default);
         Assert.Equal(2, result.TotalPermutations);
         Assert.Equal(2, result.TopRuns.Count);
-        Assert.Equal(1, provider.StockReads);
+        Assert.Equal(2, provider.StockReads); // 1 daily-eligibility screen read + 1 shared prepared-market read reused across both permutations.
         Assert.Equal(2, result.TopRuns.Select(run => run.BacktestResult.ResultPath).Distinct().Count());
         foreach (var run in result.TopRuns)
         {
@@ -283,9 +283,10 @@ public sealed class EventPortfolioSourceBindingTests
         public void Append(ExecutionEvent item) => Events.Add(item);
     }
 
-    private sealed class EmptyFixtureMarketProvider : IMarketDataProvider
+    private sealed class EmptyFixtureMarketProvider : IMarketDataProvider, IMarketDataProvenanceProvider
     {
         public int StockReads { get; private set; }
+        public MarketDataProvenance MarketDataProvenance => new("alpaca", "sip", "raw");
         /// <summary>No trading outcomes are measured here; empty historical inputs isolate source-binding lifecycle and reusable preparation.</summary>
         public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(IReadOnlyCollection<string> tickers,
             IReadOnlyCollection<string> timeframes, DateTimeOffset start, DateTimeOffset end,
@@ -375,7 +376,7 @@ public sealed class EventPortfolioSourceBindingTests
             if (strategySection < 0) throw new InvalidOperationException("Fixture profile has no strategies section.");
             source = source[..strategySection] + "\nstrategies:\n" + String.Join("\n", Run.Strategies.Select(path => "  - " + path.Replace('\\', '/'))) + "\n";
             source = source.Replace("\nengine:\n", $"\nengine:\n  execution_replay_policy_id: {ExecutionReplayPolicy.DailyRthSipPortfolioV1}\n  execution_source_manifest_path: {ManifestPath.Replace('\\', '/')}\n  execution_source_manifest_sha256: {Run.Engine.ExecutionSourceManifestSha256}\n", StringComparison.Ordinal);
-            source = source.Replace("  mode: unresolved_wishlist", "  mode: resolved_snapshot", StringComparison.Ordinal)
+            source = source.Replace("  mode: unresolved_wishlist", "  mode: resolved_snapshot\n  daily_eligibility:\n    min_price: 1\n    price_basis: prior_close\n    average_sessions: 1\n    min_history_sessions: 1", StringComparison.Ordinal)
                 .Replace("\nmarket_data:\n", "\ntickers:\n  - AAA\n\nmarket_data:\n", StringComparison.Ordinal);
             source = Regex.Replace(source, "(?m)^  raw_root:.*$", "  raw_root: " + Path.Combine(Root, "raw").Replace('\\', '/'));
             source = Regex.Replace(source, "(?m)^  normalized_root:.*$", "  normalized_root: " + Path.Combine(Root, "normalized").Replace('\\', '/'));

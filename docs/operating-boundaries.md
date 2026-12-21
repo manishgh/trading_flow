@@ -224,5 +224,4 @@ Scope and guardrails: Alpaca **paper account only** (`mode: paper`, `router: pap
 ## Related Research Documents
 
 - [Documentation Index](README.md) — entry point for living architecture, code map, configuration, and retention docs.
-- [Checkpoint 5 Research Audit](research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md) — latest verified development evidence, strategy catalog cleanup, and paper readiness status.
-- [Latest Consolidated Strategy Audit](research/latest-strategy-audit.md) — historical benchmark ledger.
+- [Active Swing Strategy Baseline](research/active-swing-baseline.md) — verified monthly development baselines, active swing catalog, and untouched `2024–2025` holdout status.

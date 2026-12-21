@@ -149,8 +149,7 @@ public sealed class StrategyResearchWarmupTests
     [Fact]
     public void OrbMinimumSessions_EnforcesAtrSessionsPlusOne()
     {
-        var baseOrb = new SimpleYamlReader().ReadStrategy(Path.Combine(TestRepository.FindRoot(),
-            "configs", "backtest", "strategies", "opening-range-breakout.bt-v4.yaml"));
+        var baseOrb = new SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v4.yaml"));
         var reducedRvol = baseOrb with
         {
             Dependencies = new StrategyDependencySettings(null, 14, 10),
@@ -271,7 +270,7 @@ public sealed class StrategyResearchWarmupTests
     // Reuse a historical parser fixture while selecting only ordinary finite-window Bollinger/price inputs for a new declaration.
     private static StrategyDefinition NewSimpleStrategy()
     {
-        var source = new SimpleYamlReader().ReadStrategy(Path.Combine(TestRepository.FindRoot(), "configs", "backtest", "strategies", "bollinger-squeeze-breakout.bt-v1.yaml"));
+        var source = new SimpleYamlReader().ReadStrategy(Path.Combine(TestRepository.FindRoot(), "configs", "backtest", "strategies", "bollinger-squeeze-breakout.bt-v1.2-3r.yaml"));
         return source with { Research = new("swing", 30), Regime = null, Confluence = source.Confluence with { Enabled = false },
             EntryRules = source.EntryRules with { SetupType = "momentum", BollingerSqueezeLookbackBars = 0, MaxBollingerWidthPercentile = null, Sma50RisingLookbackBars = 0,
                 RequirePriceAboveSma50 = false, RequireSma20AboveSma50 = false, RequirePriceAboveSma200 = false,

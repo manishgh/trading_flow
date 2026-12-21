@@ -307,7 +307,7 @@ public sealed class OptionsSentimentTests
     {
         var reader = new SimpleYamlReader();
         var yaml = RunConfigWriter.SerializeStrategyYaml(reader.ReadStrategy(
-            Path.Combine(TestRepository.FindRoot(), "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml")));
+            Path.Combine(TestRepository.FindRoot(), "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml")));
         var file = Path.Combine(Path.GetTempPath(), $"tf-skew-removed-{Guid.NewGuid():N}.yaml");
         try
         {

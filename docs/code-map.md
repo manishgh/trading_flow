@@ -59,4 +59,4 @@ This map links every solution project, major module, CLI command, Web surface, a
 | `docs/spec/automated_trading_production_spec_v1.md` | `ProductionParameterRegistryTests`, `RejectCodeContractTests` |
 | `docs/research/catalyst-human-labeling-v1.md` | `TradingFlow.Cli` packaging & `NewsAssessmentWorkflowTests` |
 | `src/TradingFlow.Tests/Fixtures/RetiredStrategies/` | `KeptStrategyIdentityTests`, `StrategyArtifactCatalogTests`, `DecisionHourBacktestTests` |
-| `docs/research/checkpoint5*.md`, `checkpoint6*.md` & `latest-strategy-audit.md` | Latest research audit records |
+| `docs/research/active-swing-baseline.md` | Current 5-strategy swing baseline & holdout status |

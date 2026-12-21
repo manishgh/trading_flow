@@ -45,7 +45,10 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
             "results_root: data/backtest/results",
             $"results_root: {Path.Combine(testRoot, "results").Replace('\\', '/')}",
             StringComparison.Ordinal);
-        configText = configText.Replace("mode: unresolved_wishlist", "mode: resolved_snapshot", StringComparison.Ordinal)
+        configText = configText.Replace(
+            "mode: unresolved_wishlist",
+            "mode: resolved_snapshot\n  daily_eligibility:\n    min_price: 1\n    price_basis: prior_close\n    average_sessions: 1\n    min_history_sessions: 1",
+            StringComparison.Ordinal)
             + Environment.NewLine + "tickers:" + Environment.NewLine + "  - FIXTURE" + Environment.NewLine;
         await File.WriteAllTextAsync(configPath, configText);
     }
@@ -97,12 +100,12 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
         var manifestPath = Path.Combine(testRoot, "configs", "strategy-catalog.json");
         var manifest = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(manifestPath))!;
         var target = manifest["strategies"]!.AsArray()
-            .Single(item => item!["strategyId"]!.GetValue<string>() == "technical.bollinger-squeeze-breakout" && item["semanticVersion"]!.GetValue<string>() == "1.0.0")!;
+            .Single(item => item!["strategyId"]!.GetValue<string>() == "technical.bollinger-squeeze-breakout" && item["semanticVersion"]!.GetValue<string>() == "1.2.0")!;
         target["enabled"] = true;
         await File.WriteAllTextAsync(manifestPath, manifest.ToJsonString());
         var run = (await File.ReadAllTextAsync(configPath))
             .Replace("  provider: alpaca", "  provider: csv", StringComparison.Ordinal)
-            .Replace("strategies:", "strategies:\n  - strategies/bollinger-squeeze-breakout.bt-v1.yaml", StringComparison.Ordinal);
+            .Replace("strategies:", "strategies:\n  - strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml", StringComparison.Ordinal);
         await File.WriteAllTextAsync(configPath, run);
         var reader = new SimpleYamlReader();
         var executor = new ImmediateBacktestExecutor();
@@ -515,14 +518,24 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
     public async Task Completion_PersistsMonthlyResultsBeforeTrimmingAndReloadsThem()
     {
         var fixture = MonthlyRunResultWriterTests.CreateFixture();
+        var rawStrategyPath = RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed-as-traded.bt-v7-1.yaml");
+        var rawStrategyId = new SimpleYamlReader().ReadStrategy(rawStrategyPath).StrategyId;
+        var remappedTrades = fixture.Result.CompletedTrades.Select(t => t with { StrategyId = rawStrategyId }).ToArray();
+        var remappedResult = fixture.Result with
+        {
+            StrategyResults = [fixture.Result.StrategyResults[0] with { StrategyId = rawStrategyId, CompletedTrades = remappedTrades }],
+            CompletedTrades = remappedTrades
+        };
         var text = (await File.ReadAllTextAsync(configPath)).Replace("\r\n", "\n", StringComparison.Ordinal)
+            .Replace("  provider: alpaca", "  provider: csv", StringComparison.Ordinal)
             .Replace("  type: rolling", "  type: fixed", StringComparison.Ordinal)
             .Replace("  start:", "  start: 2026-01-07T05:00:00Z", StringComparison.Ordinal)
             .Replace("  end:", "  end: 2026-02-03T05:00:00Z", StringComparison.Ordinal)
             .Replace("  starting_capital: 10000", "  starting_capital: 1000", StringComparison.Ordinal)
-            .Replace("\nstrategies:", "\nstrategies:\n  - " + fixture.Config.Strategies[0].Replace('\\', '/'), StringComparison.Ordinal);
+            .Replace("  price_adjustment_policy: alpaca_sip_cached", "  price_adjustment_policy: raw", StringComparison.Ordinal)
+            .Replace("\nstrategies:", "\nstrategies:\n  - " + rawStrategyPath.Replace('\\', '/'), StringComparison.Ordinal);
         await File.WriteAllTextAsync(configPath, text);
-        var executor = new ResultBacktestExecutor(MonthlyRunResultWriterTests.WithBenchmark(fixture.Result));
+        var executor = new ResultBacktestExecutor(MonthlyRunResultWriterTests.WithBenchmark(remappedResult));
         var service = CreateService(executor);
         var started = await service.StartAsync("Volatile group 1", configPath);
 

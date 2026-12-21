@@ -173,7 +173,7 @@ public sealed class StockStrategyAssessmentTests
         var choices = await service.ChoicesAsync(default);
 
         // Current catalog entry is NOT labeled "older version" and keeps its catalog "long" direction.
-        var currentCatalog = Assert.Single(choices, c => c.CandidateRunId is null && c.Strategy.StrategyId == "technical.bollinger-squeeze-breakout" && c.Strategy.SemanticVersion == "1.0.0");
+        var currentCatalog = Assert.Single(choices, c => c.CandidateRunId is null && c.Strategy.StrategyId == "technical.bollinger-squeeze-breakout" && c.Strategy.SemanticVersion == "1.2.0");
         Assert.Equal("long", currentCatalog.Direction);
         Assert.DoesNotContain("older version", currentCatalog.Name, StringComparison.OrdinalIgnoreCase);
         Assert.Equal("current", currentCatalog.Mode);

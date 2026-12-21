@@ -14,15 +14,9 @@ const dataRoot = path.join(repositoryRoot, ".tmp", "ui-tests", "test-runs", "run
 const artifactRoot = path.join(repositoryRoot, ".tmp", "ui-test-artifacts", "run-" + runId);
 const baseURL = "http://127.0.0.1:53018";
 
-// The operator catalog switched every strategy off on 18 Nov 2026. The owned test host reads a copy (inside its own
-// run folder, deleted by the cleanup reporter) with the set-aside opening-range and ETF strategies enabled, matching the
-// .NET tests' TestRepository.SetAsideStrategiesEnabledCatalog. Every other entry, path and content hash is unchanged.
-const setAsideStrategyIds = new Set(["technical.opening-range-breakout", "etf.trend-10m", "etf.buy-and-hold-control"]);
+// Owned isolated test host reads a run-local copy of the active operator strategy catalog (deleted by cleanup reporter).
 const testCatalogPath = path.join(dataRoot, "strategy-catalog.json");
 const catalog = JSON.parse(fs.readFileSync(path.join(repositoryRoot, "configs", "strategy-catalog.json"), "utf8"));
-for (const entry of catalog.strategies) {
-  if (setAsideStrategyIds.has(entry.strategyId)) { delete entry.enabled; delete entry.disabledReason; }
-}
 fs.mkdirSync(dataRoot, { recursive: true });
 fs.writeFileSync(testCatalogPath, JSON.stringify(catalog, null, 2) + "\n");
 

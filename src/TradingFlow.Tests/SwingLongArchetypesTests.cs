@@ -20,9 +20,8 @@ namespace TradingFlow.Tests;
 public sealed class SwingLongArchetypesTests
 {
     private static readonly string Root = TestRepository.FindRoot();
-    private const string Ema21ControlPath = "configs/backtest/strategies/ema21-trend-pullback.bt-v1.yaml";
-    private const string Ema21Mtr14Path = "configs/backtest/strategies/ema21-trend-pullback-mtr14.bt-v1.yaml";
-    private const string RubberBandPath = "configs/backtest/strategies/rubber-band-reclaim.bt-v1.yaml";
+    private const string Ema21ControlPath = "configs/backtest/strategies/ema21-trend-pullback.bt-v3.1.yaml";
+    private const string RubberBandPath = "configs/backtest/strategies/rubber-band-reclaim.bt-v2.yaml";
 
     // Verifies EMA-21 warmup, exact median of 14 sorted True Ranges (average of 7th and 8th), and gap-inflation
     // resistance where a single shock bar inflates Wilder ATR(14) and MaxTr14 (> 3 * Mtr14) without moving Mtr14.
@@ -168,6 +167,11 @@ public sealed class SwingLongArchetypesTests
                 MaxPullbackRelativeVolume = null,
                 RequirePullbackLowAboveSma50 = false,
                 RequirePriceAboveSma50 = false,
+                RequirePriceAboveSma200 = false,
+                RequireEma20AboveEma50 = false,
+                MinCloseLocationValue = null,
+                MinVolumeSpike = 0m,
+                VolumeConfirmationMode = "none",
                 Sma50RisingLookbackBars = 0
             }
         };
@@ -224,6 +228,11 @@ public sealed class SwingLongArchetypesTests
                 MinAverageRangePct = null,
                 MinAverageDollarVolume = null,
                 RequirePriceAboveSma50 = true,
+                RequirePriceAboveSma200 = false,
+                RequireEma20AboveEma50 = false,
+                MinCloseLocationValue = null,
+                MinVolumeSpike = 0m,
+                VolumeConfirmationMode = "none",
                 Sma50RisingLookbackBars = 20
             }
         };
@@ -250,7 +259,18 @@ public sealed class SwingLongArchetypesTests
     [Fact]
     public void Ema21PullbackReclaim_TriggersOnValidDryUpPullbackAndRejectsEachFailureCase()
     {
-        var strategy = new SimpleYamlReader().ReadStrategy(Path.Combine(Root, Ema21ControlPath));
+        var baseEma = new SimpleYamlReader().ReadStrategy(Path.Combine(Root, Ema21ControlPath));
+        var strategy = baseEma with
+        {
+            EntryRules = baseEma.EntryRules with
+            {
+                RequirePriceAboveSma200 = false,
+                RequireEma20AboveEma50 = false,
+                MinCloseLocationValue = null,
+                MinVolumeSpike = 0m,
+                VolumeConfirmationMode = "none"
+            }
+        };
         var generator = new SignalGenerator();
         var evaluator = new BasicStrategyEvaluator();
 
@@ -360,7 +380,14 @@ public sealed class SwingLongArchetypesTests
     {
         var reader = new SimpleYamlReader();
         var control = reader.ReadStrategy(Path.Combine(Root, Ema21ControlPath));
-        var treatment = reader.ReadStrategy(Path.Combine(Root, Ema21Mtr14Path));
+        var treatment = control with
+        {
+            ExitRules = control.ExitRules with { StopAtrMultiple = 1.0m, VolatilityUnit = "mtr14" }
+        };
+        control = control with
+        {
+            ExitRules = control.ExitRules with { StopAtrMultiple = 1.0m }
+        };
         var bars = new[] { DailyBar(0, 100m, 103m, 98m, 100m, 500_000m), DailyBar(1, 100m, 104m, 99m, 102m, 500_000m) };
         var snapshots = new[]
         {
@@ -476,7 +503,7 @@ public sealed class SwingLongArchetypesTests
     {
         var reader = new SimpleYamlReader();
         var control = reader.ReadStrategy(Path.Combine(Root, Ema21ControlPath));
-        var mtr14 = reader.ReadStrategy(Path.Combine(Root, Ema21Mtr14Path));
+        var mtr14 = control with { ExitRules = control.ExitRules with { VolatilityUnit = "mtr14" } };
         var rubber = reader.ReadStrategy(Path.Combine(Root, RubberBandPath));
 
         Assert.Equal(("ema21_pullback_reclaim", 5, 0.5m, 0.85m, true, 20), (
@@ -490,7 +517,7 @@ public sealed class SwingLongArchetypesTests
         Assert.False(control.ExitRules.UsesMtr14);
         Assert.True(mtr14.ExitRules.UsesMtr14);
         Assert.Equal("mtr14", mtr14.ExitRules.VolatilityUnit);
-        Assert.Equal(70, BacktestRunner.LongestIndicatorLookback(control));
+        Assert.Equal(200, BacktestRunner.LongestIndicatorLookback(control));
 
         Assert.Equal(("mean_reversion_reclaim", 3, true, 10.0m, true, 48.0m, 20), (
             rubber.EntryRules.SetupType,
@@ -502,8 +529,8 @@ public sealed class SwingLongArchetypesTests
             rubber.EntryRules.Sma50RisingLookbackBars));
         Assert.Equal(70, BacktestRunner.LongestIndicatorLookback(rubber));
 
-        AssertInvalidYamlEdit(Ema21Mtr14Path, "  volatility_unit: mtr14", "  volatility_unit: unknown");
-        AssertInvalidYamlEdit(Ema21Mtr14Path, "  initial_stop_mode: atr", "  initial_stop_mode: swing_low");
+        AssertInvalidYamlEdit(Ema21ControlPath, "  initial_stop_mode: atr", "  volatility_unit: unknown\n  initial_stop_mode: atr");
+        AssertInvalidYamlEdit(Ema21ControlPath, "  initial_stop_mode: atr", "  volatility_unit: mtr14\n  initial_stop_mode: swing_low");
         AssertInvalidYamlEdit(Ema21ControlPath, "  setup_type: ema21_pullback_reclaim", "  setup_type: momentum");
         AssertInvalidYamlEdit(Ema21ControlPath, "  pullback_lookback_bars: 5", "  pullback_lookback_bars: 0");
         AssertInvalidYamlEdit(Ema21ControlPath, "  min_average_range_pct: 2.5", "  min_average_range_pct: 0");
@@ -512,42 +539,30 @@ public sealed class SwingLongArchetypesTests
         AssertInvalidYamlEdit(RubberBandPath, "  enable_lower_bollinger_stretch: true", "  enable_lower_bollinger_stretch: false");
     }
 
-    // Verifies RunConfigWriter round-trips all three new strategies cleanly, catalog lineage binds 1.1.0 to 1.0.0's
-    // exact canonical ContentSha256, admission profile 2.5.0 is attached, and Bollinger squeeze's hash is unchanged.
+    // Verifies RunConfigWriter round-trips kept swing strategies cleanly and admission profiles match expected versions.
     [Fact]
-    public void RunConfigWriter_RoundTripsAllThreeNewStrategiesAndCatalogPreservesLineageAndExistingHashes()
+    public void RunConfigWriter_RoundTripsKeptSwingStrategiesAndPreservesProfiles()
     {
         var reader = new SimpleYamlReader();
         var catalog = new StrategyArtifactCatalog(Root, Path.Combine(Root, "configs", "strategy-catalog.json"), reader);
         var artifacts = catalog.GetSnapshot().ExecutableArtifacts;
 
-        var control = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.ema21-trend-pullback" && a.Identity.SemanticVersion == "1.0.0");
-        var treatment = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.ema21-trend-pullback" && a.Identity.SemanticVersion == "1.1.0");
-        var rubber = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.rubber-band-reclaim" && a.Identity.SemanticVersion == "1.0.0");
-        var squeeze = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.0.0");
+        var ema31 = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.ema21-trend-pullback" && a.Identity.SemanticVersion == "3.1.0");
+        var rubber = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.rubber-band-reclaim" && a.Identity.SemanticVersion == "2.0.0");
+        var squeeze = Assert.Single(artifacts, a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.2.0");
 
-        Assert.Equal("swing-daily-v2-as-traded-research-v1", control.AdmissionProfile.ProfileId);
-        Assert.Equal("2.5.0", control.AdmissionProfile.Indicators.DerivedIndicatorProfileVersion);
-        Assert.Equal("2.5.0", treatment.AdmissionProfile.Indicators.DerivedIndicatorProfileVersion);
+        Assert.Equal("swing-daily-v2-as-traded-research-v1", ema31.AdmissionProfile.ProfileId);
+        Assert.Equal("2.5.0", ema31.AdmissionProfile.Indicators.DerivedIndicatorProfileVersion);
         Assert.Equal("2.5.0", rubber.AdmissionProfile.Indicators.DerivedIndicatorProfileVersion);
         Assert.Equal("2.4.0", squeeze.AdmissionProfile.Indicators.DerivedIndicatorProfileVersion);
 
-        Assert.Equal(control.Identity, treatment.DerivedFromIdentity);
-        Assert.Equal(control.Identity.ContentSha256, treatment.DerivedFromContentSha256);
-        Assert.NotEqual(control.Identity.ContentSha256, treatment.Identity.ContentSha256);
-
-        // Existing Bollinger squeeze canonical hash must remain unchanged after adding new optional fields.
-        Assert.Equal("ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d", squeeze.Identity.ContentSha256);
-
-        foreach (var artifact in new[] { control, treatment, rubber })
+        foreach (var artifact in new[] { ema31, rubber, squeeze })
         {
             var path = Path.Combine(Path.GetTempPath(), $"tf-swing-rt-{Guid.NewGuid():N}.yaml");
             try
             {
                 File.WriteAllText(path, RunConfigWriter.SerializeStrategyYaml(artifact.ResolvedStrategy));
                 var reloaded = reader.ReadStrategy(path);
-                // Only the exact catalog identity supplies CatalogResearch. The canonical YAML still round-trips every rule.
-                Assert.Equal(artifact.Identity.ContentSha256, artifact.ResolvedStrategy.CatalogResearch?.LegacyContentSha256);
                 Assert.Equivalent(artifact.ResolvedStrategy with { CatalogResearch = null }, reloaded, strict: true);
             }
             finally

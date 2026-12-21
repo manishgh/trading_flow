@@ -91,7 +91,7 @@ Canonical and backtest strategy files remain research artifacts until an explici
 authorization binds strategy ID, semantic version, content hash, dataset evidence,
 and a human decision. Folder location and a run-local winner label are not promotion.
 
-`configs/strategy-catalog.json` is the authoritative catalog for research artifacts and their availability (`enabled` / `disabledReason`); see [Checkpoint 5 Audit](research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md) for the current strategy retirement and retention ledger. The integrated decision is `RETAIN_RESEARCH`; none is authorized for a new
+`configs/strategy-catalog.json` is the authoritative catalog for research artifacts and their availability (`enabled` / `disabledReason`); see [Active Swing Strategy Baseline](research/active-swing-baseline.md) for the current swing catalog and verified development baselines. The integrated decision is `RETAIN_RESEARCH`; none is authorized for a new
 paper-shadow or live run.
 
 ## Runtime State

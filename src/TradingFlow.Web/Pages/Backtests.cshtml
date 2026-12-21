@@ -101,17 +101,12 @@
                 {
                     var key = $"{strategy.Identity.StrategyId}@{strategy.Identity.SemanticVersion}";
                     var isPaper = Model.PaperEnabledStrategyKeys.Contains(key);
-                    var isLegacyOrParent =
-                        (strategy.Identity.StrategyId == "technical.opening-range-breakout" && strategy.Identity.SemanticVersion != "3.0.0") ||
-                        (strategy.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && strategy.Identity.SemanticVersion == "1.0.0") ||
-                        (strategy.Identity.StrategyId == "technical.ema21-trend-pullback" && strategy.Identity.SemanticVersion is "1.0.0" or "1.1.0") ||
-                        (strategy.Identity.StrategyId == "technical.rubber-band-reclaim" && strategy.Identity.SemanticVersion == "1.0.0");
                     var exit = strategy.Definition.ExitRules;
                     var inv = System.Globalization.CultureInfo.InvariantCulture;
                     <article class="lab-strategy-option"
                              data-direction="@strategy.Definition.Direction.ToString().ToLowerInvariant()"
                              data-paper-enabled="@(isPaper ? "true" : "false")"
-                             data-core-research="@(!isLegacyOrParent ? "true" : "false")"
+                             data-core-research="true"
                              data-strategy-path="@strategy.Path">
                     <label class="lab-strategy">
                         <input type="checkbox" name="StrategyPaths" value="@strategy.Path" data-strategy-id="@strategy.Identity.StrategyId"

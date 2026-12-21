@@ -16,27 +16,11 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Preserve both selectable and disabled immutable strategy identities.
+                // Focused 5-strategy swing catalog (pruned 19 December 2026).
                 "technical.bollinger-squeeze-breakdown@1.0.0",
-                "technical.bollinger-squeeze-breakout@1.0.0",
-                "technical.bollinger-squeeze-breakout@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
-                "technical.ema21-trend-pullback@1.0.0",
-                "technical.ema21-trend-pullback@1.1.0",
-                "technical.ema21-trend-pullback@3.0.0",
                 "technical.ema21-trend-pullback@3.1.0",
-                "technical.ema21-trend-pullback@3.2.0",
                 "technical.minervini-vcp@1.0.0",
-                "technical.news-orb-breakdown@1.0.0",
-                "technical.news-orb-breakdown@2.0.0",
-                "technical.news-orb-swing@1.0.0",
-                "technical.news-orb-swing@2.0.0",
-                "technical.opening-range-breakout@1.2.0",
-                "technical.opening-range-breakout@2.0.0",
-                "technical.opening-range-breakout@2.1.0",
-                "technical.opening-range-breakout@3.0.0",
-                "technical.post-earnings-drift@1.0.0",
-                "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             snapshot.ExecutableArtifacts
@@ -44,21 +28,9 @@ public sealed class StrategyArtifactCatalogTests
                 .Select(artifact => $"{artifact.Identity.StrategyId}@{artifact.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
         Assert.Empty(snapshot.ArchivedArtifacts);
-        Assert.Equal(
-            new[]
-            {
-                "technical.bollinger-squeeze-breakout@1.1.0",
-                "technical.ema21-trend-pullback@3.0.0",
-                "technical.news-orb-breakdown@1.0.0",
-                "technical.news-orb-breakdown@2.0.0",
-                "technical.news-orb-swing@1.0.0",
-                "technical.news-orb-swing@2.0.0",
-                "technical.post-earnings-drift@1.0.0"
-            },
-            snapshot.ExecutableArtifacts
-                .Where(artifact => !IsTemporaryVariant(artifact.Identity) && catalog.GetDisabledReason(artifact) is not null)
-                .Select(artifact => $"{artifact.Identity.StrategyId}@{artifact.Identity.SemanticVersion}")
-                .Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(
+            snapshot.ExecutableArtifacts,
+            artifact => !IsTemporaryVariant(artifact.Identity) && catalog.GetDisabledReason(artifact) is not null);
         Assert.All(
             snapshot.ExecutableArtifacts,
             artifact =>
@@ -79,25 +51,16 @@ public sealed class StrategyArtifactCatalogTests
         Assert.DoesNotContain(artifacts, item =>
             item.Identity.StrategyId == "swing.minervini-vcp" &&
             item.Identity.SemanticVersion == "10.0.0");
-        // Checkpoint 5 cleanup: failed/superseded swing recipes and temporary gate variants are disabled for selection while remaining in ExecutableArtifacts for immutable hash resolution.
-        Assert.Equal(4, artifacts.Count(item => item.Identity.StrategyId == "technical.opening-range-breakout"));
+        // Focused pure-swing catalog (19 December 2026): all failed/superseded and intraday ORB recipes removed.
+        Assert.DoesNotContain(artifacts, item => item.Identity.StrategyId == "technical.opening-range-breakout");
         Assert.DoesNotContain(artifacts, item => IsTemporaryVariant(item.Identity));
         Assert.Equal(
             new[]
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
-                "technical.bollinger-squeeze-breakout@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
-                "technical.ema21-trend-pullback@1.0.0",
-                "technical.ema21-trend-pullback@1.1.0",
                 "technical.ema21-trend-pullback@3.1.0",
-                "technical.ema21-trend-pullback@3.2.0",
                 "technical.minervini-vcp@1.0.0",
-                "technical.opening-range-breakout@1.2.0",
-                "technical.opening-range-breakout@2.0.0",
-                "technical.opening-range-breakout@2.1.0",
-                "technical.opening-range-breakout@3.0.0",
-                "technical.rubber-band-reclaim@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             artifacts

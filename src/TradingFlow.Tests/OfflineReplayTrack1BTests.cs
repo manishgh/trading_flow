@@ -32,7 +32,7 @@ public sealed class OfflineReplayTrack1BTests
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
             .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
-                            item.Identity.SemanticVersion == "1.1.0");
+                            item.Identity.SemanticVersion == "3.1.0");
         var runtime = new AuthorizedRuntimeStrategy(
             artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile);
 
@@ -127,7 +127,7 @@ public sealed class OfflineReplayTrack1BTests
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
             .Single(item => item.Identity.StrategyId == "technical.bollinger-squeeze-breakout" &&
-                            item.Identity.SemanticVersion == "1.0.0");
+                            item.Identity.SemanticVersion == "1.2.0");
         var runtime = new AuthorizedRuntimeStrategy(
             artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile);
 
@@ -278,7 +278,7 @@ public sealed class OfflineReplayTrack1BTests
             var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
             var artifact = catalog.GetSnapshot().ExecutableArtifacts
                 .Single(item => item.Identity.StrategyId == "technical.rubber-band-reclaim" &&
-                                item.Identity.SemanticVersion == "1.0.0");
+                                item.Identity.SemanticVersion == "2.0.0");
             var runtime = new AuthorizedRuntimeStrategy(
                 artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile);
 
@@ -450,7 +450,7 @@ public sealed class OfflineReplayTrack1BTests
     public void BuildMissedMoveAudits_StreamingMatchesReferenceExactTop100AcrossInterleavedAndUnsortedBars()
     {
         var strategy = new SimpleYamlReader().ReadStrategy(Path.Combine(TestRepository.FindRoot(),
-            "configs", "backtest", "strategies", "bollinger-squeeze-breakout.bt-v1.yaml"));
+            "configs", "backtest", "strategies", "bollinger-squeeze-breakout.bt-v1.2-3r.yaml"));
         var t0 = new DateTimeOffset(2025, 1, 2, 5, 0, 0, TimeSpan.Zero);
         var perSymbolBars = new List<OhlcvBar>();
         var interleavedBars = new List<OhlcvBar>();
@@ -513,7 +513,7 @@ public sealed class OfflineReplayTrack1BTests
             var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
             var artifact = catalog.GetSnapshot().ExecutableArtifacts
                 .Single(item => item.Identity.StrategyId == "technical.rubber-band-reclaim" &&
-                                item.Identity.SemanticVersion == "1.0.0");
+                                item.Identity.SemanticVersion == "2.0.0");
             var runtime = new AuthorizedRuntimeStrategy(
                 artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile);
             var featureSet = StrategySubscriptionPlan.ResolveFeatureSet(runtime.Definition);
@@ -609,10 +609,27 @@ public sealed class OfflineReplayTrack1BTests
         var reader = new SimpleYamlReader();
         var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
-            .Single(item => item.Identity.StrategyId == "technical.news-orb-swing" &&
-                            item.Identity.SemanticVersion == "1.0.0");
-        var runtime = new AuthorizedRuntimeStrategy(
-            artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile);
+            .Single(item => item.Identity.StrategyId == "technical.bollinger-squeeze-breakout" &&
+                            item.Identity.SemanticVersion == "1.2.0");
+        var aux5mStrategy = artifact.ResolvedStrategy with
+        {
+            EntryRules = artifact.ResolvedStrategy.EntryRules with
+            {
+                SetupType = "news_orb_swing",
+                BollingerSqueezeLookbackBars = 0,
+                MaxBollingerWidthPercentile = null,
+                RecentHighLookbackBars = 0,
+                MinVolumeSpike = 0m,
+                VolumeConfirmationMode = "none",
+                MinCloseLocationValue = null,
+                MinGapUpAtr = 0.75m,
+                OpeningRangeMinutes = 30,
+                MinOpeningRelativeVolume = 2.0m,
+                RequireDailyCloseAboveOpeningRangeHigh = true,
+                RequireDailyCloseAboveSessionVwap = true
+            }
+        };
+        var runtime = TestRepository.DiagnosticRuntime(artifact, aux5mStrategy, "1.2.0-aux5m-test");
 
         var ny = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
         var schedules = new Dictionary<DateOnly, MarketSessionSchedule>();
@@ -689,10 +706,27 @@ public sealed class OfflineReplayTrack1BTests
         var reader = new SimpleYamlReader();
         var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
-            .Single(item => item.Identity.StrategyId == "technical.news-orb-swing" &&
-                            item.Identity.SemanticVersion == "1.0.0");
-        var runtime = new AuthorizedRuntimeStrategy(
-            artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile);
+            .Single(item => item.Identity.StrategyId == "technical.bollinger-squeeze-breakout" &&
+                            item.Identity.SemanticVersion == "1.2.0");
+        var aux5mStrategy = artifact.ResolvedStrategy with
+        {
+            EntryRules = artifact.ResolvedStrategy.EntryRules with
+            {
+                SetupType = "news_orb_swing",
+                BollingerSqueezeLookbackBars = 0,
+                MaxBollingerWidthPercentile = null,
+                RecentHighLookbackBars = 0,
+                MinVolumeSpike = 0m,
+                VolumeConfirmationMode = "none",
+                MinCloseLocationValue = null,
+                MinGapUpAtr = 0.75m,
+                OpeningRangeMinutes = 30,
+                MinOpeningRelativeVolume = 2.0m,
+                RequireDailyCloseAboveOpeningRangeHigh = true,
+                RequireDailyCloseAboveSessionVwap = true
+            }
+        };
+        var runtime = TestRepository.DiagnosticRuntime(artifact, aux5mStrategy, "1.2.0-aux5m-test");
 
         var start = new DateTimeOffset(2026, 1, 2, 5, 0, 0, TimeSpan.Zero);
         var dailyBars = Enumerable.Range(0, 25).Select(i =>
@@ -788,7 +822,7 @@ public sealed class OfflineReplayTrack1BTests
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
             .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
-                            item.Identity.SemanticVersion == "1.1.0");
+                            item.Identity.SemanticVersion == "3.1.0");
         var customStrategy = artifact.ResolvedStrategy with
         {
             EntryRules = artifact.ResolvedStrategy.EntryRules with
@@ -891,7 +925,7 @@ public sealed class OfflineReplayTrack1BTests
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
             .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
-                            item.Identity.SemanticVersion == "1.1.0");
+                            item.Identity.SemanticVersion == "3.1.0");
         Assert.True(ExecutionRules.IsAsTradedResearchTiming(artifact.AdmissionProfile.ExecutionTimingPolicy));
 
         var baseRun = reader.ReadBacktestRun(Path.Combine(root, "configs", "backtest", "swing-backtest-profile.yaml"));
@@ -929,7 +963,7 @@ public sealed class OfflineReplayTrack1BTests
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
             .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
-                            item.Identity.SemanticVersion == "1.1.0");
+                            item.Identity.SemanticVersion == "3.1.0");
         var baseRun = reader.ReadBacktestRun(Path.Combine(root, "configs", "backtest", "swing-backtest-profile.yaml"));
         var run = baseRun with
         {
@@ -1135,8 +1169,15 @@ public sealed class OfflineReplayTrack1BTests
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
             .Single(item => item.Identity.StrategyId == "technical.ema21-trend-pullback" &&
-                            item.Identity.SemanticVersion == "1.1.0");
-        var baseStrategy = artifact.ResolvedStrategy;
+                            item.Identity.SemanticVersion == "3.1.0");
+        var baseStrategy = artifact.ResolvedStrategy with
+        {
+            EntryRules = artifact.ResolvedStrategy.EntryRules with
+            {
+                RequirePriceAboveSma200 = false,
+                PortfolioRankMode = "none"
+            }
+        };
 
         var observeStrategy = baseStrategy with
         {

@@ -248,7 +248,8 @@ public sealed class CliDiagnosticAdmissionTests
         {
             var repoRoot = TestRepository.FindRoot();
             var reader = new SimpleYamlReader();
-            var artifacts = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
+            using var catalogDir = new TemporaryFolder();
+            var artifacts = RetiredStrategyFixtures.SetAsideEnabledCatalog(catalogDir.Path, reader);
             var configPath = await CreateFrozenEvidenceCatalogConfigAsync(owner.Path, repoRoot);
 
             var registryPath = Path.Combine(owner.Path, "research", "research-trials.db");
@@ -260,7 +261,7 @@ public sealed class CliDiagnosticAdmissionTests
             Assert.StartsWith("cli-backtest-", preview.StartId, StringComparison.Ordinal);
             Assert.Equal(ResearchStartKind.Portfolio, preview.Kind);
             var previewVariant = Assert.Single(preview.Variants);
-            Assert.Equal("technical.opening-range-breakout", previewVariant.StrategyId);
+            Assert.Equal("etf.buy-and-hold-control", previewVariant.StrategyId);
             Assert.True(previewVariant.DatasetEvidenceFrozen);
             Assert.NotEmpty(previewVariant.DatasetIds);
             Assert.Equal("development", Assert.Single(previewVariant.Partitions).Name);
@@ -274,7 +275,7 @@ public sealed class CliDiagnosticAdmissionTests
                 Assert.Equal("Portfolio", root.GetProperty("kind").GetString());
                 Assert.Equal(preview.CodeSha256, root.GetProperty("codeSha256").GetString());
                 var jsonVariant = Assert.Single(root.GetProperty("variants").EnumerateArray());
-                Assert.Equal("technical.opening-range-breakout", jsonVariant.GetProperty("strategyId").GetString());
+                Assert.Equal("etf.buy-and-hold-control", jsonVariant.GetProperty("strategyId").GetString());
                 Assert.Equal(previewVariant.RuleSha256, jsonVariant.GetProperty("ruleSha256").GetString());
                 Assert.True(jsonVariant.GetProperty("datasetEvidenceFrozen").GetBoolean());
                 Assert.True(jsonVariant.GetProperty("datasetIds").GetArrayLength() > 0);
@@ -344,15 +345,46 @@ public sealed class CliDiagnosticAdmissionTests
         using var owner = new TemporaryFolder();
         var repoRoot = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
-        var artifacts = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
-        var strategyPath = Path.Combine(repoRoot, "configs", "backtest", "strategies", "opening-range-breakout.bt-v5.yaml");
+        using var catalogDir = new TemporaryFolder();
+        var artifacts = RetiredStrategyFixtures.SetAsideEnabledCatalog(catalogDir.Path, reader);
+        var strategyPath = RetiredStrategyFixtures.Strategy("etf-buy-and-hold-control.bt-v1.yaml");
 
-        var manifestSha = ResearchStartIdentity.HashText("screen-manifest");
         var symbolsSha = ResearchStartIdentity.HashText("retrospective-symbols");
         var sourceSha = ResearchStartIdentity.HashText("retrospective-source");
         var originalPlanSha = ResearchStartIdentity.HashText("original-plan");
         var observedAtUtc = new DateTimeOffset(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
-        var manifestPath = Path.Combine(owner.Path, "screen", "screen-manifest.json");
+        var screenDir = Path.Combine(owner.Path, "screen");
+        Directory.CreateDirectory(screenDir);
+        var manifestPath = Path.Combine(screenDir, "screen-manifest.json");
+        var eligiblePath = Path.Combine(screenDir, "eligible.csv");
+        await File.WriteAllTextAsync(eligiblePath, "session_date,ticker\n2023-01-03,ABC\n");
+        var eligibleSha = ResearchStartIdentity.HashFile(eligiblePath);
+        var manifestJson = JsonSerializer.Serialize(new
+        {
+            schemaVersion = TradingFlow.Engine.Universe.ResearchScreenManifest.CurrentSchemaVersion,
+            codeVersion = TradingFlow.Engine.Universe.ResearchScreenManifest.CodeVersionName,
+            from = "2023-01-01",
+            to = "2024-01-02",
+            inputs = new
+            {
+                dailyBarsDatasetId = "daily-ds-1",
+                exchangeSessionsDatasetId = "sessions-ds-1",
+                corporateActionsDatasetId = "actions-ds-1"
+            },
+            screenRules = new
+            {
+                minPrice = 5m,
+                priceBasis = "prior_close",
+                averageSessions = 20,
+                minHistorySessions = 20
+            },
+            outputs = new Dictionary<string, string>
+            {
+                [TradingFlow.Engine.Universe.ResearchScreenManifest.EligibleListFileName] = eligibleSha
+            }
+        });
+        await File.WriteAllTextAsync(manifestPath, manifestJson);
+        var manifestSha = ResearchStartIdentity.HashFile(manifestPath);
         var symbolsPath = Path.Combine(owner.Path, "subset", "symbols.txt");
         var sourcePath = Path.Combine(owner.Path, "subset", "source.json");
         var configPath = Path.Combine(owner.Path, "cli-retrospective-subset.yaml");
@@ -382,7 +414,6 @@ public sealed class CliDiagnosticAdmissionTests
               provider: evidence_catalog
               download_timeframes:
                 - 5m
-                - 1d
               derive_from: 5m
               raw_root: {Path.Combine(owner.Path, "raw")}
               normalized_root: {Path.Combine(owner.Path, "norm")}
@@ -395,9 +426,10 @@ public sealed class CliDiagnosticAdmissionTests
               evidence_catalog:
                 catalog_path: {Path.Combine(owner.Path, "catalog.db")}
                 artifact_root: {Path.Combine(owner.Path, "objects")}
-                ranked_list_sha256: {ResearchStartIdentity.HashText("ABC")}
+                ranked_list_sha256: {eligibleSha}
                 daily_dataset: daily-ds-1
                 exchange_sessions_dataset: sessions-ds-1
+                corporate_actions_dataset: actions-ds-1
                 five_minute_datasets:
                   - five-ds-1
                 one_minute_datasets:
@@ -811,7 +843,7 @@ public sealed class CliDiagnosticAdmissionTests
         var minuteDataset = await CommitBarsAsync(catalog, publisher, plan, source, "1m", rankedListSha, minuteRows);
         var sessionsDataset = await CommitSessionsAsync(catalog, publisher, plan, source, startDay, evalEndExclusiveDay, sessionRows);
 
-        var strategyPath = Path.Combine(repoRoot, "configs", "backtest", "strategies", "opening-range-breakout.bt-v5.yaml");
+        var strategyPath = RetiredStrategyFixtures.Strategy("etf-buy-and-hold-control.bt-v1.yaml");
         var rawRoot = Path.Combine(root, "run", "raw");
         var normalizedRoot = Path.Combine(root, "run", "normalized");
         var resultsRoot = Path.Combine(root, "run", "results");
@@ -845,9 +877,8 @@ public sealed class CliDiagnosticAdmissionTests
             market_data:
               provider: evidence_catalog
               download_timeframes:
-                - 5m
                 - 1d
-              derive_from: 5m
+              derive_from: 1d
               raw_root: {rawRoot}
               normalized_root: {normalizedRoot}
               results_root: {resultsRoot}
@@ -934,6 +965,11 @@ public sealed class CliDiagnosticAdmissionTests
               mode: resolved_snapshot
               source: research_screen
               resolved_at_utc: 2026-06-15T00:00:00Z
+              daily_eligibility:
+                min_price: 1
+                price_basis: prior_close
+                average_sessions: 1
+                min_history_sessions: 1
 
             strategies:
               - {strategyPath}

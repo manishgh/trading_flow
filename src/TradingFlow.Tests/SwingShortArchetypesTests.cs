@@ -454,92 +454,7 @@ public sealed class SwingShortArchetypesTests
     }
 
     [Fact]
-    public void NewsOrbBreakdown_EvaluatesNegativeCatalystPositiveVetoGapDownAndBearishOpeningRange()
-    {
-        var strategy = ReadCatalogStrategy("configs/backtest/strategies/news-orb-breakdown.bt-v1.yaml");
-        var daily = BuildDailySeries("NORB", new DateOnly(2026, 4, 1), 35, _ => 100m, halfRange: 2m, volume: 1_000_000m);
-        var signalDay = ToNewYorkDate(daily[^1].Timestamp);
-        // Prior close = 100, ATR ~= 4 -> Open = 95 gives gapDownAtr = 5/4 = 1.25 >= 0.75; Low = 91 (> 90 so no Rule 201), Close = 91.5.
-        daily[^1] = daily[^1] with { Open = 95m, High = 95.5m, Low = 91m, Close = 91.5m, Volume = 3_000_000m };
-        var snapshots = new IndicatorEngine().Compute(daily);
-        var schedules = BuildWeekdaySchedules(new DateOnly(2026, 3, 15), new DateOnly(2026, 7, 15));
-
-        var fiveMin = BuildBearishOrbFiveMinuteBars("NORB", daily, staysAtOrBelowVwap: true);
-        var publishedUtc = ToNewYorkUtc(signalDay, new TimeOnly(8, 30));
-        var negativeNews = new[]
-        {
-            new CatalystEvent(
-                "NORB",
-                publishedUtc,
-                CatalystType.AnalystDowngrade,
-                "Analyst downgrades NORB to Sell and cuts guidance",
-                -0.45m,
-                Provider: "benzinga",
-                ReceivedAt: publishedUtc.AddMinutes(1),
-                UpdatedAt: publishedUtc,
-                DecisionAvailableAt: publishedUtc.AddMinutes(1))
-        };
-
-        var signal = new SignalGenerator().CreateTradeSignal(
-            strategy, daily, snapshots, daily.Count - 1,
-            fiveMinuteBars: fiveMin, availableCatalysts: negativeNews, sessionSchedules: schedules,
-            ignoreObservedReceiptForHistoricalResearch: true, fiveMinuteBarsSortedAscending: true)!
-            with { AverageRangePct = 3.5m, AverageDollarVolume = 30_000_000m };
-
-        Assert.Null(new BasicStrategyEvaluator().GetShortEntryRejection(strategy, signal, 2.0m));
-
-        // Positive FinBERT >= +0.15 anywhere in the window vetoes the short entry.
-        var positiveVetoNews = negativeNews.Append(new CatalystEvent(
-            "NORB",
-            publishedUtc.AddMinutes(30),
-            CatalystType.NewsReport,
-            "NORB CEO upbeat on long-term pipeline",
-            0.25m,
-            Provider: "benzinga",
-            ReceivedAt: publishedUtc.AddMinutes(31),
-            UpdatedAt: publishedUtc.AddMinutes(30),
-            DecisionAvailableAt: publishedUtc.AddMinutes(31))).ToArray();
-        var vetoedSignal = new SignalGenerator().CreateTradeSignal(
-            strategy, daily, snapshots, daily.Count - 1,
-            fiveMinuteBars: fiveMin, availableCatalysts: positiveVetoNews, sessionSchedules: schedules,
-            ignoreObservedReceiptForHistoricalResearch: true, fiveMinuteBarsSortedAscending: true)!
-            with { AverageRangePct = 3.5m, AverageDollarVolume = 30_000_000m };
-        var vetoRejection = new BasicStrategyEvaluator().GetShortEntryRejection(strategy, vetoedSignal, 2.0m);
-        Assert.Contains("positive_news_sentiment_veto", vetoRejection, StringComparison.Ordinal);
-
-        // Non-negative earnings headline with neutral sentiment (0.05) fails tier1_negative_catalyst_not_confirmed.
-        var neutralNews = new[]
-        {
-            new CatalystEvent(
-                "NORB",
-                publishedUtc,
-                CatalystType.EarningsRelease,
-                "NORB reports quarterly results",
-                0.05m,
-                Provider: "benzinga",
-                ReceivedAt: publishedUtc.AddMinutes(1),
-                UpdatedAt: publishedUtc,
-                DecisionAvailableAt: publishedUtc.AddMinutes(1))
-        };
-        var neutralSignal = new SignalGenerator().CreateTradeSignal(
-            strategy, daily, snapshots, daily.Count - 1,
-            fiveMinuteBars: fiveMin, availableCatalysts: neutralNews, sessionSchedules: schedules,
-            ignoreObservedReceiptForHistoricalResearch: true, fiveMinuteBarsSortedAscending: true)!
-            with { AverageRangePct = 3.5m, AverageDollarVolume = 30_000_000m };
-        Assert.Equal("tier1_negative_catalyst_not_confirmed", new BasicStrategyEvaluator().GetShortEntryRejection(strategy, neutralSignal, 2.0m));
-
-        // Reclaiming VWAP during opening 30m fails opening_range_reclaimed_session_vwap.
-        var reclaimedFiveMin = BuildBearishOrbFiveMinuteBars("NORB", daily, staysAtOrBelowVwap: false);
-        var reclaimedSignal = new SignalGenerator().CreateTradeSignal(
-            strategy, daily, snapshots, daily.Count - 1,
-            fiveMinuteBars: reclaimedFiveMin, availableCatalysts: negativeNews, sessionSchedules: schedules,
-            ignoreObservedReceiptForHistoricalResearch: true, fiveMinuteBarsSortedAscending: true)!
-            with { AverageRangePct = 3.5m, AverageDollarVolume = 30_000_000m };
-        Assert.Contains("opening_range_reclaimed_session_vwap", new BasicStrategyEvaluator().GetShortEntryRejection(strategy, reclaimedSignal, 2.0m), StringComparison.Ordinal);
-    }
-
-    [Fact]
-    public void ShortCatalogRecipes_RoundTripCleanlyAndPreserveAllPriorCanonicalHashes()
+    public void ShortCatalogRecipes_RoundTripCleanlyAndPreserveCanonicalHashes()
     {
         var repoRoot = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
@@ -547,20 +462,9 @@ public sealed class SwingShortArchetypesTests
         var byKey = catalog.GetSnapshot().ExecutableArtifacts
             .ToDictionary(a => $"{a.Identity.StrategyId}@{a.Identity.SemanticVersion}", StringComparer.Ordinal);
 
-        // All five prior long swing hashes remain byte-for-byte unchanged.
-        Assert.Equal("ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d", byKey["technical.bollinger-squeeze-breakout@1.0.0"].Identity.ContentSha256);
-        Assert.Equal("0a2cac80c7a629eae0a9c1def135ae757a806210545e4d4ca9e5b9884452e72c", byKey["technical.ema21-trend-pullback@1.0.0"].Identity.ContentSha256);
-        Assert.Equal("445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec", byKey["technical.ema21-trend-pullback@1.1.0"].Identity.ContentSha256);
-        Assert.Equal("d556e04c828b9c2096be3c2e88ac3da937d076d47dac659f75c4a95e33b953c2", byKey["technical.rubber-band-reclaim@1.0.0"].Identity.ContentSha256);
-        Assert.Equal("15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2", byKey["technical.news-orb-swing@1.0.0"].Identity.ContentSha256);
+        Assert.Equal("2f72d5dff08f71c823c887999cb763f70dfee95eddde13885ca59c8977a205e5", byKey["technical.bollinger-squeeze-breakdown@1.0.0"].Identity.ContentSha256);
 
-        // Retained short recipes round-trip through RunConfigWriter.SerializeStrategyYaml with identical canonical hashes.
-        var shortKeys = new[]
-        {
-            "technical.bollinger-squeeze-breakdown@1.0.0",
-            "technical.news-orb-breakdown@1.0.0",
-            "technical.news-orb-breakdown@2.0.0"
-        };
+        var shortKeys = new[] { "technical.bollinger-squeeze-breakdown@1.0.0" };
         using var tmp = new TemporaryFolder();
         foreach (var key in shortKeys)
         {
@@ -577,8 +481,8 @@ public sealed class SwingShortArchetypesTests
     public void ShortYamlValidation_RejectsShortOnlyFieldsOnLongStrategyAndOutOfRangeSentimentVeto()
     {
         var reader = new SimpleYamlReader();
-        var longBase = ReadCatalogStrategy("configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml");
-        var shortOrb = ReadCatalogStrategy("configs/backtest/strategies/news-orb-breakdown.bt-v1.yaml");
+        var longBase = ReadCatalogStrategy("configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml");
+        var shortBase = ReadCatalogStrategy("configs/backtest/strategies/bollinger-squeeze-breakdown.bt-v1.yaml");
         using var tmp = new TemporaryFolder();
 
         var borrowOnLongPath = Path.Combine(tmp.Path, "borrow-on-long.yaml");
@@ -593,12 +497,12 @@ public sealed class SwingShortArchetypesTests
 
         var outOfRangeVetoPath = Path.Combine(tmp.Path, "veto-out-of-range.yaml");
         File.WriteAllText(outOfRangeVetoPath, RunConfigWriter.SerializeStrategyYaml(
-            shortOrb with { EntryRules = shortOrb.EntryRules with { VetoShortNewsSentimentAtOrAbove = 1.5m } }));
+            shortBase with { EntryRules = shortBase.EntryRules with { AllowedCatalystCategories = "earnings", VetoShortNewsSentimentAtOrAbove = 1.5m } }));
         Assert.Throws<InvalidOperationException>(() => reader.ReadStrategy(outOfRangeVetoPath));
 
         var vetoWithoutCategoriesPath = Path.Combine(tmp.Path, "veto-no-categories.yaml");
         File.WriteAllText(vetoWithoutCategoriesPath, RunConfigWriter.SerializeStrategyYaml(
-            shortOrb with { EntryRules = shortOrb.EntryRules with { AllowedCatalystCategories = null, VetoShortNewsSentimentAtOrAbove = 0.15m } }));
+            shortBase with { EntryRules = shortBase.EntryRules with { AllowedCatalystCategories = null, VetoShortNewsSentimentAtOrAbove = 0.15m } }));
         Assert.Throws<InvalidOperationException>(() => reader.ReadStrategy(vetoWithoutCategoriesPath));
     }
 
@@ -797,7 +701,8 @@ public sealed class SwingShortArchetypesTests
                 ResolvedSource = "wishlist",
                 WishlistName = "synthetic-short-test",
                 SelectedSourceTickers = [ticker],
-                ResolvedAtUtc = windowStart
+                ResolvedAtUtc = windowStart,
+                DailyEligibility = new(1m, DailyScreenPriceBasis.PriorClose, 1, MinHistorySessions: 1)
             });
 
         var repoRoot = TestRepository.FindRoot();
@@ -836,9 +741,10 @@ public sealed class SwingShortArchetypesTests
     private sealed class InMemoryMarketDataProvider(
         IReadOnlyList<OhlcvBar> bars,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule> schedules)
-        : IMarketDataProvider, IMarketSessionScheduleProvider
+        : IMarketDataProvider, IMarketSessionScheduleProvider, IMarketDataProvenanceProvider
     {
         public string ProviderName => "in-memory-short-test";
+        public MarketDataProvenance MarketDataProvenance => new("in-memory-short-test", "sip", "raw");
 
         public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(
             IReadOnlyCollection<string> tickers,

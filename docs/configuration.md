@@ -138,7 +138,7 @@ least 260 completed daily bars available before admission.
 
 ## Strategy Identity And Lifecycle
 
-`configs/strategy-catalog.json` is authoritative (Schema v2, mapped 1:1 to `configs/backtest/strategies/*.yaml` and audited in [Checkpoint 5 Audit](research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md)). No artifact is authorized for paper or live merely because of its folder location.
+`configs/strategy-catalog.json` is authoritative (Schema v2, mapped 1:1 to `configs/backtest/strategies/*.yaml` and summarized in [Active Swing Strategy Baseline](research/active-swing-baseline.md)). No artifact is authorized for paper or live merely because of its folder location.
 
 Identity is `(strategy_id, semantic_version, content_sha256)`. A generated run file
 records that identity but cannot promote it. Unknown YAML keys fail strict parsing;
@@ -155,7 +155,7 @@ Every executable strategy must:
 ### Disabling a strategy for new work
 
 Set `"enabled": false` and a non-blank `"disabledReason"` on the exact entry in
-`configs/strategy-catalog.json`. The current sector-rotation entry includes these fields.
+`configs/strategy-catalog.json`.
 
 ```json
 "enabled": false,
@@ -174,9 +174,9 @@ mode for a strategy managing open positions.
 
 Set `"enabled": true` or remove the field to restore eligibility under the existing
 rules. Historical artifacts and results retain their identity and hashes. The
-catalog edit preserves lifecycle and grant records. Sector rotation remains a
-research strategy when enabled, and paper or live use still requires the separate
-authorization process.
+catalog edit preserves lifecycle and grant records. A disabled research strategy
+remains a research strategy when re-enabled, and paper or live use still requires
+the separate authorization process.
 
 ## Portfolio And Risk
 

@@ -9,8 +9,7 @@
       "profileId": "highbeta-stage2-leaders",
       "strategies": [
         "technical.minervini-vcp@1.0.0",
-        "technical.ema21-trend-pullback@3.1.0",
-        "technical.ema21-trend-pullback@3.2.0"
+        "technical.ema21-trend-pullback@3.1.0"
       ],
       "finvizPreFilter": {
         "minPrice": 12.0,

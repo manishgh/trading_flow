@@ -251,7 +251,7 @@ public sealed class VixSizingTests
         // Desk ResolveRegime uses the exact same shared evaluator and embeds vix + RiskScale in its evidence JSON.
         var schedules = BuildSchedules(new DateOnly(2026, 5, 1), new DateOnly(2026, 6, 10));
         var strategy = new SimpleYamlReader().ReadStrategy(Path.Combine(TestRepository.FindRoot(),
-            "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml")) with { Regime = fullRule };
+            "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml")) with { Regime = fullRule };
         var deskSpy = DeskBenchmarkBars("SPY", schedules, june2, 20);
         var deskQqq = DeskBenchmarkBars("QQQ", schedules, june2, 20);
         var benchmarks = new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase) { ["SPY"] = deskSpy, ["QQQ"] = deskQqq };
@@ -566,7 +566,7 @@ public sealed class VixSizingTests
     public void Recipe_ParsesTheApprovedVixValues()
     {
         var strategy = new SimpleYamlReader().ReadStrategy(Path.Combine(TestRepository.FindRoot(),
-            "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml"));
+            "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml"));
 
         Assert.Equal(("VIXCLS", 18m, 22m, 0.5m), (strategy.Regime!.VixSeries, strategy.Regime.VixFullRiskBelow!.Value,
             strategy.Regime.VixNoLongsAbove!.Value, strategy.Regime.VixReducedRiskScale!.Value));
@@ -581,7 +581,7 @@ public sealed class VixSizingTests
     [InlineData("direction: long", "direction: short")]
     public void Recipe_RefusesInvalidVixSettings(string original, string replacement)
     {
-        var text = File.ReadAllText(Path.Combine(TestRepository.FindRoot(), "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml"))
+        var text = File.ReadAllText(Path.Combine(TestRepository.FindRoot(), "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml"))
             .Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains(original, text);
         var path = Path.Combine(Path.GetTempPath(), "tf-vix-" + Guid.NewGuid().ToString("N") + ".yaml");
@@ -598,7 +598,7 @@ public sealed class VixSizingTests
     public void WriterRoundTripsVixSizing_AndUnsetFieldsLeaveSerializedRulesUnchanged()
     {
         var reader = new SimpleYamlReader();
-        var strategy = reader.ReadStrategy(Path.Combine(TestRepository.FindRoot(), "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml"));
+        var strategy = reader.ReadStrategy(Path.Combine(TestRepository.FindRoot(), "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml"));
         var path = Path.Combine(Path.GetTempPath(), "tf-vix-roundtrip-" + Guid.NewGuid().ToString("N") + ".yaml");
         try
         {

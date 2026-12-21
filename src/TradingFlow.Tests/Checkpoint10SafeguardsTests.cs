@@ -35,14 +35,40 @@ public sealed class Checkpoint10SafeguardsTests
         var reader = new SimpleYamlReader();
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
         var newsOrbArtifact = catalog.GetSnapshot().ExecutableArtifacts
-            .Single(a => a.Identity.StrategyId == "technical.news-orb-swing" && a.Identity.SemanticVersion == "1.0.0");
-        var newsOrb = newsOrbArtifact.ResolvedStrategy with { Regime = null };
+            .Single(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.2.0");
+        var newsOrb = newsOrbArtifact.ResolvedStrategy with
+        {
+            Regime = null,
+            EntryRules = newsOrbArtifact.ResolvedStrategy.EntryRules with
+            {
+                SetupType = "news_orb_swing",
+                BollingerSqueezeLookbackBars = 0,
+                MaxBollingerWidthPercentile = null,
+                RecentHighLookbackBars = 0,
+                MinVolumeSpike = 0m,
+                VolumeConfirmationMode = "none",
+                MinCloseLocationValue = null,
+                MinGapUpAtr = 0.75m,
+                OpeningRangeMinutes = 30,
+                MinOpeningRelativeVolume = 2.0m,
+                RequireDailyCloseAboveOpeningRangeHigh = true,
+                RequireDailyCloseAboveSessionVwap = true,
+                AllowedCatalystCategories = "earnings,guidance,fda,contract,upgrade",
+                MaxNewsAgeHours = 18m,
+                VetoNewsSentimentBelow = -0.15m,
+                CatalystReceiptDelayMinutes = 5
+            }
+        };
 
         Assert.Equal(["5m", "1d"], StrategyDecisionRequestAssembler.ResolveRequiredTimeframes(newsOrb));
         Assert.Equal(["1d"], StrategyDecisionRequestAssembler.ResolveIndicatorTimeframes(newsOrb));
 
+        var runtime = StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(newsOrb, catalog);
+        var operationalRules = MarketEvidenceOperationalRules.ForExecutionTimingPolicy(runtime.AdmissionProfile.ExecutionTimingPolicy);
         var tradingDays = BuildWeekdays(new DateOnly(2026, 3, 2), 35);
-        var (dailyBars, fiveMinuteBars, schedules) = BuildNewsOrbFixtureBars("ORBX", tradingDays);
+        var (rawDailyBars, rawFiveMinuteBars, schedules) = BuildNewsOrbFixtureBars("ORBX", tradingDays);
+        var dailyBars = rawDailyBars.Select(bar => bar with { AdjustmentPolicy = operationalRules.RequiredAdjustmentPolicy }).ToArray();
+        var fiveMinuteBars = rawFiveMinuteBars.Select(bar => bar with { AdjustmentPolicy = operationalRules.RequiredAdjustmentPolicy }).ToArray();
         var signalDay = tradingDays[^1];
         var asOfUtc = SessionMidnightUtc(signalDay.AddDays(1));
         var provider = new SyntheticMultiTimeframeProvider(dailyBars, fiveMinuteBars, schedules);
@@ -59,7 +85,7 @@ public sealed class Checkpoint10SafeguardsTests
                 BoundedCapacity: 256,
                 WorkerCount: 1,
                 MaxRetainedBars: 20_000,
-                OperationalRules: MarketEvidenceOperationalRules.ForExecutionTimingPolicy(newsOrbArtifact.AdmissionProfile.ExecutionTimingPolicy)),
+                OperationalRules: operationalRules),
             provider,
             default);
 
@@ -75,7 +101,7 @@ public sealed class Checkpoint10SafeguardsTests
                 BoundedCapacity: 256,
                 WorkerCount: 1,
                 MaxRetainedBars: 20_000,
-                OperationalRules: MarketEvidenceOperationalRules.ForExecutionTimingPolicy(newsOrbArtifact.AdmissionProfile.ExecutionTimingPolicy),
+                OperationalRules: operationalRules,
                 IndicatorTimeframes: ["1d"]),
             provider,
             default);
@@ -88,19 +114,29 @@ public sealed class Checkpoint10SafeguardsTests
         Assert.False(selectiveState.SnapshotsByTimeframe.ContainsKey("5m"));
         Assert.True(selectiveState.SnapshotsByTimeframe.ContainsKey("1d"));
 
-        // The normal runner's subscription path must also keep the candles without spooling a five-minute indicator series.
+        // The normal runner's subscription path must also keep 5m candles without spooling a five-minute indicator series.
         var profile = reader.ReadBacktestRun(Path.Combine(root, "configs", "backtest", "swing-backtest-profile.yaml"));
-        var run = BacktestExecutionProfileResolver.Resolve(profile, [newsOrbArtifact.ResolvedStrategy]) with
+        var run = BacktestExecutionProfileResolver.Resolve(profile, [newsOrb]) with
         {
             Tickers = ["ORBX"], Intervals = ["5m", "1d"], DerivedTimeframes = new("5m"),
             TimeWindow = new("fixed", 35, SessionMidnightUtc(tradingDays[0]), asOfUtc, 0),
-            Validation = profile.Validation with { Benchmark = new(false, "SPY") }
+            Validation = profile.Validation with
+            {
+                Benchmark = new(false, "SPY"),
+                BiasRisk = profile.Validation.BiasRisk with { PriceAdjustmentPolicy = "raw" }
+            },
+            Universe = UniverseConfig.StaticUniverse with
+            {
+                Mode = UniverseConfig.ResolvedSnapshotMode,
+                SelectedSourceTickers = ["ORBX"],
+                DailyEligibility = new(1m, DailyScreenPriceBasis.PriorClose, 1, MinHistorySessions: 1)
+            }
         };
         var subscribed = await new BacktestRunner(reader, catalog, marketDataProviderFactory: _ => provider)
-            .PrepareMarketAsync(run, [newsOrbArtifact.ResolvedStrategy], default);
+            .PrepareMarketAsync(run, [newsOrb], default);
         var subscribedState = subscribed.MarketState.TickerStates["ORBX"];
         Assert.Equal(selectiveState.BarsByTimeframe["5m"], subscribedState.BarsByTimeframe["5m"]);
-        var expectedDailyFlags = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(newsOrbArtifact.ResolvedStrategy, "1d");
+        var expectedDailyFlags = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(newsOrb, "1d");
         AssertSubscribedDailySnapshotsMatch(selectiveState.SnapshotsByTimeframe["1d"], subscribedState.SnapshotsByTimeframe["1d"], expectedDailyFlags);
         Assert.False(subscribedState.SnapshotsByTimeframe.ContainsKey("5m"));
         Assert.Equal(1, subscribed.MarketState.Metrics.IndicatorWorkItemCount);
@@ -123,7 +159,6 @@ public sealed class Checkpoint10SafeguardsTests
             DecisionAvailabilityEvidence: "test_fixture",
             ClassificationVersion: "finbert-v1");
 
-        var runtime = WithoutRegime(newsOrbArtifact);
         var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(runtime.Identity.StrategyId, "1d", dailyBars[^1].Timestamp);
         var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery("ORBX", setupKey, asOfUtc, asOfUtc.AddDays(1)) with
         {
@@ -200,8 +235,6 @@ public sealed class Checkpoint10SafeguardsTests
             Assert.Equal(expected.CurrentPrice, actual.CurrentPrice);
             Assert.Equal(expected.CurrentVolume, actual.CurrentVolume);
             Assert.Equal(expected.MarketEvidenceProfileVersion, actual.MarketEvidenceProfileVersion);
-            Assert.Equal(expected.RelativeVolumeCohort, actual.RelativeVolumeCohort);
-            Assert.Equal(expected.RelativeVolumeMinimumSamples, actual.RelativeVolumeMinimumSamples);
             Assert.Equal(expected.DataFeed, actual.DataFeed);
             Assert.Equal(expected.AdjustmentPolicy, actual.AdjustmentPolicy);
             Assert.Equal(expected.MarketEvidenceReliability, actual.MarketEvidenceReliability);
@@ -209,6 +242,8 @@ public sealed class Checkpoint10SafeguardsTests
 
             if (subscribedFlags.HasFlag(IndicatorFeatureFlags.DailyRvol))
             {
+                Assert.Equal(expected.RelativeVolumeCohort, actual.RelativeVolumeCohort);
+                Assert.Equal(expected.RelativeVolumeMinimumSamples, actual.RelativeVolumeMinimumSamples);
                 Assert.Equal(expected.RelativeVolume, actual.RelativeVolume);
                 Assert.Equal(expected.RelativeVolumeSampleCount, actual.RelativeVolumeSampleCount);
             }
@@ -293,11 +328,12 @@ public sealed class Checkpoint10SafeguardsTests
                     Mode = UniverseConfig.ResolvedSnapshotMode,
                     ResolvedSource = "test_fixture",
                     SelectedSourceTickers = ["CALX"],
-                    ResolvedAtUtc = exclusiveEndUtc
+                    ResolvedAtUtc = exclusiveEndUtc,
+                    DailyEligibility = new(1m, DailyScreenPriceBasis.PriorClose, 1, MinHistorySessions: 1)
                 }
             };
             var squeezeArtifact = catalog.GetSnapshot().ExecutableArtifacts
-                .Single(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.0.0");
+                .Single(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.2.0");
             var runtimeStrategy = WithoutRegime(squeezeArtifact);
             var runner = new BacktestRunner(
                 reader,
@@ -387,20 +423,18 @@ public sealed class Checkpoint10SafeguardsTests
         Assert.Contains(backtestConfigs, item => item.FileName.Equals("swing-research-screen-profile.yaml", StringComparison.OrdinalIgnoreCase));
         Assert.Contains(backtestConfigs, item => item.FileName.Equals("swing-backtest-profile.yaml", StringComparison.OrdinalIgnoreCase));
 
-        var squeeze = reader.ReadStrategy(Path.Combine(root, "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml"));
+        var squeeze = reader.ReadStrategy(Path.Combine(root, "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml"));
         var resolvedProfile = BacktestExecutionProfileResolver.Resolve(config, [squeeze]);
         Assert.Equal(["5m", "1d"], RunConfigWriter.ResolveDownloadTimeframes(resolvedProfile, [squeeze]));
 
-        // Verify retained baseline swing strategy artifacts in configs/strategy-catalog.json keep their exact immutable hashes.
+        // Verify focused 5-strategy swing catalog entries remain registered.
         var swingIds = new[]
         {
-            ("technical.bollinger-squeeze-breakout", "1.0.0"),
-            ("technical.news-orb-swing", "1.0.0"),
-            ("technical.ema21-trend-pullback", "1.0.0"),
-            ("technical.ema21-trend-pullback", "1.1.0"),
-            ("technical.rubber-band-reclaim", "1.0.0"),
+            ("technical.bollinger-squeeze-breakout", "1.2.0"),
             ("technical.bollinger-squeeze-breakdown", "1.0.0"),
-            ("technical.news-orb-breakdown", "1.0.0")
+            ("technical.rubber-band-reclaim", "2.0.0"),
+            ("technical.ema21-trend-pullback", "3.1.0"),
+            ("technical.minervini-vcp", "1.0.0")
         };
         var executables = artifactCatalog.GetSnapshot().ExecutableArtifacts;
         foreach (var (id, version) in swingIds)
@@ -462,7 +496,8 @@ public sealed class Checkpoint10SafeguardsTests
                     Mode = UniverseConfig.ResolvedSnapshotMode,
                     ResolvedSource = "test_fixture",
                     SelectedSourceTickers = ["NEWSX"],
-                    ResolvedAtUtc = SessionMidnightUtc(tradingDays[^5])
+                    ResolvedAtUtc = SessionMidnightUtc(tradingDays[^5]),
+                    DailyEligibility = new(1m, DailyScreenPriceBasis.PriorClose, 1, MinHistorySessions: 1)
                 }
             };
 
@@ -474,7 +509,7 @@ public sealed class Checkpoint10SafeguardsTests
 
             // 1. Pure-bar strategy (bollinger-squeeze-breakout, even with news.enabled: true): zero news HTTP requests.
             var squeezeArtifact = catalog.GetSnapshot().ExecutableArtifacts
-                .Single(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.0.0");
+                .Single(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.2.0");
             var pureBarRuntime = WithoutRegime(squeezeArtifact);
             Assert.False(HistoricalNewsPresenceEvaluation.StrategyUsesNews(pureBarRuntime.Definition));
             await runner.RunValidatedAsync(run, [pureBarRuntime], DateTimeOffset.UtcNow, Path.Combine(tempDir, "results", "pure.json"), default);
@@ -482,7 +517,7 @@ public sealed class Checkpoint10SafeguardsTests
 
             // 2. News-aware strategy (rubber-band-reclaim with VetoFreshNewsHours = 48m): queries the configured news provider.
             var rubberBandArtifact = catalog.GetSnapshot().ExecutableArtifacts
-                .Single(a => a.Identity.StrategyId == "technical.rubber-band-reclaim" && a.Identity.SemanticVersion == "1.0.0");
+                .Single(a => a.Identity.StrategyId == "technical.rubber-band-reclaim" && a.Identity.SemanticVersion == "2.0.0");
             var newsAwareRuntime = WithoutRegime(rubberBandArtifact);
             Assert.True(HistoricalNewsPresenceEvaluation.StrategyUsesNews(newsAwareRuntime.Definition));
             await runner.RunValidatedAsync(run, [newsAwareRuntime], DateTimeOffset.UtcNow, Path.Combine(tempDir, "results", "news.json"), default);
@@ -494,10 +529,10 @@ public sealed class Checkpoint10SafeguardsTests
         }
     }
 
-    // Derives an in-memory test runtime strategy with Regime = null and a matching recomputed immutable ContentSha256.
-    private static AuthorizedRuntimeStrategy WithoutRegime(StrategyArtifact artifact)
+    // Derives an in-memory test runtime strategy with Regime = null and Research = null and a matching recomputed immutable ContentSha256.
+    private static AuthorizedRuntimeStrategy WithoutRegime(StrategyArtifact artifact, StrategyDefinition? overrideDefinition = null)
     {
-        var definition = artifact.ResolvedStrategy with { Regime = null };
+        var definition = (overrideDefinition ?? artifact.ResolvedStrategy) with { Regime = null, Research = null };
         var hash = EvidenceCanonicalJson.ComputeSha256(new CanonicalStrategyDocument(
             artifact.Identity.StrategyId,
             artifact.Identity.SemanticVersion,
@@ -630,8 +665,9 @@ public sealed class Checkpoint10SafeguardsTests
         OhlcvBar[] dailyBars,
         OhlcvBar[] fiveMinuteBars,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule> schedules)
-        : IMarketDataProvider, IMarketSessionScheduleProvider
+        : IMarketDataProvider, IMarketSessionScheduleProvider, IMarketDataProvenanceProvider
     {
+        public MarketDataProvenance MarketDataProvenance => new("synthetic", "sip", "raw");
         public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(
             IReadOnlyCollection<string> tickers,
             IReadOnlyCollection<string> timeframes,
@@ -681,8 +717,9 @@ public sealed class Checkpoint10SafeguardsTests
         OhlcvBar[] fiveMinuteBars,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule> schedules,
         DateOnly maxAllowedDateInclusive)
-        : IMarketDataProvider, IMarketSessionScheduleProvider
+        : IMarketDataProvider, IMarketSessionScheduleProvider, IMarketDataProvenanceProvider
     {
+        public MarketDataProvenance MarketDataProvenance => new("strict-cutoff", "sip", "raw");
         public DateOnly MaxRequestedCalendarEndDate { get; private set; } = DateOnly.MinValue;
 
         public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(

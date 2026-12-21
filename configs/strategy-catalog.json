@@ -2,39 +2,6 @@
   "schemaVersion": 2,
   "admissionProfiles": [
     {
-      "profileId": "opening-range-breakout-next-open-research-v1",
-      "profileVersion": "1.0.0",
-      "parserProfile": "simple-yaml-strict-v2",
-      "standardIndicatorLibrary": "Skender.Stock.Indicators",
-      "standardIndicatorLibraryVersion": "2.7.1",
-      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
-      "derivedIndicatorProfileVersion": "2.3.0",
-      "riskPolicy": "account-risk-budget-v1",
-      "executionTimingPolicy": "completed-bar-next-open-market-session-deadline-v1"
-    },
-    {
-      "profileId": "opening-range-breakout-recipe-research-v1",
-      "profileVersion": "1.0.0",
-      "parserProfile": "simple-yaml-strict-v2",
-      "standardIndicatorLibrary": "Skender.Stock.Indicators",
-      "standardIndicatorLibraryVersion": "2.7.1",
-      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
-      "derivedIndicatorProfileVersion": "2.3.0",
-      "riskPolicy": "account-risk-budget-v1",
-      "executionTimingPolicy": "completed-bar-pending-stop-market-session-deadline-v1"
-    },
-    {
-      "profileId": "opening-range-breakout-recipe-as-traded-research-v1",
-      "profileVersion": "1.0.0",
-      "parserProfile": "simple-yaml-strict-v2",
-      "standardIndicatorLibrary": "Skender.Stock.Indicators",
-      "standardIndicatorLibraryVersion": "2.7.1",
-      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
-      "derivedIndicatorProfileVersion": "2.3.0",
-      "riskPolicy": "account-risk-budget-v1",
-      "executionTimingPolicy": "completed-bar-pending-stop-market-session-deadline-as-traded-v1"
-    },
-    {
       "profileId": "bollinger-squeeze-as-traded-research-v1",
       "profileVersion": "1.0.0",
       "parserProfile": "simple-yaml-strict-v2",
@@ -59,170 +26,22 @@
   ],
   "strategies": [
     {
-      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v3.yaml",
-      "strategyId": "technical.opening-range-breakout",
+      "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml",
+      "strategyId": "technical.bollinger-squeeze-breakout",
       "semanticVersion": "1.2.0",
       "lifecycle": "research",
       "enabled": true,
-      "admissionProfileId": "opening-range-breakout-next-open-research-v1",
-      "reason": "Approved stage 2: fifteen-minute range, frozen body direction and twenty-session median opening RVOL > 1. Completed post-range five-minute close strictly beyond outward-valid trigger commits next-opening market entry (earliest 09:50 New York). Stop is completed breakout candle low/high rounded outward without added buffer. Known-close sizing, actual gap fills and 3R, lagged opening liquidity, existing protection/costs/caps/deadline and two filled parents with fresh post-resolution inside rearm. Diagnostic backtest research only.",
-      "research": {
-        "horizon": "intraday",
-        "warmupSessions": 20,
-        "legacyContentSha256": "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4"
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v4.yaml",
-      "strategyId": "technical.opening-range-breakout",
-      "semanticVersion": "2.0.0",
-      "lifecycle": "research",
-      "enabled": true,
-      "admissionProfileId": "opening-range-breakout-recipe-research-v1",
-      "reason": "Approved 8 November 2026: Zarattini, Barbon and Aziz (SSRN 4729284) trade rules as a rules check on the run's own stock list: 5-minute range and direction, opening volume at least its 14-session mean, stop order at the range, stop 10% of the 14-day ATR from the trigger, no target, one entry per stock per day. The paper's daily top-20 stock selection is not applied. Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.opening-range-breakout",
-        "semanticVersion": "1.2.0",
-        "contentSha256": "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4"
-      },
-      "research": {
-        "horizon": "intraday",
-        "warmupSessions": 20,
-        "legacyContentSha256": "83b58ddd3b6b2017c717066e98ce92b513537b9aa467283b32f72375ded14429"
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v5.yaml",
-      "strategyId": "technical.opening-range-breakout",
-      "semanticVersion": "2.1.0",
-      "lifecycle": "research",
-      "enabled": true,
-      "admissionProfileId": "opening-range-breakout-recipe-research-v1",
-      "reason": "Approved 10 November 2026: 2.0.0 trade rules plus two published rules it lacked: stop measured from the actual entry fill (10% of the 14-day ATR) and exit at the session's official close with the order live until 16:00. Run with orb-published-recipe-profile.yaml for the paper's $0.0035/share commission and 4x gross exposure cap. The paper's daily top-20 stock selection is not applied. Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.opening-range-breakout",
-        "semanticVersion": "2.0.0",
-        "contentSha256": "83b58ddd3b6b2017c717066e98ce92b513537b9aa467283b32f72375ded14429"
-      },
-      "research": {
-        "horizon": "intraday",
-        "warmupSessions": 20,
-        "legacyContentSha256": "b71cf7b8a017004937efb28d6d25c57d931061c522a7444067d2463e6ac33750"
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v6.yaml",
-      "strategyId": "technical.opening-range-breakout",
-      "semanticVersion": "3.0.0",
-      "lifecycle": "research",
-      "enabled": true,
-      "admissionProfileId": "opening-range-breakout-recipe-as-traded-research-v1",
-      "reason": "Approved 10 December 2026 (intraday-stocks-in-play-orb-v6-design.md): Derived from technical.opening-range-breakout@2.1.0 for high-beta stocks-in-play on as-traded sip/raw 5m evidence: 5-minute opening range, RVOL >= 2.0 vs 14-session mean, directional opening gap >= 0.25 * ATR(14), opening-range close aligned with opening typical-price VWAP, 0.40 * ATR(14) fill-measured stop, 1 entry/stock/day, official-close exit. Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.opening-range-breakout",
-        "semanticVersion": "2.1.0",
-        "contentSha256": "b71cf7b8a017004937efb28d6d25c57d931061c522a7444067d2463e6ac33750"
-      },
-      "research": {
-        "horizon": "intraday",
-        "warmupSessions": 20
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml",
-      "strategyId": "technical.bollinger-squeeze-breakout",
-      "semanticVersion": "1.0.0",
-      "lifecycle": "research",
-      "enabled": true,
       "admissionProfileId": "bollinger-squeeze-as-traded-research-v1",
-      "reason": "Approved 18 November 2026 (docs/design-review/2026-11-18/regime-gate-and-bollinger-squeeze.md, option A): Bollinger (2001) squeeze. Previous session band width in the lowest 15% of its 60 widths, close above the 10-session high, volume at least 1.5x the 20-session median, close in the top quarter of the range, SPY above its rising 50-day average (higher than 20 sessions earlier), for Nasdaq-listed stocks QQQ under the same rule, and FRED VIXCLS previous-session sizing (full 0.5% risk below 18, half risk 18-22, no new longs above 22). Next-open entry, 1 ATR stop, 2.5R target, 10-session time exit, as-traded bars on a whole-market ADR% >= 2.5 screen. Diagnostic backtest research only.",
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260,
-        "legacyContentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v1.yaml",
-      "strategyId": "technical.ema21-trend-pullback",
-      "semanticVersion": "1.0.0",
-      "lifecycle": "research",
-      "enabled": true,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 5): 21-EMA trend pullback (ATR-14 control). Stock above rising 50-day SMA (higher than 20 sessions earlier), strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, 1-5 bar low-volume pullback (RVOL < 0.85) into within 0.5 * ATR(14) of the 21-day EMA while pullback and trigger lows stay at or above the 50-day SMA, trigger bar closes above EMA(21) and prior session high, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260,
-        "legacyContentSha256": "0a2cac80c7a629eae0a9c1def135ae757a806210545e4d4ca9e5b9884452e72c"
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/ema21-trend-pullback-mtr14.bt-v1.yaml",
-      "strategyId": "technical.ema21-trend-pullback",
-      "semanticVersion": "1.1.0",
-      "lifecycle": "research",
-      "enabled": true,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-18/experiment-v2-01-median-true-range.md and docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 5): Experiment V2-01 MTR-14 treatment of technical.ema21-trend-pullback@1.0.0. Identical entry signals, regime/VIX sizing, 10-session time exit, and costs; replaces Wilder ATR(14) with MTR-14 (median of 14 completed True Ranges) for the 1.0-unit initial stop and 2.5R target. Diagnostic backtest research only.",
+      "reason": "Approved 9 December 2026: Bollinger (2001) squeeze breakout long with 3.0R target, 1.0 ATR stop, 10-bar max hold, close_vs_52w_high_descending ranking, 5-session pre-earnings protection, fill-day stop-only protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R). Diagnostic backtest research and authorized paper-experiment core long.",
       "derivedFromIdentity": {
-        "strategyId": "technical.ema21-trend-pullback",
+        "strategyId": "technical.bollinger-squeeze-breakout",
         "semanticVersion": "1.0.0",
-        "contentSha256": "0a2cac80c7a629eae0a9c1def135ae757a806210545e4d4ca9e5b9884452e72c"
+        "contentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
       },
       "research": {
         "horizon": "swing",
-        "warmupSessions": 260,
-        "legacyContentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
+        "warmupSessions": 260
       }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/rubber-band-reclaim.bt-v1.yaml",
-      "strategyId": "technical.rubber-band-reclaim",
-      "semanticVersion": "1.0.0",
-      "lifecycle": "research",
-      "enabled": true,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 6): Rubber-band reclaim. Stock above rising 50-day SMA (higher than 20 sessions earlier), strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, prior stretch bar within 3 sessions closing both below the lower Bollinger Band and with RSI(2) < 10 with a 48-hour fresh-news veto, trigger bar closing above the prior session high, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260,
-        "legacyContentSha256": "d556e04c828b9c2096be3c2e88ac3da937d076d47dac659f75c4a95e33b953c2"
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/news-orb-swing.bt-v1.yaml",
-      "strategyId": "technical.news-orb-swing",
-      "semanticVersion": "1.0.0",
-      "lifecycle": "research",
-      "enabled": false,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-18/swing-orb-and-vix-gate-proposal.md Option B and docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoint 4): Swing ORB on Tier-1 news. Requires a Tier-1 catalyst (earnings, guidance, fda, contract, upgrade) within 18 hours under a +5-minute conservative receipt delay with FinBERT negative veto (<= -0.15 across the window), opening gap up >= 0.75 * ATR(14)_{D-1}, first-30m (09:30-10:00 NY) RVOL >= 2.0 vs prior 20-session median opening volume, daily close above both 09:30-10:00 NY high and session VWAP, strategy-owned 20-session ADR% >= 2.5% and average daily dollar volume >= $20M, under the SPY/QQQ rising 50-day SMA and FRED VIXCLS sizing gate. Next-open entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260,
-        "legacyContentSha256": "15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2"
-      },
-      "disabledReason": "Superseded by technical.post-earnings-drift@1.0.0."
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/news-orb-swing.bt-v2.yaml",
-      "strategyId": "technical.news-orb-swing",
-      "semanticVersion": "2.0.0",
-      "lifecycle": "research",
-      "enabled": false,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 6 December 2026 (parallel-architecture-quant-ui-review.md Section 2, Post-Earnings Swing v2): Derived from technical.news-orb-swing@1.0.0 with previous-session-close news window (captures Friday AMC earnings on Monday and post-holiday Tuesday reactions), contradictory forward-guidance veto (rejects earnings beats paired with guidance cuts across the window), daily close location value >= 0.55, and MTR-14 initial stop volatility unit (1.0 * MTR-14 stop, 2.5R target) so Day-D's earnings bar does not inflate the initial stop. Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.news-orb-swing",
-        "semanticVersion": "1.0.0",
-        "contentSha256": "15a4a43efd2b65e520603647856f4d4c6fa9c5b3fc383581e504fe12975d26f2"
-      },
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260,
-        "legacyContentSha256": "604e51d64254b1375e63587e6c91e5421fc2dfbce9153af3394436101f0e09d5"
-      },
-      "disabledReason": "Superseded by technical.post-earnings-drift@1.0.0."
     },
     {
       "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakdown.bt-v1.yaml",
@@ -231,47 +50,12 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Short mirror of Bollinger squeeze breakout. Prior session Bollinger band width in lowest 15% of 60 widths, close below 10-session low, RVOL >= 1.5, close in bottom quarter (CLV <= 0.25), strategy-owned ADR% >= 2.5% and dollar volume >= $20M, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing (< 18 refused, 18-22 half risk, > 22 full risk). Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
+      "reason": "Approved 19 November 2026: Short mirror of Bollinger squeeze breakout under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing (< 18 refused, 18-22 half risk, > 22 full risk). Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research and authorized paper-experiment core short.",
       "research": {
         "horizon": "swing",
         "warmupSessions": 260,
         "legacyContentSha256": "2f72d5dff08f71c823c887999cb763f70dfee95eddde13885ca59c8977a205e5"
       }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/news-orb-breakdown.bt-v1.yaml",
-      "strategyId": "technical.news-orb-breakdown",
-      "semanticVersion": "1.0.0",
-      "lifecycle": "research",
-      "enabled": false,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 19 November 2026 (docs/design-review/2026-11-19/swing-8-strategies-and-ui-design.md, Checkpoints 7 & 8): Short Swing ORB on negative Tier-1 news (Option B). Requires negative Tier-1 catalyst (earnings, guidance, fda, downgrade) within 18 hours with +5-minute conservative receipt delay, negative cue or FinBERT < 0, and positive FinBERT veto (>= +0.15 across the window), gap down >= 0.75 * ATR(14)_{D-1}, first-30m RVOL >= 2.0, opening range stays <= session VWAP, daily close below both 09:30-10:00 NY low and session VWAP, strategy-owned ADR% >= 2.5% and dollar volume >= $20M, under bearish SPY/QQQ falling 50-day SMA gate and short FRED VIXCLS sizing. Charges 1.0% annualized short-borrow fee and enforces SEC Rule 201. Next-open short entry, 1.0 ATR(14) stop, 2.5R target, 10-session time exit, as-traded bars. Diagnostic backtest research only.",
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260,
-        "legacyContentSha256": "140f1027c608f3c3509cd98491a498910bb63ea31da378525d3fc638632ad1a0"
-      },
-      "disabledReason": "Disabled superseded short news-ORB variant."
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/news-orb-breakdown.bt-v2.yaml",
-      "strategyId": "technical.news-orb-breakdown",
-      "semanticVersion": "2.0.0",
-      "lifecycle": "research",
-      "enabled": false,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 6 December 2026 (parallel-architecture-quant-ui-review.md Section 2, Post-Earnings Swing v2): Derived from technical.news-orb-breakdown@1.0.0 with previous-session-close news window (captures Friday AMC earnings on Monday and post-holiday Tuesday reactions), contradictory forward-guidance veto (rejects earnings misses paired with guidance raises across the window), short close location value <= 0.40, and MTR-14 initial stop volatility unit (1.0 * MTR-14 stop, 2.5R target) so Day-D's earnings bar does not inflate the initial stop. Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.news-orb-breakdown",
-        "semanticVersion": "1.0.0",
-        "contentSha256": "140f1027c608f3c3509cd98491a498910bb63ea31da378525d3fc638632ad1a0"
-      },
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260,
-        "legacyContentSha256": "8734a6ff97f20b20673b78ca0cd9a3a4a9fe786399718044bc662caba290e83e"
-      },
-      "disabledReason": "Disabled weaker short news-ORB variant."
     },
     {
       "sourcePath": "configs/backtest/strategies/rubber-band-reclaim.bt-v2.yaml",
@@ -280,7 +64,7 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 7 December 2026 (packages-abc-and-system-gaps-design.md Checkpoint 3): Derived from technical.rubber-band-reclaim@1.0.0 with 5-session pre-earnings blackout + exit-before-earnings protection and ATR trailing stop (1.5R activation, 1.5 ATR trail, 20-bar max hold). Diagnostic backtest research only.",
+      "reason": "Approved 7 December 2026: Rubber-band mean-reversion reclaim with combined lower Bollinger + RSI(2) < 10 stretch, 48h no-news veto, 5-session pre-earnings blackout + exit-before-earnings protection, and ATR trailing stop (1.5R activation, 1.5 ATR trail, 20-bar max hold). Diagnostic backtest research only.",
       "derivedFromIdentity": {
         "strategyId": "technical.rubber-band-reclaim",
         "semanticVersion": "1.0.0",
@@ -292,101 +76,13 @@
       }
     },
     {
-      "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v3.yaml",
-      "strategyId": "technical.ema21-trend-pullback",
-      "semanticVersion": "3.0.0",
-      "lifecycle": "research",
-      "enabled": false,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 9 December 2026 (execution-upgrade-ema21v3-and-news-reversal-exit-design.md Checkpoint B): Derived from technical.ema21-trend-pullback@1.1.0 with Stage-2 structure (Close > SMA200, EMA20 > EMA50, rising SMA50), reclaim conviction (CLV >= 0.65, RVOL >= 1.1), close_vs_52w_high_descending ranking, 5-session pre-earnings protection, 1.5x ATR stop, 2.5R target, 10-bar max hold, fill-day stop-only protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R). Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.ema21-trend-pullback",
-        "semanticVersion": "1.1.0",
-        "contentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
-      },
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260
-      },
-      "disabledReason": "Superseded by technical.ema21-trend-pullback@3.1.0 (adds adverse news-reversal exit)."
-    },
-    {
       "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v3.1.yaml",
       "strategyId": "technical.ema21-trend-pullback",
       "semanticVersion": "3.1.0",
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 9 December 2026 (execution-upgrade-ema21v3-and-news-reversal-exit-design.md Checkpoint B): Controlled unconfounded A/B variant identical to technical.ema21-trend-pullback@3.0.0 plus exit_on_adverse_news_reversal: true (FinBERT <= -0.55 within 24h post-entry + price_below_entry_or_prior_low, +5m frozen historical receipt delay). Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.ema21-trend-pullback",
-        "semanticVersion": "1.1.0",
-        "contentSha256": "445cef6d533becfb1a76b87c1d4187a502a9f7bc39b0836fb90271aa72592eec"
-      },
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.1.yaml",
-      "strategyId": "technical.bollinger-squeeze-breakout",
-      "semanticVersion": "1.1.0",
-      "lifecycle": "research",
-      "enabled": false,
-      "admissionProfileId": "bollinger-squeeze-as-traded-research-v1",
-      "reason": "Approved 9 December 2026 (execution-upgrade-ema21v3-and-news-reversal-exit-design.md Checkpoint B): Derived from technical.bollinger-squeeze-breakout@1.0.0 preserving 1.0 ATR stop, 2.5R target, and 10-bar max hold while adding close_vs_52w_high_descending ranking, 5-session pre-earnings protection, fill-day stop-only protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R). Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.bollinger-squeeze-breakout",
-        "semanticVersion": "1.0.0",
-        "contentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
-      },
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260
-      },
-      "disabledReason": "Beaten by technical.bollinger-squeeze-breakout@1.2.0 (3:1 ATR) in 2020, 2023, and May-Oct 2026."
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml",
-      "strategyId": "technical.bollinger-squeeze-breakout",
-      "semanticVersion": "1.2.0",
-      "lifecycle": "research",
-      "enabled": true,
-      "admissionProfileId": "bollinger-squeeze-as-traded-research-v1",
-      "reason": "Approved 9 December 2026 (user 3:1 ATR target A/B request): Identical to technical.bollinger-squeeze-breakout@1.1.0 except target_r_multiple: 3.0 (vs 2.5) to test honestly across 2020, 2022, 2023, and May-Oct 2026 whether 3:1 target outperforms 2.5:1 on a 10-bar hold. Diagnostic backtest research only.",
-      "derivedFromIdentity": {
-        "strategyId": "technical.bollinger-squeeze-breakout",
-        "semanticVersion": "1.0.0",
-        "contentSha256": "ee56bf94bb160cbcd27dbde297cfe38ae366acb0911475d3ecee4f530ef9628d"
-      },
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/post-earnings-drift.bt-v1.yaml",
-      "strategyId": "technical.post-earnings-drift",
-      "semanticVersion": "1.0.0",
-      "lifecycle": "research",
-      "enabled": false,
-      "disabledReason": "Disabled 13 December 2026 after honest 2019-2026 real-data evaluation (PF 0.71, -104.5 pp vs SPY); earnings drift alerts now run via Market Predictor structured Big Double Beat advisory Desk feed.",
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 11 December 2026: Dedicated Post-Earnings Announcement Drift (PEAD) swing long strategy capturing T+1 to T+10 institutional drift after prior-session (post-market / pre-market) earnings beats without holding overnight binary risk. Strict earnings-only catalyst window since prior trading close (+5m receipt delay), contradictory forward-guidance veto, FinBERT negative veto (<= -0.15), opening gap >= 0.50 * ATR(14), first-15m RVOL >= 1.5, daily close above opening-15m high and session VWAP with CLV >= 0.60, ADR% >= 2.0%, dollar volume >= $20M, close_vs_52w_high_descending rank, SPY/QQQ rising 50-day SMA and VIXCLS sizing gate, 1.5 * MTR-14 stop, 3.0R target, 10-bar max hold, fill-day stop protection, and opening-gap entry guards (max chase 0.50R, max adverse 0.35R). Diagnostic backtest research only.",
-      "research": {
-        "horizon": "swing",
-        "warmupSessions": 260
-      }
-    },
-    {
-      "sourcePath": "configs/backtest/strategies/ema21-trend-pullback.bt-v3.2.yaml",
-      "strategyId": "technical.ema21-trend-pullback",
-      "semanticVersion": "3.2.0",
-      "lifecycle": "research",
-      "enabled": true,
-      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 13 December 2026 (strategy-specific-screening-rs-minervini-vcp-design.md Phase 1): Controlled chop-protection A/B variant identical to technical.ema21-trend-pullback@3.0.0 plus regime.require_benchmark_above_ema21: true and regime.min_market_breadth_pct_above_sma50: 50.0 to gate narrow/choppy regimes using causal T-1 market breadth. Diagnostic backtest research only.",
+      "reason": "Approved 9 December 2026: 21-EMA trend pullback with Stage-2 structure, reclaim conviction (CLV >= 0.65, RVOL >= 1.1), close_vs_52w_high_descending ranking, 5-session pre-earnings protection, 1.5x ATR stop, 2.5R target, 10-bar max hold, opening-gap guards, and adverse news-reversal exit (FinBERT <= -0.55 within 24h post-entry + price_below_entry_or_prior_low). Diagnostic backtest research only.",
       "derivedFromIdentity": {
         "strategyId": "technical.ema21-trend-pullback",
         "semanticVersion": "1.1.0",
@@ -404,7 +100,7 @@
       "lifecycle": "research",
       "enabled": true,
       "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
-      "reason": "Approved 13 December 2026 (strategy-specific-screening-rs-minervini-vcp-design.md Phase 1, Option A): Clean causal Minervini Stage-2 VCP contraction breakout strategy. Requires full Stage-2 trend template (Close > SMA50 > SMA150 > SMA200, SMA200 rising 20d, >= 30% above 52w low, within 25% of 52w high), 65/8 progressive contraction <= 0.60x outer base range with base <= 35% and tight range <= 10%, tight volume <= 0.85x 50d avg, close > tight pivot high, contraction-low structural stop <= 8% (initial_stop_mode: swing_low), breakout volume >= 1.4x 50d avg, CLV >= 0.65, ADR% >= 2.0%, ADV >= $20M, close_vs_52w_high_descending ranking, 5-session pre-earnings protection, SPY/QQQ rising 50-SMA + FRED VIX sizing, +1.5R ATR(14) 1.5x trailing stop, 5.0R cap, and 30-bar max hold. Diagnostic backtest research only.",
+      "reason": "Approved 13 December 2026: Clean causal Minervini Stage-2 VCP contraction breakout baseline retained as A/B control while developing Minervini VCP v2 and O'Neil CAN SLIM. Diagnostic backtest research only.",
       "research": {
         "horizon": "swing",
         "warmupSessions": 260

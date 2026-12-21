@@ -12,7 +12,7 @@ namespace TradingFlow.Tests;
 public sealed class BollingerSqueezeRecipeTests
 {
     private static readonly string Root = TestRepository.FindRoot();
-    private const string RecipePath = "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.yaml";
+    private const string RecipePath = "configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml";
 
     // The rank is the share of the look-back widths at or below the previous bar's width; the signal bar is excluded.
     // Widths (upper - lower) / middle x 100 here are 10, 9, ..., 1 for bars 0-9, then a very wide signal bar 10.
@@ -47,7 +47,7 @@ public sealed class BollingerSqueezeRecipeTests
         Assert.Equal("QQQ", strategy.Regime!.NasdaqListingBenchmark);
         Assert.Equal(("SPY", 50, 20, 70), (strategy.Regime!.BenchmarkSymbol, strategy.Regime.SmaPeriod, strategy.Regime.SmaRisingLookbackBars,
             strategy.Regime.RequiredCloses));
-        Assert.Equal((1.0m, 2.5m, 10), (strategy.ExitRules.StopAtrMultiple, strategy.ExitRules.TargetRMultiple, strategy.ExitRules.MaxHoldBars));
+        Assert.Equal((1.0m, 3.0m, 10), (strategy.ExitRules.StopAtrMultiple, strategy.ExitRules.TargetRMultiple, strategy.ExitRules.MaxHoldBars));
     }
 
     // Squeeze fields without the squeeze setup, or the setup without its fields, are refused instead of being ignored.
@@ -70,14 +70,14 @@ public sealed class BollingerSqueezeRecipeTests
         finally { File.Delete(path); }
     }
 
-    // The squeeze and the three restored opening-range versions are research choices without paper/live authorization.
+    // The kept Bollinger squeeze breakout is research-selectable without automatic paper/live authorization, and intraday ORB is absent.
     [Fact]
-    public void Catalog_EnablesTheSqueezeAndRestoredOpeningRangeForResearchOnly()
+    public void Catalog_EnablesTheSqueezeForResearchOnlyAndRemovesOpeningRange()
     {
         var catalog = new StrategyArtifactCatalog(Root, Path.Combine(Root, "configs", "strategy-catalog.json"), new SimpleYamlReader());
         var artifacts = catalog.GetSnapshot().ExecutableArtifacts;
 
-        var squeeze = Assert.Single(artifacts, artifact => artifact.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && artifact.Identity.SemanticVersion == "1.0.0");
+        var squeeze = Assert.Single(artifacts, artifact => artifact.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && artifact.Identity.SemanticVersion == "1.2.0");
         Assert.Null(catalog.GetDisabledReason(squeeze));
         var selectable = catalog.GetSelectable(TradingFlow.Domain.Strategies.StrategySelectionMode.Backtest);
         Assert.Contains(selectable, item => item.Identity == squeeze.Identity);
@@ -85,15 +85,7 @@ public sealed class BollingerSqueezeRecipeTests
         Assert.Empty(catalog.GetSelectable(TradingFlow.Domain.Strategies.StrategySelectionMode.RunPaperShadow));
         Assert.Empty(catalog.GetSelectable(TradingFlow.Domain.Strategies.StrategySelectionMode.RunLive));
 
-        var openingRange = artifacts
-            .Where(artifact => artifact.Identity.StrategyId == "technical.opening-range-breakout").ToArray();
-        Assert.Equal(new[] { "1.2.0", "2.0.0", "2.1.0", "3.0.0" },
-            openingRange.Select(artifact => artifact.Identity.SemanticVersion).Order(StringComparer.Ordinal));
-        Assert.All(openingRange, artifact => {
-            Assert.Null(catalog.GetDisabledReason(artifact));
-            Assert.Contains(selectable, item => item.Identity == artifact.Identity);
-            Assert.False(artifact.ResolvedStrategy.Regime?.UsesVix ?? false);
-        });
+        Assert.DoesNotContain(artifacts, artifact => artifact.Identity.StrategyId == "technical.opening-range-breakout");
     }
 
     // A completed daily snapshot whose Bollinger bands have the given width in percent of the middle band (middle 100).
