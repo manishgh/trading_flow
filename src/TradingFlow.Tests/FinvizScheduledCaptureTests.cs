@@ -11,6 +11,7 @@ using TradingFlow.Contracts.Preparation;
 using TradingFlow.Data.Context;
 using TradingFlow.Data.Market;
 using TradingFlow.Data.ScreenCaptures;
+using TradingFlow.Data.Wishlists;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.ScreenCaptures;
 using TradingFlow.Domain.Wishlists;
@@ -27,24 +28,24 @@ public sealed class FinvizScheduledCaptureTests
     private const string Header = "No.,Ticker,Company,Sector,Industry,Country,Market Cap,P/E,Price,Change,Volume";
     private const string Row = "1,AAA,Alpha,Technology,Software,USA,200,10,20,1%,1000";
     private static readonly DateOnly SessionDate = new(2026, 11, 16);
-    private static readonly DateTimeOffset PlannedAt = new(2026, 11, 16, 14, 0, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset PlannedAt = new(2026, 11, 16, 21, 30, 0, TimeSpan.Zero);
     private static readonly FinvizScreenCaptureOptions Enabled = new(true, true, true, false);
-    private static FinvizPlannedSlot Plan => new(SessionDate, FinvizSlotKind.BeforeOpen, PlannedAt);
+    private static FinvizPlannedSlot Plan => new(SessionDate, FinvizSlotKind.AfterClose, PlannedAt);
 
-    // A spring DST change moves UTC clocks, and an early close moves only that day's after-close slot.
+    // One read a night, 30 minutes after the actual close: DST and an early close move it, and its window ends before the next open.
     [Theory]
-    [InlineData(2026, 3, 6, 16, 14, 21)]
-    [InlineData(2026, 3, 9, 16, 13, 20)]
-    [InlineData(2026, 11, 27, 13, 14, 18)]
-    public void UsesActualNewYorkSessionClocks(int year, int month, int day, int closeHour, int openSlotUtc, int closeSlotUtc)
+    [InlineData(2026, 3, 6, 16, 21)]
+    [InlineData(2026, 3, 9, 16, 20)]
+    [InlineData(2026, 11, 27, 13, 18)]
+    public void ReadsOnceANightAfterTheActualNewYorkClose(int year, int month, int day, int closeHour, int slotHourUtc)
     {
         var date = new DateOnly(year, month, day);
         var session = new PreparationSession(date, true, PreparationCalendarAdapter.Utc(date, new TimeOnly(9, 30)),
             PreparationCalendarAdapter.Utc(date, new TimeOnly(closeHour, 0)));
-        var slots = FinvizScreenCaptureScheduler.PlansFor(session);
-        Assert.Collection(slots,
-            before => Assert.Equal(new DateTimeOffset(year, month, day, openSlotUtc, 0, 0, TimeSpan.Zero), before.PlannedAtUtc),
-            after => Assert.Equal(new DateTimeOffset(year, month, day, closeSlotUtc, 15, 0, TimeSpan.Zero), after.PlannedAtUtc));
+        var slot = Assert.Single(FinvizScreenCaptureScheduler.PlansFor(session));
+        Assert.Equal(FinvizSlotKind.AfterClose, slot.Kind);
+        Assert.Equal(new DateTimeOffset(year, month, day, slotHourUtc, 30, 0, TimeSpan.Zero), slot.PlannedAtUtc);
+        Assert.True(slot.DeadlineUtc < PreparationCalendarAdapter.Utc(date.AddDays(1), new TimeOnly(9, 30)));
         Assert.Empty(FinvizScreenCaptureScheduler.PlansFor(session with { TradingDay = false }));
     }
 
@@ -190,7 +191,7 @@ public sealed class FinvizScheduledCaptureTests
         Assert.Equal("f=cap_smallover", one.Query);
         await db.Catalog.FinishAsync(lease, one, new(FinvizCaptureState.Failed, "HTTP response missing"), default);
 
-        db.Clock.Advance(TimeSpan.FromSeconds(16));
+        db.Clock.Advance(TimeSpan.FromMinutes(5) + TimeSpan.FromSeconds(1));
         await db.Presets.DeleteAsync(first.Id, default);
         await db.Presets.DeleteAsync(deleted.Id, default);
         var two = await db.BeginAsync(lease);
@@ -214,9 +215,9 @@ public sealed class FinvizScheduledCaptureTests
     public async Task NoRetryCanExceedTheAttemptCountOrWindow()
     {
         await using var db = await CaptureDatabase.CreateAsync();
-        var lease = await db.AcquireAsync("one");
+        var lease = await db.AcquireAsync("one", FinvizPlannedSlot.Window);
         var first = await db.CreatePresetAsync("Rate limited");
-        var second = await db.CreatePresetAsync("Three failures");
+        var second = await db.CreatePresetAsync("Always failing");
         await db.Catalog.StageAsync(lease, Plan, await db.Presets.ListAsync(null, default), default);
         var rateLimited = await db.BeginAsync(lease);
         await db.Catalog.FinishAsync(lease, rateLimited,
@@ -227,7 +228,9 @@ public sealed class FinvizScheduledCaptureTests
             var attempt = await db.BeginAsync(lease);
             Assert.Equal(second.Id, attempt.PresetId);
             await db.Catalog.FinishAsync(lease, attempt, new(FinvizCaptureState.Failed, "No response"), default);
-            db.Clock.Advance(TimeSpan.FromSeconds(15));
+            // Waits of 5, 15, 45, 135 and 405 minutes; there is no sixth wait.
+            if (i < SqliteFinvizCaptureCatalog.MaximumAttempts - 1)
+                db.Clock.Advance(TimeSpan.FromMinutes(5 * Math.Pow(3, i)));
         }
         var none = await db.Catalog.TryBeginAsync(lease, Plan, FinvizClient.ScheduledExportFormat,
             FinvizClient.CanonicalizeScheduledSelection, default);
@@ -236,8 +239,8 @@ public sealed class FinvizScheduledCaptureTests
         var exhausted = (await db.Catalog.GetHistoryAsync(second.Id, default)).Latest;
         Assert.Equal(1, limited!.AttemptCount);
         Assert.Contains("retry delay", limited.Reason);
-        Assert.Equal(3, exhausted!.AttemptCount);
-        Assert.Contains("budget was exhausted", exhausted.Reason);
+        Assert.Equal(6, exhausted!.AttemptCount);
+        Assert.Contains("All 6 attempts were used", exhausted.Reason);
     }
 
     // Read the provider delay from the archived response clock so restart preserves the original retry eligibility.
@@ -323,7 +326,9 @@ public sealed class FinvizScheduledCaptureTests
     {
         await using var db = await CaptureDatabase.CreateAsync();
         var preset = await db.CreatePresetAsync("Missed");
-        db.Clock.Advance(TimeSpan.FromMinutes(11));
+        var earlier = await db.AcquireAsync("earlier", TimeSpan.FromSeconds(1));
+        await db.Catalog.OpenScheduleAsync(earlier, SessionDate, default);
+        db.Clock.Advance(FinvizPlannedSlot.Window + TimeSpan.FromMinutes(1));
         await db.ReplaceQueryAsync(preset.Id, "cap_mega");
         using var handler = new TestHandler(_ => throw new InvalidOperationException("A late collector must not fetch the screen."));
         using var client = NewClient(handler, db.Archive);
@@ -334,7 +339,7 @@ public sealed class FinvizScheduledCaptureTests
         var screen = Assert.Single(status.Screens);
         Assert.Equal("Missed", screen.State);
         Assert.Null(screen.LastCaptureAtUtc);
-        Assert.Equal(new DateTimeOffset(2026, 11, 16, 21, 15, 0, TimeSpan.Zero), status.NextSlotAtUtc);
+        Assert.Equal(new DateTimeOffset(2026, 11, 17, 21, 30, 0, TimeSpan.Zero), status.NextSlotAtUtc);
         var row = (await db.Catalog.GetHistoryAsync(preset.Id, default)).Latest;
         Assert.Null(row!.Query);
         Assert.Null(row.PlannedRevisionKnown);
@@ -347,6 +352,92 @@ public sealed class FinvizScheduledCaptureTests
         Assert.Empty(await context.OrderIntents.ToListAsync());
     }
 
+    // A site started hours late still saves last night's list, and a screen saved that evening joins the same night.
+    [Fact]
+    public async Task LateStartOvernightSavesTheListIncludingAScreenSavedThatEvening()
+    {
+        await using var db = await CaptureDatabase.CreateAsync();
+        var early = await db.CreatePresetAsync("Early");
+        var earlier = await db.AcquireAsync("earlier", TimeSpan.FromSeconds(1));
+        await db.Catalog.OpenScheduleAsync(earlier, SessionDate, default);
+        db.Clock.Advance(TimeSpan.FromHours(9));
+        var evening = await db.Presets.SaveAsync("Evening", ScreenerScope.Swing, "cap_mega", default);
+        using var handler = new TestHandler(_ => Task.FromResult(Respond(HttpStatusCode.OK, Header + "\n" + Row)));
+        using var client = NewClient(handler, db.Archive);
+        var scheduler = db.CreateScheduler(client);
+        await scheduler.RunOnceAsync(default);
+        await scheduler.RunOnceAsync(default);
+
+        foreach (var id in new[] { early.Id, evening.Id })
+        {
+            var latest = (await db.Catalog.GetHistoryAsync(id, default)).Latest;
+            Assert.Equal(FinvizCaptureState.Captured, latest!.State);
+            Assert.Equal(SessionDate, latest.SessionDate);
+        }
+        Assert.Equal(2, handler.Requests);
+    }
+
+    // Desk, news and paper read the saved file: the same stocks all night and next day, no request to Finviz, and a paper
+    // run is refused as soon as a newer list is overdue.
+    [Fact]
+    public async Task SavedListServesEveryReaderUntilTheNextNightWithoutAnotherRequest()
+    {
+        await using var db = await CaptureDatabase.CreateAsync();
+        await db.CreatePresetAsync("Price screen");
+        using var handler = new TestHandler(_ => Task.FromResult(Respond(HttpStatusCode.OK, Header + "\n" + Row)));
+        using var client = NewClient(handler, db.Archive);
+        await db.CreateScheduler(client).RunOnceAsync(default);
+        var lists = new ScreenerSyncService(db, new SqliteWishlistRepository(db),
+            new SavedFinvizListReader(db.Catalog, client, db.Archive, new TestCalendar(db.Clock), db.Clock,
+                NullLogger<SavedFinvizListReader>.Instance), NullLogger<ScreenerSyncService>.Instance);
+
+        db.Clock.Advance(TimeSpan.FromHours(20));
+        var shown = await lists.PreviewAsync("Price screen", ScreenerScope.Swing, null, default);
+        Assert.True(shown.Succeeded);
+        Assert.Null(shown.Notice);
+        Assert.Equal(PlannedAt, shown.SyncedAtUtc);
+        var stock = Assert.Single(shown.SymbolDetails);
+        Assert.Equal(("AAA", "Alpha", "Technology", 200m), (stock.Symbol, stock.Company, stock.Sector, stock.MarketCapMillions));
+        Assert.Equal(["AAA"], (await lists.ReadMembershipAsync("f=sh_price_o5", false, default)).Symbols);
+
+        var unsaved = await lists.PreviewAsync("https://elite.finviz.com/screener.ashx?f=cap_mega", ScreenerScope.Swing, null, default);
+        Assert.False(unsaved.Succeeded);
+        Assert.Contains("once a night", unsaved.Notice);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => lists.ReadMembershipAsync("f=cap_mega", false, default));
+
+        // A list that an earlier version saved before the next day's open must not pass as that night's list.
+        await db.CopyAsBeforeOpenAsync(SessionDate.AddDays(1));
+        db.Clock.Advance(TimeSpan.FromHours(4));
+        var outdated = await lists.PreviewAsync("Price screen", ScreenerScope.Swing, null, default);
+        Assert.Equal(["AAA"], outdated.Symbols);
+        Assert.Contains("17 Nov 2026 has not been saved", outdated.Notice);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => lists.ReadMembershipAsync("f=sh_price_o5", false, default));
+        Assert.Equal(1, handler.Requests);
+
+        var payload = Assert.Single(Directory.EnumerateFiles(db.Archive.RootPath, "*.csv", SearchOption.AllDirectories));
+        await File.WriteAllTextAsync(payload, new string('x', Header.Length + Row.Length + 1));
+        Assert.False((await lists.PreviewAsync("Price screen", ScreenerScope.Swing, null, default)).Succeeded);
+    }
+
+    // The repository's strategy screens are added once; one the operator deleted after a night's read stays deleted.
+    [Fact]
+    public async Task StrategyScreensAreAddedOnceAndDeletionIsRespected()
+    {
+        await using var db = await CaptureDatabase.CreateAsync();
+        var path = Path.Combine(FindRepositoryRoot(), "configs", "paper", "strategy-finviz-screens.json");
+        Assert.Equal(6, (await db.Presets.AddStrategyScreensAsync(path, default)).Count);
+        Assert.Empty(await db.Presets.AddStrategyScreensAsync(path, default));
+        var saved = await db.Presets.ListAsync(null, default);
+        Assert.Equal(6, saved.Select(screen => screen.FilterQuery).Distinct().Count());
+        Assert.All(saved, screen => Assert.StartsWith("https://elite.finviz.com/screener.ashx?v=111&f=ind_stocksonly,",
+            FinvizClient.ScreenerPageUrl(screen.FilterQuery)));
+
+        var lease = await db.AcquireAsync("one");
+        await db.Catalog.StageAsync(lease, Plan, saved, default);
+        await db.Presets.DeleteAsync(saved[0].Id, default);
+        Assert.Empty(await db.Presets.AddStrategyScreensAsync(path, default));
+    }
+
     // Multiple offline dates are reconciled in contiguous batches without skipping when today's slots are already closed.
     [Fact]
     public async Task LongDowntimeKeepsOlderMissedSlotsInTheCursor()
@@ -355,7 +446,7 @@ public sealed class FinvizScheduledCaptureTests
         await db.CreatePresetAsync("Offline");
         var firstLease = await db.AcquireAsync("old", TimeSpan.FromSeconds(1));
         await db.Catalog.OpenScheduleAsync(firstLease, SessionDate, default);
-        db.Clock.Advance(TimeSpan.FromDays(11) + TimeSpan.FromHours(8));
+        db.Clock.Advance(TimeSpan.FromDays(12));
         using var handler = new TestHandler(_ => throw new InvalidOperationException("Historical slots cannot make Finviz requests."));
         using var client = NewClient(handler, db.Archive);
         var scheduler = db.CreateScheduler(client);
@@ -363,11 +454,11 @@ public sealed class FinvizScheduledCaptureTests
         await scheduler.RunOnceAsync(default);
         Assert.Equal(SessionDate.AddDays(7), (await db.Catalog.ReadScheduleAsync(default))!.NextUnclosedSessionDate);
         await scheduler.RunOnceAsync(default);
-        Assert.Equal(SessionDate.AddDays(12), (await db.Catalog.ReadScheduleAsync(default))!.NextUnclosedSessionDate);
+        Assert.Equal(SessionDate.AddDays(13), (await db.Catalog.ReadScheduleAsync(default))!.NextUnclosedSessionDate);
 
         await using var context = db.CreateDbContext();
         var slots = await context.FinvizCaptureSlots.AsNoTracking().ToListAsync();
-        Assert.Equal(18, slots.Count);
+        Assert.Equal(9, slots.Count);
         Assert.Equal(9, slots.Select(slot => slot.SessionDate).Distinct().Count());
         Assert.DoesNotContain(slots, slot => slot.SessionDate == new DateOnly(2026, 11, 26));
         Assert.All(slots, slot => Assert.Equal(FinvizCaptureState.Missed, slot.State));
@@ -386,6 +477,14 @@ public sealed class FinvizScheduledCaptureTests
         await db.Catalog.StageAsync(lease, Plan, await db.Presets.ListAsync(null, default), default);
         Assert.Equal(preset.Id, (await db.BeginAsync(lease)).PresetId);
         Assert.Equal("sh_price_o5", Assert.Single(await db.Presets.ListAsync(null, default)).FilterQuery);
+    }
+
+    // Locate the checked-in configuration from the test output folder.
+    private static string FindRepositoryRoot()
+    {
+        var folder = new DirectoryInfo(AppContext.BaseDirectory);
+        while (folder is not null && !File.Exists(Path.Combine(folder.FullName, "TradingFlow.slnx"))) folder = folder.Parent;
+        return folder?.FullName ?? throw new DirectoryNotFoundException("TradingFlow.slnx was not found above the test output.");
     }
 
     // Pin the same canonical selection and hash the catalog supplies in production.
@@ -497,6 +596,20 @@ public sealed class FinvizScheduledCaptureTests
             return preset;
         }
 
+        // Add a saved list as an earlier version left it: read 30 minutes before the given day's open.
+        public async Task CopyAsBeforeOpenAsync(DateOnly sessionDate)
+        {
+            await using var context = CreateDbContext();
+            var saved = await context.FinvizCaptureSlots.AsNoTracking().SingleAsync();
+            var copy = new FinvizCaptureSlot();
+            context.Entry(copy).CurrentValues.SetValues(saved);
+            copy.Id = Guid.NewGuid();
+            copy.SessionDate = sessionDate;
+            copy.Kind = FinvizSlotKind.BeforeOpen;
+            context.Add(copy);
+            await context.SaveChangesAsync();
+        }
+
         // Simulate a concurrent preset edit without mutating the frozen capture record.
         public async Task ReplaceQueryAsync(Guid presetId, string query)
         {
@@ -510,7 +623,7 @@ public sealed class FinvizScheduledCaptureTests
         // Take the exact production shared lease with a deterministic clock.
         public async Task<MarketStreamLease> AcquireAsync(string owner, TimeSpan? duration = null) =>
             await new SqliteMarketStreamLeaseRepository(this, Clock).TryAcquireAsync(
-                SqliteFinvizCaptureCatalog.LeaseResource, owner, duration ?? TimeSpan.FromMinutes(12))
+                SqliteFinvizCaptureCatalog.LeaseResource, owner, duration ?? TimeSpan.FromHours(1))
             ?? throw new InvalidOperationException("The test did not acquire collector ownership.");
 
         // Require one reserved attempt for a test that already established due work.

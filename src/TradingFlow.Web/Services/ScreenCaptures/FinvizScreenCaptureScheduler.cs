@@ -213,22 +213,25 @@ public sealed class FinvizScreenCaptureScheduler(
         await leases.TryRenewAsync(lease.ResourceKey, lease.OwnerId, lease.FencingToken, OwnershipDuration, token)
             ?? throw new FinvizCaptureOwnershipLostException();
 
-    // The exchange adapter has already applied the New York date, actual open/close and DST for this session.
+    // One read a night. The exchange adapter has already applied the New York date, actual close and DST for this session.
     public static IReadOnlyList<FinvizPlannedSlot> PlansFor(PreparationSession session) =>
         !session.TradingDay ? [] :
         [
-            new(session.Date, FinvizSlotKind.BeforeOpen, session.OpenUtc.AddMinutes(-30)),
-            new(session.Date, FinvizSlotKind.AfterClose, session.CloseUtc.AddMinutes(15))
+            new(session.Date, FinvizSlotKind.AfterClose, session.CloseUtc + FinvizPlannedSlot.DelayAfterClose)
         ];
 }
 
 /// <summary>Runs the observational scheduler independently of the order and screener job workers.</summary>
 public sealed class FinvizScreenCaptureHostedService(
-    FinvizScreenCaptureScheduler scheduler, TimeProvider clock, ILogger<FinvizScreenCaptureHostedService> logger) : BackgroundService
+    FinvizScreenCaptureScheduler scheduler, ScreenerPresetService presets, ProjectPaths paths, TimeProvider clock,
+    ILogger<FinvizScreenCaptureHostedService> logger) : BackgroundService
 {
+    private const string StrategyScreensPath = "configs/paper/strategy-finviz-screens.json";
+
     // Poll until host shutdown; an interrupted pass leaves the durable attempt available to the next owner.
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        await AddStrategyScreensAsync(stoppingToken);
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(30), clock);
         do
         {
@@ -241,5 +244,20 @@ public sealed class FinvizScreenCaptureHostedService(
                 logger.LogError(exception, "Scheduled Finviz capture could not finish the collector pass.");
             }
         } while (await timer.WaitForNextTickAsync(stoppingToken));
+    }
+
+    // Put the repository's strategy screens on the desk before the first read; a bad file must not stop the nightly read.
+    private async Task AddStrategyScreensAsync(CancellationToken token)
+    {
+        try
+        {
+            var added = await presets.AddStrategyScreensAsync(paths.ResolveRepositoryPath(StrategyScreensPath), token);
+            if (added.Count > 0)
+                logger.LogInformation("Added strategy screens to the saved Finviz screens: {Screens}.", String.Join(", ", added));
+        }
+        catch (Exception exception) when (!token.IsCancellationRequested)
+        {
+            logger.LogError(exception, "The strategy screens in {Path} could not be added.", StrategyScreensPath);
+        }
     }
 }

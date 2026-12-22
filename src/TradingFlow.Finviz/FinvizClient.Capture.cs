@@ -60,8 +60,9 @@ public sealed partial class FinvizClient
     }
 
     // Search only scheduled manifests in this attempt's UTC date range and require one exact committed receipt.
-    public async Task<FinvizExportObservation?> RecoverScreenerExportAsync(
-        FinvizExportRequest request, RawArchiveOptions archive, CancellationToken cancellationToken)
+    // Pass a list to also receive the stocks in the archived file; nothing is requested from Finviz.
+    public async Task<FinvizExportObservation?> RecoverScreenerExportAsync(FinvizExportRequest request,
+        RawArchiveOptions archive, CancellationToken cancellationToken, List<FinvizScreenerRow>? rows = null)
     {
         RawArchiveReceipt? match = null;
         var lastDate = request.DeadlineUtc.AddMinutes(1).UtcDateTime.Date;
@@ -86,7 +87,7 @@ public sealed partial class FinvizClient
                 match = new RawArchiveReceipt(Path.Combine(directory, manifest.PayloadFileName), path, manifest);
             }
         }
-        return match is null ? null : await ObserveScheduledArchiveAsync(match, request, cancellationToken);
+        return match is null ? null : await ObserveScheduledArchiveAsync(match, request, cancellationToken, rows);
     }
 
     // Stamp dispatch after the shared Finviz queue and record profiling without credential-bearing exception strings.
@@ -240,7 +241,8 @@ public sealed partial class FinvizClient
 
     // Hash the exact committed bytes and treat late, oversized and incomplete receipts explicitly.
     private async Task<FinvizExportObservation> ObserveScheduledArchiveAsync(
-        RawArchiveReceipt receipt, FinvizExportRequest request, CancellationToken cancellationToken)
+        RawArchiveReceipt receipt, FinvizExportRequest request, CancellationToken cancellationToken,
+        List<FinvizScreenerRow>? rows = null)
     {
         var manifest = receipt.Manifest;
         var observation = DescribeReceipt(manifest);
@@ -255,7 +257,7 @@ public sealed partial class FinvizClient
         {
             "oversized" => observation with { Reason = "Finviz response exceeded the 16 MiB ceiling. Only response metadata was retained." },
             "incomplete" => observation with { State = FinvizCaptureState.Partial, Reason = "Finviz response ended before its body could be read in full." },
-            "complete" => InspectScheduledCsv(observation with { CompletePayload = true }, bytes, manifest.ContentType, request.DeadlineUtc),
+            "complete" => InspectScheduledCsv(observation with { CompletePayload = true }, bytes, manifest.ContentType, request.DeadlineUtc, rows),
             _ => observation
         };
     }
@@ -323,13 +325,17 @@ public sealed partial class FinvizClient
                 return observation with { Headers = headers, Reason = "Finviz returned no usable CSV header with a unique Ticker column." };
 
             var relativeVolume = FindHeaderIndexStrict(normalized, "relvolume", "relativevolume", "relvol", "rvol");
+            var company = Array.IndexOf(normalized, "company");
+            var sector = Array.IndexOf(normalized, "sector");
+            var marketCap = Array.IndexOf(normalized, "marketcap");
             var symbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             while (parser.ReadFields() is { } fields)
             {
                 if (fields.Length != normalized.Length || !IsExportTicker(fields[ticker]) || !symbols.Add(fields[ticker].Trim()))
                     return PartialCsv(observation, headers, rows, "Finviz CSV contained an incomplete, invalid or duplicate ticker row.");
                 membershipRows?.Add(new(fields[ticker].Trim().ToUpperInvariant(),
-                    relativeVolume >= 0 ? ParseNullableDecimal(fields[relativeVolume]) : null));
+                    relativeVolume >= 0 ? ParseNullableDecimal(fields[relativeVolume]) : null,
+                    ExportText(fields, company), ExportText(fields, sector), ParseMarketCapMillions(ExportText(fields, marketCap))));
                 rows++;
             }
 
@@ -376,6 +382,10 @@ public sealed partial class FinvizClient
             && value.All(character => Char.IsAsciiLetterOrDigit(character) || character is '.' or '-' or '/' or '^');
     }
 
+    // Read one optional text column; Finviz writes a dash where it has no value.
+    private static string? ExportText(string[] fields, int column) =>
+        column < 0 || fields[column].Trim() is "" or "-" ? null : fields[column].Trim();
+
     // Persist the headers and count of rows that were validated before a malformed record.
     private static FinvizExportObservation PartialCsv(
         FinvizExportObservation observation, string[]? headers, int rows, string reason) =>
@@ -386,6 +396,10 @@ public sealed partial class FinvizClient
 
     // The catalog identity contains only a canonical stock selection, never the authentication query.
     private Uri ScheduledRequestUri(string query) => new(_options.BaseUrl, $"/export?{query}");
+
+    /// <summary>The Finviz web page that shows the same stock selection to a signed-in Elite user; it carries no credential.</summary>
+    public static string ScreenerPageUrl(string query) =>
+        $"https://elite.finviz.com/screener.ashx?v=111&{CanonicalizeScheduledSelection(query).Replace("%2C", ",", StringComparison.Ordinal)}&ft=4";
 
     // Parse the archived HTTP Retry-After header using its original receipt clock for delay values.
     private static DateTimeOffset? ReadRetryAfter(RawArchiveManifest manifest)

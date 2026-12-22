@@ -31,6 +31,10 @@ public sealed class DailyObservationServiceTests
         var result = await Ready(service);
         Assert.Equal("ready", result.State);
         Assert.Equal(1, fixture.Provider.Calls);
+        var readiness = service.Summarize(["AAPL", "MSFT"]);
+        Assert.Equal((1, 2), (readiness.Ready, readiness.Total));
+        Assert.Equal("MSFT", Assert.Single(readiness.NotReady).Symbol);
+        Assert.Equal(1, fixture.Provider.Calls);
         var schedules = fixture.Calendar.Last!.Sessions.ToDictionary(x => x.Date,
             x => new MarketSessionSchedule(x.Date, x.TradingDay,
                 TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(x.OpenUtc, Exchange).DateTime),
@@ -112,6 +116,16 @@ public sealed class DailyObservationServiceTests
         var second = await Ready(service);
         Assert.Equal(new DateOnly(2026, 11, 27), Date(second.Snapshot!.Timestamp));
         Assert.Equal(2, fixture.Provider.Calls);
+
+        // Prices read one minute after the close may still change, so they are read again 30 minutes after it.
+        Assert.Equal(1, service.Summarize(["AAPL"]).Ready);
+        fixture.Clock.Now = new(2026, 11, 27, 18, 30, 0, TimeSpan.Zero);
+        Assert.Equal(0, service.Summarize(["AAPL"]).Ready);
+        Assert.Equal("loading", (await service.GetAsync("AAPL", CancellationToken.None)).State);
+        await Ready(service);
+        fixture.Clock.Now = new(2026, 11, 27, 23, 0, 0, TimeSpan.Zero);
+        Assert.Equal(1, service.Summarize(["AAPL"]).Ready);
+        Assert.Equal(3, fixture.Provider.Calls);
     }
 
     [Fact]

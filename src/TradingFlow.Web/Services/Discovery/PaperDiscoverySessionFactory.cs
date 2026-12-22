@@ -303,7 +303,8 @@ internal sealed class FinvizDiscoverySource(
         timeToLive,
         timeProvider)
 {
-    // Fetch only the frozen selection. A failed receipt grants no new entry authority.
+    // Read last night's saved list for the frozen selection. The observation is dated now because the list stays in force
+    // until the next one is saved; its delivery time is kept as the provider time. An outdated list throws upstream.
     public override async Task<DiscoveryCapture> CaptureAsync(CancellationToken cancellationToken)
     {
         if (!Horizon.Equals("swing", StringComparison.OrdinalIgnoreCase))
@@ -330,7 +331,7 @@ internal sealed class FinvizDiscoverySource(
                 .ToArray()
             : result.Symbols.Select(symbol => new DiscoverySymbolObservation(symbol)).ToArray();
         return CaptureObservations(
-            result.SyncedAtUtc,
+            TimeProvider.GetUtcNow(),
             observations,
             providerTimestampUtc: result.ProviderTimestampUtc ?? result.SyncedAtUtc,
             rawReference: result.RawReference ?? $"finviz:{result.NormalizedQuery}");

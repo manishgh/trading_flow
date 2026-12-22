@@ -4,22 +4,53 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; their history is in git.
 
-**Last updated:** 22 December 2026, late morning Europe/Berlin.
+**Last updated:** 22 December 2026, 20:00 Europe/Berlin.
 
 ## Current state
 
-- Branch `main`, pushed to GitHub on 22 December 2026 at the user's request (up to the unused-code cleanup, `a4b78d0`).
-- **Minervini 2.0.0 is registered for research only in the working tree, not committed:** the strategy file, its catalog
-  entry and four updated test files. The two independent reviews are not done. Results are below.
-- **The local site is not running.** `C:\project\tradingflow-site` (`http://127.0.0.1:10088`) shut down on 20 December at
-  22:00 Berlin time and still holds the 19 December build. Starting it also starts CohortPaper, which is enabled with
-  dry run off and can place paper orders at the next open. Neither the installed build nor the commits can restore
-  missing cohort stops; that code is in the uncommitted CohortPaper work. Ask the user before starting it.
+- Branch `main`, committed and pushed on 22 December 2026 at the user's request: the nightly Finviz lists, the Minervini and
+  O'Neil versions, the PaperExperiment removal and the package updates.
+- **Registered for research only:** Minervini 1.0.0, 1.1.0 and 1.2.0 and O'Neil 1.0.0, 1.1.0 and 1.2.0. The user decides which to
+  keep. Minervini 2.0.0 is removed. The strategy versions, the PaperExperiment removal and the package updates had no
+  independent review; only the nightly Finviz lists did.
+- **The local site runs with trading off** (`http://127.0.0.1:10088`, started 22 December 19:56 Berlin through
+  `C:\project\tradingflow-site\start-news-read-only.ps1`). News, desk, the nightly Finviz read and the price loading are on;
+  CohortPaper and all order buttons are off. The user asked to stop Alpaca orders and is closing the 17 paper positions
+  by hand. Do not turn trading on (`start-site.ps1`) until the user says so.
+- **The installed build** is this commit without the uncommitted paper-trading files listed below.
+  The previous build is in `bin-old`; the 17 December one is in `bin-before-finviz-nightly-20261217`.
+- **Paper account, read-only check at 19:50 Berlin:** 17 long positions, open stops only for ABNB and BDX.
 - **Still uncommitted, waiting for the user:** CohortPaper; the three protection-check changes below; and an earlier
   agent's changes to `AccountReconciliationService`, `PaperJobRecoveryService`, `SqliteOrderIntentRepository` and their
   tests, for which no review or approval was found.
 - The 2024–2025 holdout stays sealed. Monthly baselines for the five active swing strategies are in
   [research/active-swing-baseline.md](research/active-swing-baseline.md).
+
+## Nightly Finviz lists (22 December 2026)
+
+**Approved by the user on 22 December:** one snapshot at 10:30 PM and none before the open; desk, news and paper runs read
+only that list; then load Alpaca prices for every listed stock and show which are ready; add four Minervini and O'Neil
+screens with an "Open in Finviz" link.
+
+- **Timing:** `FinvizPlannedSlot` plans one read 30 minutes after the New York close. A late start may still save until 16
+  hours later (08:30 New York). Six attempts wait 5, 15, 45, 135 and 405 minutes in between.
+- **Reading:** `SavedFinvizListReader` finds the newest after-close list for the same filters and checks the archived file.
+  Desk shows an older list with a warning; Preparation and paper runs refuse it.
+- **News scope "All Finviz stocks"** now means all stocks in the saved screens, not every stock Finviz lists.
+- **Prices:** `NightlyPriceLoader` fills `DailyObservationService` (memory only, up to 2,048 stocks). Prices loaded within 30
+  minutes of the close are loaded again after it. First run on the live site: 426 of 431 stocks ready within a minute.
+- **Screens:** `configs/paper/strategy-finviz-screens.json`; stocks found on 22 December: 80, 49, 25 and 17.
+- **Still read from Finviz outside this list:** `FinvizSectorDirectory` (all stocks once a day, sector labels for Earnings) and
+  the after-close strategy screen's own broad snapshot.
+- **Reviews:** both independent reviews are done; their seven must-fix findings (two reported by both) are fixed and tested.
+- **Checks:** 1,078 affected tests passed, 3 skipped; the two Finviz desk browser tests passed. The rest of the 32 desk
+  browser tests were not finished: the run was stopped to start the site.
+- **Not verified yet:** the first real 22:30 read. Afterwards check that nine lists are saved for 22 December.
+- **Bollinger screens:** added on the user's approval on 22 December, long (54 stocks) and short (19). Finviz cannot measure the
+  squeeze itself, so they only narrow the list. The site was restarted, still with trading off, to load them.
+- **Packages:** 10.0.10 to 10.0.16 and SQLitePCLRaw 2.1.14. Full suite after that update: 4,715 passed, 2 failed (below).
+- **Backtest memory:** the command-line backtests did not set `DOTNET_gcServer=0` and `DOTNET_GCConserveMemory=5` as the
+  site does. Set both and run one version at a time with `worker_count: 1`.
 
 ## Paper stop movement for long strategies (Step 1)
 
@@ -338,15 +369,90 @@ Monthly return on month-opening equity, marked to market / realised. Months not 
 - Tests after registering 2.0.0: 257 selected tests; 255 passed, and the 2 that pinned the old strategy count pass after the
   update. The full suite was not rerun.
 
+## Minervini trials and O'Neil 1.0.0 (22 December 2026, backtests stopped)
+
+User request: improve Minervini, keep only the best version, run O'Neil, add no custom code or test wiring. Everything here
+is strategy files, catalog entries and run settings; the one program change is the final-check fix below, which no strategy uses.
+
+| Version | What changes |
+|---|---|
+| Minervini `1.0.0`, `2.0.0` | Existing versions, for comparison |
+| `2.1.0-base35` | 2.0.0 with the base measured over 35 sessions, not 65 |
+| `2.1.0-base35-trail` | The above plus a stop 3 ATR below the high once up 2R |
+| `2.1.0-base35-calm-trail` | The above plus looser calm-base limits |
+| O'Neil `oneil-canslim@1.0.0` | The 19 December plan's price, volume and market rules; past company fundamentals are not stored |
+
+Why the base length: the depth rule takes the highest high and lowest low of the whole window, so a 65-session window counts the
+advance before the base as depth. It rejected 1,843 of the 2,980 high-volume days that failed the base test in 2026.
+
+**How the winner is chosen, fixed before any of these results was seen:** compare on 2020, 2022 and 2023 with the same screen
+rules. Among versions with at least 20 closed trades there and a positive average result per trade after costs, keep the one
+with the highest average in R (R is the amount risked). If none qualifies, keep the highest average among versions with at least
+10 trades and mark it unproven. 2026 is only a check, because the changes came from looking at it. 2024 to October 2025 stays sealed.
+
+Run files: `V:/trading_flow/data/research/minervini-oneil-comparison-2026-12-22`.
+
+**Final-check fix (user approved, 22 December):** after a run, `BacktestArtifactIntegrity.VerifySemanticContinuityAsync` saved each
+row of its throwaway index in a separate disk write (30-50 rows a second, hours for a 390,000-decision run). It now uses one
+transaction that is never committed. Repeating the check on the published 2.0.0 2026 run took 324 seconds and passed; the old code
+took about 22 minutes. Two independent reviews approved it (plan: wait for that timing and add a duplicate-ID test, both done;
+code: no findings). Tests: 108/108 on the affected classes, then 17/17 with the new duplicate-ID test. Not run: the full suite.
+2020, 2023 and 2026 ran on the build before the fix. 2022 runs on the same build with only `TradingFlow.Backtesting.dll` replaced,
+so its recorded code hash differs although the trading logic is the same.
+
+### New exits to test (user approved, 22 December 2026; written before their backtests)
+
+The user stopped the 2022 run before any result was read and asked to optimise the rules. Replaying the stored entries of
+1.0.0 (Minervini 32, O'Neil 23) with 10 alternative exit sets showed that exits, not entries, cost the most. These exits were chosen on
+2020, 2023 and 2026, so those years cannot confirm them. One 2020 trade (RNG, +8.24R) supplies most of Minervini's 2020 gain.
+
+| Version | Exits (entries, first stop and market rules as in 1.0.0) |
+|---|---|
+| `1.1.0` (both strategies) | 3 ATR trailing stop after +1.5R; sell if still losing after 10 sessions; 50-day exit; no time limit |
+| `1.2.0` (both) | User request: sell everything at +1R; 50-day exit; no trailing stop or 10-session rule |
+
+**Pass rule, replacing the earlier one because 2022 was dropped:** decide only on 2019 and 2021, which were not used to choose
+the exits. For each strategy keep the version with the highest average R per closed trade after costs over those two years, if
+that average is positive and above 1.0.0's. Otherwise keep 1.0.0 and mark it unproven. Fewer than 10 trades means unproven
+either way. The user then cut the test to fewer years, and then stopped every backtest, so
+1.1.0 and 1.2.0 have never completed one. No version is chosen; the user decides which to keep. 2024 to October 2025 stays sealed.
+
+**State at 19:12 on 22 December:** nothing is running. The user then asked for 1.1.0 and 1.2.0 on 2026; both runs started at 18:27 and
+ended without results when the user killed all processes because memory reached 94%. Do not restart them without the user's word,
+and run one version at a time with `worker_count: 1`. Three runs started together, each with several versions and
+`worker_count: 4`, reached 4.9 GB between them on this 15.7 GB computer, which other sessions also use. Minervini 2.0.0 and trials A-C are removed from the files and catalog (user:
+"remove failed versions keep successful ones"). Copies of every tested rule file, the catalog and their SHA-256 values are in
+`V:/trading_flow/data/research/minervini-oneil-comparison-2026-12-22` (`strategies`, `strategies-sha256.txt`). The 2020, 2023 and
+2026 comparison results are written (`cli-backtest-6eb7a821…`, `612be6e4…`, `6780f4ec…` under `V:/tf/r/research-starts`), but
+their final checks were stopped at the user's request, so the registry shows them as unfinished. Trades of those three runs were not
+recalculated from stored prices. The final check can be repeated on them without a new backtest.
+
+**PaperExperiment (`TradingFlow.PaperExperiment.SectorFive20261127`):** stopped on 22 December at the user's request; its files are kept.
+Disabling its Windows startup task needs administrator rights and was refused, so it starts again at the next restart until the user
+disables it. It had been failing every check because its records hold 24 CXW shares and the paper account shows 0. Nothing else ran its code, so the project `src/TradingFlow.PaperExperiment`, its three test files
+and its four install/update scripts in `tools` were deleted (user request; commit `e94939d` still has them). Kept: the saved trades and
+the published program under `data/paper-experiment`, the website reader that shows them (`ExperimentSleeveReadService`), and the separate
+paper-experiment strategy authorization. `docs/operating-boundaries.md` still describes the experiment; changing it needs the user's
+approval. The solution builds with 0 warnings and 151 related tests passed; the packages were updated afterwards
+(see Nightly Finviz lists), and the build's security check passes again.
+
+| Version | 2020: closed trades, average R | 2023 | 2026 (2 Jan-30 Oct) |
+|---|---|---|---|
+| Minervini 1.0.0 | 9, -0.02 | 17, +0.01 | 6, +0.70 |
+| Minervini 2.0.0 (removed) | 2, +0.39 | 4, -1.33 | 2, +1.70 |
+| 2.1.0-base35 and -trail (removed) | 2, -0.39 | 2, -1.03 | 0 |
+| 2.1.0-base35-calm-trail (removed) | 7, -0.62 | 6, +0.31 | 3, +0.49 |
+| O'Neil 1.0.0 | 10, -0.81 | 12, +0.23 | 1, +0.98 |
+
+Costs in these runs: 5 basis points (0.05%) of slippage on every fill as a stand-in for the bid-ask spread, $1 per order, plus SEC and
+FINRA sale fees. No recorded bid-ask quotes are used, and no price impact is charged for trade size.
+
 ## Next actions, in order
 
 
-1. Run Minervini 2.0.0 with unchanged settings on 2020, 2022 and 2023 (user decision). Do not tune it on the 2026 trades.
-2. Two independent reviews of the 2.0.0 change, then commit it; or remove it and record the result if it fails.
-3. Install the reviewed build into `C:\project\tradingflow-site` after 16:15 New York time, after checking
-   account exposure and queued work. Do not start the site without the user's decision.
-4. Draft the `technical.oneil-canslim@1.0.0` parameter file for user approval, then backtest it on the same periods with the
-   holdout sealed, reported monthly and per strategy.
+1. After 22:30 Berlin on 22 December, check the first nightly Finviz read and the price counts on the desk.
+2. Ask the user which Minervini and O'Neil versions to keep. Run 1.1.0 and 1.2.0 on the 2026 prices only when the user asks.
+3. Ask the user what to do with the uncommitted paper-trading changes.
 
 ## Open issues that need their own task
 

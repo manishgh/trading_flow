@@ -17,9 +17,18 @@ public sealed record DailyObservationResult(
     decimal? CompletedSessionGapPercent = null,
     DeskVolatilitySummary? Volatility = null);
 
+/// <summary>How many of a list's stocks have their completed daily prices loaded, and what is wrong with the first 30 others.</summary>
+public sealed record DailyPriceReadiness(int Ready, int Total, IReadOnlyList<DailyPriceGap> NotReady);
+
+/// <summary>One stock without a full set of loaded daily prices and the reason.</summary>
+public sealed record DailyPriceGap(string Symbol, string Detail);
+
 public interface IDailyObservationService
 {
     Task<DailyObservationResult> GetAsync(string symbol, CancellationToken cancellationToken);
+
+    /// <summary>Counts loaded stocks without requesting anything.</summary>
+    DailyPriceReadiness Summarize(IReadOnlyCollection<string> symbols);
 }
 
 public sealed record DailyObservationOptions(
@@ -38,6 +47,7 @@ public sealed record DailyObservationOptions(
 public sealed class DailyObservationService : IDailyObservationService, IDisposable, IAsyncDisposable
 {
     public const int RequiredSessions = 260;
+    private static readonly TimeSpan ClosingPriceDelay = TimeSpan.FromMinutes(30);
     private static readonly TimeZoneInfo Exchange = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
     private readonly Lazy<IMarketDataProvider> provider;
     private readonly IPreparationCalendar calendar;
@@ -111,6 +121,26 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
         }
     }
 
+    /// <summary>Reads the current in-memory state only; stocks nobody has requested yet count as not loaded.</summary>
+    public DailyPriceReadiness Summarize(IReadOnlyCollection<string> symbols)
+    {
+        var gaps = new List<DailyPriceGap>();
+        var now = clock.GetUtcNow();
+        lock (gate)
+        {
+            foreach (var symbol in symbols)
+            {
+                if (!entries.TryGetValue(symbol, out var entry))
+                    gaps.Add(new DailyPriceGap(symbol, "Prices have not been requested yet."));
+                else if (entry.Result.State != "ready")
+                    gaps.Add(new DailyPriceGap(symbol, entry.Result.Detail));
+                else if (entry.ExpiresAt <= now)
+                    gaps.Add(new DailyPriceGap(symbol, "Prices are out of date and wait to be loaded again."));
+            }
+        }
+        return new DailyPriceReadiness(symbols.Count - gaps.Count, symbols.Count, gaps.Take(30).ToArray());
+    }
+
     private async Task WorkAsync()
     {
         var maxBatch = Math.Clamp(options.MaxBatchSize, 1, 50);
@@ -125,7 +155,7 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
 
                 using var timeout = CancellationTokenSource.CreateLinkedTokenSource(stopping.Token);
                 timeout.CancelAfter(options.LoadTimeout ?? TimeSpan.FromSeconds(60));
-                Dictionary<string, (DailyObservationResult Result, DateTimeOffset? NextClose)> outcomes;
+                Dictionary<string, (DailyObservationResult Result, DateTimeOffset? RefreshAt)> outcomes;
                 try
                 {
                     outcomes = batch.Count == 1
@@ -167,7 +197,7 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
                     var now = clock.GetUtcNow();
                     foreach (var entry in batch)
                     {
-                        var (result, nextClose) = outcomes.TryGetValue(entry.Symbol, out var resolved)
+                        var (result, refreshAt) = outcomes.TryGetValue(entry.Symbol, out var resolved)
                             ? resolved
                             : (new DailyObservationResult("unavailable", "Daily history was not returned for this symbol; it will be retried."), (DateTimeOffset?)null);
                         entry.Result = result;
@@ -175,8 +205,8 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
                         entry.ExpiresAt = now + (result.State is "ready" or "insufficient"
                             ? options.ReadyLifetime ?? TimeSpan.FromMinutes(10)
                             : options.RetryLifetime ?? TimeSpan.FromMinutes(1));
-                        if (nextClose is { } close && close < entry.ExpiresAt)
-                            entry.ExpiresAt = close;
+                        if (refreshAt is { } due && due < entry.ExpiresAt)
+                            entry.ExpiresAt = due;
                     }
                 }
             }
@@ -184,8 +214,14 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
         catch (OperationCanceledException) when (stopping.IsCancellationRequested) { }
     }
 
+    // The next moment these prices are out of date: the coming close, or 30 minutes after a close that has just happened,
+    // because late closing trades can still change that day's bar.
+    private static DateTimeOffset? NextRefresh(IEnumerable<PreparationSession> sessions, DateTimeOffset cutoff) => sessions
+        .Where(x => x.TradingDay && x.CloseUtc + ClosingPriceDelay > cutoff)
+        .Select(x => (DateTimeOffset?)(x.CloseUtc > cutoff ? x.CloseUtc : x.CloseUtc + ClosingPriceDelay)).Min();
+
     /// <summary>Loads authoritative completed daily indicators for a batch of symbols in one provider request while isolating per-symbol validation.</summary>
-    private async Task<Dictionary<string, (DailyObservationResult Result, DateTimeOffset? NextClose)>> LoadBatchAsync(
+    private async Task<Dictionary<string, (DailyObservationResult Result, DateTimeOffset? RefreshAt)>> LoadBatchAsync(
         string[] symbols, CancellationToken token)
     {
         var cutoff = clock.GetUtcNow();
@@ -195,13 +231,12 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
         var sessions = ValidateCalendar(schedule, start, today, clock.GetUtcNow());
         var completed = sessions.Values.Where(x => x.TradingDay && x.CloseUtc <= cutoff)
             .OrderBy(x => x.Date).TakeLast(RequiredSessions).ToArray();
-        var nextClose = sessions.Values.Where(x => x.TradingDay && x.CloseUtc > cutoff)
-            .Select(x => (DateTimeOffset?)x.CloseUtc).Min();
+        var refreshAt = NextRefresh(sessions.Values, cutoff);
         if (completed.Length != RequiredSessions)
         {
             return symbols.ToDictionary(
                 s => s,
-                _ => (new DailyObservationResult("unavailable", "The exchange calendar does not cover the daily warm-up window."), nextClose),
+                _ => (new DailyObservationResult("unavailable", "The exchange calendar does not cover the daily warm-up window."), refreshAt),
                 StringComparer.OrdinalIgnoreCase);
         }
 
@@ -239,40 +274,40 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
         {
             if (invalidReason.TryGetValue(sym, out var reason))
             {
-                outcomes[sym] = (new DailyObservationResult("unavailable", reason, ObservedAtUtc: observedAt), nextClose);
+                outcomes[sym] = (new DailyObservationResult("unavailable", reason, ObservedAtUtc: observedAt), refreshAt);
                 continue;
             }
-            outcomes[sym] = BuildObservation(perSymbol[sym], completed, profile, observedAt, nextClose);
+            outcomes[sym] = BuildObservation(perSymbol[sym], completed, profile, observedAt, refreshAt);
         }
         return outcomes;
     }
 
-    private static (DailyObservationResult Result, DateTimeOffset? NextClose) BuildObservation(
+    private static (DailyObservationResult Result, DateTimeOffset? RefreshAt) BuildObservation(
         Dictionary<DateOnly, OhlcvBar> barsByDate,
         PreparationSession[] completed,
         MarketEvidenceProfile profile,
         DateTimeOffset observedAt,
-        DateTimeOffset? nextClose)
+        DateTimeOffset? refreshAt)
     {
         if (!barsByDate.ContainsKey(completed[^1].Date))
-            return (new("unavailable", "The latest completed exchange session is missing from daily history.", ObservedAtUtc: observedAt), nextClose);
+            return (new("unavailable", "The latest completed exchange session is missing from daily history.", ObservedAtUtc: observedAt), refreshAt);
         var bars = barsByDate.OrderBy(x => x.Key).Select(x => x.Value).ToArray();
         var first = barsByDate.Keys.Min();
         if (completed.Any(x => x.Date >= first && !barsByDate.ContainsKey(x.Date)))
-            return (new("unavailable", "Daily history has a gap between completed exchange sessions.", ObservedAtUtc: observedAt), nextClose);
+            return (new("unavailable", "Daily history has a gap between completed exchange sessions.", ObservedAtUtc: observedAt), refreshAt);
         var snapshots = new IndicatorEngine(profile).Compute(bars);
         var current = snapshots[^1];
         decimal? gap = bars.Length >= 2 ? (bars[^1].Open / bars[^2].Close - 1m) * 100m : null;
         var volatility = ComputeVolatility(bars);
         if (bars.Length < RequiredSessions)
             return (new("insufficient", $"{bars.Length}/{RequiredSessions} real completed daily sessions; observation is warming. No pre-listing history is synthesized.",
-                current, ObservedAtUtc: observedAt, CompletedSessionGapPercent: gap, Volatility: volatility), nextClose);
+                current, ObservedAtUtc: observedAt, CompletedSessionGapPercent: gap, Volatility: volatility), refreshAt);
         return (new("ready", $"Completed SIP/all daily indicators through {completed[^1].Date:yyyy-MM-dd}. Select a strategy to evaluate its conditions.",
-            current, observedAt, gap, volatility), nextClose);
+            current, observedAt, gap, volatility), refreshAt);
     }
 
     /// <summary>Loads authoritative completed daily indicators only; selected strategy checks belong to the shared decision kernel.</summary>
-    private async Task<(DailyObservationResult Result, DateTimeOffset? NextClose)> LoadAsync(string symbol, CancellationToken token)
+    private async Task<(DailyObservationResult Result, DateTimeOffset? RefreshAt)> LoadAsync(string symbol, CancellationToken token)
     {
         var cutoff = clock.GetUtcNow();
         var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(cutoff, Exchange).DateTime);
@@ -281,10 +316,9 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
         var sessions = ValidateCalendar(schedule, start, today, clock.GetUtcNow());
         var completed = sessions.Values.Where(x => x.TradingDay && x.CloseUtc <= cutoff)
             .OrderBy(x => x.Date).TakeLast(RequiredSessions).ToArray();
-        var nextClose = sessions.Values.Where(x => x.TradingDay && x.CloseUtc > cutoff)
-            .Select(x => (DateTimeOffset?)x.CloseUtc).Min();
+        var refreshAt = NextRefresh(sessions.Values, cutoff);
         if (completed.Length != RequiredSessions)
-            return (new("unavailable", "The exchange calendar does not cover the daily warm-up window."), nextClose);
+            return (new("unavailable", "The exchange calendar does not cover the daily warm-up window."), refreshAt);
 
         var expected = completed.ToDictionary(x => x.Date);
         var barsByDate = new Dictionary<DateOnly, OhlcvBar>();
@@ -299,18 +333,18 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
                 bar.KnownAtUtc > clock.GetUtcNow() || bar.Timestamp > cutoff ||
                 bar.Open <= 0 || bar.Close <= 0 || bar.Low <= 0 || bar.High < bar.Low ||
                 bar.High < Math.Max(bar.Open, bar.Close) || bar.Low > Math.Min(bar.Open, bar.Close) || bar.Volume < 0)
-                return (new("unavailable", "Daily history has unverified, future, or invalid market evidence."), nextClose);
+                return (new("unavailable", "Daily history has unverified, future, or invalid market evidence."), refreshAt);
             if (!barsByDate.TryAdd(date, bar))
-                return (new("unavailable", "Daily history contains conflicting rows for the same exchange session."), nextClose);
+                return (new("unavailable", "Daily history contains conflicting rows for the same exchange session."), refreshAt);
         }
         token.ThrowIfCancellationRequested();
         var observedAt = clock.GetUtcNow();
         if (!barsByDate.ContainsKey(completed[^1].Date))
-            return (new("unavailable", "The latest completed exchange session is missing from daily history.", ObservedAtUtc: observedAt), nextClose);
+            return (new("unavailable", "The latest completed exchange session is missing from daily history.", ObservedAtUtc: observedAt), refreshAt);
         var bars = barsByDate.OrderBy(x => x.Key).Select(x => x.Value).ToArray();
         var first = barsByDate.Keys.Min();
         if (completed.Any(x => x.Date >= first && !barsByDate.ContainsKey(x.Date)))
-            return (new("unavailable", "Daily history has a gap between completed exchange sessions.", ObservedAtUtc: observedAt), nextClose);
+            return (new("unavailable", "Daily history has a gap between completed exchange sessions.", ObservedAtUtc: observedAt), refreshAt);
         var profile = MarketEvidenceProfile.ProductionDefault.WithSessionSchedules(sessions.ToDictionary(x => x.Key,
             x => new MarketSessionSchedule(x.Key, x.Value.TradingDay,
                 TimeOnly.FromDateTime(TimeZoneInfo.ConvertTime(x.Value.OpenUtc, Exchange).DateTime),
@@ -321,9 +355,9 @@ public sealed class DailyObservationService : IDailyObservationService, IDisposa
         var volatility = ComputeVolatility(bars);
         if (bars.Length < RequiredSessions)
             return (new("insufficient", $"{bars.Length}/{RequiredSessions} real completed daily sessions; observation is warming. No pre-listing history is synthesized.",
-                current, ObservedAtUtc: observedAt, CompletedSessionGapPercent: gap, Volatility: volatility), nextClose);
+                current, ObservedAtUtc: observedAt, CompletedSessionGapPercent: gap, Volatility: volatility), refreshAt);
         return (new("ready", $"Completed SIP/all daily indicators through {completed[^1].Date:yyyy-MM-dd}. Select a strategy to evaluate its conditions.",
-            current, observedAt, gap, volatility), nextClose);
+            current, observedAt, gap, volatility), refreshAt);
     }
 
     /// <summary>

@@ -175,6 +175,10 @@ public sealed class PaperRunUniverseSnapshotResolver(
             {
                 throw new InvalidOperationException(result.Error ?? "Finviz screener resolution failed.");
             }
+            if (result.Notice is { } outdated)
+            {
+                throw new InvalidOperationException(outdated);
+            }
 
             screened = Normalize(result.Symbols);
             normalizedQuery = result.NormalizedQuery;

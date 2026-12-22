@@ -27,6 +27,7 @@
 .watch-technical>div+div{margin-top:2px}
 .watch-technical [data-technical]{white-space:nowrap}
 .watch-trade-buttons button:hover{background:var(--color-neutral-100,var(--watch-panel))}
+.watch-desk .watch-list-status{display:flex;flex-wrap:wrap;gap:2px 14px;padding:2px 10px;font-size:12px}
 .watch-table tbody tr{cursor:pointer}
 .watch-table caption{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .watch-pagination{display:flex;align-items:center;justify-content:space-between;padding:5px 10px;gap:10px;border-top:1px solid var(--watch-line);font-size:11px;color:var(--watch-muted)}

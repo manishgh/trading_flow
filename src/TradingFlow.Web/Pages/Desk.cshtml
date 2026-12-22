@@ -15,6 +15,7 @@
   <h1 class="visually-hidden">Desk</h1>
   <span id="watch-session" class="sr-only">Reading market session…</span>
   <span id="watch-connection" class="sr-only" role="status">Connecting · live quotes</span>
+  <p id="watch-list-status" class="watch-fine watch-list-status" hidden><span id="watch-list-saved"></span><span id="watch-list-prices"></span><a id="watch-list-link" target="_blank" rel="noopener noreferrer" hidden>Open in Finviz ↗</a></p>
   <p id="watch-prepared-source" class="watch-fine" role="status" hidden></p>
   <h2 id="watch-title" class="sr-only">All followed stocks</h2>
   <p id="watch-description" class="sr-only">Active stocks across your stock groups.</p>
@@ -43,7 +44,7 @@
     <label>Symbol<input name="symbol" required maxlength="11" placeholder="AAPL" autocomplete="off" autocapitalize="characters" spellcheck="false" /></label><label>Stock group<select id="watch-add-list" name="wishlistId" required></select></label><button class="btn btn-primary" type="submit">Add stock</button><button class="btn btn-secondary" type="button" id="watch-add-close">Close</button><p role="status" id="watch-add-status"></p>
   </form>
   <form id="watch-import" class="watch-import" hidden>
-    <div><strong>Add a saved Elite screen</strong><p>Copy its Finviz URL here. Only the filters are saved locally; private Elite presets are not automatically synced.</p></div>
+    <div><strong>Add a saved Elite screen</strong><p>Copy its Finviz URL here. Only the filters are saved locally. Its stocks are read from Finviz once a night, 30 minutes after the US close (normally 10:30 PM).</p></div>
     <label>Screen name<input name="name" required maxlength="120" placeholder="My momentum screen" /></label><label>Finviz URL or filters<input name="url" required maxlength="4000" placeholder="https://elite.finviz.com/screener.ashx?f=…" /></label><button class="btn btn-primary" type="submit">Save screen</button><button class="btn btn-secondary" type="button" id="watch-import-close">Close</button><p role="status" id="watch-import-status"></p>
   </form>
   <p id="watch-warning" class="watch-warning" role="status" hidden></p>

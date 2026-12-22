@@ -352,7 +352,10 @@ builder.Services.AddScoped<EarningsViewService>();
 builder.Services.AddSingleton<WarmupServiceClient>();
 builder.Services.AddSingleton<DeskTicketPlanService>();
 builder.Services.AddSingleton<OrderTicketPlanService>();
-builder.Services.AddSingleton(new DailyObservationOptions(ConcurrentLoads: 4, MaxBatchSize: 25));
+// Prices loaded after the nightly Finviz read (16:30 New York) last until about 04:30, are re-read once so overnight splits are
+// included, and then last until the close. A stock whose history cannot be used is asked for again every 15 minutes.
+builder.Services.AddSingleton(new DailyObservationOptions(ConcurrentLoads: 4, CachedSymbols: 2048,
+    ReadyLifetime: TimeSpan.FromHours(12), RetryLifetime: TimeSpan.FromMinutes(15), MaxBatchSize: 25));
 builder.Services.AddSingleton<DailyObservationService>();
 builder.Services.AddSingleton<IDailyObservationService>(sp => sp.GetRequiredService<DailyObservationService>());
 builder.Services.AddSingleton<WishlistDeskService>();
@@ -384,6 +387,7 @@ builder.Services.AddSingleton<OperationalStatusService>();
 builder.Services.AddSingleton<WorkspaceStatusService>();
 builder.Services.AddSingleton<OperationsHealthService>();
 builder.Services.AddScoped<SystemDiagnosticsReadService>();
+builder.Services.AddSingleton<TradingFlow.Web.Services.ScreenCaptures.SavedFinvizListReader>();
 builder.Services.AddSingleton<ScreenerSyncService>();
 builder.Services.AddSingleton<IScreenerSnapshotSource>(services => services.GetRequiredService<ScreenerSyncService>());
 builder.Services.AddSingleton<IPaperRunUniverseSnapshotResolver, PaperRunUniverseSnapshotResolver>();

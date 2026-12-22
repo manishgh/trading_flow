@@ -2,8 +2,8 @@ using System.Web;
 using Microsoft.EntityFrameworkCore;
 using TradingFlow.Data.Context;
 using TradingFlow.Domain.Wishlists;
-using TradingFlow.Engine.Storage;
 using TradingFlow.Finviz;
+using TradingFlow.Web.Services.ScreenCaptures;
 
 namespace TradingFlow.Web.Services.Wishlists;
 
@@ -20,10 +20,10 @@ public enum ScreenerScope
 /// </summary>
 /// <param name="Scope">Swing.</param>
 /// <param name="Name">Operator-facing name: the saved screener, or the query itself.</param>
-/// <param name="NormalizedQuery">The query actually sent to Finviz.</param>
+/// <param name="NormalizedQuery">The filters the list was saved with.</param>
 /// <param name="Symbols">Every symbol the screen returned.</param>
 /// <param name="NotInWishlist">Symbols not already active in the compared wishlist.</param>
-/// <param name="SyncedAtUtc">When the read was taken.</param>
+/// <param name="SyncedAtUtc">When Finviz delivered the list.</param>
 /// <param name="SessionKey">Reserved for provider diagnostics; null for swing.</param>
 /// <param name="Error">Why the read failed, or null when it succeeded.</param>
 public sealed record ScreenerSyncResult(
@@ -46,12 +46,12 @@ public sealed record ScreenerSyncResult(
     /// admission must calculate RVOL from Alpaca market evidence.
     /// </summary>
     public IReadOnlyList<ScreenerSymbolResult> SymbolDetails { get; init; } = [];
-    [System.Text.Json.Serialization.JsonIgnore]
-    public IReadOnlyList<ScreenerSymbolResult> AllSymbolDetails { get; init; } = [];
-
     public DateTimeOffset? ProviderTimestampUtc { get; init; }
 
     public string? RawReference { get; init; }
+
+    /// <summary>Text safe to show beside the list: why it is not the newest one, or why none has been saved yet.</summary>
+    public string? Notice { get; init; }
 
     public static ScreenerSyncResult Failed(ScreenerScope scope, string name, string query, string error) =>
         new(scope, name, query, [], [], DateTimeOffset.UtcNow, null, error);
@@ -82,46 +82,22 @@ public interface IScreenerSnapshotSource
 }
 
 /// <summary>
-/// Reads a Finviz screen and says what it would return, so an operator can see
-/// the result before anything is added to a wishlist.
+/// Says which stocks a Finviz screen contains, from the list saved after the last close. It never contacts Finviz:
+/// the nightly job reads every saved screen once and this class reads those files.
 ///
-/// Four input shapes are accepted and normalised to one query: a catalogued
-/// Finviz signal (<c>signal:code</c>), a full Finviz Elite URL, the name of a
-/// saved screener preset, or a bare query string. They
-/// are the three things an operator actually has to hand, and making the caller
-/// pick between them would only move the guesswork.
-///
-/// Every result is point-in-time evidence and is persisted by the downstream
-/// universe workflow before it can authorize a candidate.
+/// Four input shapes are accepted and normalised to one query: a catalogued Finviz signal (<c>signal:code</c>), a full
+/// Finviz Elite URL, the name of a saved screener preset, or a bare query string. A query that belongs to no saved
+/// screen has no nightly list, so it is refused with an explanation instead of being fetched.
 /// </summary>
-public sealed class ScreenerSyncService : IScreenerSnapshotSource
+public sealed class ScreenerSyncService(IDbContextFactory<TradingFlowDbContext> dbFactory, IWishlistRepository wishlists,
+    SavedFinvizListReader savedLists, ILogger<ScreenerSyncService> logger) : IScreenerSnapshotSource
 {
     private const int MembershipLimit = 250;
-    private readonly IDbContextFactory<TradingFlowDbContext> dbFactory;
-    private readonly IWishlistRepository wishlists;
-    private readonly IRawArchiveWriter rawArchiveWriter;
-    private readonly IConfiguration configuration;
-    private readonly TimeProvider timeProvider;
-    private readonly ILogger<ScreenerSyncService> logger;
-
-    public ScreenerSyncService(
-        IDbContextFactory<TradingFlowDbContext> dbFactory,
-        IWishlistRepository wishlists,
-        IRawArchiveWriter rawArchiveWriter,
-        IConfiguration configuration,
-        TimeProvider timeProvider,
-        ILogger<ScreenerSyncService> logger)
-    {
-        this.dbFactory = dbFactory;
-        this.wishlists = wishlists;
-        this.rawArchiveWriter = rawArchiveWriter;
-        this.configuration = configuration;
-        this.timeProvider = timeProvider;
-        this.logger = logger;
-    }
+    private const string NeverSaved = "No Finviz list has been saved for these filters. Lists are saved once a night, " +
+        "30 minutes after the US market closes (normally 10:30 PM), for your saved screens only. Stock groups shows each screen's last attempt.";
 
     /// <summary>
-    /// Reads the screen and diffs it against <paramref name="wishlistId"/>.
+    /// Reads the saved list and compares it with <paramref name="wishlistId"/>.
     /// Adds nothing: the caller decides whether to import.
     /// </summary>
     public async Task<ScreenerSyncResult> PreviewAsync(
@@ -135,77 +111,44 @@ public sealed class ScreenerSyncService : IScreenerSnapshotSource
             return ScreenerSyncResult.Failed(scope, "No screen", String.Empty, "Paste a Finviz URL, a saved screener name, or a query string.");
         }
 
-        var token = ResolveFinvizToken();
-        if (String.IsNullOrWhiteSpace(token))
-        {
-            return ScreenerSyncResult.Failed(scope, input.Trim(), String.Empty, "FINVIZ_API_KEY is not configured.");
-        }
-
         var (name, query) = await NormalizeAsync(input, scope, cancellationToken);
         if (String.IsNullOrWhiteSpace(query))
         {
             return ScreenerSyncResult.Failed(scope, name, String.Empty, "No screener filter could be read from that input.");
         }
 
-        FinvizScreenerSnapshot snapshot;
-        IReadOnlyList<ScreenerSymbolResult> symbolDetails;
+        SavedFinvizList? list;
         try
         {
-            using var client = new FinvizClient(
-                new HttpClient(),
-                FinvizOptions.CreateDefault() with { AuthToken = token },
-                rawArchiveWriter);
-            snapshot = await client.GetScreenerSnapshotAsync(query, cancellationToken);
-            symbolDetails = snapshot.Rows
-                .Where(row => !String.IsNullOrWhiteSpace(row.Ticker))
-                .Select(row => new ScreenerSymbolResult(
-                    row.Ticker.Trim().ToUpperInvariant(),
-                    row.RelativeVolume, row.Company, row.Sector, row.MarketCapMillions))
-                .GroupBy(row => row.Symbol, StringComparer.OrdinalIgnoreCase)
-                .Select(group => group.Last())
-                .OrderBy(row => row.Symbol, StringComparer.Ordinal)
-                .ToArray();
+            list = await savedLists.ReadAsync(query, cancellationToken);
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
-            logger.LogWarning(exception, "Finviz screener read failed for {Query}.", query);
-            return ScreenerSyncResult.Failed(scope, name, query, $"Finviz read failed: {exception.Message}");
+            logger.LogWarning(exception, "The saved Finviz list could not be read for {Query}.", query);
+            return ScreenerSyncResult.Failed(scope, name, query, "The saved Finviz list could not be read; the site log has the details.");
         }
+        if (list is null)
+            return ScreenerSyncResult.Failed(scope, name, query, NeverSaved) with { Notice = NeverSaved };
 
-        var symbols = symbolDetails.Take(MembershipLimit).Select(row => row.Symbol).ToArray();
-
-        var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (wishlistId is { } id)
+        var details = Describe(list);
+        var symbols = details.Take(MembershipLimit).Select(row => row.Symbol).ToArray();
+        var existing = await ActiveSymbolsAsync(wishlistId, cancellationToken);
+        return new ScreenerSyncResult(scope, name, FinvizClient.CanonicalizeScheduledSelection(query), symbols,
+            symbols.Where(symbol => !existing.Contains(symbol)).ToArray(), list.ReceivedAtUtc, null, null)
         {
-            var wishlist = await wishlists.GetByIdAsync(id, cancellationToken);
-            foreach (var item in wishlist?.Items.Where(item => item.Active) ?? [])
-            {
-                existing.Add(item.Ticker.Trim().ToUpperInvariant());
-            }
-        }
-
-        var result = new ScreenerSyncResult(
-            scope,
-            name,
-            snapshot.NormalizedQuery,
-            symbols,
-            symbols.Where(symbol => !existing.Contains(symbol)).ToArray(),
-            timeProvider.GetUtcNow(),
-            null,
-            null)
-        {
-            AllSymbols = snapshot.Rows.Where(x => !String.IsNullOrWhiteSpace(x.Ticker)).Select(x => x.Ticker.Trim().ToUpperInvariant()).Distinct().Order(StringComparer.Ordinal).ToArray(),
-            TotalCount = snapshot.Rows.Where(x => !String.IsNullOrWhiteSpace(x.Ticker)).Select(x => x.Ticker.Trim().ToUpperInvariant()).Distinct().Count(),
-            SymbolDetails = symbolDetails.Take(MembershipLimit).ToArray(),
-            AllSymbolDetails = symbolDetails,
-            ProviderTimestampUtc = snapshot.ReceivedAtUtc,
-            RawReference = $"finviz:{snapshot.NormalizedQuery}|{snapshot.RawReference}"
+            AllSymbols = details.Select(row => row.Symbol).ToArray(),
+            TotalCount = details.Length,
+            SymbolDetails = details.Take(MembershipLimit).ToArray(),
+            ProviderTimestampUtc = list.ReceivedAtUtc,
+            RawReference = list.ArchiveReference,
+            Notice = list.OutdatedReason
         };
-
-        return result;
     }
 
-    /// <summary>Resolves an alias only at preview and takes the existing bounded membership from one verified receipt.</summary>
+    /// <summary>
+    /// Supplies the stocks a paper run may trade. A missing, empty or outdated list throws, so a failed night grants no
+    /// new entries. The saved screen's name is resolved only at review time.
+    /// </summary>
     public async Task<ScreenerSyncResult> ReadMembershipAsync(
         string input, bool resolveSavedScreen, CancellationToken cancellationToken)
     {
@@ -214,23 +157,36 @@ public sealed class ScreenerSyncService : IScreenerSnapshotSource
             ? await NormalizeAsync(input, scope, cancellationToken, forMembership: true)
             : (input, input);
         var query = FinvizClient.CanonicalizeScheduledSelection(selection);
-        var token = ResolveFinvizToken();
-        if (String.IsNullOrWhiteSpace(token) || String.IsNullOrWhiteSpace(query))
-            throw new InvalidOperationException("Finviz membership requires a stock selection and a configured FINVIZ_API_KEY.");
+        if (String.IsNullOrWhiteSpace(query))
+            throw new InvalidOperationException("Choose a saved Finviz screen or a filter list.");
 
-        using var client = new FinvizClient(new HttpClient(),
-            FinvizOptions.CreateDefault() with { AuthToken = token }, rawArchiveWriter);
-        var snapshot = await client.GetBoundedMembershipAsync(query, timeProvider, cancellationToken);
-        var details = snapshot.Rows.OrderBy(row => row.Ticker, StringComparer.Ordinal)
-            .Take(MembershipLimit).Select(row => new ScreenerSymbolResult(row.Ticker, row.RelativeVolume)).ToArray();
-        return new(scope, name, query, details.Select(row => row.Symbol).ToArray(), [],
-            snapshot.ReceivedAtUtc, null, null)
+        var list = await savedLists.ReadAsync(query, cancellationToken) ?? throw new InvalidOperationException(NeverSaved);
+        if (list.OutdatedReason is { } outdated)
+            throw new InvalidOperationException(outdated);
+        if (list.Rows.Count == 0)
+            throw new InvalidDataException($"The Finviz list saved for {list.SessionDate:d MMM yyyy} contains no stocks.");
+        var details = Describe(list).Take(MembershipLimit).ToArray();
+        return new(scope, name, query, details.Select(row => row.Symbol).ToArray(), [], list.ReceivedAtUtc, null, null)
         {
-            TotalCount = snapshot.Rows.Count,
+            TotalCount = list.Rows.Count,
             SymbolDetails = details,
-            ProviderTimestampUtc = snapshot.ReceivedAtUtc,
-            RawReference = snapshot.RawReference
+            ProviderTimestampUtc = list.ReceivedAtUtc,
+            RawReference = list.ArchiveReference
         };
+    }
+
+    // Order the saved rows by symbol; the file check has already rejected blank and duplicate symbols.
+    private static ScreenerSymbolResult[] Describe(SavedFinvizList list) => list.Rows
+        .OrderBy(row => row.Ticker, StringComparer.Ordinal)
+        .Select(row => new ScreenerSymbolResult(row.Ticker, row.RelativeVolume, row.Company, row.Sector, row.MarketCapMillions))
+        .ToArray();
+
+    // Read the stock group the caller compares against; no group means nothing is already followed.
+    private async Task<HashSet<string>> ActiveSymbolsAsync(Guid? wishlistId, CancellationToken cancellationToken)
+    {
+        var wishlist = wishlistId is { } id ? await wishlists.GetByIdAsync(id, cancellationToken) : null;
+        return (wishlist?.Items ?? []).Where(item => item.Active).Select(item => item.Ticker.Trim().ToUpperInvariant())
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>
@@ -286,12 +242,4 @@ public sealed class ScreenerSyncService : IScreenerSnapshotSource
         var query = trimmed.StartsWith("f=", StringComparison.OrdinalIgnoreCase) ? trimmed[2..] : trimmed;
         return ($"Query {query}", query);
     }
-
-    private string? ResolveFinvizToken() =>
-        Environment.GetEnvironmentVariable("FINVIZ_API_KEY")
-        ?? (OperatingSystem.IsWindows()
-            ? Environment.GetEnvironmentVariable("FINVIZ_API_KEY", EnvironmentVariableTarget.User)
-            : null)
-        ?? configuration["Finviz:ApiKey"];
-
 }

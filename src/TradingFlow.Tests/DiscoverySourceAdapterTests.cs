@@ -1,8 +1,11 @@
 using Moq;
 using System.Text.Json;
+using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Discovery;
 using TradingFlow.Domain.Earnings;
 using TradingFlow.Domain.News;
+using TradingFlow.Domain.Wishlists;
+using TradingFlow.Web.Services;
 using TradingFlow.Web.Services.Discovery;
 using TradingFlow.Web.Services.Wishlists;
 
@@ -16,6 +19,7 @@ public sealed class DiscoverySourceAdapterTests
     {
         var syncedAt = Utc(2026, 8, 27, 14, 0);
         var providerTimestamp = syncedAt.AddSeconds(-2);
+        var readAt = syncedAt.AddHours(16);
         var screener = new Mock<IScreenerSnapshotSource>(MockBehavior.Strict);
         screener
             .Setup(source => source.ReadMembershipAsync(
@@ -46,10 +50,11 @@ public sealed class DiscoverySourceAdapterTests
             TimeSpan.FromMinutes(1),
             TimeSpan.FromMinutes(3),
             screener.Object,
-            new FixedTimeProvider(syncedAt));
+            new FixedTimeProvider(readAt));
 
         var capture = await source.CaptureAsync(default);
 
+        Assert.Equal(readAt, capture.ObservedAtUtc);
         Assert.Equal(providerTimestamp, capture.ProviderTimestampUtc);
         Assert.Equal(
             "finviz:v=111&f=sh_relvol_o2|raw-archive:finviz-snapshot-42",
@@ -77,6 +82,26 @@ public sealed class DiscoverySourceAdapterTests
 
         var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => source.CaptureAsync(default));
         Assert.Equal("Provider unavailable", failure.Message);
+    }
+
+    // A list from an earlier night must reach neither Preparation nor a paper run as if it were the newest one.
+    [Fact]
+    public async Task OutdatedNightlyListIsRefusedByPreparationAndPaper()
+    {
+        var now = Utc(2026, 8, 27, 14, 0);
+        var screener = new Mock<IScreenerSnapshotSource>(MockBehavior.Strict);
+        screener.Setup(source => source.PreviewAsync("f=test-query", ScreenerScope.Swing, null, default))
+            .ReturnsAsync(new ScreenerSyncResult(ScreenerScope.Swing, "Test", "f=test-query", ["AAPL"], [], now.AddDays(-2), null, null)
+                { Notice = "The list for 26 Aug 2026 has not been saved." });
+        var resolver = new UniverseSourceResolver(Mock.Of<IWishlistRepository>(), screener.Object, new FixedTimeProvider(now));
+        var source = new UniverseSourceSelectionRequest(DiscoverySourceKinds.Finviz, "test", Query: "f=test-query");
+
+        foreach (var refused in new[]
+        {
+            await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.ResolveAsync(source, "swing")),
+            await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.ResolvePaperAsync(source, "fixed"))
+        })
+            Assert.Contains("has not been saved", refused.Message);
     }
 
     [Fact]

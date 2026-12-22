@@ -106,6 +106,33 @@ public sealed class ScreenerPresetService
         return existing;
     }
 
+    /// <summary>
+    /// Adds the screens from the repository file that are not saved yet and returns the added names. A name already in use
+    /// is left as the operator has it, and a screen that was read on an earlier night and then deleted is not added again.
+    /// </summary>
+    public async Task<IReadOnlyList<string>> AddStrategyScreensAsync(string path, CancellationToken cancellationToken)
+    {
+        var screens = System.Text.Json.JsonSerializer.Deserialize<StrategyScreen[]>(
+            await File.ReadAllTextAsync(path, cancellationToken), System.Text.Json.JsonSerializerOptions.Web) ?? [];
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var saved = await db.ScreenerPresets.Select(preset => preset.Name).ToListAsync(cancellationToken);
+        var ids = screens.Select(screen => screen.Id).ToArray();
+        var alreadyUsed = await db.FinvizCaptureSlots.Where(slot => ids.Contains(slot.PresetId))
+            .Select(slot => slot.PresetId).Distinct().ToListAsync(cancellationToken);
+        var now = timeProvider.GetUtcNow();
+        var added = screens.Where(screen => !saved.Contains(screen.Name) && !alreadyUsed.Contains(screen.Id)).ToArray();
+        db.ScreenerPresets.AddRange(added.Select(screen => new ScreenerPreset
+        {
+            Id = screen.Id, Name = screen.Name, Category = ScreenerScope.Swing.ToString(),
+            FilterQuery = NormalizeQuery(screen.Filters), CreatedAtUtc = now, UpdatedAtUtc = now
+        }));
+        await db.SaveChangesAsync(cancellationToken);
+        return added.Select(screen => screen.Name).ToArray();
+    }
+
+    // One entry of configs/paper/strategy-finviz-screens.json; the fixed ID recognises a screen that was deleted on purpose.
+    private sealed record StrategyScreen(Guid Id, string Name, string Filters);
+
     public async Task DeleteAsync(Guid presetId, CancellationToken cancellationToken)
     {
         await using var db = await dbFactory.CreateDbContextAsync(cancellationToken);

@@ -16,10 +16,11 @@ public sealed record DeskRow(DeskMembership Membership, AlpacaLatestQuote? Quote
     IndicatorSnapshot? Technical, DeskHolding? Holding, bool HoldingsKnown, IReadOnlyList<DeskArticle> News, DailyObservationResult Observation, AlpacaPreviousClose? PreviousClose = null,
     StockStrategyAssessment? StrategyAssessment = null, DeskNewsSentiment? NewsSentiment = null, AlpacaSessionVolume? SessionVolume = null,
     TickerGuardrail? Guardrail = null);
+/// <param name="Prices">How many stocks in the whole selected list have their daily prices loaded.</param>
 /// <param name="MacroPosture">Market Predictor's Macro 2-of-3 banner; null when Market Predictor is not configured.</param>
 public sealed record DeskSnapshot(DeskSelection Selection, IReadOnlyList<DeskRow> Rows, DeskAccount Account,
     IReadOnlyList<DeskArticle> News, string NewsCoverage, string Session, DateTimeOffset ReadAtUtc, string Feed,
-    MacroPosture? MacroPosture = null);
+    MacroPosture? MacroPosture = null, DailyPriceReadiness? Prices = null);
 
 public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReader account,
     IDailyObservationService daily, NewsFeedService newsFeed, OperationalStatusService operations,
@@ -61,7 +62,8 @@ public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReade
                 Guardrail: guardrailView.ByTicker.GetValueOrDefault(member.Symbol)));
         }
         return new(selection, rows, await accountTask, newsResult.Items.Where(article => article.PublishedAtUtc <= readAt).Take(40).ToArray(), newsResult.Detail,
-            (await sessionTask)?.Session.ToString() ?? "Unknown", readAt, "SIP", guardrailView.Posture);
+            (await sessionTask)?.Session.ToString() ?? "Unknown", readAt, "SIP", guardrailView.Posture,
+            selection.AllSymbols.Count == 0 ? null : daily.Summarize(selection.AllSymbols));
     }
 
     /// <summary>

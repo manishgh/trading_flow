@@ -17,8 +17,8 @@ public sealed class NewsStockSourceService(DeskSources desk)
         new[] {
             new DeskSource("all", "All news / all stocks", "", "All stored stock and market news."),
             new DeskSource("wishlists", "All wishlist stocks", "", "All active ordinary-wishlist stocks, without duplicates."),
-            new DeskSource("finviz", "All Finviz stocks", "", "All stocks returned by the Finviz all-stocks screen."),
-            new DeskSource("wishlists-finviz", "All wishlist + Finviz stocks", "", "Union of all wishlist stocks and Finviz all-stocks results.")
+            new DeskSource("finviz", "All Finviz stocks", "", "All stocks in your saved Finviz lists, without duplicates."),
+            new DeskSource("wishlists-finviz", "All wishlist + Finviz stocks", "", "All wishlist stocks plus all stocks in your saved Finviz lists.")
         }.Concat((await desk.CatalogAsync(token)).Where(x => x.Key != "all" &&
             // Market Predictor shortlists are Desk-only research lists; news scopes stay wishlist/Finviz/earnings based.
             !x.Key.StartsWith(DeskSources.MarketPredictorKeyPrefix, StringComparison.Ordinal))).ToArray();
@@ -43,8 +43,18 @@ public sealed class NewsStockSourceService(DeskSources desk)
             var reporting = (await desk.EarningsGroupAsync(key, token)).Select(x => x.Symbol).ToArray();
             return Selection(reporting, $"{source.Name}: {reporting.Length} stocks. News filtered by these stocks.");
         }
-        var screen = await desk.ReadScreenAsync(source.Query ?? "ind_stocksonly", token);
-        if (!screen.Succeeded) return new([], "Finviz stock source unavailable. Check the provider configuration or connection and retry; the selected scope has not been replaced.", false);
+        if (source.Query is null)
+        {
+            var saved = await desk.ReadSavedScreensAsync(token);
+            if (saved.OldestSavedAtUtc is not { } savedAt)
+                return new([], "No saved Finviz list is available yet. Lists are saved once a night after the close; the selected scope has not been replaced.", false);
+            var union = key == "wishlists-finviz" ? symbols.Concat(saved.Symbols).Distinct(StringComparer.OrdinalIgnoreCase).ToArray() : saved.Symbols;
+            var missing = saved.MissingScreens.Count == 0 ? "" : $" Not included, because no list could be read: {String.Join(", ", saved.MissingScreens)}.";
+            return Selection(union, $"{source.Name}: {union.Count} stocks; {saved.Symbols.Count} come from {saved.ScreenCount - saved.MissingScreens.Count} of {saved.ScreenCount} saved Finviz screens, the oldest list saved {savedAt:yyyy-MM-dd HH:mm:ss} UTC.{missing}",
+                saved.Symbols.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        }
+        var screen = await desk.ReadScreenAsync(source.Query, token);
+        if (!screen.Succeeded) return new([], "The saved Finviz list for this screen is unavailable. " + (screen.Notice ?? "The site log has the details.") + " The selected scope has not been replaced.", false);
         var returned = (screen.AllSymbols.Count > 0 ? screen.AllSymbols : screen.Symbols)
             .Select(x => x.Trim().ToUpperInvariant()).Where(x => x.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (screen.TotalCount > returned.Length)

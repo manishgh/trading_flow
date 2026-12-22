@@ -14,9 +14,11 @@ namespace TradingFlow.Data.ScreenCaptures;
 public sealed class SqliteFinvizCaptureCatalog(IDbContextFactory<TradingFlowDbContext> contexts, TimeProvider clock)
 {
     public const string LeaseResource = "finviz-scheduled-screen-capture";
-    public const int MaximumAttempts = 3;
+    public const int MaximumAttempts = 6;
     private const int ScheduleId = 1;
-    private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(15);
+    // Each wait is three times the one before: 5, 15, 45, 135 and 405 minutes. An outage of several hours still leaves
+    // attempts inside the overnight window.
+    private static TimeSpan RetryDelay(int attemptsMade) => TimeSpan.FromMinutes(5 * Math.Pow(3, attemptsMade - 1));
     private static readonly JsonSerializerOptions ObservationJson = new(JsonSerializerDefaults.Web);
 
     // Return the shared cursor, initializing it to the first enabled New York session date.
@@ -47,7 +49,8 @@ public sealed class SqliteFinvizCaptureCatalog(IDbContextFactory<TradingFlowDbCo
             return true;
         }, token);
 
-    // Stage the known eligible identities without inventing a query before first claim.
+    // Stage the known eligible identities without inventing a query before first claim. While the overnight window is open,
+    // a screen saved after the planned time joins the same night's read; once it has closed, only earlier screens count as missed.
     public Task StageAsync(MarketStreamLease lease, FinvizPlannedSlot plan,
         IReadOnlyList<ScreenerPreset> presets, CancellationToken token) =>
         OwnedWriteAsync(lease, async (db, now) =>
@@ -55,7 +58,8 @@ public sealed class SqliteFinvizCaptureCatalog(IDbContextFactory<TradingFlowDbCo
             if (now < plan.PlannedAtUtc)
                 return false;
             var staged = (await FindSlots(db, plan).Select(slot => slot.PresetId).ToListAsync(token)).ToHashSet();
-            foreach (var preset in presets.Where(p => p.CreatedAtUtc <= plan.PlannedAtUtc && !staged.Contains(p.Id)))
+            var createdBy = now < plan.DeadlineUtc ? now : plan.PlannedAtUtc;
+            foreach (var preset in presets.Where(p => p.CreatedAtUtc <= createdBy && !staged.Contains(p.Id)))
             {
                 db.Add(new FinvizCaptureSlot
                 {
@@ -183,14 +187,14 @@ public sealed class SqliteFinvizCaptureCatalog(IDbContextFactory<TradingFlowDbCo
         if (observation.State == FinvizCaptureState.Partial || previous?.State != FinvizCaptureState.Partial)
             slot.EvidenceAttemptId = attempt.Id;
 
-        var retryAt = now + RetryDelay;
+        var retryAt = now + RetryDelay(slot.AttemptCount);
         if (observation.RetryAfterUtc is { } providerRetry && providerRetry > retryAt)
             retryAt = providerRetry;
         var lastState = observation.State == FinvizCaptureState.Partial || previous?.State == FinvizCaptureState.Partial
             ? FinvizCaptureState.Partial : FinvizCaptureState.Failed;
         slot.Reason = observation.Reason;
         if (slot.AttemptCount >= MaximumAttempts)
-            slot.Reason += " The three-attempt budget was exhausted.";
+            slot.Reason += $" All {MaximumAttempts} attempts were used.";
         else if (observation.RetryAfterUtc >= deadline)
             slot.Reason += " The provider's retry delay extends beyond the capture window.";
         else if (retryAt >= deadline)
@@ -244,6 +248,22 @@ public sealed class SqliteFinvizCaptureCatalog(IDbContextFactory<TradingFlowDbCo
         return new FinvizPresetCaptureHistory(latest,
             await ReadEvidenceAsync(db, latest?.EvidenceAttemptId, token), published,
             await ReadEvidenceAsync(db, published?.PublishedAttemptId, token));
+    }
+
+    // Find the newest after-close list for one canonical stock selection, whichever saved screen asked for it. Lists that an
+    // earlier version saved before the open are skipped: they carry the same date but predate that day's trading.
+    public async Task<PublishedFinvizCapture?> FindLatestPublishedAsync(string canonicalQuery, CancellationToken token)
+    {
+        await using var db = await contexts.CreateDbContextAsync(token);
+        var slot = await db.FinvizCaptureSlots.AsNoTracking()
+            .Where(slot => slot.Query == canonicalQuery && slot.PublishedAttemptId != null && slot.Kind == FinvizSlotKind.AfterClose)
+            .OrderByDescending(slot => slot.SessionDate)
+            .FirstOrDefaultAsync(token);
+        if (slot is null)
+            return null;
+        var attempt = await db.FinvizCaptureAttempts.AsNoTracking()
+            .SingleAsync(attempt => attempt.Id == slot.PublishedAttemptId, token);
+        return new PublishedFinvizCapture(slot.SessionDate, ToRequest(slot, attempt));
     }
 
     // Rebuild the exact persisted request for sending or receipt recovery.
@@ -305,5 +325,8 @@ public sealed class SqliteFinvizCaptureCatalog(IDbContextFactory<TradingFlowDbCo
 public sealed record FinvizPresetCaptureHistory(
     FinvizCaptureSlot? Latest, FinvizExportObservation? LatestEvidence,
     FinvizCaptureSlot? LastPublished, FinvizExportObservation? LastPublishedEvidence);
+
+/// <summary>The market day a saved list belongs to and the exact request that locates its archived file.</summary>
+public sealed record PublishedFinvizCapture(DateOnly SessionDate, FinvizExportRequest Request);
 
 public sealed class FinvizCaptureOwnershipLostException() : InvalidOperationException("The scheduled Finviz collector lease has expired or changed owner.");

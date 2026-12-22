@@ -224,7 +224,7 @@
         clearChartTradePlan();
         syncChart(null);
         el('focus-content').hidden=true;if(el('focus-info'))el('focus-info').hidden=true;if(el('focus-trade'))el('focus-trade').hidden=true;if(el('focus-controls'))el('focus-controls').hidden=true;if(el('inspector-body'))el('inspector-body').hidden=true;if(el('inspector-empty'))el('inspector-empty').hidden=false;text('symbol','Choose a stock');text('name','Select a row to inspect its news, technicals and holding.');
-        el('retry').hidden=true;text('connection','Connecting · live quotes');el('warning').hidden=true;renderMacroPosture(null);el('empty').hidden=false;el('empty').querySelector('strong').textContent='Loading stocks…';
+        el('list-status').hidden=true;el('retry').hidden=true;text('connection','Connecting · live quotes');el('warning').hidden=true;renderMacroPosture(null);el('empty').hidden=false;el('empty').querySelector('strong').textContent='Loading stocks…';
         text('count','— stocks');el('news-list').replaceChildren();
         const source=catalog.find(x=>x.key===el('source').value);text('title',source?.name||'All followed stocks');text('description',source?.description||'');
         const url=new URL(location.href);
@@ -247,6 +247,7 @@
             text('session',({Regular:'Regular market',RegularMarket:'Regular market',Premarket:'Premarket',PreMarket:'Premarket',Postmarket:'Postmarket',PostMarket:'Postmarket',AfterHours:'After hours',Overnight:'Overnight',ClosedWeekend:'Market closed',Closed:'Market closed'})[snapshot.session]||snapshot.session.replace(/([a-z])([A-Z])/g,'$1 $2'));
             const warnings=[];
             if(snapshot.selection.error)warnings.push(snapshot.selection.error);
+            if(snapshot.selection.listNotice)warnings.push(snapshot.selection.listNotice);
             page=snapshot.selection.page||0;
             const pageCount=snapshot.selection.pageCount||1;
             text('page',`Page ${page+1} of ${pageCount}`);
@@ -255,8 +256,8 @@
             if(!snapshot.account.available)warnings.push(snapshot.account.detail);
             text('warning',warnings.join(' '));el('warning').hidden=!warnings.length;
             renderMacroPosture(snapshot.macroPosture);
-            const screened=snapshot.selection.screenedAtUtc?' · Finviz snapshot '+when(snapshot.selection.screenedAtUtc)+' · refreshes each minute':'';
-            text('description',snapshot.selection.source.description+screened);
+            text('description',snapshot.selection.source.description);
+            renderListStatus(snapshot);
             if(selected&&!snapshot.rows.some(x=>x.membership.symbol===selected)) selected=null;
             applyCurrentAssessments();
             const returned=restore;
@@ -275,6 +276,16 @@
         });
         const unavailable=()=>{if(version!==generation)return;connected=false;el('retry').hidden=false;text('connection','Disconnected · reconnecting; displayed observations may be stale');if(!snapshot){el('empty').querySelector('strong').textContent='Market view unavailable';el('empty').querySelector('p').textContent='Check your connection or select another source. Reconnecting automatically.';}ageRows();renderFocus();};
         stream.onerror=unavailable;stream.addEventListener('unavailable',unavailable);
+    }
+    // Say when the Finviz list was saved, how many of its stocks have prices loaded, and link to the same filters on Finviz.
+    function renderListStatus(view){
+        const saved=view.selection.screenedAtUtc,prices=view.prices,link=view.selection.source.finvizUrl;
+        const waiting=prices?.notReady||[],missing=prices?prices.total-prices.ready:0;
+        text('list-saved',saved?'Finviz list saved '+when(saved):'');
+        text('list-prices',prices?`Prices ready: ${prices.ready} of ${prices.total}`+(waiting.length?` · not ready: ${waiting.slice(0,8).map(x=>x.symbol).join(', ')}${missing>8?' and '+(missing-8)+' more':''}`:''):'');
+        el('list-prices').title=waiting.map(x=>x.symbol+': '+x.detail).join('\n');
+        el('list-link').hidden=!link;if(link)el('list-link').href=link;else el('list-link').removeAttribute('href');
+        el('list-status').hidden=!saved&&!prices&&!link;
     }
     function patchRow(row){const node=rowNodes.get(row.membership.symbol);if(node){updateStockRow(node,row);ageStockRow(node,row);}}
     // Keep API errors and durable progress explicit; all decision calculations stay on the server.

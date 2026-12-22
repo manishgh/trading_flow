@@ -3,10 +3,10 @@ import {signIn,signInAsAdmin} from './sign-in.js';
 import http from 'node:http';
 import {randomUUID} from 'node:crypto';
 const id='11111111-1111-1111-1111-111111111111';
-const sources=[{key:'all',name:'All followed stocks',group:'',description:'Across your stock groups'},{key:'wishlist:'+id,name:'Core',group:'My stock groups',description:'Observed'},{key:'swing:trend',name:'Established trends',group:'Finviz lists',description:'Discovery only'},{key:'saved:one',name:'My Elite momentum',group:'Finviz lists',description:'Locally imported'}];
+const sources=[{key:'all',name:'All followed stocks',group:'',description:'Across your stock groups'},{key:'wishlist:'+id,name:'Core',group:'My stock groups',description:'Observed'},{key:'swing:trend',name:'Established trends',group:'Finviz lists',description:'Discovery only'},{key:'saved:one',name:'My Elite momentum',group:'Finviz lists',description:'Locally imported',finvizUrl:'https://elite.finviz.com/screener.ashx?v=111&f=cap_mega&ft=4'}];
 // Feed the UI explicit completed daily SMA fixture values through its ordinary snapshot shape.
 function row(symbol,{held=false,stale=false,followed=true}={}){return {membership:{symbol,name:symbol==='AAPL'?'Apple Inc.':symbol,wishlists:followed?[{id,name:'Core',observed:true}]:[]},quote:{midPrice:200,bidPrice:199.95,askPrice:200.05,timestamp:new Date(Date.now()-(stale?3600000:2000)).toISOString()},quoteFreshness:stale?'stale':'current',previousClose:{close:198,sessionDate:'2026-09-24'},technical:{sma10:197.25,sma20:195.50,sma50:190.25,sma200:180.75,rsi:58.2,ema20:198,ema50:190,ema200:180,atr:4.2,relativeVolume:1.3,timeframe:'1d',timestamp:'2026-09-25T20:00:00Z',dataFeed:'sip'},observation:{state:'ready',detail:'260 completed daily sessions',evaluation:{shouldAlert:false,reason:'Participation below watch threshold',sourceBarTimestampUtc:'2026-09-25T20:00:00Z'}},holding:held?{symbol,quantity:10,averageEntry:180,costBasis:1800,marketValue:2000,unrealizedPl:200}:null,holdingsKnown:true,sessionVolume:{ticker:symbol,volume:1250000,barTimestamp:new Date(Date.now()-60000).toISOString(),sessionDate:new Intl.DateTimeFormat('en-CA',{timeZone:'America/New_York',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date()),asOfUtc:new Date().toISOString(),feed:'sip'},newsSentiment:{positive:2,negative:2,neutral:1,unscored:3,available:true,windowStartUtc:new Date(Date.now()-3600000).toISOString(),asOfUtc:new Date().toISOString()},news:[{headline:symbol+' company update',url:'https://example.org/news/'+symbol,provider:'Fixture news',symbols:[symbol],publishedAtUtc:new Date().toISOString()}]};}
-function snapshot(source){const rows=source==='all'?[row('AAPL',{held:true}),row('MSFT',{stale:true}),row('NVDA')]:[row('TSLA',{followed:false})];return {selection:{source:sources.find(x=>x.key===source)||sources[0],totalCount:rows.length,screenedAtUtc:source==='all'?null:new Date().toISOString(),error:null},rows,account:{available:true,detail:'Alpaca paper account · broker unrealized P&L',readAtUtc:new Date().toISOString()},news:rows.flatMap(x=>x.news),newsCoverage:'Matched stored news · historical coverage may be incomplete.',session:'Regular',readAtUtc:new Date().toISOString(),feed:'SIP'};}
+function snapshot(source){const rows=source==='all'?[row('AAPL',{held:true}),row('MSFT',{stale:true}),row('NVDA')]:[row('TSLA',{followed:false})];return {selection:{source:sources.find(x=>x.key===source)||sources[0],totalCount:rows.length,screenedAtUtc:source==='all'?null:new Date().toISOString(),error:null,listNotice:source==='saved:one'?'This list is from 21 Dec 2026. The list for 22 Dec 2026 has not been saved.':null},prices:source==='saved:one'?{ready:1,total:2,notReady:[{symbol:'TSLA',detail:'Loading completed daily history…'}]}:null,rows,account:{available:true,detail:'Alpaca paper account · broker unrealized P&L',readAtUtc:new Date().toISOString()},news:rows.flatMap(x=>x.news),newsCoverage:'Matched stored news · historical coverage may be incomplete.',session:'Regular',readAtUtc:new Date().toISOString(),feed:'SIP'};}
 let fixtureServer,fixtureUrl,paused=false,quoteView=null;const connections=new Set();
 test.beforeAll(async()=>{
  fixtureServer=http.createServer((req,res)=>{res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-store','Access-Control-Allow-Origin':'*'});res.flushHeaders();connections.add(res);if(quoteView)res.write('event: view\ndata: '+JSON.stringify(quoteView)+'\n\n');
@@ -321,10 +321,24 @@ test('uncertain strategy response retries the original key before an explicit co
  await page.locator('#watch-strategy-refresh').click();
  await expect.poll(()=>keys.length).toBe(3);expect(keys[2]).not.toBe(keys[0]);expect(accepted.size).toBe(2);
 });
+// A saved Finviz screen shows when its list was saved, how many stocks have prices, and a link to the same filters.
+test('saved Finviz list shows its save time, price readiness and Finviz link',async({page})=>{
+ await fixture(page);await signIn(page);await page.goto('/Desk');await expect(page.locator('#watch-rows tr')).toHaveCount(3);
+ await expect(page.locator('#watch-list-link')).toBeHidden();
+ await page.locator('#watch-source').selectOption('saved:one');
+ const status=page.locator('#watch-list-status');
+ await expect(status).toContainText('Finviz list saved');
+ await expect(status).toContainText('Prices ready: 1 of 2 · not ready: TSLA');
+ await expect(page.locator('#watch-list-prices')).toHaveAttribute('title','TSLA: Loading completed daily history…');
+ await expect(page.locator('#watch-list-link')).toHaveAttribute('href','https://elite.finviz.com/screener.ashx?v=111&f=cap_mega&ft=4');
+ await expect(page.locator('#watch-warning')).toContainText('has not been saved');
+ for(const width of [390,1280]){await page.setViewportSize({width,height:800});expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);}
+ await page.screenshot({path:'../../.tmp/ui-desk-list-status.png'});
+});
 test('real source API accepts sanitized Elite filters and rejects missing CSRF',async({page})=>{
  await signIn(page);await page.goto('/Desk');await expect(page.locator('#watch-source')).toContainText('All followed stocks');await expect(page.locator('#watch-connection')).toContainText(/current quotes|no stocks in this view/);
  const result=await page.evaluate(async()=>{const csrf=await fetch('/api/auth/csrf').then(r=>r.json());const name='UI saved '+crypto.randomUUID();const payload={name,url:'https://elite.finviz.com/screener.ashx?f=ta_sma50_pa&auth=not-a-real-secret'};const rejected=await fetch('/api/desk/screens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const saved=await fetch('/api/desk/screens',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-TOKEN':csrf.requestToken},body:JSON.stringify(payload)});const entry=await saved.json();const sources=await fetch('/api/desk/sources').then(r=>r.json());return {rejected:rejected.status,saved:saved.status,screen:sources.find(x=>x.key===entry.key)};});
- expect(result.rejected).toBe(400);expect(result.saved).toBe(200);expect(result.screen.query).toBe('ta_sma50_pa');expect(result.screen.group).toBe('Finviz lists');
+ expect(result.rejected).toBe(400);expect(result.saved).toBe(200);expect(result.screen.query).toBe('ta_sma50_pa');expect(result.screen.group).toBe('Saved screens');
 });
 // A signed-in reader follows the direct card link to the same empty-workflow setup controls.
 test('Desk links directly to Preparation and preserves keyboard setup focus', async({page})=>{

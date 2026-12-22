@@ -122,7 +122,10 @@ public sealed class UniverseSourceResolver(
         {
             throw new InvalidOperationException(result.Error ?? "Finviz swing screen failed.");
         }
-        var observed = result.SyncedAtUtc.ToUniversalTime();
+        if (result.Notice is { } outdated)
+            throw new InvalidOperationException(outdated);
+        // The nightly list stays in force until the next one is saved, so it is observed now and dated by its delivery time.
+        var observed = timeProvider.GetUtcNow().ToUniversalTime();
         var symbols = result.SymbolDetails.Count > 0
             ? result.SymbolDetails.Select(item => new DiscoverySymbolObservation(
                 item.Symbol,

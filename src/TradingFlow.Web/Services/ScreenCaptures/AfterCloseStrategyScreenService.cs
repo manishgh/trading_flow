@@ -4,6 +4,7 @@ using TradingFlow.Application.Preparation;
 using TradingFlow.Contracts.Preparation;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Research;
+using TradingFlow.Domain.ScreenCaptures;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Storage;
@@ -27,7 +28,7 @@ public sealed partial class AfterCloseStrategyScreenService(
 {
     public const string DefaultCatalogRelativePath = "configs/paper/strategy-screening-profiles.json";
     private const int AlpacaHistoryCalendarDays = 400;
-    private static readonly TimeSpan PostCloseDelay = TimeSpan.FromMinutes(15);
+    private static readonly TimeSpan PostCloseDelay = FinvizPlannedSlot.DelayAfterClose;
     private static readonly TimeSpan FailureRetryCooldown = TimeSpan.FromMinutes(10);
     private readonly SemaphoreSlim runLock = new(1, 1);
     private (DateOnly Target, DateTimeOffset CompletedAt)? lastRetryableAttempt;

@@ -43,6 +43,7 @@ public static class RuntimeHostedServiceRegistration
             services.AddSingleton<FinvizScreenCaptureScheduler>();
             services.AddHostedService<FinvizScreenCaptureHostedService>();
             services.AddHostedService<AfterCloseStrategyScreenHostedService>();
+            services.AddHostedService<NightlyPriceLoader>();
         }
         return services;
     }

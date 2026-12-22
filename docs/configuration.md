@@ -55,7 +55,7 @@ to confirm or execute a daily-primary swing setup.
 ## Universe
 
 Backtest and paper runs resolve symbols from a persisted wishlist and, when enabled,
-current Finviz discovery. Generated run snapshots contain the resolved symbols and
+the saved nightly Finviz list. Generated run snapshots contain the resolved symbols and
 source provenance for audit; they are not reusable ticker-list configuration.
 
 ```yaml
@@ -65,6 +65,14 @@ universe:
 
 The Web/API layer resolves the selected wishlist at run creation. Finviz membership
 is discovery evidence only and never bypasses strategy admission.
+
+With `TRADINGFLOW_ENABLE_FINVIZ_SCREEN_CAPTURE=true`, every saved screen is read from Finviz
+once a night, 30 minutes after the New York close, and stored under `raw` in the data folder.
+Desk, News, wishlist import and paper runs read that file; they never ask Finviz for a screen.
+A paper run is refused when the newest due list is missing. The Minervini, O'Neil and Bollinger screens in
+`configs/paper/strategy-finviz-screens.json` are added to the saved screens at startup; a name
+already in use is left alone, and a screen deleted after its first nightly read stays deleted.
+Daily Alpaca prices for every listed stock are then loaded into memory, up to 2,048 stocks.
 
 ### Saved-plan group order and daily eligibility (9 November 2026)
 

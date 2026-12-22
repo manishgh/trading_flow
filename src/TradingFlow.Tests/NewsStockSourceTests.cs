@@ -44,7 +44,7 @@ public sealed class NewsStockSourceTests
         Assert.Equal(expected.Split(','), result.Items.Select(x => x.Ticker).OrderBy(x => x).ToArray());
         Assert.Equal(expected.Split(',').Length, result.TotalMatching);
         f.Account.VerifyNoOtherCalls();
-        if (key != "wishlists") Assert.Contains("Finviz returned 551", result.Message);
+        if (key != "wishlists") Assert.Contains("551 come from 1 of 1 saved Finviz screens", result.Message);
     }
 
     [Fact]
@@ -207,7 +207,7 @@ public sealed class NewsStockSourceTests
         Assert.Equal(553,first.Total);
         Assert.Equal(6,last.Page);Assert.Equal(53,last.Items.Count);
         Assert.Equal("F549",Assert.Single(NewsStockSourceService.Page(selection," f549 ",1).Items).Symbol);
-        f.Provider.Verify(x=>x.PreviewAsync("ind_stocksonly",ScreenerScope.Swing,null,It.IsAny<CancellationToken>()),Times.Once);
+        f.Provider.Verify(x=>x.PreviewAsync("ta_sma50_pa",ScreenerScope.Swing,null,It.IsAny<CancellationToken>()),Times.Once);
         await f.Query.QueryAsync(new(), new(new ClaimsIdentity()), default);
         Assert.Null(f.Query.StockSelection);
     }

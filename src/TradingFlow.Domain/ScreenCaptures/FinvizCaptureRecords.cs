@@ -1,5 +1,6 @@
 namespace TradingFlow.Domain.ScreenCaptures;
 
+/// <summary>When a list was saved. Only AfterClose is still planned; BeforeOpen stays so older saved rows can be read.</summary>
 public enum FinvizSlotKind { BeforeOpen, AfterClose }
 
 public enum FinvizCaptureState { Pending, Captured, VerifiedEmpty, Partial, Failed, Missed }
@@ -53,7 +54,14 @@ public sealed class FinvizCaptureSchedule
 
 public sealed record FinvizPlannedSlot(DateOnly SessionDate, FinvizSlotKind Kind, DateTimeOffset PlannedAtUtc)
 {
-    public static readonly TimeSpan Window = TimeSpan.FromMinutes(10);
+    /// <summary>The nightly read starts 30 minutes after the exchange closes, normally 16:30 New York (22:30 Berlin).</summary>
+    public static readonly TimeSpan DelayAfterClose = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// A host that starts late may still save the list overnight. Sixteen hours after 16:30 is 08:30 New York, so no
+    /// attempt can reach the next 09:30 open.
+    /// </summary>
+    public static readonly TimeSpan Window = TimeSpan.FromHours(16);
 
     public DateTimeOffset DeadlineUtc => PlannedAtUtc + Window;
 }

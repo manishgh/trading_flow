@@ -1,0 +1,32 @@
+[
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1101",
+    "name": "Minervini - price trend",
+    "filters": "ind_stocksonly,cap_smallover,sh_price_o15,sh_avgvol_o1000,ta_sma50_pa,ta_sma200_sb50,ta_highlow52w_0to15-bhx,ta_perf_52w50o"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1102",
+    "name": "Minervini - growing companies",
+    "filters": "ind_stocksonly,cap_smallover,sh_price_o15,sh_avgvol_o500,ta_sma50_pa,ta_sma200_sb50,ta_highlow52w_0to15-bhx,fa_epsqoq_o25,fa_epsyoy_o25,fa_salesqoq_o25"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1103",
+    "name": "O'Neil - growing companies",
+    "filters": "ind_stocksonly,cap_smallover,sh_price_o15,sh_avgvol_o500,ta_sma50_pa,ta_sma200_sb50,ta_highlow52w_0to15-bhx,fa_epsqoq_o25,fa_epsyoy_o25,fa_salesqoq_o25,fa_roe_o15,sh_instown_o10"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1104",
+    "name": "O'Neil - near breakout",
+    "filters": "ind_stocksonly,cap_smallover,sh_price_o15,sh_avgvol_o500,ta_sma50_pa,ta_sma200_sb50,ta_highlow52w_0to10-bhx,fa_epsqoq_o25,fa_epsyoy_o25,fa_salesqoq_o25,fa_roe_o15,sh_instown_o10"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1105",
+    "name": "Bollinger - near 20-day high (long)",
+    "filters": "ind_stocksonly,cap_largeover,sh_price_o20,sh_avgvol_o1000,ta_volatility_mo3,ta_highlow20d_b0to3h"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1106",
+    "name": "Bollinger - near 20-day low (short)",
+    "filters": "ind_stocksonly,cap_largeover,sh_price_o20,sh_avgvol_o1000,ta_volatility_mo3,ta_highlow20d_a0to3h"
+  }
+]

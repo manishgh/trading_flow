@@ -9,7 +9,18 @@ using TradingFlow.Web.Services.Wishlists;
 
 namespace TradingFlow.Web.Services.Desk;
 
-public sealed record DeskSource(string Key, string Name, string Group, string Description, string? Query = null);
+public sealed record DeskSource(string Key, string Name, string Group, string Description, string? Query = null)
+{
+    /// <summary>The Finviz page showing the same filters, so the stocks stay reachable when the nightly save failed.</summary>
+    public string? FinvizUrl => Query is null ? null : TradingFlow.Finviz.FinvizClient.ScreenerPageUrl(Query);
+}
+
+/// <summary>Every stock in the saved nightly Finviz lists together.</summary>
+/// <param name="ScreenCount">How many saved screens exist.</param>
+/// <param name="MissingScreens">Saved screens without a readable list; their stocks are not included.</param>
+/// <param name="OldestSavedAtUtc">Delivery time of the oldest list used, or null when none could be read.</param>
+public sealed record SavedScreenStocks(IReadOnlyList<string> Symbols, int ScreenCount,
+    IReadOnlyList<string> MissingScreens, DateTimeOffset? OldestSavedAtUtc);
 
 /// <summary>
 /// Desk source catalogue settings, bound from the "Desk" configuration section.
@@ -30,6 +41,11 @@ public sealed record DeskSelection(DeskSource Source, IReadOnlyList<DeskMembersh
     public int MatchedCount { get; init; }
     public int Page { get; init; }
     public int PageCount { get; init; }
+    /// <summary>Why the shown Finviz list is not the newest one; null when it is, or for lists that are not from Finviz.</summary>
+    public string? ListNotice { get; init; }
+    /// <summary>Every stock in the source, not only this page, for counting how many have their prices loaded.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<string> AllSymbols { get; init; } = [];
 }
 
 /// <summary>Resolves observational membership without creating universes, candidates or orders.</summary>
@@ -94,7 +110,7 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
             .Append(new DeskSource("all", "All followed stocks", "Overview", "All active stocks across your stock groups, without duplicates."))
             .Concat(lists.Select(x => new DeskSource("wishlist:" + x.Id, x.Name, "My groups", "Stock group stocks. Select a strategy to collect and evaluate its conditions.")))
             .Concat(earnings is null ? [] : EarningsSources)
-            .Concat(saved.Select(x => new DeskSource("saved:" + x.Id, x.Name, "Saved screens", "Locally saved/imported filters; not automatically synced with Finviz.", x.FilterQuery)))
+            .Concat(saved.Select(x => new DeskSource("saved:" + x.Id, x.Name, "Saved screens", "Saved Finviz filters, read from Finviz once a night after the close.", x.FilterQuery)))
             .Concat(deskOptions.ShowBuiltInFinvizSignals ? BuiltInFinvizSources() : [])
             .ToArray();
     }
@@ -145,13 +161,14 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
             var members = key == "all" ? all : Merge(lists.Where(x => "wishlist:" + x.Id == key));
             return Window(source, members, members.Count, null, null, page, search);
         }
-        // Snapshot membership changes at most once a minute; quotes remain independent.
+        // Membership comes from the nightly saved list; quotes remain independent.
         var screen = await ReadScreenAsync(source.Query, ct);
         var bySymbol = all.ToDictionary(x => x.Symbol, StringComparer.OrdinalIgnoreCase);
         var membersForScreen = (screen!.AllSymbols.Count > 0 ? screen.AllSymbols : screen.Symbols)
             .Select(x => bySymbol.GetValueOrDefault(x) ?? new DeskMembership(x, null, [])).ToArray();
-        return Window(source, membersForScreen, screen.TotalCount, screen.SyncedAtUtc,
-            screen.Error is null ? null : "Finviz is unavailable. Check the provider connection or saved filters, then retry.", page, search);
+        return Window(source, membersForScreen, screen.TotalCount, screen.Succeeded ? screen.SyncedAtUtc : null,
+            screen.Error is null ? null : screen.Notice ?? "The saved Finviz list could not be read. The site log has the details.", page, search)
+            with { ListNotice = screen.Succeeded ? screen.Notice : null };
     }
 
     /// <summary>
@@ -274,7 +291,31 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
         return $"{item.Event.CompanyName} · {window} {item.Event.ReportDateExchange:d MMM} · {result}";
     }
 
-    /// <summary>One bounded provider observation shared by desk and news, including full returned membership.</summary>
+    /// <summary>
+    /// Joins every saved screen's nightly list. A screen whose list is missing or incomplete is named instead of being
+    /// counted as empty.
+    /// </summary>
+    public async Task<SavedScreenStocks> ReadSavedScreensAsync(CancellationToken ct)
+    {
+        var symbols = new SortedSet<string>(StringComparer.Ordinal);
+        var missing = new List<string>();
+        DateTimeOffset? oldest = null;
+        var saved = await presets.ListAsync(ScreenerScope.Swing, ct);
+        foreach (var preset in saved)
+        {
+            var screen = await ReadScreenAsync(preset.FilterQuery, ct);
+            if (!screen.Succeeded || screen.AllSymbols.Count != screen.TotalCount)
+            {
+                missing.Add(preset.Name);
+                continue;
+            }
+            symbols.UnionWith(screen.AllSymbols);
+            oldest = oldest is null || screen.SyncedAtUtc < oldest ? screen.SyncedAtUtc : oldest;
+        }
+        return new SavedScreenStocks(symbols.ToArray(), saved.Count, missing, oldest);
+    }
+
+    /// <summary>One saved list shared by desk and news, including its full membership; the file is re-read once a minute.</summary>
     public async Task<ScreenerSyncResult> ReadScreenAsync(string query, CancellationToken ct)
     {
         var key = "desk-screen:" + query;
@@ -293,7 +334,7 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
         }
         catch (OperationCanceledException) when (!ct.IsCancellationRequested)
         {
-            var failed = ScreenerSyncResult.Failed(ScreenerScope.Swing, "Finviz", query, "Finviz observation timed out. Retry the selected source.");
+            var failed = ScreenerSyncResult.Failed(ScreenerScope.Swing, "Finviz", query, "The saved Finviz list did not load in time. Retry the selected source.");
             if (entered) cache.Set(key, failed, TimeSpan.FromSeconds(5));
             return failed;
         }
@@ -419,7 +460,10 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
         var pages = Math.Max(1, (matches.Length + DisplayLimit - 1) / DisplayLimit);
         page = Math.Clamp(page, 0, pages - 1);
         return new(source, matches.Skip(page * DisplayLimit).Take(DisplayLimit).ToArray(), total, screenedAt, error)
-            { MatchedCount = matches.Length, Page = page, PageCount = pages };
+        {
+            MatchedCount = matches.Length, Page = page, PageCount = pages,
+            AllSymbols = members.Select(member => member.Symbol).ToArray()
+        };
     }
 
     public static string ImportFilter(string input)

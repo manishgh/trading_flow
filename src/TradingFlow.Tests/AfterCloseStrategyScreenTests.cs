@@ -275,7 +275,7 @@ public sealed class AfterCloseStrategyScreenTests
     }
 
     [Fact]
-    // Friday and early-close windows use the next calendar opening, close plus fifteen minutes, and exact explicit targets.
+    // Friday and early-close windows use the next calendar opening, close plus thirty minutes, and exact explicit targets.
     public async Task Clock_HandlesEarlyCloseWeekendAndHoliday_AndRefusesIncompleteCalendar()
     {
         using var service = CreateScreenService(new InMemoryAfterCloseStore(), new FakeTimeProvider(CaptureStart));
@@ -284,7 +284,7 @@ public sealed class AfterCloseStrategyScreenTests
             await service.ResolveSessionBoundsAsync(beforeMondayOpen, null, default));
         Assert.Equal((new DateOnly(2026, 12, 14), new DateOnly(2026, 12, 15)),
             await service.ResolveSessionBoundsAsync(CaptureStart, null, default));
-        var early = new DateTimeOffset(2026, 12, 15, 18, 15, 0, TimeSpan.Zero);
+        var early = new DateTimeOffset(2026, 12, 15, 18, 30, 0, TimeSpan.Zero);
         Assert.Equal((new DateOnly(2026, 12, 15), new DateOnly(2026, 12, 16)),
             await service.ResolveSessionBoundsAsync(early, null, default));
         Assert.Equal((new DateOnly(2026, 12, 24), new DateOnly(2026, 12, 28)),
@@ -642,7 +642,7 @@ public sealed class AfterCloseStrategyScreenTests
         Assert.Equal(Math.Round(finvizRow.RsProxyScore!.Value, 4), Math.Round(alpacaThreeWindow!.Value, 4));
     }
 
-    private static readonly DateTimeOffset CaptureStart = new(2026, 12, 14, 21, 15, 0, TimeSpan.Zero);
+    private static readonly DateTimeOffset CaptureStart = new(2026, 12, 14, 21, 30, 0, TimeSpan.Zero);
     private static readonly FinvizScreenCaptureOptions Enabled = new(true, true, true, false);
 
     // Opens an isolated service with explicit host opt-ins, checked-in strategy bindings and stubbed provider receipts.

@@ -35,7 +35,7 @@ public sealed partial class AfterCloseStrategyScreenService
         return (bounds.Source.Date, bounds.Target.Date);
     }
 
-    // A provider request can start at close plus 15 minutes and must finish before the next actual regular open.
+    // A provider request can start at close plus 30 minutes and must finish before the next actual regular open.
     private async Task<SessionBounds> ResolveCaptureWindowAsync(
         DateTimeOffset now, DateOnly? requested, CancellationToken cancellationToken)
     {
@@ -46,7 +46,7 @@ public sealed partial class AfterCloseStrategyScreenService
             throw new InvalidOperationException($"The {bounds.Target.Date:yyyy-MM-dd} New York exchange session is open. Capture cannot use quotes from that session.");
         var due = bounds.Source.CloseUtc + PostCloseDelay;
         if (now < due)
-            throw new InvalidOperationException($"Capture for {bounds.Target.Date:yyyy-MM-dd} starts 15 minutes after the {bounds.Source.Date:yyyy-MM-dd} close, at {due:O}.");
+            throw new InvalidOperationException($"Capture for {bounds.Target.Date:yyyy-MM-dd} starts {PostCloseDelay.TotalMinutes:0} minutes after the {bounds.Source.Date:yyyy-MM-dd} close, at {due:O}.");
         return bounds;
     }
 
