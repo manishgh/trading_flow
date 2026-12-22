@@ -20,9 +20,8 @@ Generated run artifacts and local databases are not documentation.
 
 ## Latest Research Audits
 
-- [Checkpoint 6 Audit](research/checkpoint6-holdout-2024-2025-and-5m-replay-audit.md) — `May–Oct 2026` 5m replay, `2024–2025` holdout status, and 2-day winners ledger.
-- [Checkpoint 5 Audit](research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md) — Path A/B validation, `3:1` vs `2.5:1` ATR A/B, Mid-Cap `tier 151-500` vs Large-Cap `top-150` A/B, catalog cleanup, and Alpaca paper preflight.
-- [Latest Consolidated Strategy Audit](research/latest-strategy-audit.md) — consolidated historical benchmark ledger.
+- [Active Swing Strategy Baseline](research/active-swing-baseline.md) — current 5-strategy swing catalog, verified monthly baselines (`2020`, `2022`, `2023`, `May–Oct 2026`), and `2024–2025` untouched holdout status.
+- [Handoff](handoff.md) — the one standing handoff: current state, evidence, open issues and next actions. Dated handoff and review notes are not kept; see git history.
 
 ## Code-Referenced Specifications
 

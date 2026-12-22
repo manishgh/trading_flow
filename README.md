@@ -115,10 +115,8 @@ dotnet test src/TradingFlow.Tests/TradingFlow.Tests.csproj -c Release --no-build
 ## Strategy Catalog & Research Ledger
 
 - Authoritative catalog: [configs/strategy-catalog.json](configs/strategy-catalog.json) (Schema v2, synchronized 1:1 with `configs/backtest/strategies/*.yaml`).
-- Latest empirical research audits (immutable published records):
-  - [Checkpoint 6 Audit (May–Oct 2026 5m Replay & 2024–2025 Holdout Status)](docs/research/checkpoint6-holdout-2024-2025-and-5m-replay-audit.md)
-  - [Checkpoint 5 Audit (Path A/B, 3:1 ATR A/B, Mid-Cap Tier A/B & Paper Readiness)](docs/research/checkpoint5-path-ab-3r-midcap-paper-readiness-audit.md)
-  - [Latest Consolidated Strategy Audit](docs/research/latest-strategy-audit.md)
+- Current state and next actions: [docs/handoff.md](docs/handoff.md). Earlier dated audits and handoffs are in git history (last present at commit `6f53056`).
+- Monthly strategy baselines and holdout status: [docs/research/active-swing-baseline.md](docs/research/active-swing-baseline.md).
 - Learning & Daily Discipline Guides:
   - [40-Minute Swing Trading & Indicator Tutorial](docs/swing-trading-tutorial.md)
   - [Daily Trading Discipline & Learning Plan](docs/daily-discipline-plan.md)

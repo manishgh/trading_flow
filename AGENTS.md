@@ -198,7 +198,7 @@ These rules apply to every Codex/agent session in this repository.
   trading shutdown and verify protection where broker exposure exists.
 - Closing an agent does not delete its disk transcript. Delete only explicitly
   approved transcript files; preserve main task history and trading/research data.
-- Follow `docs/remaining-work-checkpoints.md` for the remaining phases 6-8 gates.
+- Keep `docs/handoff.md` current after every verified step; it is the only handoff document. Do not add dated handoff or review notes.
 
 - Start from repository context. Read current code/config/data flow before editing; do not rely on stale memory.
 - Plan experiments as reversible deltas. Prefer new config files, new test fixtures, or new strategy variants over modifying proven files in place.
