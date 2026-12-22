@@ -33,7 +33,7 @@ public static class NativeDailySessionLedger
 
     // Intraday executions keep their actual New York session; native daily receipts retain the original previous-day convention.
     public static DateOnly SourceSessionDate(DateTimeOffset execution, string valuationBasis) =>
-        valuationBasis == IntradayPortfolioExecution.ValuationBasis
+        valuationBasis == PublishedIntradayResults.ValuationBasis
             ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(execution, NewYork).DateTime)
             : SourceSessionDate(execution);
 
@@ -290,5 +290,5 @@ public static class NativeDailySessionLedger
 
     // Marks store original bar openings; select only the approved bar duration for their completed availability time.
     private static DateTimeOffset MarkKnownAt(DateTimeOffset timestamp, string valuationBasis) =>
-        valuationBasis == IntradayPortfolioExecution.ValuationBasis ? timestamp.AddMinutes(5) : timestamp.AddDays(1);
+        valuationBasis == PublishedIntradayResults.ValuationBasis ? timestamp.AddMinutes(5) : timestamp.AddDays(1);
 }

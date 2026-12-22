@@ -96,14 +96,12 @@ public sealed record OperationsReport(
 public sealed class OperationsHealthService
 {
     private readonly OperationalStatusService operationalStatus;
-    private readonly AlpacaCredentialProvider credentials;
     private readonly IOrderSynchronizationCoordinator synchronization;
     private readonly IAccountReconciliationService reconciliation;
     private readonly IOrderDispatchRecoveryHealth dispatchRecovery;
     private readonly IEntryAdmissionControl admission;
     private readonly MarketPredictorHttpClient marketPredictor;
     private readonly RawArchiveOptions rawArchiveOptions;
-    private readonly WarmupServiceClient warmup;
     private readonly ProjectPaths paths;
     private readonly IConfiguration configuration;
     private readonly TimeProvider timeProvider;
@@ -113,14 +111,12 @@ public sealed class OperationsHealthService
     /// <summary>Read operational evidence through existing services and HTTP clients without mutating runtime state.</summary>
     public OperationsHealthService(
         OperationalStatusService operationalStatus,
-        AlpacaCredentialProvider credentials,
         IOrderSynchronizationCoordinator synchronization,
         IAccountReconciliationService reconciliation,
         IOrderDispatchRecoveryHealth dispatchRecovery,
         IEntryAdmissionControl admission,
         MarketPredictorHttpClient marketPredictor,
         RawArchiveOptions rawArchiveOptions,
-        WarmupServiceClient warmup,
         ProjectPaths paths,
         IConfiguration configuration,
         TimeProvider timeProvider,
@@ -128,14 +124,12 @@ public sealed class OperationsHealthService
         ILogger<OperationsHealthService> logger)
     {
         this.operationalStatus = operationalStatus;
-        this.credentials = credentials;
         this.synchronization = synchronization;
         this.reconciliation = reconciliation;
         this.dispatchRecovery = dispatchRecovery;
         this.admission = admission;
         this.marketPredictor = marketPredictor;
         this.rawArchiveOptions = rawArchiveOptions;
-        this.warmup = warmup;
         this.httpClients = httpClients;
         this.paths = paths;
         this.configuration = configuration;
@@ -177,7 +171,7 @@ public sealed class OperationsHealthService
             BuildEntryGateRow(admissionSnapshot, now),
             BuildPredictorRow(model, now),
             await sentimentTask,
-            BuildWarmupRow(warmupReport, now),
+            BuildWarmupRow(warmupReport),
             BuildRawArchiveRow(now),
             BuildBackupRow(now)
         };
@@ -335,7 +329,7 @@ public sealed class OperationsHealthService
             now);
     }
 
-    private static SubsystemHealth BuildWarmupRow(WarmupCacheReport warmupReport, DateTimeOffset now)
+    private static SubsystemHealth BuildWarmupRow(WarmupCacheReport warmupReport)
     {
         var healthy = warmupReport.ManifestWrittenAtUtc is not null;
         return new SubsystemHealth(

@@ -12,8 +12,7 @@ public sealed record ReplayBookSpec(
     PortfolioConfig Portfolio,
     string ResultPath,
     PreparedMarketDataRequestReference? PreparedReference,
-    int BatchSessions = 20,
-    bool CompactIntradayAudit = false);
+    int BatchSessions = 20);
 
 /// <summary>Supplies a book's independent stop signal to the shared replay session.</summary>
 public sealed record ReplayBookExecution(ReplayBookSpec Book, CancellationToken CancellationToken,

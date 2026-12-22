@@ -58,7 +58,7 @@ public sealed class CachedPreparedHistoryConsumerTests
         Assert.Equal(2, handler.BarRequests);
     }
 
-    /// <summary>Normal calendar consumers and day warmup share prepared explicit holiday/closed dates and early-close hours.</summary>
+    /// <summary>Normal calendar consumers and session warmup share prepared explicit holiday/closed dates and early-close hours.</summary>
     [Fact]
     public async Task CalendarConsumers_ReusePreparedCoverageAndPreviousCompletedSession()
     {
@@ -71,16 +71,11 @@ public sealed class CachedPreparedHistoryConsumerTests
 
         var ordinary = await cache.LoadMarketSessionSchedulesAsync(firstDate.AddDays(-3), firstDate, default);
         var context = await cache.LoadSessionContextCalendarAsync(firstDate, default);
-        var profile = new SimpleYamlReader().ReadBacktestRun(
-            Path.Combine(TestRepository.FindRoot(), "configs", "backtest", "swing-backtest-profile.yaml"));
-        var effective = BacktestSessionContextResolver.IncludePreviousSession(profile,
-            DateTimeOffset.Parse("2026-11-30T14:30:00Z"), context, TimeZoneInfo.FindSystemTimeZoneById("America/New_York"));
 
         Assert.Equal(4, ordinary.Count);
         Assert.False(context[new(2026, 11, 26)].IsTradingDay);
         Assert.False(context[new(2026, 11, 28)].IsTradingDay);
         Assert.Equal(new TimeOnly(13, 0), context[new(2026, 11, 27)].RegularClose);
-        Assert.Equal(3, effective.TimeWindow.WarmupLookbackDays);
         Assert.Equal(1, handler.CalendarRequests);
         Assert.Equal(0, handler.BarRequests);
     }
@@ -105,9 +100,9 @@ public sealed class CachedPreparedHistoryConsumerTests
         Assert.Equal(2, handler.CalendarRequests);
     }
 
-    /// <summary>A short cached prefix useful to the old day strategy cannot masquerade as the ORB twenty-session calendar.</summary>
+    /// <summary>A short cached prefix cannot stand in for a requested twenty-session calendar.</summary>
     [Fact]
-    public async Task OpeningVolumeContext_ExtendsShortCalendarOnceAndThenReusesTwentySessions()
+    public async Task SessionContext_ExtendsShortCalendarOnceAndThenReusesTwentySessions()
     {
         using var owner = new OwnedAlpacaTestArchive();
         using var handler = new FixtureHandler();
@@ -125,7 +120,7 @@ public sealed class CachedPreparedHistoryConsumerTests
 
     /// <summary>Prepared calendar coverage with twenty sessions is reused directly without downloading calendar or candles again.</summary>
     [Fact]
-    public async Task OpeningVolumeContext_ReusesSufficientPreparedCalendar()
+    public async Task SessionContext_ReusesSufficientPreparedCalendar()
     {
         using var owner = new OwnedAlpacaTestArchive();
         using var handler = new FixtureHandler();

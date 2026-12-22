@@ -15,18 +15,16 @@ public static class ExecutionReplayPolicy
     /// <summary>Identify policies that require verified historical trade/quote execution without candle fallback.</summary>
     public static bool IsEventPortfolio(string? policy) => policy is DailyRthSipPortfolioV1;
 
-    /// <summary>Identify the five-minute OHLC candle replay policies used by intraday (same-day) strategies.</summary>
+    /// <summary>
+    /// Identify the same-day (opening-range) replay policies. That replay was removed after its strategies were retired;
+    /// the IDs stay so published runs remain readable and a new run that names one is refused with a clear reason.
+    /// </summary>
     public static bool IsIntradayCandle(string? policy) =>
         policy is IntradayRthFiveMinuteV1 or IntradayRthFiveMinuteStopMarketV1 or IntradayRthFiveMinuteNextBarMarketV1;
 
-    /// <summary>Bind each explicit order contract to its immutable replay assumptions.</summary>
-    public static string ForEntryMode(IntradayEntryOrderMode mode) => mode switch
-    {
-        IntradayEntryOrderMode.NextBarLimit => IntradayRthFiveMinuteV1,
-        IntradayEntryOrderMode.StopMarket => IntradayRthFiveMinuteStopMarketV1,
-        IntradayEntryOrderMode.NextBarMarket => IntradayRthFiveMinuteNextBarMarketV1,
-        _ => throw new InvalidOperationException("Unsupported intraday entry order mode.")
-    };
+    /// <summary>Shown when a run asks for the removed same-day replay or for a rule only that replay could apply.</summary>
+    public const string RemovedIntradayReplayMessage =
+        "The same-day (opening-range) backtest was removed because its strategies were retired. Choose a daily-setup strategy and replay.";
 
     public const string Timeframe = "5m";
 }

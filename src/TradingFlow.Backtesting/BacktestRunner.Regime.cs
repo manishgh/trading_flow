@@ -42,7 +42,7 @@ public sealed partial class BacktestRunner
             {
                 candidateSessionSchedules = await scheduleProvider.LoadMarketSessionSchedulesAsync(
                     BacktestCalendarBounds.CandidateFirstRequiredDate(run, dataStart, evaluationStart ?? dataStart),
-                    BacktestCalendarBounds.IntradayLastRequiredDate(run, windowEnd, ResolveExchangeTimezone(strategies))
+                    BacktestCalendarBounds.LastRequiredDate(run, windowEnd, ResolveExchangeTimezone(strategies))
                         ?? DateOnly.FromDateTime(windowEnd.UtcDateTime).AddDays(10), cancellationToken);
                 if (candidateSessionSchedules.Count == 0)
                     throw new InvalidOperationException("Authoritative exchange calendar is empty; backtest setup expiry cannot be established.");
@@ -148,9 +148,9 @@ public sealed partial class BacktestRunner
     }
 
     /// <summary>
-    /// The universe and regime admission of each candidate for replays that admit candidates themselves (event portfolio,
-    /// intraday): candidates refused by the universe or the strategy's regime calendar, with their reasons, and the per-entry
-    /// risk scale (VIX sizing) of allowed candidates whose scale is below 1. Same order and reasons as the daily portfolio.
+    /// The universe and regime admission of each candidate for replays that admit candidates themselves (event portfolio):
+    /// candidates refused by the universe or the strategy's regime calendar, with their reasons, and the per-entry risk
+    /// scale (VIX sizing) of allowed candidates whose scale is below 1. Same order and reasons as the daily portfolio.
     /// </summary>
     internal static (Dictionary<string, string> Excluded, Dictionary<string, decimal> RiskScales) EntryAdmissions(
         IEnumerable<BacktestCandidateTrade> candidates, UniverseMembership? membership, IReadOnlyDictionary<string, RegimeCalendar> calendars)

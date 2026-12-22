@@ -68,12 +68,6 @@ public sealed partial class LiveRunner
         }
     }
 
-    private static StrategyDefinition[] ApplyRunSessionPolicy(BacktestRunConfig run, IReadOnlyCollection<StrategyDefinition> strategies)
-    {
-        _ = run;
-        return strategies.ToArray();
-    }
-
     // Unions configured run intervals with every timeframe required by the selected strategies.
     private static string[] ResolveRequiredTimeframes(BacktestRunConfig run, IReadOnlyCollection<StrategyDefinition> strategies)
     {
@@ -140,28 +134,6 @@ public sealed partial class LiveRunner
                IsOpenBrokerStatus(order.Status);
     }
 
-    private static bool AllowsLong(StrategyDefinition strategy)
-    {
-        return strategy.Direction.Equals("long", StringComparison.OrdinalIgnoreCase) ||
-            strategy.Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
-            strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string ChoosePrimaryRejection(string longRejection, string shortRejection)
-    {
-        if (!longRejection.StartsWith("direction_", StringComparison.OrdinalIgnoreCase))
-        {
-            return longRejection;
-        }
-
-        if (!shortRejection.StartsWith("direction_", StringComparison.OrdinalIgnoreCase))
-        {
-            return shortRejection;
-        }
-
-        return longRejection;
-    }
-
     private static bool IsOpenExposurePosition(BrokerPosition position)
     {
         return position.Qty != 0;
@@ -187,12 +159,6 @@ public sealed partial class LiveRunner
 
         return Math.Max(1, Environment.ProcessorCount - 1);
     }
-
-    // Returns true when an explicit broker position_intent identifies a position-closing order.
-    private static bool IsClosingPositionIntent(string? positionIntent) =>
-        !String.IsNullOrWhiteSpace(positionIntent) &&
-        (positionIntent.Trim().Equals("buy_to_close", StringComparison.OrdinalIgnoreCase) ||
-         positionIntent.Trim().Equals("sell_to_close", StringComparison.OrdinalIgnoreCase));
 
     // Determines whether a broker order or fill represents a new position entry rather than a closing order.
     // Respects explicit broker PositionIntent when present; falls back to buy-side entries when intent is absent.
@@ -493,18 +459,6 @@ public sealed partial class LiveRunner
     {
         private readonly object gate = new();
         private readonly Dictionary<string, decimal> reservations = new(StringComparer.OrdinalIgnoreCase);
-
-        // Current sum of in-flight and poll-confirmed reserved buy notional across workers.
-        internal decimal InFlightReservedNotional
-        {
-            get
-            {
-                lock (gate)
-                {
-                    return reservations.Values.Sum();
-                }
-            }
-        }
 
         // Atomically computes available uninvested cash headroom, plans the order, and reserves its planned notional before submission.
         // Fails closed whenever open opening orders lack a usable price estimate while CashReservePct is enabled, and distinguishes

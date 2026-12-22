@@ -133,7 +133,7 @@ public sealed class SharedMultiBookReplayRunner(
                     evidenceRules[0],
                     exchangeTimezone);
 
-                var calendarEndDate = BacktestCalendarBounds.IntradayLastRequiredDate(
+                var calendarEndDate = BacktestCalendarBounds.LastRequiredDate(
                     metadata.ResolvedRun,
                     metadata.WindowEnd,
                     exchangeTimezone);
@@ -292,7 +292,6 @@ public sealed class SharedMultiBookReplayRunner(
             intervalTradePrintSourceFactory: intervalTradePrintSourceFactory,
             verifiedPreparedData: prepared)
         {
-            CompactIntradayAudit = spec.CompactIntradayAudit,
             UseDiskIndicatorProjectionCache = UseDiskIndicatorProjectionCache,
             ReplayMetrics = prepared.Metrics
         };
@@ -337,8 +336,7 @@ public sealed class SharedMultiBookReplayRunner(
     {
         public void Report(BacktestProgress value)
         {
-            if (value.Stage.Equals("running_strategy_ticker", StringComparison.OrdinalIgnoreCase) ||
-                value.Stage.Equals("intraday_candidates", StringComparison.OrdinalIgnoreCase))
+            if (value.Stage.Equals("running_strategy_ticker", StringComparison.OrdinalIgnoreCase))
             {
                 metrics.ObserveFirstDecision(replayClock.ElapsedMilliseconds);
             }

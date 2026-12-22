@@ -156,17 +156,6 @@ public sealed class PreparedReplaySubmissionTests
         await BacktestResearchPublication.VerifyAsync(result.ResultPath, default, result.ArtifactManifestPath);
     }
 
-    // Intraday policies cannot silently obtain fresh SIP quiet-interval evidence outside the approved snapshot.
-    [Theory]
-    [InlineData(ExecutionReplayPolicy.IntradayRthFiveMinuteV1)]
-    [InlineData(ExecutionReplayPolicy.IntradayRthFiveMinuteStopMarketV1)]
-    [InlineData(ExecutionReplayPolicy.IntradayRthFiveMinuteNextBarMarketV1)]
-    public void ReplayExecutionPolicy_RejectsUnselectedTradePrintInputs(string policy)
-    {
-        Assert.Throws<InvalidDataException>(() => ResearchBacktestCommand.RequireFrozenReplayExecutionPolicy(policy));
-        ResearchBacktestCommand.RequireFrozenReplayExecutionPolicy(ExecutionReplayPolicy.DailyRthFiveMinuteV1);
-    }
-
     // A stale running row stays untouched, while an expired local lease and absent original PID permit replacement.
     [Fact]
     public void StaleRunningSource_IsCheckedWithoutChangingOriginalJob()

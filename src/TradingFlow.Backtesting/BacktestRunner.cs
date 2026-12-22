@@ -256,7 +256,7 @@ public sealed partial class BacktestRunner(
         preparedDataReference = reference;
         _validatedRuntimeStrategies = runtimeStrategies.ToDictionary(
             artifact => artifact.Definition.StrategyId, StringComparer.Ordinal);
-        var strategies = ApplyRunSessionPolicy(run, runtimeStrategies.Select(item => item.Definition).ToArray());
+        var strategies = runtimeStrategies.Select(item => item.Definition).ToArray();
         // Bind diagnostic news evidence and SIP event source before running BacktestRunner's own pre-flight checks.
         var evidence = FrozenBacktestEvidence.FromConfig(run.Engine);
         var previousEvidence = frozenEvidence;
@@ -298,10 +298,6 @@ public sealed partial class BacktestRunner(
         int retainedMarketBarCount,
         CancellationToken cancellationToken) =>
         LoadBenchmarkBarsAsync(run, provider, dataStart, windowEnd, retainedMarketBarCount, run.Engine.MaxRetainedReplayBars, cancellationToken);
-
-    // Exposes BacktestRunner's prepared benchmark resolver so benchmarks already in the cohort are borrowed without re-reading.
-    internal static IReadOnlyList<OhlcvBar>? TryResolveSharedBenchmarkBars(BacktestRunConfig run, CandlePipelineResult marketState) =>
-        ResolvePreparedBenchmarkBars(run, marketState);
 
     // Exposes BacktestRunner's canonical exchange timezone resolver for shared partition grouping.
     internal static string ResolveSharedExchangeTimezone(IReadOnlyCollection<StrategyDefinition> strategies) =>
@@ -413,7 +409,6 @@ public sealed partial class BacktestRunner(
             _csvSourceRoot = _csvSourceRoot ?? inputRoots.NormalizedRoot,
             _transientArtifactRoot = inputs,
             UseReferenceExecutionInputs = UseReferenceExecutionInputs,
-            CompactIntradayAudit = CompactIntradayAudit,
             UseDiskIndicatorProjectionCache = UseDiskIndicatorProjectionCache,
             ReplayMetrics = ReplayMetrics,
             logicalInputRoots = inputRoots,
@@ -444,7 +439,7 @@ public sealed partial class BacktestRunner(
     {
         RequireHistoricalDiagnosticEvidence(run.Engine, strategies);
         RequireEventBinding(run);
-        strategies = ApplyRunSessionPolicy(run, strategies);
+        strategies = strategies.ToArray();
         ValidateRun(run, strategies);
         RunUniverseValidator.RequireResolved(run);
         await EnsurePreparedDataAsync(run, strategies, cancellationToken, progress);
@@ -614,7 +609,7 @@ public sealed partial class BacktestRunner(
         IProgress<BacktestProgress>? progress = null)
     {
         run = FreezeRollingEnd(run);
-        strategies = ApplyRunSessionPolicy(run, strategies);
+        strategies = strategies.ToArray();
         RequireScreenForTechnicalStrategies(run, strategies.Where(RequiresTechnicalScreen).ToArray());
         ValidateRun(run, strategies);
         await EnsurePreparedDataAsync(run, strategies, cancellationToken, progress);
@@ -673,7 +668,7 @@ public sealed partial class BacktestRunner(
                 ResolveExchangeTimezone(strategies),
                 CreateCandleStoreContext(run),
                 run.Engine.MaxRetainedReplayBars, evidenceRules[0],
-                BacktestCalendarBounds.IntradayLastRequiredDate(run, windowEnd, ResolveExchangeTimezone(strategies)),
+                BacktestCalendarBounds.LastRequiredDate(run, windowEnd, ResolveExchangeTimezone(strategies)),
                 IndicatorTimeframes: UseReferenceExecutionInputs ? indicatorTimeframes : [],
                 RollingSourceStore: rollingExecutionStore,
                 PersistCandleArchive: !verifiedCandles,
@@ -803,7 +798,7 @@ public sealed partial class BacktestRunner(
     {
         _ = RetrospectiveWishlistExecution.Current?.RequireResult(preparedData?.Summary ?? preparedMarket.PreparedMarketData);
         RequireEventBinding(run);
-        strategies = ApplyRunSessionPolicy(run, strategies);
+        strategies = strategies.ToArray();
         ValidateRun(run, strategies);
         preparedStrategySnapshots = preparedMarket.StrategySnapshots?.ToDictionary(
             item => (item.StrategyId, item.Ticker), item => item.Snapshots)
@@ -817,12 +812,6 @@ public sealed partial class BacktestRunner(
             preparedMarketBarCount,
             benchmarkAliasesPreparedMarket ? 0 : preparedMarket.BenchmarkBars.Count,
             run.Engine.MaxRetainedReplayBars);
-        if (ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId))
-        {
-            EnsureStrategyWorkItemLimit(run.Tickers.Count, strategies.Length, run.Engine.MaxStrategyWorkItems);
-            return await RunIntradayPreparedAsync(run, strategies.Single(), startedAt, resultPath,
-                preparedMarket, cancellationToken, progress, universePromotionEvidence, universeMembership);
-        }
         using var candidateHypothesisJournal = new ExecutionEventJournal(CreateExecutionJournalPath("candidate"));
         using var portfolioExecutionJournal = new ExecutionEventJournal(CreateExecutionJournalPath("portfolio"), new FirstFillProgress(progress).Report);
         var executionAuditor = new ExecutionAuditor(
@@ -1272,35 +1261,25 @@ public sealed partial class BacktestRunner(
             bestStrategy?.CompletedTrades ?? Array.Empty<BacktestTrade>());
     }
 
-    private static StrategyDefinition[] ApplyRunSessionPolicy(BacktestRunConfig run, IReadOnlyCollection<StrategyDefinition> strategies)
-    {
-        _ = run;
-        return strategies.ToArray();
-    }
-
     /// <summary>Rejects incompatible run modes and exit policies before collecting or replaying market data.</summary>
     private void ValidateRun(
         BacktestRunConfig run,
         IReadOnlyCollection<StrategyDefinition> strategies)
     {
+        if (ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId) ||
+            strategies.Any(strategy => StrategyHorizonResolver.Resolve(strategy) == "day"))
+            throw new InvalidOperationException(ExecutionReplayPolicy.RemovedIntradayReplayMessage);
         foreach (var strategy in strategies) strategy.Execution.EntryWindow?.Validate(strategy);
         if (strategies.Any(strategy => strategy.Execution.EntryWindow is not null) &&
             run.Engine.ExecutionReplayPolicyId != ExecutionReplayPolicy.DailyRthFiveMinuteV1)
             throw new InvalidOperationException("The next-open entry window requires the daily RTH five-minute causal replay adapter.");
         run.Engine.AccountLossReplay?.Validate(run.Mode, run.Engine.ExecutionReplayPolicyId);
-        if (ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId))
-            ValidateIntradayRun(run, strategies);
-        else
-            foreach (var strategy in strategies) TechnicalExecutionEngine.RequireSupportedExitPolicy(strategy);
-        // Per-share commission and the gross exposure limit are applied only by the intraday candle replay; any other
-        // replay would silently ignore them.
-        if ((run.Portfolio.CommissionPerShare != 0m || run.Portfolio.MaxGrossExposurePct is not null) &&
-            !ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId))
-            throw new InvalidOperationException("portfolio.commission_per_share and portfolio.max_gross_exposure_pct need an intraday candle replay policy.");
-        if (run.Portfolio.CommissionPerShare < 0m || run.Portfolio.MaxGrossExposurePct is <= 0m)
-            throw new InvalidOperationException("portfolio.commission_per_share must be non-negative and portfolio.max_gross_exposure_pct positive.");
+        foreach (var strategy in strategies) TechnicalExecutionEngine.RequireSupportedExitPolicy(strategy);
+        // Only the removed same-day replay applied these two settings; the daily replays would silently ignore them.
+        if (run.Portfolio.CommissionPerShare != 0m || run.Portfolio.MaxGrossExposurePct is not null)
+            throw new InvalidOperationException("portfolio.commission_per_share and portfolio.max_gross_exposure_pct are not applied by the daily replays; remove them.");
         RequireRotationSettingsSupported(run, strategies);
-        if (run.Engine.ExecutionReplayPolicyId is not null && !ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId))
+        if (run.Engine.ExecutionReplayPolicyId is not null)
             foreach (var strategy in strategies)
                 ValidateFineExecutionPolicy(run, ResolveRuntimeStrategy(strategy), strategy);
         foreach (var strategy in strategies)
@@ -1807,11 +1786,6 @@ public sealed partial class BacktestRunner(
         if (first == default(DateTimeOffset)) first = null;
         return new(ticker, strategyId, requiredBars, before, completed, first,
             first is null ? "still_warming_at_study_end" : "history_eligible");
-    }
-
-    private static bool IsDailyOrHigher(string timeframe)
-    {
-        return TimeframeParser.IsDailyOrHigher(timeframe);
     }
 
     private static int ResolveEvaluationWorkerCount(int configuredWorkerCount, int workItemCount)
@@ -2775,8 +2749,6 @@ internal sealed record StrategyTickerBacktestBatch(
     StrategyCandidateDiagnostics Diagnostics)
 {
     public BacktestHistoryEligibility? HistoryEligibility { get; init; }
-    public DateTimeOffset? IntradayUnavailableFromUtc { get; init; }
-    public QuietIntervalResolution? IntradayQuietIntervals { get; init; }
     public static StrategyTickerBacktestBatch Failed(
         string ticker,
         StrategyDefinition strategy,

@@ -329,7 +329,7 @@ internal sealed class SharedChronologicalMarketStream : IDisposable
         var pipeline = new CandlePipelineEngine(NullCandleStore.Instance);
         var representative = books[0];
         var calendarEndDate = books
-            .Select(book => BacktestCalendarBounds.IntradayLastRequiredDate(book.ResolvedRun, book.WindowEndUtc, book.ExchangeTimezone))
+            .Select(book => BacktestCalendarBounds.LastRequiredDate(book.ResolvedRun, book.WindowEndUtc, book.ExchangeTimezone))
             .Where(date => date.HasValue)
             .Select(date => date!.Value)
             .DefaultIfEmpty()

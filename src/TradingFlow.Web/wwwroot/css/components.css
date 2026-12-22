@@ -35,8 +35,6 @@ select option {
   border: 1px solid var(--line); border-radius: 999px; background: var(--panel);
   white-space: nowrap; line-height: 1.35; font-size: 0.75rem;
 }
-.regime-chip--link { text-decoration: none; color: inherit; cursor: pointer; }
-.regime-chip--link:hover { border-color: var(--color-accent-400); color: var(--color-accent-700); }
 .regime-chip[data-tone="good"] { border-color: var(--good-border); color: var(--color-gain); }
 .regime-chip[data-tone="bad"] { border-color: var(--bad-border); color: var(--color-loss); }
 .regime-chip[data-tone="warn"] { border-color: var(--warn-border); color: var(--warn-ink); }
@@ -139,9 +137,7 @@ select option {
 
 /* ---- Help-cursor dotted underlines & instant CSS hover tooltips ---------- */
 .watch-options-metrics dt[title],
-.watch-options-badge[title],
-.catalysts-opra-metrics dt[title],
-.catalysts-opra-ratio-pill[title] {
+.watch-options-badge[title] {
   text-decoration: underline dotted color-mix(in srgb, currentColor 55%, transparent);
   text-underline-offset: 3px;
   cursor: help;
@@ -340,21 +336,6 @@ html, body.workspace-app { max-width: 100%; overflow-x: clip; }
 .tf-guardrail-bar {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin: 10px 0 14px;
 }
-.tf-guardrail-card {
-  display: flex; flex-direction: column; gap: 4px; padding: 12px 14px;
-  border: 1px solid var(--line); border-radius: 10px; background: var(--panel); min-width: 0;
-}
-.tf-guardrail-card.is-warn { border-color: var(--warn-border); background: color-mix(in srgb, var(--warn-surface) 40%, var(--panel)); }
-.tf-guardrail-card.is-bad { border-color: var(--bad-border); background: color-mix(in srgb, var(--color-loss-surface) 45%, var(--panel)); }
-.tf-guardrail-card.is-good { border-color: var(--good-border); }
-.tf-guardrail-label { font-size: 0.6875rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--color-neutral-700); }
-.tf-guardrail-value { font-size: 1.15rem; font-weight: 700; color: var(--color-text); font-variant-numeric: tabular-nums; }
-.tf-guardrail-sub { font-size: 0.75rem; color: var(--color-neutral-700); line-height: 1.35; }
-.tf-meter { height: 5px; width: 100%; border-radius: 999px; background: var(--panel-inset); overflow: hidden; margin-top: 4px; }
-.tf-meter > span { display: block; height: 100%; background: var(--color-accent); border-radius: 999px; }
-.tf-meter.is-good > span { background: var(--good-fill); }
-.tf-meter.is-warn > span { background: var(--warn-fill); }
-.tf-meter.is-bad > span { background: var(--bad-fill); }
 @media (max-width: 1024px) { .tf-guardrail-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .tf-guardrail-bar { grid-template-columns: minmax(0, 1fr); } }
 

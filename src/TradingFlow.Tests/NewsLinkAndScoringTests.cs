@@ -286,7 +286,7 @@ public sealed class NewsLinkAndScoringTests : IAsyncLifetime
 
     // A news service with only the parts re-scoring uses.
     private NewsFeedService Service(ISentimentAnalyzer scorer) =>
-        new(null!, null!, null!, repository, null!, null!, null!, null!, null!, null!, TimeProvider.System,
+        new(null!, null!, null!, repository, null!, null!, null!, null!, null!, TimeProvider.System,
             new NewsSentimentAnalyzer(scorer), Microsoft.Extensions.Logging.Abstractions.NullLogger<NewsFeedService>.Instance);
 
     // A clock whose elapsed time moves only when a test advances it.

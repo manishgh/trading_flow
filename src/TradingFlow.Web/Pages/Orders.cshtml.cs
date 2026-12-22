@@ -48,16 +48,6 @@ public sealed class OrdersModel(
         ("manual", "Manual")
     ];
 
-    /// <summary>Columns the journal table can be ordered by.</summary>
-    public static IReadOnlyList<(string Key, string Label)> SortColumns { get; } =
-    [
-        ("updated", "Updated"),
-        ("symbol", "Symbol"),
-        ("status", "Status"),
-        ("requested", "Requested"),
-        ("filled", "Filled")
-    ];
-
     [BindProperty(SupportsGet = true)]
     public string Filter { get; set; } = "all";
 
@@ -129,13 +119,6 @@ public sealed class OrdersModel(
     public bool PositionEmptyStateOffersAllSources =>
         !String.IsNullOrWhiteSpace(Source) && !String.Equals(Source, "all", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Guidance shown when no open positions match the active source filter.</summary>
-    public string PositionEmptyStateHint => Source?.ToLowerInvariant() switch
-    {
-        "all" or null or "" => "The broker reported no open holdings in the bound paper account.",
-        _ => "Switch the source filter to All to see every broker holding."
-    };
-
     public OperationalStatusSnapshot OperationalStatus { get; private set; } = new(
         "UNKNOWN", "unknown", "Status has not loaded.", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow,
         "disconnected", "No quote has been received.", "UNKNOWN", "not connected",
@@ -152,9 +135,6 @@ public sealed class OrdersModel(
     public string? StatusMessage { get; private set; }
     public string? ErrorMessage { get; private set; }
     public HashSet<string> ReplacementClientIds { get; } = new(StringComparer.Ordinal);
-
-    /// <summary>True once a cancel round-trip has produced an outcome to announce.</summary>
-    public bool HasBanner => !String.IsNullOrWhiteSpace(StatusMessage) || !String.IsNullOrWhiteSpace(ErrorMessage);
 
     public IReadOnlyList<OrderActivitySnapshot> Items { get; private set; } = [];
     public int WorkingCount { get; private set; }

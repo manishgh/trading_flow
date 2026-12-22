@@ -40,10 +40,6 @@ public sealed partial class AfterCloseStrategyScreenService(
     public Task<SealedAfterCloseScreen?> GetLatestAsync(CancellationToken cancellationToken = default) =>
         store.LoadLatestAsync(cancellationToken);
 
-    /// <summary>Loads an attempt for inspection. Consumers use LoadAsync to authorize entries.</summary>
-    public Task<SealedAfterCloseScreen?> GetForSessionAsync(DateOnly targetSessionDate, CancellationToken cancellationToken = default) =>
-        store.LoadForSessionAsync(targetSessionDate, cancellationToken);
-
     /// <summary>Manual and scheduled requests use the same permission gate, exchange clock and in-host capture lock.</summary>
     public async Task<SealedAfterCloseScreen> RunAfterCloseAsync(DateOnly? explicitTargetSessionDate = null, CancellationToken cancellationToken = default) =>
         (await RunCaptureAsync(explicitTargetSessionDate, cancellationToken)).Screen;

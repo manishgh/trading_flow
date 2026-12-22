@@ -184,8 +184,7 @@ public sealed class PaperModelTests
     private static PaperModel CreateModel(
         string repoRoot,
         ConfigCatalogService catalog,
-        IReadOnlyList<Wishlist>? wishlists = null,
-        RunConfigWriter? configWriter = null)
+        IReadOnlyList<Wishlist>? wishlists = null)
     {
         var configuration = new ConfigurationBuilder().Build();
         var credentialProvider = new AlpacaCredentialProvider(configuration);
@@ -205,53 +204,10 @@ public sealed class PaperModelTests
         return new PaperModel(
             catalog,
             new PaperEnvironmentService(catalog, credentialProvider, new Mock<IRawArchiveWriter>().Object),
-            configWriter ?? new RunConfigWriter(
-                paths,
-                new SimpleYamlReader(),
-                AtomicFileArtifactWriter.Instance,
-                CreateStrategyArtifactCatalog(repoRoot),
-                new StrategyExperimentArtifactStore(
-                    Path.Combine(Path.GetTempPath(), "trading-flow-empty-experiments", Guid.NewGuid().ToString("N")),
-                    CreateStrategyArtifactCatalog(repoRoot),
-                    new SimpleYamlReader(),
-                    AtomicFileArtifactWriter.Instance),
-                new StrategyAuthorizationTestRegistry()),
             paperJobs,
             wishlistRepository.Object,
             CreateScreenerPresetService(),
-            CreateUniverseResolver(),
             NullLogger<PaperModel>.Instance);
-    }
-
-    private static IPaperRunUniverseSnapshotResolver CreateUniverseResolver()
-    {
-        var resolver = new Mock<IPaperRunUniverseSnapshotResolver>();
-        resolver
-            .Setup(service => service.ResolveAsync(
-                It.IsAny<IEnumerable<string>>(),
-                It.IsAny<bool>(),
-                It.IsAny<string>(),
-                It.IsAny<string?>(),
-                It.IsAny<bool>(),
-                It.IsAny<Guid?>(),
-                It.IsAny<string>(),
-                It.IsAny<CancellationToken>()))
-            .ReturnsAsync((
-                IEnumerable<string> tickers,
-                bool includeTickers,
-                string source,
-                string? query,
-                bool includeScreener,
-                Guid? _,
-                string _,
-                CancellationToken _) => new PaperRunUniverseSnapshot(
-                    includeTickers ? tickers.ToArray() : ["SCREEN"],
-                    includeTickers ? tickers.ToArray() : [],
-                    includeScreener ? ["SCREEN"] : [],
-                    includeScreener ? $"{source}+finviz" : source,
-                    query,
-                    DateTimeOffset.UtcNow));
-        return resolver.Object;
     }
 
     /// <summary>

@@ -409,7 +409,7 @@ public static class BacktestArtifactIntegrity
         BacktestArtifactManifest manifest, BacktestPortfolioState state, decimal startingCapital, int closedCount,
         CancellationToken token)
     {
-        if (state.ValuationBasis is not (NativeDailySessionLedger.ValuationBasis or IntradayPortfolioExecution.ValuationBasis) || state.CutoffUtc <= state.StartUtc ||
+        if (state.ValuationBasis is not (NativeDailySessionLedger.ValuationBasis or PublishedIntradayResults.ValuationBasis) || state.CutoffUtc <= state.StartUtc ||
             state.StartUtc.Offset != TimeSpan.Zero || state.CutoffUtc.Offset != TimeSpan.Zero ||
             state.ClosedTradeCount != closedCount || state.AdmittedOrderCount != state.AdmittedOrders.Count ||
             state.AdmittedOrders.Select(o => o.CandidateId).Distinct(StringComparer.Ordinal).Count() != state.AdmittedOrderCount ||
@@ -519,11 +519,11 @@ public static class BacktestArtifactIntegrity
         var timing = RequireProperty(payload, nameof(BacktestPortfolioFill.FillTiming)).Deserialize<BacktestFillTiming>();
         if (timing is null || timing.ProcessingTimestampUtc != processingTimestamp)
             throw new InvalidDataException("Original fill timing does not retain its execution processing timestamp.");
-        if (valuationBasis == IntradayPortfolioExecution.ValuationBasis)
+        if (valuationBasis == PublishedIntradayResults.ValuationBasis)
         {
-            var interval = RequireDateTimeOffset(payload, nameof(IntradayExecutionFill.SourceIntervalStartUtc));
-            var phase = RequireString(payload, nameof(IntradayExecutionFill.ExecutionPhase));
-            var expected = IntradayPortfolioExecution.DescribeFill(
+            var interval = RequireDateTimeOffset(payload, PublishedIntradayResults.SourceIntervalStartUtc);
+            var phase = RequireString(payload, PublishedIntradayResults.ExecutionPhase);
+            var expected = PublishedIntradayResults.DescribeFill(
                 NativeDailySessionLedger.SourceSessionDate(interval, valuationBasis), interval, processingTimestamp, phase);
             if (timing != expected)
                 throw new InvalidDataException("Original intraday fill timing differs from the retained execution interval and phase.");

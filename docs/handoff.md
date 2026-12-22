@@ -141,14 +141,12 @@ Set aside by the user's narrowing to Minervini/O'Neil.
 - **Queued work:** nine queued 30 November backtests had no worker. One job labelled running had a lease that
   expired on 2 December. These records were left unchanged.
 
-## Known failing tests (34, all from before this work)
+## Known failing tests (2, both from before this work)
 
-- **31 tests:** 27 `IntradayBacktestIntegrationTests`, 3 `SwingCausalityAndMethodTests` and 1
-  `PreparedMarketDataServiceTests`. They hit "Technical backtests require a dated research screen or frozen
-  daily eligibility rules". Some opening-range strategy files they load were deleted in the 19 December cleanup.
-- **`CandleCloseFanoutTests.FeatureMaskSubsets...`:** expects 21 catalog variants; there are 5.
-- **`MarketPredictorHttpClientTests.GoldenFixture_MatchesPublishedHashAndLocalProducerCopy`.**
-- **`CohortPaperExecutionEngineTests.RunCycle_BlocksBuyWithoutParity...`:** current evidence, parity_blocked.
+- **`MarketPredictorHttpClientTests.GoldenFixture_MatchesPublishedHashAndLocalProducerCopy`:** the producer's copy of the file
+  is missing from `C:\project\market-predictor`.
+- **`CohortPaperExecutionEngineTests.RunCycle_BlocksBuyWithoutParity...`:** current evidence, parity_blocked; uncommitted
+  paper-trading code.
 
 ## Checkpoint B review (21 December 2026): both reviews failed
 
@@ -261,6 +259,54 @@ Checkpoint B, and therefore Step 1, stays uncommitted until these are fixed and 
   - **Defaults outside the strategy hash.** A strategy that omits `market_gate` has its gate defaults outside its hash. The VCP v2 and O'Neil files should write `market_gate` out in full.
   - **Fill caps need the extension cap.** The VCP v2 file must set `max_pivot_extension_pct`, or it gets no fill caps.
 
+## Unused-code cleanup (22 December 2026)
+
+The user approved both parts ("lets go"): unused code, and the same-day backtest runner plus the unused research tools.
+About 13,000 lines fewer in total.
+
+**Unused code.** Methods, properties and records nothing refers to; three replay counters that were never incremented; the
+two Finviz bar/news providers that only threw "not supported"; constructor values stored but never read; 82 style classes
+no page can use; four unused browser functions; unused test helpers. `finviz` as a run's bar or news provider is still
+refused, now by the general "unsupported provider" error.
+
+**Same-day (opening-range) backtest runner.** Its strategies were retired on 21 November. Removed: the eight
+`BacktestRunner.Intraday*` / `IntradayPortfolio*` files, their run settings in the web app, and their tests.
+
+- A run that names a same-day strategy or one of the three `intraday-*` replay policies is refused with one message
+  (`ExecutionReplayPolicy.RemovedIntradayReplayMessage`). In the runner, a `technical.*` strategy without a dated
+  research screen is told about the missing screen first. Same-day strategies are no longer listed for backtests.
+- Published same-day results stay readable. `PublishedIntradayResults.cs` keeps their valuation label and fill wording;
+  `PublishedIntradayDecisionTests` covers the stored decision details.
+- Refused for every backtest now, because entries fill at the daily open: `price_basis: session_open`, a 09:35 ranking,
+  `portfolio.commission_per_share` and `portfolio.max_gross_exposure_pct`. Only the removed runner applied these.
+- `IntradayQuietIntervals` stays: the five-minute swing replay uses it.
+
+**Research tools.** `LeanOrbComparison`, `EconomicParityProbe`, `CanonicalSwingDecisionProbe`, `RollingSwingMemoryProbe`,
+`AlpacaMetadataCapture` and `SavedPlanChain`. The disabled Windows tasks for `SavedPlanChain` run an installed copy in
+`%LOCALAPPDATA%\TradingFlow\SavedPlanChain`; that copy and the tasks were left alone. `AlpacaMetadataCapture` was also the
+only code that downloaded Alpaca's trade-condition code lists, which the SIP replay's execution manifests name by hash.
+Existing manifests still work; collecting a new one needs that code back from git (commit `58cff4a`).
+
+**Repaired tests.** Four tests used a retired `technical.*` strategy without a research screen and now use a test ID; one
+expected 21 catalog strategies. The five-minute swing parity test from the deleted memory probe is `RollingInputParityTests`.
+
+**Checks (22 December).** Release build: 0 errors, 0 warnings. Full suite, one test host: 4,777 tests; 4,768 passed, 3 failed,
+6 skipped. One of the three was a test that used an opening-range strategy; it was changed to a daily one and passes (its class:
+13 of 13), and the 134 tests around the last edits were rerun. The other two are listed below. Not run: browser tests and a look at
+the pages after the unused style classes were removed.
+
+**Reviews.** Two independent reviews (plan and execution; code and design) first asked for changes, then passed the fixes.
+Open: `docs/operating-boundaries.md` still says same-day strategies "stay backtest-only"; the user must approve new wording.
+
+Kept, possible later removals (each needs the user's decision):
+
+- Opening-range signal rules in the engine (`OpeningRangeBreakoutEvaluator`, `IntradayBreakoutEvidence`) and the
+  first-five-minute ranking (`DailyRankingRules`, ranked screens). No enabled strategy uses them.
+- The approval half of the guarded retry journal (`GuardedBacktestRetryLaunchJournal.Approve*`): only `SavedPlanChain`
+  called it, so now only tests do.
+- Promotion evaluators used only by their own tests: about 1,490 lines. Advice: keep, promotion will need them.
+- `src/TradingFlow.Etoro`: 1,372 lines no project uses, documented as kept for a future broker.
+
 ## Next actions, in order
 
 1. Done 22 December: the approved commit split. Ask before any push.
@@ -276,6 +322,6 @@ Checkpoint B, and therefore Step 1, stays uncommitted until these are fixed and 
   position as closed. Reconciliation reports a quantity difference and blocks new entries until the operator
   acknowledges it. This was true before Step 1.
 - **NuGet advisories** (GHSA-fq9x-gv3c-8fxr high, GHSA-47j5-f64q-w7xc moderate) for
-  `Microsoft.Extensions.Identity.Core` and `Microsoft.AspNetCore.Identity.EntityFrameworkCore` 10.0.10. The
+  `Microsoft.Extensions.Identity.Core` and `Microsoft.AspNetCore.Identity.EntityFrameworkCore` 10.0.10.
   A fresh restore fails because warnings are treated as errors (confirmed 22 December). A package update needs approval.
 - **Paper stops for the 15 cohort positions without a stop** (see the paper account observations).

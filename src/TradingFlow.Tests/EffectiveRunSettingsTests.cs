@@ -44,100 +44,6 @@ public sealed class EffectiveRunSettingsTests
         Assert.Contains("sample_seconds", Assert.Throws<InvalidOperationException>(() => fixture.Reader.ReadBacktestRun(fixture.ProfilePath)).Message);
     }
 
-    /// <summary>The preserved previous-session strategy shares runtime-root calendar coverage between review and generation.</summary>
-    [Theory]
-    [InlineData(false, "use_cache")]
-    [InlineData(true, "use_cache")]
-    [InlineData(false, "cache_only")]
-    [InlineData(true, "cache_only")]
-    public async Task DayWorkflow_FreezesPriorSessionWarmupWithoutCollectingCandlesDuringReview(bool preparedCalendar, string cachePolicy)
-    {
-        using var fixture = await Fixture.CreateAsync(dayStrategy: true);
-        // This fixture's swing-only terminal override is deliberately removed before selecting day research.
-        var profileYaml = await File.ReadAllTextAsync(fixture.ProfilePath);
-        await File.WriteAllTextAsync(fixture.ProfilePath, profileYaml.Replace(
-            "  precommitted_liquidation_source_utc: 2026-05-21T04:00:00+00:00\n", String.Empty, StringComparison.Ordinal));
-        var day = Assert.Single(await fixture.Catalog.GetStrategiesAsync(StrategySelectionMode.Backtest),
-            item => item.Identity.StrategyId == "technical.opening-range-breakout" && item.Identity.SemanticVersion == "1.2.0");
-        var handler = new CalendarOnlyHandler();
-        var providers = new TradingFlow.Backtesting.ConfiguredDataProviders(
-            () => TradingFlow.Alpaca.AlpacaOptions.Create(ProductionProfile.Paper) with {
-                KeyId = "synthetic-test", SecretKey = "synthetic-test" },
-            TradingFlow.Finviz.FinvizOptions.CreateDefault, () => null, () => new HttpClient(handler, disposeHandler: false));
-        var profile = fixture.Reader.ReadBacktestRun(fixture.ProfilePath);
-        var preparedRun = fixture.Writer.ResolveBacktestDataRoots(BacktestExecutionProfileResolver.Resolve(profile, [day.Definition]));
-        Assert.NotEqual(profile.NormalizedRoot, preparedRun.NormalizedRoot);
-        Assert.Equal(Path.Combine(fixture.Paths.DataRoot, "backtest", "normalized"), preparedRun.NormalizedRoot);
-        if (preparedCalendar)
-        {
-            var market = providers.CreateMarket(preparedRun, new FileSystemRawArchiveWriter(new RawArchiveOptions(preparedRun.RawRoot)));
-            await new TradingFlow.Data.Csv.CachedMarketDataProvider(market, preparedRun.NormalizedRoot, "use_cache")
-                .SelectPreparedCalendarAsync(new(2026, 9, 1), new(2026, 10, 6), default);
-            Assert.Equal(1, handler.CalendarRequests);
-        }
-        var adapter = new WorkflowRunConfiguration(fixture.Catalog, fixture.Writer, fixture.Reader,
-            Moq.Mock.Of<TradingFlow.Domain.Execution.IOperationalTradingLimitStore>(), providers);
-        var now = DateTimeOffset.UtcNow;
-        var source = new UniversePreviewResponse("1.0", Guid.NewGuid(), "day", now, now.AddMinutes(5), new string('a', 64),
-            [new("MSFT", "watching", [new("wishlist", "synthetic-test", now, now.AddMinutes(5), new string('b', 64), false)])], [], now);
-        var request = new StartBacktestRequest("1.0", "day-workflow", source.UniverseSnapshotId,
-            [new(day.Identity.StrategyId, day.Identity.SemanticVersion, day.Identity.ContentSha256)],
-            DateTimeOffset.Parse("2026-10-05T13:30:00Z"), DateTimeOffset.Parse("2026-10-06T20:00:00Z"),
-            10000, 1, 25, 5, cachePolicy, "full", "synthetic-day", Path.GetFileName(fixture.ProfilePath));
-        if (cachePolicy == "cache_only" && !preparedCalendar)
-        {
-            await Assert.ThrowsAsync<FileNotFoundException>(() => adapter.NormalizeBacktestRequestAsync(request, default));
-            Assert.Equal(0, handler.CalendarRequests);
-            Assert.False(Directory.Exists(preparedRun.NormalizedRoot));
-            return;
-        }
-
-        var normalized = await adapter.NormalizeBacktestRequestAsync(request, default);
-        Assert.Equal(ExecutionReplayPolicy.IntradayRthFiveMinuteNextBarMarketV1, normalized.ExecutionReplayPolicyId);
-        var settings = (await adapter.GetBacktestResolvedSettingsAsync(normalized, default))!;
-        Assert.Equal("day", settings.Horizon);
-        Assert.Contains("warmup 31 days", settings.RequiredMarketDataContext);
-        var generated = await adapter.WriteAsync(normalized, source, "synthetic-day", default);
-        var run = fixture.Reader.ReadBacktestRun(generated[0]);
-        Assert.Equal(31, run.TimeWindow.WarmupLookbackDays);
-        Assert.Equal(cachePolicy, run.CachePolicy);
-        Assert.Equal(0, run.Engine.IndicatorWarmupBars);
-        Assert.Equal(new[] { "5m" }, run.Intervals);
-        Assert.Equal("5m", run.DerivedTimeframes.Source);
-        Assert.False(run.News.Enabled);
-        Assert.False(run.Validation.Benchmark.Enabled);
-        Assert.Equal(preparedRun.RawRoot, run.RawRoot);
-        Assert.Equal(preparedRun.NormalizedRoot, run.NormalizedRoot);
-        Assert.Equal(preparedRun.ResultsRoot, run.ResultsRoot);
-        Assert.False(Directory.Exists(profile.RawRoot));
-        Assert.False(Directory.Exists(profile.NormalizedRoot));
-        Assert.Equal(1, handler.CalendarRequests);
-        Assert.Equal(400, fixture.Reader.ReadBacktestRun(fixture.ProfilePath).TimeWindow.WarmupLookbackDays);
-    }
-
-    /// <summary>Supplies synthetic regular sessions (1 Sep - 5 Oct 2026, Labor Day closed) and rejects any bar or news request during plan review.</summary>
-    private sealed class CalendarOnlyHandler : HttpMessageHandler
-    {
-        public int CalendarRequests { get; private set; }
-
-        /// <summary>Answers only the ordinary exchange-calendar route; every other provider request is a test failure.</summary>
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
-        {
-            Assert.Equal("/v2/calendar", request.RequestUri!.AbsolutePath);
-            CalendarRequests++;
-            return Task.FromResult(new HttpResponseMessage(System.Net.HttpStatusCode.OK) {
-                Content = new StringContent(SyntheticCalendarJson(), System.Text.Encoding.UTF8, "application/json")
-            });
-        }
-
-        // Twenty-four weekday sessions give the ORB its twenty-session opening-volume baseline before 5 October.
-        private static string SyntheticCalendarJson() => "[" + String.Join(",", Enumerable.Range(0, 35)
-            .Select(offset => new DateOnly(2026, 9, 1).AddDays(offset))
-            .Where(date => date <= new DateOnly(2026, 10, 5) && date != new DateOnly(2026, 9, 7) &&
-                date.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday))
-            .Select(date => $"{{\"date\":\"{date:yyyy-MM-dd}\",\"open\":\"09:30\",\"close\":\"16:00\"}}")) + "]";
-    }
-
     /// <summary>Rejected attempt cleanup removes its generated copies without deleting another run or shared input evidence.</summary>
     [Fact]
     public async Task RejectedAttemptCleanup_DeletesOnlyItsOwnGeneratedFiles()
@@ -234,25 +140,6 @@ public sealed class EffectiveRunSettingsTests
         var path = fixture.Writer.WriteBacktestConfig(fixture.Request with { DailyEligibility = rules });
         File.WriteAllText(path, File.ReadAllText(path).Replace("    min_history_sessions: 14", String.Empty, StringComparison.Ordinal));
         Assert.ThrowsAny<Exception>(() => fixture.Reader.ReadBacktestRun(path));
-    }
-
-    // A saved plan's per-session stocks-in-play ranking is written with every field and read back exactly; a run without it
-    // has none, and a ranking without daily eligibility rules (whose stocks it ranks) is refused.
-    [Fact]
-    public async Task GeneratedRun_RoundTripsDailyRanking()
-    {
-        using var fixture = await Fixture.CreateAsync();
-        var eligibility = new TradingFlow.Domain.Market.DailyScreenRules(5m, TradingFlow.Domain.Market.DailyScreenPriceBasis.SessionOpen, 14,
-            MinAverageShareVolume: 1_000_000m, AtrPeriod: 14, MinAtr: 0.5m, MinHistorySessions: 14);
-        var ranking = new TradingFlow.Domain.Market.DailyRankingRules();
-
-        var path = fixture.Writer.WriteBacktestConfig(fixture.Request with { DailyEligibility = eligibility, DailyRanking = ranking });
-        var read = fixture.Reader.ReadBacktestRun(path);
-
-        Assert.Equal(ranking, read.Universe!.DailyRanking);
-        Assert.Contains("    measure: first_five_minute_relative_volume", File.ReadAllText(path), StringComparison.Ordinal);
-        Assert.Null(fixture.Reader.ReadBacktestRun(fixture.Writer.WriteBacktestConfig(fixture.Request with { DailyEligibility = eligibility })).Universe!.DailyRanking);
-        Assert.ThrowsAny<Exception>(() => fixture.Reader.ReadBacktestRun(fixture.Writer.WriteBacktestConfig(fixture.Request with { DailyRanking = ranking })));
     }
 
     // A research-screen run's frozen ranked list (universe.ranked_membership) and evidence-catalog datasets
@@ -435,8 +322,7 @@ public sealed class EffectiveRunSettingsTests
         public required BacktestRunRequest Request { get; init; }
 
         // Read only source-controlled catalogs; write every generated artifact under one disposable test root.
-        // dayStrategy: the real catalog (opening-range breakout versions) instead of the retired daily test-owned copies.
-        public static async Task<Fixture> CreateAsync(string policy = ExecutionReplayPolicy.DailyRthSipPortfolioV1, bool dayStrategy = false)
+        public static async Task<Fixture> CreateAsync(string policy = ExecutionReplayPolicy.DailyRthSipPortfolioV1)
         {
             var repo = TestRepository.FindRoot();
             var root = Path.Combine(Path.GetTempPath(), "tradingflow-effective-settings-" + Guid.NewGuid().ToString("N"));
@@ -445,13 +331,11 @@ public sealed class EffectiveRunSettingsTests
             {
                 var paths = new ProjectPaths(root);
                 var reader = new SimpleYamlReader();
-                var artifacts = dayStrategy
-                    ? RetiredStrategyFixtures.SetAsideEnabledCatalog(root, reader)
-                    : RetiredStrategyFixtures.Catalog(reader); // a daily strategy (retired versions, test-owned copies)
+                var artifacts = RetiredStrategyFixtures.Catalog(reader); // a daily strategy (retired versions, test-owned copies)
                 var store = new StrategyExperimentArtifactStore(Path.Combine(root, "experiments"), artifacts, reader, AtomicFileArtifactWriter.Instance);
                 var authorization = new StrategyAuthorizationTestRegistry();
                 var catalog = new ConfigCatalogService(paths, reader, artifacts, store, authorization);
-                var strategy = (await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest)).First(item => dayStrategy || item.Definition.Timeframe == "1d");
+                var strategy = (await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest)).First(item => item.Definition.Timeframe == "1d");
                 var normalizedRoot = root.Replace('\\', '/');
                 // This empty synthetic graph tests setting preservation only; it cannot qualify an evidence-required recipe.
                 await File.WriteAllTextAsync(Path.Combine(root, "manifest.json"),

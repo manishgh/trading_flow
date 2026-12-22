@@ -16,14 +16,12 @@ public sealed class BacktestCalendarBoundsTests
     [InlineData("2026-03-09T04:00:00Z", "2026-03-08")]
     [InlineData("2026-10-27T14:00:00Z", "2026-10-27")]
     [InlineData("2026-10-27T05:00:00+01:00", "2026-10-26")]
-    public void IntradayBounds_UseExclusiveNewYorkSourceDate(string end, string expected)
+    public void EvidenceCatalogBounds_UseExclusiveNewYorkSourceDate(string end, string expected)
     {
         var run = Profile();
-        foreach (var mode in new[] { ExecutionReplayPolicy.IntradayRthFiveMinuteV1,
-            ExecutionReplayPolicy.IntradayRthFiveMinuteStopMarketV1, ExecutionReplayPolicy.IntradayRthFiveMinuteNextBarMarketV1 })
-            Assert.Equal(DateOnly.Parse(expected), BacktestCalendarBounds.IntradayLastRequiredDate(
-                run with { Engine = run.Engine with { ExecutionReplayPolicyId = mode } }, DateTimeOffset.Parse(end), "America/New_York"));
-        Assert.Null(BacktestCalendarBounds.IntradayLastRequiredDate(run with {
+        Assert.Equal(DateOnly.Parse(expected), BacktestCalendarBounds.LastRequiredDate(
+            run with { Provider = "evidence_catalog" }, DateTimeOffset.Parse(end), "America/New_York"));
+        Assert.Null(BacktestCalendarBounds.LastRequiredDate(run with {
             Engine = run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthFiveMinuteV1 }
         }, DateTimeOffset.Parse(end), "America/New_York"));
     }

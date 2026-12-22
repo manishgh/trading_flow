@@ -282,9 +282,9 @@ public sealed class Checkpoint10SafeguardsTests
         };
         Assert.Equal(
             new DateOnly(2026, 10, 30),
-            BacktestCalendarBounds.IntradayLastRequiredDate(evidenceCatalogRun, exclusiveEndUtc, "America/New_York"));
+            BacktestCalendarBounds.LastRequiredDate(evidenceCatalogRun, exclusiveEndUtc, "America/New_York"));
         Assert.Null(
-            BacktestCalendarBounds.IntradayLastRequiredDate(
+            BacktestCalendarBounds.LastRequiredDate(
                 baseProfile with { Engine = baseProfile.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthFiveMinuteV1 } },
                 exclusiveEndUtc,
                 "America/New_York"));
@@ -355,7 +355,7 @@ public sealed class Checkpoint10SafeguardsTests
             var weekendCutoff = new DateOnly(2026, 11, 1);
             Assert.Equal(
                 weekendCutoff,
-                BacktestCalendarBounds.IntradayLastRequiredDate(evidenceCatalogRun, weekendEndUtc, "America/New_York"));
+                BacktestCalendarBounds.LastRequiredDate(evidenceCatalogRun, weekendEndUtc, "America/New_York"));
             var weekendSchedules = new Dictionary<DateOnly, MarketSessionSchedule>(schedules)
             {
                 [new DateOnly(2026, 10, 31)] = new(new DateOnly(2026, 10, 31), false, new TimeOnly(9, 30), new TimeOnly(16, 0)),
@@ -462,7 +462,6 @@ public sealed class Checkpoint10SafeguardsTests
             var newsHttpRequests = 0;
             var configuredProviders = new ConfiguredDataProviders(
                 () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "k", SecretKey = "s" },
-                () => new FinvizOptions(new Uri("https://elite.finviz.com"), "t"),
                 () => null,
                 () => new HttpClient(new CountingNewsHttpHandler(() => Interlocked.Increment(ref newsHttpRequests))));
 

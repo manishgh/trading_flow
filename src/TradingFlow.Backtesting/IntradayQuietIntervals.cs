@@ -74,23 +74,6 @@ public static class IntradayQuietIntervals
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMinutes(5);
 
-    /// <summary>Lists every missing regular-session interval in sessions that have at least one candle, in time order.</summary>
-    public static IReadOnlyList<DateTimeOffset> ListGaps(IReadOnlyDictionary<DateOnly, OhlcvBar[]> sessionBars,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> schedules, TimeZoneInfo zone)
-    {
-        var gaps = new List<DateTimeOffset>();
-        foreach (var date in sessionBars.Keys.Order())
-        {
-            var bars = sessionBars[date];
-            if (bars.Length == 0 || !schedules.TryGetValue(date, out var session) || !session.IsTradingDay) continue;
-            var starts = bars.Select(bar => bar.Timestamp).ToHashSet();
-            var close = AtUtc(date, session.RegularClose, zone);
-            for (var time = AtUtc(date, session.RegularOpen, zone); time < close; time = time.Add(Interval))
-                if (!starts.Contains(time)) gaps.Add(time);
-        }
-        return gaps;
-    }
-
     /// <summary>
     /// Fetches trades once per run of consecutive gaps (at most <paramref name="maximumGaps"/> gaps per stock, oldest
     /// first) and confirms a gap only when it holds at least one trade and every trade in it is non-price-setting.

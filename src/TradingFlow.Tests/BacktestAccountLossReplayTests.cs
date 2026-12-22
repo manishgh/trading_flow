@@ -256,7 +256,6 @@ public sealed class BacktestAccountLossReplayTests
     [Theory]
     [InlineData(null)]
     [InlineData(ExecutionReplayPolicy.DailyRthSipPortfolioV1)]
-    [InlineData(ExecutionReplayPolicy.IntradayRthFiveMinuteStopMarketV1)]
     public void UnsupportedReplaysRefuseEnabledLimits(string? enginePolicy)
     {
         Assert.Throws<InvalidOperationException>(() => Limits.Validate("backtest", enginePolicy));

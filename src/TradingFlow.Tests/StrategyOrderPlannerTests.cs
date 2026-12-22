@@ -139,38 +139,4 @@ public sealed class StrategyOrderPlannerTests
             triggeredAt.AddMinutes(-5));
     }
 
-    private static (
-        IReadOnlyList<OhlcvBar> Bars,
-        IReadOnlyList<IndicatorSnapshot> Snapshots) CreateMarketContext()
-    {
-        var bar = new OhlcvBar(
-            "TEST",
-            DateTimeOffset.Parse("2026-06-08T13:30:00Z"),
-            "5m",
-            100m,
-            101m,
-            99m,
-            100m,
-            10_000m);
-        var snapshot = new IndicatorSnapshot(
-            "TEST",
-            bar.Timestamp,
-            "5m",
-            100m,
-            10_000m,
-            100m,
-            50m,
-            1m,
-            100m,
-            99m,
-            95m,
-            100m,
-            102m,
-            98m,
-            1m,
-            1m,
-            0.5m,
-            0.5m);
-        return (new[] { bar }, new[] { snapshot });
-    }
 }

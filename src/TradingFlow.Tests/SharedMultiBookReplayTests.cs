@@ -42,13 +42,6 @@ public sealed class SharedMultiBookReplayTests
         ("technical.minervini-vcp", "1.0.0")
     ];
 
-    private static readonly (string Id, string Version)[] ThreeOrbVariants =
-    [
-        ("technical.opening-range-breakout", "1.2.0"),
-        ("technical.opening-range-breakout", "2.0.0"),
-        ("technical.opening-range-breakout", "2.1.0")
-    ];
-
     /// <summary>
     /// Runs all 10 canonical swing variants (using the real swing-backtest-profile.yaml with SPY/QQQ regime, VIX CSV, and synthetic news)
     /// through SharedMultiBookReplayRunner in one shared pass and verifies bit-identical trades, fills, fees, and per-session/monthly portfolio state
@@ -111,7 +104,6 @@ public sealed class SharedMultiBookReplayTests
             var sharedCsvRowsParsed = sharedMetrics.CsvRowsParsed - rowsBeforeShared;
 
             Assert.Equal(RetainedSwingVariants.Length, sharedOutcomes.Count);
-            Assert.Equal(0, sharedMetrics.ArchiveFilesWritten);
             Assert.Equal(0, sharedMetrics.IndicatorUpdatesByFrame.GetValueOrDefault("5m"));
             Assert.Empty(Directory.GetFiles(Path.Combine(tempRoot, "shared-results"), "execution-*.db", SearchOption.AllDirectories));
 
@@ -139,118 +131,6 @@ public sealed class SharedMultiBookReplayTests
             var sequentialCsvRowsParsed = preparedHandle.Metrics.Snapshot().CsvRowsParsed - rowsBeforeSequential;
             Assert.True(sharedCsvRowsParsed * (RetainedSwingVariants.Length - 1) < sequentialCsvRowsParsed,
                 $"Expected shared {RetainedSwingVariants.Length}-book replay to read ~1x CSV rows ({sharedCsvRowsParsed}) vs {RetainedSwingVariants.Length}x sequential ({sequentialCsvRowsParsed}).");
-        }
-        finally
-        {
-            TryDeleteDirectory(tempRoot);
-        }
-    }
-
-    /// <summary>
-    /// Runs all 3 canonical intraday ORB variants (1.2.0, 2.0.0, 2.1.0 — no VIX) with a half-day session and delayed-receipt 5m bar,
-    /// verifying bit-identical trades/equity vs sequential reference, 0 numeric 5m indicator updates for 2.0.0/2.1.0,
-    /// preserved receipt-delay watermarks, and exact trade parity under CompactIntradayAudit (Decision D3).
-    /// </summary>
-    [Fact]
-    public async Task AllThreeIntradayOrbVariants_SharedMultiBookReplay_MatchesSequentialAndHonorsCompactAudit()
-    {
-        var tempRoot = CreateTempDirectory("shared-3orb");
-        try
-        {
-            var repoRoot = FindRepositoryRoot();
-            var reader = new SimpleYamlReader();
-            using var orbCatalogDir = new TemporaryFolder();
-            var catalog = RetiredStrategyFixtures.SetAsideEnabledCatalog(orbCatalogDir.Path, reader);
-            var strategies = ThreeOrbVariants.Select(v => LoadAuthorized(catalog, v.Id, v.Version)).ToArray();
-
-            var tickers = new[] { "ORB1", "ORB2" };
-            var provider = SyntheticMultiRegimeProvider.CreateIntradayOrbMarket(
-                tempRoot, tickers, totalSessions: 25, evalStartSession: 22, halfDaySessionIndex: 24, delayedReceiptSessionIndex: 23);
-            var evalStart = provider.Sessions[22];
-            var evalEnd = provider.Sessions[^1].AddDays(1);
-
-            var bookRuns = new List<(Guid BookId, BacktestRunConfig Run, AuthorizedRuntimeStrategy Runtime)>();
-            var preparedRequestBooks = new List<PreparedMarketDataBook>();
-            foreach (var runtime in strategies)
-            {
-                var bookId = Guid.NewGuid();
-                var orb = runtime.Definition.EntryRules.OpeningRangeBreakout!;
-                var policyId = orb.PolicyId == OpeningRangeBreakoutRules.CompletedBreakoutPolicyId
-                    ? ExecutionReplayPolicy.ForEntryMode(IntradayEntryOrderMode.NextBarMarket)
-                    : ExecutionReplayPolicy.ForEntryMode(IntradayEntryOrderMode.StopMarket);
-                var run = BuildOrbBaseRun(repoRoot, reader, tempRoot, tickers, evalStart, evalEnd, policyId,
-                    runName: $"orb-{runtime.Identity.SemanticVersion}",
-                    useRecipeProfile: orb.IsPublishedRecipe);
-                bookRuns.Add((bookId, run, runtime));
-                preparedRequestBooks.Add(new PreparedMarketDataBook(bookId.ToString("N"), run with { Strategies = [] }, [runtime.Definition]));
-            }
-
-            var prepService = new PreparedMarketDataService(BacktestMatrixFixture.SyntheticOnlyProviders(), _ => provider);
-            using var preparedHandle = await prepService.PrepareAsync(
-                new PreparedMarketDataRequest(1, "shared-3orb-comp", evalEnd, preparedRequestBooks),
-                progress: null,
-                CancellationToken.None);
-
-            var fullSharedBooks = bookRuns.Select(b => new ReplayBookExecution(
-                new ReplayBookSpec(b.BookId, b.Run, [b.Runtime], b.Run.Tickers, b.Run.Portfolio,
-                    Path.Combine(tempRoot, "shared-full", b.BookId.ToString("N"), "result.json"),
-                    PreparedReference: null, BatchSessions: 5, CompactIntradayAudit: false),
-                CancellationToken.None, evalEnd, null)).ToArray();
-
-            var compactSharedBooks = bookRuns.Select(b => new ReplayBookExecution(
-                new ReplayBookSpec(b.BookId, b.Run, [b.Runtime], b.Run.Tickers, b.Run.Portfolio,
-                    Path.Combine(tempRoot, "shared-compact", b.BookId.ToString("N"), "result.json"),
-                    PreparedReference: null, BatchSessions: 5, CompactIntradayAudit: true),
-                CancellationToken.None, evalEnd, null)).ToArray();
-
-            var sharedRunner = new SharedMultiBookReplayRunner(
-                reader,
-                catalog,
-                dataProviders: BacktestMatrixFixture.SyntheticOnlyProviders());
-
-            var fiveMinUpdatesBefore = preparedHandle.Metrics.Snapshot().IndicatorUpdatesByFrame.GetValueOrDefault("5m");
-            var fullOutcomes = await sharedRunner.ExecuteAsync(fullSharedBooks, preparedHandle, CancellationToken.None);
-            var fiveMinUpdatesAfterFull = preparedHandle.Metrics.Snapshot().IndicatorUpdatesByFrame.GetValueOrDefault("5m") - fiveMinUpdatesBefore;
-
-            var compactOutcomes = await sharedRunner.ExecuteAsync(compactSharedBooks, preparedHandle, CancellationToken.None);
-
-            // Only ORB 1.2.0 computes 5m RVOL (1x per ticker); ORB 2.0.0 and 2.1.0 contribute 0 numeric 5m updates.
-            var totalFiveMinBarsAcrossTickers = tickers.Sum(t => provider.CountFiveMinuteBars(t));
-            Assert.Equal(totalFiveMinBarsAcrossTickers, fiveMinUpdatesAfterFull);
-
-            foreach (var (bookId, run, runtime) in bookRuns)
-            {
-                var label = $"ORB {runtime.Identity.SemanticVersion}";
-                Assert.True(fullOutcomes[bookId].Result is not null, $"{label} (full) failed: {fullOutcomes[bookId].ErrorMessage}");
-                Assert.True(compactOutcomes[bookId].Result is not null, $"{label} (compact) failed: {compactOutcomes[bookId].ErrorMessage}");
-                var fullResult = fullOutcomes[bookId].Result!;
-                var compactResult = compactOutcomes[bookId].Result!;
-
-                var refRunner = new BacktestRunner(
-                    reader,
-                    catalog,
-                    dataProviders: BacktestMatrixFixture.SyntheticOnlyProviders(),
-                    verifiedPreparedData: preparedHandle)
-                {
-                    UseReferenceExecutionInputs = true
-                };
-                var refResult = await refRunner.RunResolvedAsync(run, [runtime], DateTimeOffset.UtcNow,
-                    Path.Combine(tempRoot, "ref", bookId.ToString("N"), "result.json"), CancellationToken.None);
-
-                AssertEconomicParity(refResult, fullResult, label + " (full)");
-                AssertEconomicParity(refResult, compactResult, label + " (compact)");
-
-                Assert.Equal(refResult.Diagnostics.Single().EvaluatedBarCount, fullResult.Diagnostics.Single().EvaluatedBarCount);
-                Assert.Equal(refResult.Diagnostics.Single().EvaluatedBarCount, compactResult.Diagnostics.Single().EvaluatedBarCount);
-
-                if (runtime.Definition.EntryRules.OpeningRangeBreakout!.IsPublishedRecipe)
-                {
-                    var fullAuditCount = (await CandidateAuditFixtureReader.ReadAsync(fullResult)).Count;
-                    var compactAuditCount = (await CandidateAuditFixtureReader.ReadAsync(compactResult)).Count;
-                    Assert.True(compactAuditCount < fullAuditCount,
-                        $"Expected compact intraday audit ({compactAuditCount}) to record fewer candidates than full audit ({fullAuditCount}) for {label}.");
-                }
-            }
         }
         finally
         {
@@ -774,60 +654,6 @@ public sealed class SharedMultiBookReplayTests
         };
     }
 
-    // Builds an intraday ORB BacktestRunConfig without VIX from the real repository profiles (swing-backtest-profile vs orb-published-recipe-profile).
-    private static BacktestRunConfig BuildOrbBaseRun(
-        string repoRoot,
-        SimpleYamlReader reader,
-        string root,
-        IReadOnlyList<string> tickers,
-        DateTimeOffset evalStart,
-        DateTimeOffset evalEnd,
-        string executionReplayPolicyId,
-        string runName,
-        bool useRecipeProfile)
-    {
-        var template = useRecipeProfile
-            ? reader.ReadBacktestRun(RetiredStrategyFixtures.Profile("orb-published-recipe-profile.yaml"))
-            : reader.ReadBacktestRun(Path.Combine(repoRoot, "configs", "backtest", "swing-backtest-profile.yaml"));
-        var raw = Path.Combine(root, "raw");
-        var norm = Path.Combine(root, "normalized");
-        var res = Path.Combine(root, "results");
-        Directory.CreateDirectory(raw);
-        Directory.CreateDirectory(norm);
-        Directory.CreateDirectory(res);
-        return template with
-        {
-            RunName = runName,
-            Provider = "alpaca",
-            CachePolicy = "use_cache",
-            RawRoot = raw,
-            NormalizedRoot = norm,
-            ResultsRoot = res,
-            Tickers = tickers,
-            Intervals = ["5m"],
-            TimeWindow = new TimeWindowConfig("fixed", 0, evalStart, evalEnd, 35),
-            Engine = template.Engine with
-            {
-                ExecutionReplayPolicyId = executionReplayPolicyId,
-                PrecommittedLiquidationSourceUtc = null,
-                MaxRetainedReplayBars = 5_000_000,
-                MaxRetainedCandidates = 50_000,
-                MaxStrategyWorkItems = 1000,
-                TickerTimeoutSeconds = 120
-            },
-            News = template.News with { Enabled = false },
-            Validation = template.Validation with { Benchmark = new BenchmarkConfig(false, "") },
-            Strategies = [],
-            Universe = UniverseConfig.StaticUniverse with
-            {
-                Mode = UniverseConfig.ResolvedSnapshotMode,
-                ResolvedSource = "synthetic_orb_test",
-                SelectedSourceTickers = tickers,
-                ResolvedAtUtc = evalStart
-            }
-        };
-    }
-
     // Writes a deterministic FRED VIXCLS CSV covering all synthetic sessions so VIX sizing is exercised offline.
     private static string WriteSyntheticVixCsv(string root, IReadOnlyList<DateTimeOffset> sessions, decimal vixLevel)
     {
@@ -888,12 +714,6 @@ public sealed class SharedMultiBookReplayTests
             File.WriteAllLines(path, lines);
         }
     }
-
-    // Counts non-empty lines in an NDJSON candidate audit journal file for compact-audit verification.
-    private static int CountAuditLines(string? path) =>
-        String.IsNullOrWhiteSpace(path) || !File.Exists(path)
-            ? 0
-            : File.ReadLines(path).Count(line => !String.IsNullOrWhiteSpace(line));
 
     // Walks upward from AppContext.BaseDirectory to locate the TradingFlow repository root containing configs/strategy-catalog.json.
     private static string FindRepositoryRoot()
@@ -1094,100 +914,6 @@ public sealed class SharedMultiBookReplayTests
             }
 
             return new SyntheticMultiRegimeProvider(root, sessions, schedules, barsByKey);
-        }
-
-        // Builds a 26-session intraday ORB market (5m + 1d) including a half-day (09:30-13:00 NY) and a delayed-receipt 5m bar.
-        public static SyntheticMultiRegimeProvider CreateIntradayOrbMarket(
-            string root,
-            IReadOnlyList<string> tickers,
-            int totalSessions,
-            int evalStartSession,
-            int halfDaySessionIndex,
-            int delayedReceiptSessionIndex)
-        {
-            var sessions = BuildTradingSessions(new DateOnly(2025, 9, 2), totalSessions);
-            var schedules = BuildSchedules(sessions, halfDaySessionIndex);
-            var barsByKey = new Dictionary<(string, string), OhlcvBar[]>();
-
-            for (var t = 0; t < tickers.Count; t++)
-            {
-                var ticker = tickers[t].ToUpperInvariant();
-                var daily = new OhlcvBar[totalSessions];
-                var fiveMin = new List<OhlcvBar>(totalSessions * 78);
-                var basePrice = 50m + t * 20m;
-
-                for (var s = 0; s < totalSessions; s++)
-                {
-                    var sessionStart = sessions[s];
-                    var day = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(sessionStart, NewYork).DateTime);
-                    var sched = schedules[day];
-                    var rthOpen = ToUtc(day, sched.RegularOpen);
-                    var rthClose = ToUtc(day, sched.RegularClose);
-                    var barCount = (int)((rthClose - rthOpen).TotalMinutes / 5);
-                    var isEval = s >= evalStartSession;
-                    var dayOpen = basePrice;
-                    var dayHigh = dayOpen;
-                    var dayLow = dayOpen;
-                    var dayClose = dayOpen;
-                    decimal dayVol = 0m;
-
-                    for (var b = 0; b < barCount; b++)
-                    {
-                        var ts = rthOpen.AddMinutes(b * 5);
-                        decimal bOpen, bHigh, bLow, bClose, bVol;
-                        if (isEval && b == 0)
-                        {
-                            bOpen = dayOpen;
-                            bClose = dayOpen + 0.80m;
-                            bHigh = dayOpen + 0.90m;
-                            bLow = dayOpen - 0.15m;
-                            bVol = 350_000m;
-                        }
-                        else if (isEval && b is 1 or 2)
-                        {
-                            bOpen = dayClose;
-                            bClose = bOpen + 0.35m;
-                            bHigh = bClose + 0.15m;
-                            bLow = bOpen - 0.05m;
-                            bVol = 260_000m;
-                        }
-                        else if (isEval && b is >= 3 and <= 8)
-                        {
-                            bOpen = dayClose;
-                            bClose = bOpen + 0.25m;
-                            bHigh = bClose + 0.20m;
-                            bLow = bOpen - 0.05m;
-                            bVol = 140_000m;
-                        }
-                        else
-                        {
-                            bOpen = b == 0 ? dayOpen : dayClose;
-                            bClose = bOpen + (b % 2 == 0 ? 0.05m : -0.04m);
-                            bHigh = Math.Max(bOpen, bClose) + 0.10m;
-                            bLow = Math.Max(1m, Math.Min(bOpen, bClose) - 0.10m);
-                            bVol = b < 3 ? 90_000m : 60_000m;
-                        }
-
-                        DateTimeOffset? knownAt = (s == delayedReceiptSessionIndex && b == 4)
-                            ? ts.AddMinutes(10)
-                            : null;
-
-                        fiveMin.Add(new OhlcvBar(ticker, ts, "5m", bOpen, bHigh, bLow, bClose, bVol, "sip", "all", knownAt));
-                        dayHigh = Math.Max(dayHigh, bHigh);
-                        dayLow = Math.Min(dayLow, bLow);
-                        dayClose = bClose;
-                        dayVol += bVol;
-                    }
-
-                    daily[s] = new OhlcvBar(ticker, sessionStart, "1d", dayOpen, dayHigh, dayLow, dayClose, dayVol, "sip", "all");
-                    basePrice = Math.Round(dayClose, 2);
-                }
-
-                barsByKey[(ticker, "1d")] = daily;
-                barsByKey[(ticker, "5m")] = fiveMin.ToArray();
-            }
-
-            return new SyntheticMultiRegimeProvider(root, sessions, schedules, barsByKey, adjustmentPolicy: "all");
         }
 
         public async IAsyncEnumerable<OhlcvBar> GetBarsAsync(

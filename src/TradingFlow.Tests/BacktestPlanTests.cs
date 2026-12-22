@@ -85,7 +85,7 @@ public sealed partial class BacktestPlanTests
     public async Task SavedPlan_RetainsResolvedExecutionChoiceAcrossReopenAndStart()
     {
         await using var fixture = await Fixture.CreateAsync(4, 1);
-        fixture.ResolvedReplayPolicy = TradingFlow.Domain.Backtesting.ExecutionReplayPolicy.IntradayRthFiveMinuteV1;
+        fixture.ResolvedReplayPolicy = TradingFlow.Domain.Backtesting.ExecutionReplayPolicy.DailyRthFiveMinuteV1;
         var saved = await fixture.Service.SaveAsync(new(fixture.Request, 2));
         var reopened = (await fixture.Service.GetAsync(saved.PlanId))!;
         Assert.Equal(fixture.ResolvedReplayPolicy, reopened.Run.ExecutionReplayPolicyId);
@@ -467,14 +467,13 @@ public sealed partial class BacktestPlanTests
 
     /// <summary>
     /// Daily eligibility rules are saved with the plan, reach every generated cohort run, and invalid rules fail at preview.
-    /// Comparing the session open is allowed for intraday entries only: a daily strategy fills at that same open.
+    /// Comparing the session open is refused because a daily strategy fills at that same open.
     /// </summary>
     [Fact]
     public async Task DailyEligibility_IsSavedAndReachesEveryCohortRun()
     {
         await using var fixture = await Fixture.CreateAsync(4, 1);
-        fixture.ResolvedReplayPolicy = TradingFlow.Domain.Backtesting.ExecutionReplayPolicy.IntradayRthFiveMinuteStopMarketV1;
-        var rules = new BacktestEligibilityRules(5m, "session_open", 14, 14, MinAverageVolume: 1_000_000m, AtrPeriod: 14, MinAtr: 0.5m);
+        var rules = new BacktestEligibilityRules(5m, "prior_close", 14, 14, MinAverageVolume: 1_000_000m, AtrPeriod: 14, MinAtr: 0.5m);
         var request = new SaveBacktestPlanRequest(fixture.Request with { Eligibility = rules }, 2);
 
         var saved = await fixture.Service.SaveAsync(request);
@@ -488,10 +487,9 @@ public sealed partial class BacktestPlanTests
             request with { Run = fixture.Request with { Eligibility = rules with { MinAtr = 0.5m, AtrPeriod = null } } }));
         await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.PreviewAsync(
             request with { Run = fixture.Request with { Eligibility = rules with { PriceBasis = "close" } } }));
-        fixture.ResolvedReplayPolicy = null;
-        var openAtDailyFill = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.PreviewAsync(request));
+        var openAtDailyFill = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.PreviewAsync(
+            request with { Run = fixture.Request with { Eligibility = rules with { PriceBasis = "session_open" } } }));
         Assert.Contains("session_open", openAtDailyFill.Message, StringComparison.Ordinal);
-        Assert.NotNull(await fixture.Service.PreviewAsync(request with { Run = fixture.Request with { Eligibility = rules with { PriceBasis = "prior_close" } } }));
     }
 
     /// <summary>

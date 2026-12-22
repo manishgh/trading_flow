@@ -618,15 +618,6 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
 .watch-options-selected-strip .watch-options-metrics dt { font-size: 0.72rem; color: var(--color-neutral-700); font-weight: 600; }
 .watch-options-selected-strip .watch-options-metrics dd { margin: 0; font-size: 0.78rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--color-text); }
 .watch-options-selected-strip [data-options-field="note"] { display: none; }
-
-/* ---- Strategy Lab: 2-column Long/Short list (G12), provenance & monthly matrix drawer ---- */
-.lab-quick-actions {
-  display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 8px;
-}
-.lab-quick-actions .btn-sm { min-height: 32px; padding: 4px 12px; font-size: 0.8125rem; }
-.lab-research-only-note {
-  margin: 0 0 10px; font-size: 0.78rem; color: var(--color-neutral-700);
-}
 @media (min-width: 900px) {
   .lab-page .lab-strategy-list {
     display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -732,67 +723,27 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
   margin: 0; padding: 0; border: 0; background: transparent;
   text-align: left; font-size: 0.8125rem; line-height: 1.45; color: var(--color-neutral-700);
 }
-.catalysts-opra-strip {
-  border: 1px solid var(--line); border-radius: 10px; background: var(--panel);
-  padding: 12px 14px; margin: 0 0 14px;
-}
-.catalysts-opra-head {
-  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px;
-}
-.catalysts-opra-head > div { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
-.catalysts-opra-head .btn-sm { min-height: 32px; padding: 4px 10px; font-size: 0.75rem; }
-.catalysts-opra-grid {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px;
-}
-.catalysts-opra-card {
-  border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; background: var(--panel-subtle);
-  display: flex; flex-direction: column; gap: 8px;
-}
-.catalysts-opra-card-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.catalysts-opra-ratio-pill {
-  display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
-  font-size: 0.75rem; font-weight: 700; font-variant-numeric: tabular-nums; border: 1px solid var(--line);
-}
-.catalysts-opra-ratio-pill[data-tone="good"] { color: var(--color-gain); background: var(--color-gain-surface); border-color: var(--good-border); }
-.catalysts-opra-ratio-pill[data-tone="warn"] { color: var(--warn-ink); background: var(--warn-surface); border-color: var(--warn-border); }
-.catalysts-opra-ratio-pill[data-tone="bad"] { color: var(--color-loss); background: var(--color-loss-surface); border-color: var(--bad-border); }
-.catalysts-opra-ratio-pill[data-tone="muted"] { color: var(--color-neutral-600); }
-.catalysts-opra-metrics {
-  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0; font-variant-numeric: tabular-nums;
-}
-.catalysts-opra-metrics dt { font-size: 0.65rem; color: var(--color-neutral-700); }
-.catalysts-opra-metrics dd { margin: 2px 0 0; font-size: 0.8125rem; font-weight: 600; }
-.catalysts-opra-bar-wrap { display: flex; align-items: center; }
 .catalysts-opra-bar { width: 100%; height: 7px; accent-color: var(--color-accent); }
 .catalysts-opra-bar[data-tone="good"] { accent-color: var(--color-gain); }
 .catalysts-opra-bar[data-tone="warn"] { accent-color: var(--warn-fill); }
 .catalysts-opra-bar[data-tone="bad"] { accent-color: var(--color-loss); }
-.catalysts-opra-note { margin: 0; font-size: 0.7rem; color: var(--color-neutral-700); }
 
 /* ---- Portfolio & Audit responsive table/card polish ---------------------- */
-.positions-page .positions-summary,
 .orders-page .orders-account,
 .orders-page .orders-summary {
   border-color: var(--line); background: var(--panel); border-radius: 10px;
 }
-.positions-page .trade-table th,
-.positions-page .trade-table td,
 .orders-page .trading-position-table th,
 .orders-page .trading-position-table td,
 .orders-page .orders-table th,
 .orders-page .orders-table td {
   font-variant-numeric: tabular-nums;
 }
-.positions-page .tag,
 .orders-page .tag,
 .lab-page .tag {
   border-radius: 999px; font-weight: 600;
 }
 @media (max-width: 720px) {
-  .positions-page .positions-summary {
-    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; padding: 12px;
-  }
-  .positions-page .positions-body,
   .orders-page .orders-body {
     min-width: 0;
   }
@@ -964,9 +915,6 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
 .lab-page .lab-tweak-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 0.75rem; color: var(--muted); }
 .lab-page .lab-tweak-grid .lab-tweak-check { flex-direction: row; align-items: center; gap: 6px; padding-top: 18px; color: var(--ink); }
 .lab-page .lab-tweak-foot { display: flex; align-items: center; gap: 10px; margin-top: 8px; flex-wrap: wrap; }
-.lab-page .lab-saved-plans-drawer { margin-top: 4px; width: 100%; }
-.lab-page .lab-saved-plans-row { display: flex; gap: 8px; align-items: center; margin-top: 8px; }
-.lab-page .lab-saved-plans-row select { flex: 1 1 auto; }
 
 /* Streamlined Crisp Modern Light Strategy Runs (/Paper) */
 .paper-page .paper-card-bar {

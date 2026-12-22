@@ -62,62 +62,6 @@ public sealed class PreparedReplayOfflineInputsTests
         AssertOffline(transport, run, []);
     }
 
-    /// <summary>An FPS-like candle hole stays unresolved when the exact SIP trade archive was never captured.</summary>
-    [Theory]
-    [InlineData("use_cache")]
-    [InlineData("cache_only")]
-    public async Task PreparedAlpacaOrb_MissingSipTradeWindowNeverConstructsClient(string policy)
-    {
-        using var fixture = new OwnedAlpacaTestArchive();
-        Directory.CreateDirectory(fixture.Root);
-        var reader = new SimpleYamlReader();
-        var catalog = RetiredStrategyFixtures.SetAsideEnabledCatalog(fixture.Root, reader);
-        var strategyPath = RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v3.yaml");
-        var sourceArtifact = catalog.RequireSourcePath(strategyPath);
-        var runtime = TestRepository.DiagnosticRuntime(sourceArtifact, sourceArtifact.ResolvedStrategy, sourceArtifact.Identity.SemanticVersion);
-        var strategy = runtime.Definition;
-        var gap = OrbOpen.AddMinutes(90);
-        var run = BacktestExecutionProfileResolver.Resolve(Profile(reader, fixture.Root), [strategy]) with
-        {
-            RunName = "synthetic-offline-orb", Tickers = ["FPS"], Strategies = [strategyPath],
-            TimeWindow = new("fixed", 1, OrbOpen, OrbOpen.AddHours(6.5), 1)
-        };
-        var source = new IntradayBacktestIntegrationTests.SyntheticIntradayProvider(run.RawRoot, outwardRounding: false)
-        { OmitBarAt = gap };
-        var calendar = await source.LoadMarketSessionSchedulesAsync(new(2026, 8, 1), new(2026, 10, 1), default);
-        run = BacktestSessionContextResolver.IncludeCompletedSessions(run, OrbOpen, calendar, NewYork, 20);
-
-        // Only fixture capture can serve these synthetic bars and calendar. Replay has a different throwing transport.
-        using var capture = new SyntheticAlpacaCapture(source);
-        using var client = new HttpClient(capture, disposeHandler: false);
-        var reference = await WriteRequestAsync(fixture.Root, "capture", run, strategy);
-        using (await new PreparedMarketDataService(Providers(() => client)).PrepareAsync(reference, null, default)) { }
-        Assert.True(capture.Calls >= 2);
-        if (policy == "cache_only")
-        {
-            run = run with { CachePolicy = policy };
-            reference = await WriteRequestAsync(fixture.Root, "replay", run, strategy);
-        }
-
-        var originalArchives = ArchiveHashes(run.RawRoot);
-        using var transport = new ThrowingReplayTransport();
-        var runner = new BacktestRunner(reader, catalog, dataProviders: Providers(transport.CreateClient));
-        var result = await runner.RunValidatedAsync(run, [runtime], OrbOpen, Path.Combine(run.ResultsRoot, "book.json"),
-            default, preparedDataReference: reference);
-
-        Assert.NotNull(result.PreparedMarketData);
-        Assert.False(result.EconomicResultsComplete);
-        Assert.Empty(result.CompletedTrades);
-        var artifact = Path.Combine(run.ResultsRoot, "evidence", $"{run.RunName}-quiet-intervals.json");
-        using var evidence = JsonDocument.Parse(await File.ReadAllTextAsync(artifact));
-        var missing = Assert.Single(evidence.RootElement.GetProperty("stocks").GetProperty("FPS")
-            .GetProperty("unresolvedGapsUtc").EnumerateArray());
-        Assert.Equal(gap, missing.GetProperty("startUtc").GetDateTimeOffset());
-        Assert.Equal("local_trade_archive_missing", missing.GetProperty("reason").GetString());
-        Assert.False(Directory.Exists(Path.Combine(run.RawRoot, "sip-interval-trades")));
-        AssertOffline(transport, run, originalArchives);
-    }
-
     /// <summary>Reads prepared catalog candles but refuses uncached assessments without calling news or FinBERT.</summary>
     [Theory]
     [InlineData("use_cache", "alpaca")]
@@ -311,16 +255,17 @@ public sealed class PreparedReplayOfflineInputsTests
     {
         using var fixture = new OwnedAlpacaTestArchive();
         var reader = new SimpleYamlReader();
-        var strategy = reader.ReadStrategy(RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v3.yaml"));
+        var strategy = reader.ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
         var run = BacktestExecutionProfileResolver.Resolve(Profile(reader, fixture.Root), [strategy]) with
         {
-            CachePolicy = "cache_only", TimeWindow = new("fixed", 2, OrbOpen, OrbOpen.AddDays(2), 0, 20)
+            CachePolicy = "cache_only", TimeWindow = new("fixed", 2, OrbOpen, OrbOpen.AddDays(2), 0, 260)
         };
         using var transport = new ThrowingReplayTransport();
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => BacktestWarmupResolver.ResolveAsync(run, [strategy],
             OrbOpen, OrbOpen.AddDays(2), Providers(transport.CreateClient), default));
 
-        Assert.Contains("2025-10-01 through 2026-10-01", error.Message, StringComparison.Ordinal);
+        // 260 sessions of warm-up ask for 260 x 2 + 31 calendar days before the first decision date.
+        Assert.Contains("2025-03-29 through 2026-10-01", error.Message, StringComparison.Ordinal);
         Assert.Contains(Path.Combine(run.NormalizedRoot, "_market_sessions", "manifest.json"), error.Message, StringComparison.Ordinal);
         AssertOffline(transport, run, []);
         Assert.False(Directory.Exists(fixture.Root));
@@ -413,7 +358,6 @@ public sealed class PreparedReplayOfflineInputsTests
     {
         "ALPACA_KEY_ID" => "fixture-alpaca-key",
         "ALPACA_SECRET_KEY" => "fixture-alpaca-secret",
-        "FINVIZ_API_KEY" => "fixture-finviz-token",
         "FINBERT_SENTIMENT_URL" => "https://finbert.invalid/score",
         _ => null
     }, client);
@@ -467,41 +411,6 @@ public sealed class PreparedReplayOfflineInputsTests
             {
                 RequestMessage = request, Content = new StringContent("observation_date,VIXCLS\n2026-09-30,18.4\n")
             });
-    }
-
-    private sealed class SyntheticAlpacaCapture(IntradayBacktestIntegrationTests.SyntheticIntradayProvider source) : HttpMessageHandler
-    {
-        public int Calls { get; private set; }
-
-        /// <summary>Serves only fixture Alpaca bars and dates prior to replay measurement.</summary>
-        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
-        {
-            Calls++;
-            var uri = request.RequestUri!;
-            var query = uri.Query.TrimStart('?').Split('&').Select(term => term.Split('=', 2))
-                .ToDictionary(pair => pair[0], pair => Uri.UnescapeDataString(pair[1]), StringComparer.Ordinal);
-            if (uri.AbsolutePath == "/v2/calendar")
-            {
-                var calendar = await source.LoadMarketSessionSchedulesAsync(DateOnly.Parse(query["start"], CultureInfo.InvariantCulture),
-                    DateOnly.Parse(query["end"], CultureInfo.InvariantCulture), token);
-                return JsonResponse(request, calendar.Values.Where(day => day.IsTradingDay).Select(day => new
-                {
-                    date = day.TradeDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
-                    open = day.RegularOpen.ToString("HH:mm", CultureInfo.InvariantCulture),
-                    close = day.RegularClose.ToString("HH:mm", CultureInfo.InvariantCulture)
-                }).ToArray());
-            }
-            Assert.Equal("/v2/stocks/bars", uri.AbsolutePath);
-            Assert.Equal("5Min", query["timeframe"]);
-            Assert.Equal("sip", query["feed"]);
-            var start = DateTimeOffset.Parse(query["start"], CultureInfo.InvariantCulture);
-            var end = DateTimeOffset.Parse(query["end"], CultureInfo.InvariantCulture);
-            var ticker = query["symbols"];
-            var bars = new List<object>();
-            await foreach (var bar in source.GetBarsAsync([ticker], ["5m"], start, end, token))
-                bars.Add(new { t = bar.Timestamp.ToString("O"), o = bar.Open, h = bar.High, l = bar.Low, c = bar.Close, v = bar.Volume });
-            return JsonResponse(request, new { bars = new Dictionary<string, object[]> { [ticker] = bars.ToArray() }, next_page_token = (string?)null });
-        }
     }
 
     private sealed class ThrowingReplayTransport : HttpMessageHandler

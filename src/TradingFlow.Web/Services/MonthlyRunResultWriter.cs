@@ -103,7 +103,6 @@ public sealed class MonthlyRunResultWriter(StrategyRunArtifactValidator strategi
             result.StrategyResults.Count > 0 &&
             result.StrategyResults.All(strategy => strategy.PortfolioState is not null);
         if (config.Engine.ExecutionReplayPolicyId is not null &&
-            !ExecutionReplayPolicy.IsIntradayCandle(config.Engine.ExecutionReplayPolicyId) &&
             !hasVerifiedDailyFiveMinutePortfolioState)
         {
             var reason = "This replay policy does not supply verified native-daily exit timestamps or monthly event valuations.";

@@ -11,7 +11,7 @@ public static class MonthlyBacktestPresentation
     // Actual intraday execution belongs to its New York date; native-daily receipts retain their previous-session convention.
     // A decision-hour strategy's fills end inside their own session's last hour, so they belong to that session.
     public static DateOnly SourceSessionDate(DateTimeOffset timestamp, string? valuationBasis, string? executionTimingPolicy = null) =>
-        valuationBasis == IntradayPortfolioExecution.ValuationBasis
+        valuationBasis == PublishedIntradayResults.ValuationBasis
             ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timestamp, TimeZoneInfo.FindSystemTimeZoneById("America/New_York")).DateTime)
             : executionTimingPolicy == ExecutionRules.DecisionHourAsTradedTimingPolicy
                 ? NativeDailySessionLedger.ExecutionSessionDate(timestamp)
@@ -42,7 +42,7 @@ public static class MonthlyBacktestPresentation
     {
         var state = strategy.PortfolioState ?? throw new InvalidOperationException("The strategy has no portfolio session ledger.");
         var expectedBasis = StrategyHorizonResolver.Resolve(runtime.Definition) != "day"
-            ? NativeDailySessionLedger.ValuationBasis : IntradayPortfolioExecution.ValuationBasis;
+            ? NativeDailySessionLedger.ValuationBasis : PublishedIntradayResults.ValuationBasis;
         if (state.ValuationBasis != expectedBasis || state.CutoffUtc != end || state.StartUtc != start)
             throw new InvalidDataException("Portfolio valuation basis or cutoff differs from the requested monthly period.");
         var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");

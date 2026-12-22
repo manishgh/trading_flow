@@ -525,8 +525,7 @@ a:focus-visible,
 .shell > *,
 .grid > *,
 .panel,
-.page-header > *,
-.panel-header > * {
+.page-header > * {
   min-width: 0;
 }
 .grid {
@@ -552,16 +551,14 @@ a:focus-visible,
   gap: 12px;
   margin: 0 0 12px;
 }
-.page-header,
-.panel-header {
+.page-header {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
   gap: 16px;
   margin-bottom: 16px;
 }
-.page-header p,
-.panel-header p {
+.page-header p {
   color: var(--muted);
   margin: 6px 0 0;
 }
@@ -587,31 +584,11 @@ a:focus-visible,
   background: var(--panel-inset);
   color: var(--muted);
 }
-.tf-grid-form {
-  display: grid;
-  gap: 12px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-}
-.tf-grid-form textarea,
-.tf-grid-form .tf-inline-options {
-  grid-column: 1 / -1;
-}
 .tf-inline-options {
   display: flex;
   align-items: center;
   gap: 16px;
   flex-wrap: wrap;
-}
-.tf-checkbox-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-weight: 600;
-}
-.tf-checkbox-row input {
-  width: 16px;
-  min-height: 16px;
 }
 .table-scroll {
   overflow-x: auto;
@@ -733,13 +710,6 @@ pre {
   max-height: 420px;
   overflow: auto;
 }
-.progress-track {
-  width: 100%;
-  height: 10px;
-  background: var(--panel-inset);
-  border-radius: 0;
-  overflow: hidden;
-}
 .progress-bar {
   height: 100%;
   min-width: 2px;
@@ -770,23 +740,6 @@ pre {
   font-size: 12px;
   font-weight: 800;
 }
-.tile-title {
-  color: var(--muted);
-  font-weight: 700;
-  font-size: 12px;
-  text-transform: uppercase;
-}
-.tile-value {
-  font-size: 28px;
-  font-weight: 800;
-  line-height: 1;
-}
-.tile-detail { font-weight: 700; }
-.panel-header.compact {
-  align-items: center;
-  margin-bottom: 10px;
-}
-.panel-header.compact p { margin-top: 3px; }
 .empty-state {
   padding: 20px;
   color: var(--muted);
@@ -794,44 +747,7 @@ pre {
   border-radius: 0;
   background: var(--panel-subtle);
 }
-.trade-table th,
-.trade-table td {
-  white-space: nowrap;
-}
 .num { text-align: right; }
-.news-strip {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-.news-strip article {
-  display: grid;
-  gap: 6px;
-  min-height: 110px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: var(--panel-subtle);
-}
-.news-card-link {
-  display: grid;
-  gap: 6px;
-  min-height: 110px;
-  padding: 12px;
-  border: 1px solid var(--line);
-  border-radius: 0;
-  background: var(--panel-subtle);
-  color: inherit;
-  text-decoration: none;
-}
-.news-card-link:hover,
-.news-link-card:hover {
-  border-color: var(--accent);
-}
-.news-strip small {
-  color: var(--muted);
-  align-self: end;
-}
 .compact-page-header {
   margin-bottom: 12px;
 }
@@ -840,24 +756,6 @@ pre {
   font-size: 11px;
   font-weight: 700;
   text-transform: uppercase;
-}
-.evidence-block {
-  display: grid;
-  gap: 6px;
-}
-.evidence-block + .evidence-block {
-  border-top: 1px solid var(--line);
-  margin-top: 12px;
-  padding-top: 12px;
-}
-.evidence-block h3,
-.evidence-block p {
-  margin: 0;
-}
-.evidence-block time,
-.evidence-block [data-selected-news-source] {
-  color: var(--muted);
-  font-size: 12px;
 }
 .compact-heading {
   align-items: start;
@@ -875,39 +773,6 @@ pre {
   color: var(--muted);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-}
-.news-timeline-meta {
-  align-items: center;
-  display: flex;
-  gap: 10px;
-  justify-content: space-between;
-}
-.news-timeline-meta strong {
-  color: var(--accent);
-  font-size: 12px;
-}
-.news-timeline-meta time {
-  color: var(--muted);
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.evidence-grid {
-  display: grid;
-  gap: 8px;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  margin: 0;
-}
-.evidence-grid div {
-  min-width: 0;
-}
-.evidence-grid dt {
-  color: var(--muted);
-  font-size: 11px;
-  text-transform: uppercase;
-}
-.evidence-grid dd {
-  font-variant-numeric: tabular-nums;
-  margin: 2px 0 0;
 }
 .empty-state {
   display: grid;
@@ -933,29 +798,6 @@ pre {
   background: var(--bad-fill);
   border-color: var(--bad-fill);
 }
-/* The toast lives in the layout and is styled by .toast in this file.
-   This alias keeps the older `.signal-toast` hook working for any screen not
-   yet migrated; visibility is the `hidden` attribute, as everywhere else. */
-.news-inline-link,
-.news-link-card {
-  color: inherit;
-  text-decoration: none;
-}
-.news-inline-link {
-  display: block;
-  color: var(--accent-strong);
-  font-weight: 700;
-  margin-top: 4px;
-}
-.news-inline-link:hover {
-  text-decoration: underline;
-}
-.news-inline-static {
-  color: var(--muted);
-  font-weight: 700;
-  margin-top: 4px;
-}
-.trade-table { font-size: 13px; }
 .orders-table td small {
   color: var(--muted);
   display: block;
@@ -996,17 +838,6 @@ pre {
   border-color: var(--warn-border);
   color: var(--warn-ink);
 }
-.mini-button {
-  min-height: 44px;
-  padding: 5px 10px;
-  font-size: 12px;
-}
-button.danger,
-.button.danger {
-  background: var(--bad);
-  border-color: var(--bad);
-  color: var(--on-bad);
-}
 .status.running,
 .status.cancelling {
   background: var(--warn-surface);
@@ -1028,9 +859,7 @@ button.danger,
     .grid.two,
     .grid.three,
     .grid.four { grid-template-columns: 1fr; }
-    .tf-grid-form { grid-template-columns: 1fr; }
-    .page-header,
-    .panel-header { display: grid; }
+    .page-header { display: grid; }
     .topbar { align-items: stretch; height: auto; gap: 4px; padding: 8px 16px; flex-direction: column; }
     .primary-nav {
     max-width: 100%;
@@ -1043,7 +872,6 @@ button.danger,
     right: 16px;
     top: 10px;
     }
-    .news-strip { grid-template-columns: 1fr; }
 }
 @media (max-width: 560px) {
     .shell {
@@ -1057,7 +885,6 @@ button.danger,
     right: 10px;
     }
     .page-header,
-    .panel-header,
     .section-title {
     align-items: stretch;
     display: grid;
@@ -1099,8 +926,7 @@ button.danger,
 .num,
 td.num,
 .value-signed,
-.orders-table td,
-.trade-table td {
+.orders-table td {
   font-variant-numeric: tabular-nums;
 }
 /* Theme control in the top bar. */
@@ -1546,23 +1372,14 @@ td.num,
     .paper-page .paper-start-bar { padding-left: 16px; padding-right: 16px; }
     .paper-page .paper-start-bar button { width: 100%; }
 }
-/* ---------------------------------------------------------------------------
-   Spacing and layout utilities
-   Replace the static inline style attributes that were spread across the
-   research and operations pages.
-   --------------------------------------------------------------------------- */
-.mt-sm { margin-top: 0.5rem; }
 .mt-md { margin-top: 1rem; }
 .mt-xl { margin-top: 2rem; }
 .mb-md { margin-bottom: 1rem; }
 .m-0 { margin: 0; }
 .nowrap { white-space: nowrap; }
 .mono { font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace; font-size: 0.9em; }
-.text-sm { font-size: 0.8rem; }
 .text-bold { font-weight: 700; }
 .scroll-y { overflow-y: auto; }
-.scroll-y.h-sm { max-height: 260px; }
-.scroll-y.h-md { max-height: 240px; }
 /* Progress fills are the one place a style attribute is still correct: the
    width is a runtime measurement. Pages set --progress; the width reads it. */
 .metric-value {
@@ -1586,39 +1403,10 @@ td.num,
   text-align: left;
 }
 .data-grid-table tbody tr { border-bottom: 1px solid var(--line); }
-.data-grid-table th.sticky {
-  background: var(--panel);
-  position: sticky;
-  top: 0;
-  z-index: 1;
-}
-.code-block {
-  background: var(--panel-inset);
-  border-radius: 0;
-  padding: 0.5rem;
-}
 .button.go {
   background: var(--good-fill);
   border-color: var(--good-fill);
   color: var(--on-good);
-}
-/* ---------------------------------------------------------------------------
-   Paper job monitor
-   Ported from ~100 inline style attributes that hardcoded a dark theme.
-   --------------------------------------------------------------------------- */
-.metric-panel {
-  background: var(--panel-subtle);
-  border: 1px solid var(--line);
-  border-radius: 0;
-  margin-top: 1rem;
-  padding: 1rem;
-}
-.metric-row {
-  display: grid;
-  gap: 1rem;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin-bottom: 1rem;
-  text-align: center;
 }
 .metric-value.info { color: var(--accent-strong); }
 .pair-grid {
@@ -1665,10 +1453,6 @@ td.num,
   color: var(--muted);
   font-size: 0.9em;
 }
-.route-cell {
-  color: var(--accent-strong);
-  font-family: ui-monospace, "Cascadia Mono", "Consolas", monospace;
-}
 .scroll-y.h-lg { max-height: 300px; }
 .button.danger-soft {
   background: var(--bad-surface);
@@ -1707,10 +1491,6 @@ html[data-environment="live"] .topbar {
   padding-left: 20px;
 }
 .environment-lock .gate-list li { margin-bottom: 4px; }
-/* Exception-driven system health. Four steady-state chips became one control that
-   only opens when something is degraded. */
-/* One decision block instead of two panels repeating the same signal. */
-.news-scope { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 /* Filter chip. Shared by news scope, desk quick filters, earnings, and activity
    so a filter looks and behaves the same everywhere. */
 .chip {
@@ -1960,20 +1740,11 @@ td.select-column {
 .select-column input[type="checkbox"] {
   cursor: pointer;
 }
-/* User administration. Sign in is styled further down with the redesigned
-   screens; only the shared form rules live here. */
-.form-grid { display: grid; gap: 8px; }
-.form-grid input:not([type="checkbox"]) { width: 100%; }
-.form-grid button[type="submit"] { margin-top: 8px; justify-self: start; }
-.checkbox-row { display: inline-flex; align-items: center; gap: 8px; margin: 8px 0; }
-.checkbox-row input { width: 16px; height: 16px; margin: 0; }
 .validation-summary { color: var(--color-accent-700); font-size: 13px; }
 .validation-summary-valid { display: none; }
 .identity-control { display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
 .identity-control form { margin: 0; }
-.two-column-layout { display: grid; grid-template-columns: minmax(280px, 420px) minmax(0, 1fr); gap: 16px; }
 @media (max-width: 900px) {
-    .two-column-layout { grid-template-columns: 1fr; }
     .identity-control > span { display: none; }
 }
 /* ===========================================================================
@@ -2186,8 +1957,6 @@ td.select-column {
 .orders-empty-action { margin-top: 12px; }
 .positions-footnote,
 .orders-footnote { margin-top: 12px; }
-/* P/L is the figure the eye goes to first, so it carries the weight. */
-.trade-table .position-pl { font-weight: 700; }
 .orders-summary .orders-working .metric-value,
 .orders-summary .orders-working { color: var(--color-accent); }
 .orders-summary .orders-rejected { color: var(--color-accent-700); }
@@ -2280,8 +2049,6 @@ td.select-column {
 }
 .earnings-filter-row > .micro-label { align-self: center; }
 .earnings-filter-row > *:not(.micro-label) { min-width: 0; }
-.earnings-range { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
-.earnings-range .input { width: auto; }
 .earnings-refine { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .earnings-inline-field { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
 .earnings-inline-field .input { width: 74px; }
@@ -2438,8 +2205,6 @@ td.select-column {
 .lab-head h1 { font-size: 30px; }
 .lab-head .standfirst { max-width: 78ch; }
 .lab-head-tail { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.lab-phases .seg-opt[aria-current="true"] { background: var(--color-text); color: var(--color-bg); }
-.lab-phases .seg-opt:not([aria-current]) { color: var(--color-neutral-600); }
 .lab-shell { display: grid; grid-template-columns: 404px minmax(0, 1fr); align-items: start; }
 .lab-shell > * { min-width: 0; }
 .lab-rail {
@@ -2464,7 +2229,6 @@ td.select-column {
 .lab-strategy-body { display: grid; gap: 2px; justify-items: start; min-width: 0; }
 .lab-strategy-name { font-size: 12.5px; font-weight: 700; }
 .lab-strategy-meta { font-size: 10.5px; color: var(--color-neutral-700); }
-.lab-strategy-audit { font-size: 10.5px; font-variant-numeric: tabular-nums; color: var(--color-neutral-700); }
 .lab-parameters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
 .lab-run { border-bottom: 0; }
 .lab-main { padding-bottom: 28px; }
@@ -2578,28 +2342,17 @@ td.select-column {
     .lab-panel { padding: 14px 16px; }
 }
 @keyframes spin { 100% { transform: rotate(360deg); } }
-.candidate-workflow { margin:12px; min-width:0; }
 .candidate-controls { display:flex; flex-wrap:wrap; gap:12px; align-items:end; margin:12px 0; }
 .candidate-controls label { display:flex; flex-direction:column; flex:1 1 170px; min-width:0; }
 .candidate-controls input,
 .candidate-controls select { width:100%; min-width:0; }
-.candidate-rows { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:8px; }
-.candidate-row { border:1px solid var(--border,#ccc); padding:10px; min-width:0; overflow-wrap:anywhere; }
-.candidate-row a { margin-right:12px; }
-.earnings-date { width: auto; }
 .earnings-spinner { display:flex; align-items:center; gap:6px; margin-left:12px; color:var(--accent); }
 .earnings-loading-icon { animation:spin 1s linear infinite; }
 .earnings-loading-label { font-size:12px; }
 .order-review-summary { white-space:pre-wrap; overflow-wrap:anywhere; }
-.earnings-week { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: var(--space-3); }
-.earnings-week .earnings-day { min-width: 0; }
 #groupActionDialog { max-width: min(40rem, calc(100vw - 2rem)); color: var(--ink); background: var(--panel); border: 1px solid var(--line); padding: var(--space-4); }
 .audit-equity-chart { width: 100%; height: auto; max-height: 24rem; }
 .audit-equity-line { fill: none; stroke: currentColor; stroke-width: 2; }
-.series-0 { color: var(--accent); }
-.series-1 { color: var(--success, #2fa66a); }
-.series-2 { color: var(--warning, #db9a23); }
-.series-3 { color: var(--danger, #d05b63); }
 #ReplacementDialog { max-width: min(40rem, calc(100vw - 2rem)); color: var(--ink); background: var(--panel); border: 1px solid var(--line); padding: var(--space-4); }
 #ReplacementIdentity,
 #groupActionSummary { overflow-wrap: anywhere; }
@@ -2863,40 +2616,6 @@ select.input { padding-right: 4px; }
     .check-chip + .check-chip { border-left: 0; border-top: 1px solid var(--color-divider); }
 }
 input[type="checkbox"] { accent-color: var(--color-accent); width: 16px; height: 16px; }
-/* ---------------------------------------------------------------------------
-   Segmented control
-   One bordered group, no radius, no gaps. Selection is a fill, not a border,
-   so it survives the CVD scheme where hue carries less.
-   --------------------------------------------------------------------------- */
-.seg { display: inline-flex; border: 1px solid var(--color-divider); width: max-content; }
-.seg-opt {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 28px;
-  padding: 4px 11px;
-  border: 0;
-  background: transparent;
-  color: var(--color-text);
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-decoration: none;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.seg-opt + .seg-opt { border-left: 1px solid var(--color-divider); }
-.seg-opt input { position: absolute; opacity: 0; width: 0; height: 0; pointer-events: none; }
-.seg-opt[aria-pressed="true"],
-.seg-opt[aria-current="true"],
-.seg-opt:has(input:checked) { background: var(--color-text); color: var(--color-bg); }
-.seg-opt:not([aria-pressed="true"]):not([aria-current="true"]):not(:has(input:checked)):hover {
-  background: color-mix(in srgb, var(--color-text) 7%, transparent);
-}
-.seg-opt:has(input:focus-visible) { outline: 2px solid var(--color-accent); outline-offset: -2px; }
-/* A locked option renders as locked rather than disappearing: an operator has
-   to be able to see that a live environment exists and why it is unavailable. */
-.seg-opt[data-locked] { opacity: 0.45; cursor: not-allowed; }
 /* A tab strip is a segmented control whose options carry counts. It stays one
    bordered group at every width and scrolls inside itself rather than wrapping
    into two rows or widening the document - the same rule tables follow. */
@@ -2973,7 +2692,6 @@ input[type="checkbox"] { accent-color: var(--color-accent); width: 16px; height:
 }
 .metric-strip .metric-value { display: block; font-size: 13px; }
 .metric-strip .metric-detail { display: block; font-size: 11.5px; color: var(--color-neutral-700); }
-.metric-strip.metric-strip-lg .metric-value { font-size: 22px; font-weight: 800; }
 /* A cell in a bad state is filled, not just recoloured: on a strip of seven the
    fill is what the eye finds without reading. */
 .metric-strip > .is-attention { background: var(--color-accent-100); }
@@ -3036,12 +2754,6 @@ input[type="checkbox"] { accent-color: var(--color-accent); width: 16px; height:
    --------------------------------------------------------------------------- */
 .agreement { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; }
 .agreement::before { font-size: 0.9em; }
-.agreement-agree { color: var(--color-text); }
-.agreement-agree::before { content: "\25CF"; }
-.agreement-conflict { color: var(--color-accent-700); }
-.agreement-conflict::before { content: "\25C6"; }
-.agreement-partial { color: var(--color-neutral-700); }
-.agreement-partial::before { content: "\25CB"; }
 /* ---------------------------------------------------------------------------
    Check list - the ticket's gate checklist and the promotion gates
    A failed check states which check failed on the same screen as the action it
@@ -3169,13 +2881,6 @@ th[aria-sort="descending"] .sort-header::after { content: "\25BE"; }
 }
 .news-item.is-positive { border-left-color: var(--color-text); }
 .news-item.is-negative { border-left-color: var(--color-accent); }
-.news-item .news-meta {
-  display: flex;
-  justify-content: space-between;
-  gap: 10px;
-  font-size: 10.5px;
-  color: var(--color-neutral-700);
-}
 .news-item .news-headline { font-size: 12.5px; font-weight: 600; }
 .news-item .news-why { font-size: 11.5px; color: var(--color-neutral-800); }
 
@@ -3342,8 +3047,6 @@ th[aria-sort="descending"] .sort-header::after { content: "\25BE"; }
 .topbar {flex-wrap:wrap;height:auto;min-height:58px;gap:12px;position:relative }
 .topbar .primary-nav {display:flex;flex:1 1 auto;overflow:visible;flex-wrap:wrap;min-width:0 }
 .topbar-tail {margin-left:auto;flex-wrap:wrap }
-.prep-tabs button {background:var(--color-surface,#fff);color:var(--color-text);border:1px solid var(--color-border,#aaa);padding:9px 13px;min-height:40px;cursor:pointer }
-.prep-tabs button[aria-pressed=true] {background:var(--color-text,#222);color:var(--color-surface,#fff) }
 [data-prep-panel][hidden],
 [data-desk-panel][hidden] {display:none!important }
 @media(max-width:1000px) {
@@ -3387,19 +3090,6 @@ fieldset.lab-block legend+* {clear:both }
 @media(max-width:768px) {
     .account-figures {gap:8px;font-size:11px }
 }
-
-/* ---- desk-universe ---- */
-/* ---------------------------------------------------------------------------
-   Desk universe, portfolio and preparation
-   The universe switch (wishlists / screener), the preparation band, and the
-   lists, prep and P/L cells. Token-based only; colour is never the sole signal
-   - every state also carries its word.
-   --------------------------------------------------------------------------- */
-/* Three fields and the actions, now that the screener is a universe of its own. */
-.prep-tag { background: var(--color-neutral-200); color: var(--color-neutral-800); }
-.prep-tag.is-ready { background: var(--good-surface); color: var(--good); border: 1px solid var(--good-border); }
-.prep-tag.is-attention { background: var(--warn-surface); color: var(--warn-ink); border: 1px solid var(--warn-border); }
-.prep-tag.is-failed { background: var(--bad-surface); color: var(--bad); border: 1px solid var(--bad-border); }
 /* The phone summary and the floating ticket action are phone controls.
    The modernist rules come after the site rules, and their .metric-strip and .btn display
    rules re-showed both at desktop width; this puts them back behind the phone

@@ -10,7 +10,7 @@ namespace TradingFlow.Backtesting;
 /// Per-stock bar request starts for a daily research-screen run on an eligible list: each stock is requested from its first
 /// eligible day minus the run's warm-up (time_window.warmup_lookback_days, never before the run's data start) through the run
 /// end. Bars after the last eligible day stay requested so a position opened near that day can still exit on real prices.
-/// Other runs (and ranked intraday screens) request every stock over the whole window, unchanged.
+/// Other runs request every stock over the whole window, unchanged.
 /// </summary>
 internal static class ResearchScreenDataWindows
 {
@@ -20,7 +20,7 @@ internal static class ResearchScreenDataWindows
     public static IReadOnlyDictionary<string, DateTimeOffset> Starts(BacktestRunConfig run, DateTimeOffset dataStart,
         DateTimeOffset windowStart, DateTimeOffset windowEnd)
     {
-        if (run.Universe?.RankedMembership is not { } reference || ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId))
+        if (run.Universe?.RankedMembership is not { } reference)
             return new Dictionary<string, DateTimeOffset>();
         var screen = PublishedResearchScreen.Read(Path.GetDirectoryName(reference.ManifestPath)!, reference.ManifestSha256);
         var (first, _) = screen.EligibleSpan(NewYorkDate(windowStart), NewYorkDate(windowEnd.AddTicks(-1)));

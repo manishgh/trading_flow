@@ -59,7 +59,6 @@
 :root[data-theme="light"] .card,
 :root[data-theme="light"] .metric-strip,
 :root[data-theme="light"] .stock-chart,
-:root[data-theme="light"] .earnings-card,
 :root[data-theme="light"] .watch-table-wrap,
 :root[data-theme="light"] .watch-detail-panel,
 :root[data-theme="light"] .audit-panel,
@@ -199,7 +198,6 @@
 :root[data-theme="light"] .data-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
 :root[data-theme="light"] .data-grid-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
 :root[data-theme="light"] .orders-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
-:root[data-theme="light"] .trade-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
 :root[data-theme="light"] .audit-records-table td:not(.up):not(.down):not(.good):not(.bad):not(.muted),
 :root[data-theme="light"] .audit-cell:not(.muted) {
   color: #05070c;

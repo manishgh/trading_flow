@@ -305,14 +305,6 @@ public static class TierOneCatalystEvaluator
                 : "tier1_catalyst_category_not_matched");
     }
 
-    // Classifies one catalyst using the shared EconomicNewsRuleClassifier cues (excluding negated/speculative cues
-    // and promotional items) plus explicit CatalystType metadata, returning the first matched allowed category token.
-    public static string? MatchAllowedCategory(
-        CatalystEvent catalyst,
-        IReadOnlySet<string> allowedCategories,
-        DateTimeOffset classifiedAtUtc) =>
-        MatchAllowedCategoryWithBias(catalyst, allowedCategories, ClassifyCatalyst(catalyst, classifiedAtUtc)).Category;
-
     // Runs EconomicNewsRuleClassifier on a single catalyst's headline, summary, ticker, and provider metadata at classifiedAtUtc.
     private static EconomicNewsRuleResult ClassifyCatalyst(CatalystEvent catalyst, DateTimeOffset classifiedAtUtc)
     {

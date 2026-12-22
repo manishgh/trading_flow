@@ -163,20 +163,17 @@ public sealed partial class BacktestRunner
 
     /// <summary>
     /// For a saved plan's fixed stock list with daily eligibility rules: decides, for every session in the window, which
-    /// stocks qualified using only completed earlier sessions (and that session's open when the rules use it). The stock
+    /// stocks qualified using only completed earlier sessions. The stock
     /// list itself is unchanged; trades on a day a stock did not qualify are refused as universe_membership_missing.
-    /// Publishes each stock's eligible days with the run results so every refusal can be checked. With a daily ranking the
-    /// eligible days are each session's ranked members, and the ranked list with its values is published as well.
+    /// Publishes each stock's eligible days with the run results so every refusal can be checked.
     /// </summary>
     private async Task<(UniverseMembership Membership, DateOnly? FirstSession)> ResolveDailyEligibilityAsync(BacktestRunConfig run, UniverseConfig universe,
         bool technical, CancellationToken cancellationToken, IProgress<BacktestProgress>? progress)
     {
         var (_, evaluationStart, windowEnd) = ResolveWindow(run.TimeWindow);
-        var intraday = ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId);
-        universe.DailyEligibility!.RequireKnownBeforeEntry(!intraday);
-        // The ranking is known at 09:35 New York; only the intraday replay checks each entry's time against that.
-        if (universe.DailyRanking is not null && !intraday)
-            throw new InvalidOperationException("universe.daily_ranking is known only at 09:35 New York and needs an intraday candle replay policy.");
+        universe.DailyEligibility!.RequireKnownBeforeEntry();
+        if (universe.DailyRanking is not null)
+            throw new InvalidOperationException(TradingFlow.Domain.Market.DailyRankingRules.KnownAfterDailyEntryMessage);
         progress?.Report(BacktestProgress.StageOnly("resolving_universe",
             $"Checking each stock's daily eligibility from earlier sessions, {evaluationStart:yyyy-MM-dd} to {windowEnd:yyyy-MM-dd}."));
         var provider = CreateProvider(run);
@@ -186,10 +183,7 @@ public sealed partial class BacktestRunner
             universe with { Candidates = [] }, evaluationStart, ResolveDailyTimeframe(run), windowEnd), cancellationToken);
         var eligibleDays = run.Tickers.ToDictionary(ticker => ticker, ticker => membership.EligibleDays(ticker)
             .Select(day => day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture)).ToArray(), StringComparer.OrdinalIgnoreCase);
-        object payload = universe.DailyRanking is { } ranking
-            ? new { runName = run.RunName, rule = universe.DailyEligibility, ranking, issuerIdentityBasis = "symbol",
-                eligibleDays, rankedSessions = membership.SessionRankings.Select(PublishedSessionRanking).ToArray() }
-            : new { runName = run.RunName, rule = universe.DailyEligibility, eligibleDays };
+        var payload = new { runName = run.RunName, rule = universe.DailyEligibility, eligibleDays };
         await _artifactWriter.WriteTextAsync(Path.Combine(run.ResultsRoot, "universe", $"{run.RunName}-daily-eligibility.json"),
             JsonSerializer.Serialize(payload, new JsonSerializerOptions
             {
@@ -202,10 +196,9 @@ public sealed partial class BacktestRunner
     }
 
     /// <summary>
-    /// For a research-screen plan: reads each session's members from the screen's published ranked list instead of
-    /// recomputing them, after re-checking the manifest SHA-256 frozen in the run settings and every output fingerprint. Builds
-    /// the same membership as the in-run ranking (members per session, ranked lists, known from 09:35 New York) and publishes
-    /// each stock's member days with the manifest and ranked-list fingerprints.
+    /// For a research-screen plan: reads each session's members from the screen's published eligible list instead of
+    /// recomputing them, after re-checking the manifest SHA-256 frozen in the run settings and every output fingerprint. Publishes
+    /// each stock's member days with the manifest and membership-list fingerprints.
     /// </summary>
     private async Task<(UniverseMembership Membership, string Name, string ManifestSha256, DateOnly? FirstSession, int QualifiedCount)> ResolveRankedMembershipAsync(
         BacktestRunConfig run, RankedMembershipReference ranked,
@@ -213,7 +206,7 @@ public sealed partial class BacktestRunner
     {
         var screen = TradingFlow.Engine.Universe.PublishedResearchScreen.Read(Path.GetDirectoryName(Path.GetFullPath(ranked.ManifestPath))!,
             ranked.ManifestSha256, verifyHistoricalMembership: technical);
-        RequireMembershipKnownBeforeEntry(run, screen);
+        RequireMembershipKnownBeforeEntry(screen);
         RequireSplitLookbackCoversStrategies(screen, strategies.Where(strategy =>
             ExecutionRules.IsAsTradedResearchTiming(ResolveRuntimeStrategy(strategy).AdmissionProfile.ExecutionTimingPolicy)));
         var (_, evaluationStart, windowEnd) = ResolveWindow(run.TimeWindow);
@@ -245,14 +238,14 @@ public sealed partial class BacktestRunner
                 runName = run.RunName, researchScreen = screen.Name, manifestSha256 = screen.ManifestSha256, rankedListSha256 = screen.RankedListSha256,
                 rules = new { screen.Manifest.ScreenRules, screen.Manifest.RankingRules }, issuerIdentityBasis = screen.Manifest.IssuerIdentityBasis,
                 exclusionsFile = "ranked-daily-exclusions.csv (in the research screen, identified by the manifest SHA-256)",
-                eligibleDays, rankedSessions = membership.SessionRankings.Select(PublishedSessionRanking).ToArray()
+                eligibleDays
             }
             : new
             {
                 runName = run.RunName, researchScreen = screen.Name, manifestSha256 = screen.ManifestSha256, rankedListSha256 = screen.RankedListSha256,
                 rules = new { screen.Manifest.ScreenRules, screen.Manifest.RankingRules }, issuerIdentityBasis = screen.Manifest.IssuerIdentityBasis,
                 exclusionsFile = "ranked-daily-exclusions.csv (in the research screen, identified by the manifest SHA-256)",
-                eligibleDays, rankedSessions = membership.SessionRankings.Select(PublishedSessionRanking).ToArray(),
+                eligibleDays,
                 frozenVix = new
                 {
                     fileName = TradingFlow.Engine.Universe.ResearchScreenManifest.FredVixFileName,
@@ -283,15 +276,14 @@ public sealed partial class BacktestRunner
     }
 
     /// <summary>
-    /// A ranked list is known only at 09:35 New York, so it needs the intraday replay. An eligible list is known before the
+    /// A ranked list is known only at 09:35 New York, after a daily entry at the open. An eligible list is known before the
     /// open, unless its price rule reads the session's own open, which a daily strategy filling at that open cannot wait for.
     /// </summary>
-    private static void RequireMembershipKnownBeforeEntry(BacktestRunConfig run, TradingFlow.Engine.Universe.PublishedResearchScreen screen)
+    private static void RequireMembershipKnownBeforeEntry(TradingFlow.Engine.Universe.PublishedResearchScreen screen)
     {
-        var intraday = ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId);
-        if (screen.IsRanked && !intraday)
-            throw new InvalidOperationException("universe.ranked_membership is known only at 09:35 New York and needs an intraday candle replay policy.");
-        if (!screen.IsRanked && !intraday && screen.Manifest.ScreenRules.PriceBasis == "session_open")
+        if (screen.IsRanked)
+            throw new InvalidOperationException(TradingFlow.Domain.Market.DailyRankingRules.KnownAfterDailyEntryMessage);
+        if (screen.Manifest.ScreenRules.PriceBasis == "session_open")
             throw new InvalidOperationException($"Research screen '{screen.Name}' compares each session's own open, which a daily strategy filling at " +
                 "that open cannot know; publish the screen with --price-basis prior_close.");
     }
@@ -329,12 +321,11 @@ public sealed partial class BacktestRunner
     /// <summary>
     /// An as-traded strategy reads unadjusted prices, so an eligible-list screen must have left out every stock-day whose
     /// look-back holds a split for at least as many sessions as the strategy's longest indicator reads; otherwise its SMA200
-    /// would mix two share bases. Ranked screens serve intraday versions and are not checked here.
+    /// would mix two share bases.
     /// </summary>
     internal static void RequireSplitLookbackCoversStrategies(TradingFlow.Engine.Universe.PublishedResearchScreen screen,
         IEnumerable<StrategyDefinition> asTradedStrategies)
     {
-        if (screen.IsRanked) return;
         foreach (var strategy in asTradedStrategies)
         {
             var required = LongestIndicatorLookback(strategy);
@@ -382,20 +373,6 @@ public sealed partial class BacktestRunner
     /// <summary>The New York calendar date of an instant.</summary>
     private static DateOnly NewYorkDate(DateTimeOffset instant) =>
         DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(instant, TimeZoneInfo.FindSystemTimeZoneById("America/New_York")).DateTime);
-
-    // One session of the published ranked list: members with rank, measured values and how many baseline sessions were
-    // proven zero-volume, the count that met the minimum, and each excluded stock's reason.
-    private static object PublishedSessionRanking(TradingFlow.Engine.Universe.SessionRanking session) => new
-    {
-        session = session.Session.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture),
-        qualified = session.QualifiedCount,
-        members = session.Members.Select(member => new
-        {
-            member.Rank, symbol = member.Security.Symbol, issuerId = member.Security.IssuerId,
-            member.OpeningVolume, member.BaselineVolume, member.RelativeVolume, member.ProvenZeroBaselineSessions
-        }).ToArray(),
-        rejections = session.Rejections.Select(rejection => new { symbol = rejection.Symbol, reason = rejection.Reason }).ToArray()
-    };
 
     private async Task PersistUniverseSnapshotAsync(
         BacktestRunConfig run,

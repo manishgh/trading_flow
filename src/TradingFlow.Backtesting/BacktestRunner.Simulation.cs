@@ -14,28 +14,6 @@ namespace TradingFlow.Backtesting;
 // Split into a partial file for readability; behavior is identical to the inline version.
 public sealed partial class BacktestRunner
 {
-    private static bool AllowsLong(StrategyDefinition strategy)
-    {
-        return strategy.Direction.Equals("long", StringComparison.OrdinalIgnoreCase) ||
-            strategy.Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
-            strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static string ChoosePrimaryRejection(string longRejection, string shortRejection)
-    {
-        if (!longRejection.StartsWith("direction_", StringComparison.OrdinalIgnoreCase))
-        {
-            return longRejection;
-        }
-
-        if (!shortRejection.StartsWith("direction_", StringComparison.OrdinalIgnoreCase))
-        {
-            return shortRejection;
-        }
-
-        return longRejection;
-    }
-
     // Resolves the stop-context snapshot index safely for full-series snapshots, bounded-tail slices,
     // and direct characterization tests that construct an in-bounds StopContextIndex with a synthetic timestamp.
     internal static int ResolveStopContextSnapshotIndex(IReadOnlyList<IndicatorSnapshot> snapshots, StrategyOrderPlan plan)

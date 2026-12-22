@@ -35,7 +35,6 @@ public sealed class ConfigCatalogServiceTests
             strategies
                 .Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}")
                 .Order(StringComparer.Ordinal));
-        Assert.Empty(catalog.GetDisabledResearchStrategies());
     }
 
     [Fact]
@@ -118,12 +117,12 @@ public sealed class ConfigCatalogServiceTests
     }
 
     [Fact]
-    /// <summary>Research accepts the registered day artifact while operational candidate and trading paths retain their daily restriction.</summary>
+    /// <summary>Backtests offer only daily strategies: an enabled same-day strategy is not listed, and paper and live modes stay refused.</summary>
     public async Task CandidateStrategyResolver_RequiresExactCatalogIdentityAndModeAuthorization()
     {
         var root = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
-        // Re-enable the set-aside fixture strategies in a temp copy so the resolver is exercised on both day (ORB) and swing (ETF) identities.
+        // Re-enable the set-aside fixture strategies in a temp copy so an enabled same-day strategy (ORB) is present and must be left out.
         using var folder = new TemporaryFolder();
         var artifacts = RetiredStrategyFixtures.SetAsideEnabledCatalog(folder.Path, reader);
         var store = new StrategyExperimentArtifactStore(Path.Combine(folder.Path, "experiments"), artifacts, reader, TradingFlow.Engine.Storage.AtomicFileArtifactWriter.Instance);
@@ -131,14 +130,14 @@ public sealed class ConfigCatalogServiceTests
         var resolver = new StrategyIdentityResolver(catalog);
         var strategies = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest);
         Assert.NotEmpty(strategies);
+        Assert.Contains(artifacts.GetSnapshot().ExecutableArtifacts, artifact => artifact.ResolvedStrategy.EntryRules.OpeningRangeBreakout is not null);
+        Assert.DoesNotContain(strategies, option => StrategyHorizonResolver.Resolve(option.Definition) == "day");
         foreach (var option in strategies)
         {
             var identity = new TradingFlow.Contracts.V1.StrategyReference(
                 option.Identity.StrategyId, option.Identity.SemanticVersion, option.Identity.ContentSha256);
             await resolver.RequireBacktestStrategyAsync(identity);
-            if (StrategyHorizonResolver.Resolve(option.Definition) == "day")
-                await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.RequireSwingStrategyAsync(identity, "backtest"));
-            else await resolver.RequireSwingStrategyAsync(identity, "backtest");
+            await resolver.RequireSwingStrategyAsync(identity, "backtest");
             await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.RequireSwingStrategyAsync(identity with { ContentSha256 = new string('0', 64) }, "backtest"));
             await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.RequireSwingStrategyAsync(identity with { SemanticVersion = "unregistered" }, "backtest"));
             await Assert.ThrowsAsync<InvalidOperationException>(() => resolver.RequireSwingStrategyAsync(identity, "paper_experiment"));

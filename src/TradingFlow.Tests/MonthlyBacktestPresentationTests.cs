@@ -45,7 +45,7 @@ public sealed class MonthlyBacktestPresentationTests
         var exit = DateTimeOffset.Parse("2026-10-01T19:55:00Z");
         var trade = new BacktestTrade("ABC", runtime.Definition.StrategyName, "long", exit.AddHours(-1), exit,
             1, 100, 110, 90, 130, "session_deadline", 10, 0, 10, StrategyId: runtime.Definition.StrategyId, CandidateId: "day-close");
-        var state = new BacktestPortfolioState(TradingFlow.Backtesting.IntradayPortfolioExecution.ValuationBasis, end,
+        var state = new BacktestPortfolioState(TradingFlow.Backtesting.PublishedIntradayResults.ValuationBasis, end,
             1, 1, 1, [], [], [], [], [
                 new(new(2026, 9, 30), 1000, 0, 0, 0, 0, 1000, 0, 0, null),
                 new(new(2026, 10, 30), 1010, 10, 0, 0, 0, 1010, 0, 0, null)

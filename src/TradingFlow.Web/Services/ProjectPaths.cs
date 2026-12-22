@@ -10,7 +10,6 @@ public sealed record ProjectPaths(string RepositoryRoot, string DataRoot, string
     public string ConfigsRoot => Path.Combine(RepositoryRoot, "configs");
     public string BacktestConfigsRoot => Path.Combine(ConfigsRoot, "backtest");
     public string PaperConfigsRoot => Path.Combine(ConfigsRoot, "paper");
-    public string StrategiesRoot => Path.Combine(ConfigsRoot, "strategies");
     public string GeneratedBacktestConfigsRoot => Path.Combine(DataRoot, "runtime", "configs", "backtest");
     public string GeneratedPaperConfigsRoot => Path.Combine(DataRoot, "runtime", "configs", "paper");
     public string EvidenceRoot => Path.Combine(DataRoot, "research", "evidence");

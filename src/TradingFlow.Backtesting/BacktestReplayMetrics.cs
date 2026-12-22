@@ -11,9 +11,6 @@ public sealed class BacktestReplayMetrics
     private long sha256Passes;
     private long sha256BytesHashed;
     private long csvRowsParsed;
-    private long archiveFilesWritten;
-    private long catalystHashesComputed;
-    private long journalFlushes;
     private long peakScratchBytes;
     private long firstDecisionMs = -1;
     private long firstFillMs = -1;
@@ -25,9 +22,6 @@ public sealed class BacktestReplayMetrics
     public long Sha256Passes => Interlocked.Read(ref sha256Passes);
     public long Sha256BytesHashed => Interlocked.Read(ref sha256BytesHashed);
     public long CsvRowsParsed => Interlocked.Read(ref csvRowsParsed);
-    public long ArchiveFilesWritten => Interlocked.Read(ref archiveFilesWritten);
-    public long CatalystHashesComputed => Interlocked.Read(ref catalystHashesComputed);
-    public long JournalFlushes => Interlocked.Read(ref journalFlushes);
     public long PeakScratchBytes => Interlocked.Read(ref peakScratchBytes);
     public long? FirstDecisionMs => ReadFirst(ref firstDecisionMs);
     public long? FirstFillMs => ReadFirst(ref firstFillMs);
@@ -51,15 +45,6 @@ public sealed class BacktestReplayMetrics
 
     /// <summary>Counts parsed rows, including verified parent rows outside an admitted slice.</summary>
     public void RecordCsvRowsParsed(long rows) => Interlocked.Add(ref csvRowsParsed, rows);
-
-    /// <summary>Counts an archive file after publication.</summary>
-    public void RecordArchiveFileWritten() => Interlocked.Increment(ref archiveFilesWritten);
-
-    /// <summary>Counts a completed catalyst hash.</summary>
-    public void RecordCatalystHashComputed() => Interlocked.Increment(ref catalystHashesComputed);
-
-    /// <summary>Counts each journal flush operation.</summary>
-    public void RecordJournalFlush() => Interlocked.Increment(ref journalFlushes);
 
     /// <summary>Preserves the largest observed total scratch size when stages report concurrently.</summary>
     public void ObserveScratchBytes(long bytes)
@@ -91,7 +76,7 @@ public sealed class BacktestReplayMetrics
 
     /// <summary>Captures scalar counters and frozen dictionary copies for logging or probes.</summary>
     public BacktestReplayMetricsSnapshot Snapshot() => new(SourceFileOpens, Sha256Passes, Sha256BytesHashed, CsvRowsParsed,
-        ArchiveFilesWritten, CatalystHashesComputed, JournalFlushes, PeakScratchBytes, FirstDecisionMs, FirstFillMs,
+        PeakScratchBytes, FirstDecisionMs, FirstFillMs,
         IndicatorUpdatesByFrame, StageMilliseconds);
 
     /// <summary>Counts file hashes at their source and retains per-path pass counts for replay verification tests.</summary>
@@ -112,6 +97,6 @@ public sealed class BacktestReplayMetrics
 
 /// <summary>Value snapshot of replay measurements captured at a stage boundary.</summary>
 public sealed record BacktestReplayMetricsSnapshot(long SourceFileOpens, long Sha256Passes, long Sha256BytesHashed,
-    long CsvRowsParsed, long ArchiveFilesWritten, long CatalystHashesComputed, long JournalFlushes, long PeakScratchBytes,
+    long CsvRowsParsed, long PeakScratchBytes,
     long? FirstDecisionMs, long? FirstFillMs, IReadOnlyDictionary<string, long> IndicatorUpdatesByFrame,
     IReadOnlyDictionary<string, long> StageMilliseconds);

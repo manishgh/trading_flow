@@ -172,11 +172,10 @@ public sealed partial class BacktestJobService
         return true;
     }
 
-    /// <summary>Builds a book only from the held captured inputs and its newly issued lease path (using D3 compact intraday audit for research batches).</summary>
+    /// <summary>Builds a book only from the held captured inputs and its newly issued lease path.</summary>
     private ReplayBookExecution DescribeBatchExecution(DurableBacktestBatchAttempt attempt, BatchBook book) =>
         new(new(attempt.Context.Job.Id, book.Run, book.Strategies, book.Files.Workflow?.Cohort?.Symbols ?? book.Run.Tickers,
-            book.Run.Portfolio, AttemptResultPath(book.Run, attempt.Context), book.Files.PreparedMarketData,
-            CompactIntradayAudit: true),
+            book.Run.Portfolio, AttemptResultPath(book.Run, attempt.Context), book.Files.PreparedMarketData),
             attempt.CancellationToken, book.Admission.ObservationCutoffUtc, book.Admission.RetrospectiveWishlist);
 
     /// <summary>Keeps failed execution details with the affected book. The processor separately handles cancellation and expired ownership.</summary>

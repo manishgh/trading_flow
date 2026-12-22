@@ -15,11 +15,9 @@ public sealed class PaperModel : PageModel
 {
     private readonly ConfigCatalogService catalog;
     private readonly PaperEnvironmentService paperEnvironment;
-    private readonly RunConfigWriter configWriter;
     private readonly PaperJobService paperJobs;
     private readonly IWishlistRepository wishlistRepository;
     private readonly ScreenerPresetService screenerPresets;
-    private readonly IPaperRunUniverseSnapshotResolver universeSnapshots;
     private readonly StrategyCatalogViewService? strategyCatalogView;
     private readonly ExperimentSleeveReadService? experimentSleeves;
     private readonly TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService? afterCloseScreen;
@@ -31,11 +29,9 @@ public sealed class PaperModel : PageModel
     public PaperModel(
         ConfigCatalogService catalog,
         PaperEnvironmentService paperEnvironment,
-        RunConfigWriter configWriter,
         PaperJobService paperJobs,
         IWishlistRepository wishlistRepository,
         ScreenerPresetService screenerPresets,
-        IPaperRunUniverseSnapshotResolver universeSnapshots,
         ILogger<PaperModel> logger,
         StrategyCatalogViewService? strategyCatalogView = null,
         ExperimentSleeveReadService? experimentSleeves = null,
@@ -46,11 +42,9 @@ public sealed class PaperModel : PageModel
     {
         this.catalog = catalog;
         this.paperEnvironment = paperEnvironment;
-        this.configWriter = configWriter;
         this.paperJobs = paperJobs;
         this.wishlistRepository = wishlistRepository;
         this.screenerPresets = screenerPresets;
-        this.universeSnapshots = universeSnapshots;
         this.logger = logger;
         this.strategyCatalogView = strategyCatalogView;
         this.experimentSleeves = experimentSleeves;

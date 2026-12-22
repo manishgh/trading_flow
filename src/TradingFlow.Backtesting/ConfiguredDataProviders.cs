@@ -5,7 +5,6 @@ using TradingFlow.Domain.Backtesting;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Storage;
-using TradingFlow.Finviz;
 
 namespace TradingFlow.Backtesting;
 
@@ -13,19 +12,17 @@ namespace TradingFlow.Backtesting;
 public sealed class ConfiguredDataProviders
 {
     private readonly Func<AlpacaOptions> alpacaOptions;
-    private readonly Func<FinvizOptions> finvizOptions;
     private readonly Func<string?> sentimentEndpoint;
     private readonly Func<HttpClient> createHttpClient;
     private readonly ILogger<AlpacaNewsProvider>? newsLogger;
     private Func<AlpacaOptions>? alpacaSourceOptions;
 
     /// <summary>Accepts explicit host-owned sources; it never searches another application's configuration files.</summary>
-    public ConfiguredDataProviders(Func<AlpacaOptions> alpacaOptions, Func<FinvizOptions> finvizOptions,
+    public ConfiguredDataProviders(Func<AlpacaOptions> alpacaOptions,
         Func<string?> sentimentEndpoint, Func<HttpClient>? createHttpClient = null,
         ILogger<AlpacaNewsProvider>? newsLogger = null)
     {
         this.alpacaOptions = alpacaOptions;
-        this.finvizOptions = finvizOptions;
         this.sentimentEndpoint = sentimentEndpoint;
         this.createHttpClient = createHttpClient ?? (() => new HttpClient());
         this.newsLogger = newsLogger;
@@ -41,7 +38,6 @@ public sealed class ConfiguredDataProviders
                 KeyId = read("ALPACA_KEY_ID") ?? String.Empty,
                 SecretKey = read("ALPACA_SECRET_KEY") ?? String.Empty
             },
-            () => FinvizOptions.CreateDefault() with { AuthToken = read("FINVIZ_API_KEY") ?? String.Empty },
             () => read("FINBERT_SENTIMENT_URL"), createHttpClient)
         {
             alpacaSourceOptions = () => AlpacaOptions.Create(ProductionProfile.Paper)
@@ -68,7 +64,6 @@ public sealed class ConfiguredDataProviders
             "csv" => new CsvMarketDataProvider(csvRoot ?? run.NormalizedRoot),
             "alpaca" => new AlpacaMarketDataProvider(createHttpClient(), AlpacaOptionsFor(run), rawArchiveWriter,
                 adjustmentPolicy: AdjustmentFor(run)),
-            "finviz" => new FinvizMarketDataProvider(new FinvizClient(createHttpClient(), finvizOptions(), rawArchiveWriter)),
             // Frozen research-screen datasets; read-only and without any network client.
             TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.ProviderName => TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.Open(
                 run.Providers.EvidenceCatalog ?? throw new InvalidDataException("market_data.provider evidence_catalog needs the providers.evidence_catalog settings."),
@@ -105,7 +100,6 @@ public sealed class ConfiguredDataProviders
             "alpaca" => new AlpacaNewsProvider(createHttpClient(), AlpacaOptionsFor(run), rawArchiveWriter, newsLogger,
                 CreateSentimentAnalyzer(run.News.SentimentTimeoutSeconds, sentimentEndpoint(), createHttpClient),
                 run.News.MaxArticlesPerTicker),
-            "finviz" => new FinvizNewsProvider(new FinvizClient(createHttpClient(), finvizOptions(), rawArchiveWriter)),
             "none" => null,
             _ => throw new NotSupportedException($"Unsupported news provider: {run.News.ProviderName}")
         };

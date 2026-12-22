@@ -217,7 +217,6 @@ builder.Services.AddSingleton(services => new TradingFlow.Backtesting.Configured
         KeyId = services.GetRequiredService<AlpacaCredentialProvider>().KeyId,
         SecretKey = services.GetRequiredService<AlpacaCredentialProvider>().SecretKey
     },
-    () => FinvizOptions.CreateDefault() with { AuthToken = finvizApiKey },
     () => Environment.GetEnvironmentVariable("FINBERT_SENTIMENT_URL"),
     newsLogger: services.GetRequiredService<ILogger<TradingFlow.Alpaca.AlpacaNewsProvider>>()));
 builder.Services.AddSingleton<TradingFlow.Backtesting.IPreparedMarketDataBindingStore, PreparedMarketDataEventBindingStore>();

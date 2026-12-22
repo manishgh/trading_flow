@@ -69,7 +69,6 @@ public sealed class IdentityEvidencePublicationCoordinator
 {
     private readonly IEvidenceCatalog catalog;
     private readonly IAtomicEvidenceDatasetCatalog atomicCatalog;
-    private readonly IImmutableArtifactStore artifactStore;
     private readonly EvidenceParquetPartitionPublisher publisher;
     private readonly AlpacaAssetEvidenceNormalizer assetNormalizer;
     private readonly AlpacaCorporateActionEvidenceNormalizer actionNormalizer;
@@ -88,8 +87,7 @@ public sealed class IdentityEvidencePublicationCoordinator
         this.catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         this.atomicCatalog = atomicCatalog ??
             throw new ArgumentNullException(nameof(atomicCatalog));
-        this.artifactStore = artifactStore ??
-            throw new ArgumentNullException(nameof(artifactStore));
+        ArgumentNullException.ThrowIfNull(artifactStore);
         this.publisher = publisher ?? throw new ArgumentNullException(nameof(publisher));
         this.assetNormalizer = assetNormalizer ?? new AlpacaAssetEvidenceNormalizer();
         this.actionNormalizer = actionNormalizer ??

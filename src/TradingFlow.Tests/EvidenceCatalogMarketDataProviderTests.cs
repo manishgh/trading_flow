@@ -102,7 +102,7 @@ public sealed class EvidenceCatalogMarketDataProviderTests
     {
         var created = 0;
         var providers = new ConfiguredDataProviders(() => throw new InvalidOperationException("no credentials"),
-            () => throw new InvalidOperationException("no Finviz"), () => null, () => { created++; return new HttpClient(); });
+            () => null, () => { created++; return new HttpClient(); });
         var config = new EvidenceCatalogProviderConfig(Path.Combine(Path.GetTempPath(), "absent-" + Guid.NewGuid().ToString("N"), "catalog.db"),
             Path.Combine(Path.GetTempPath(), "absent-objects"), new string('a', 64), "daily", "sessions", ["five"], ["one"]);
         var run = new TradingFlow.Engine.Configuration.SimpleYamlReader().ReadBacktestRun(
@@ -119,34 +119,6 @@ public sealed class EvidenceCatalogMarketDataProviderTests
         Assert.Equal(4_500_000, run.Engine.MaxRetainedReplayBars);
     }
 
-    // With member sessions only those sessions (and each one's previous session) must be complete: a non-member session with
-    // no bars at all fails nothing, while a missing bar on a member session still fails from that bar.
-    [Theory]
-    [InlineData(null, "2026-07-06T13:30:00Z")]
-    [InlineData("2026-07-02", null)]
-    [InlineData("2026-07-02,2026-07-06", "2026-07-06T13:30:00Z")]
-    [InlineData("2026-07-02;gap", "2026-07-02T14:00:00Z")]
-    public void Coverage_ChecksOnlyMemberSessions(string? members, string? expected)
-    {
-        var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
-        DateOnly[] trading = [new(2026, 7, 1), new(2026, 7, 2), new(2026, 7, 6)];
-        var schedules = Enumerable.Range(0, 6).Select(day => new DateOnly(2026, 7, 1).AddDays(day))
-            .ToDictionary(day => day, day => trading.Contains(day) ? MarketSessionSchedule.RegularDay(day) : MarketSessionSchedule.Closed(day));
-        var sessions = trading[..2].ToDictionary(day => day, day => Enumerable.Range(0, 78)
-            .Select(slot => new OhlcvBar("ABC", new DateTimeOffset(day.ToDateTime(new TimeOnly(13, 30)), TimeSpan.Zero).AddMinutes(slot * 5), "5m",
-                10m, 11m, 9m, 10m, 100m, "sip", "raw")).ToArray());
-        if (members?.EndsWith(";gap", StringComparison.Ordinal) == true)
-            sessions[trading[1]] = sessions[trading[1]].Where(bar => bar.Timestamp != new DateTimeOffset(2026, 7, 2, 14, 0, 0, TimeSpan.Zero)).ToArray();
-        var memberSet = members?.Split(';')[0].Split(',').Select(DateOnly.Parse).ToHashSet();
-        var prior = new Dictionary<DateOnly, DateOnly> { [trading[1]] = trading[0], [trading[2]] = trading[1] };
-
-        var boundary = BacktestRunner.FindIntradaySourceGap(sessions, schedules, prior, zone,
-            new DateTimeOffset(2026, 7, 2, 13, 30, 0, TimeSpan.Zero), new DateTimeOffset(2026, 7, 6, 20, 0, 0, TimeSpan.Zero), null, memberSet);
-
-        Assert.Equal(expected is null ? null : DateTimeOffset.Parse(expected), boundary);
-        Assert.Equal(trading.ToHashSet(), BacktestRunner.IntradayRequiredSessions(new HashSet<DateOnly> { trading[2] }, schedules, prior, 2).ToHashSet());
-    }
-
     // The real opening-bar collection stores one partition per session and batch, so one stock sits in several partitions:
     // the ranking reads every partition's 09:30 bar, and the adapter merges them in time order.
     [Fact]
@@ -161,17 +133,6 @@ public sealed class EvidenceCatalogMarketDataProviderTests
 
         Assert.Equal(2, dataset.Partitions.Count);
         Assert.Equal((500m, 700m), (volumes[("sec-abc", new DateOnly(2026, 9, 30))], volumes[("sec-abc", new DateOnly(2026, 10, 1))]));
-    }
-
-    // Orders triggering at the same time are admitted by published rank: rank 1 scores highest; an unranked stock scores zero.
-    [Fact]
-    public void RankSelectionScore_PutsRankOneFirst()
-    {
-        var day = new DateOnly(2026, 10, 1);
-        var ranks = new Dictionary<(string, DateOnly), int> { [("AAA", day)] = 1, [("BBB", day)] = 2 };
-
-        Assert.Equal((1m, 0.5m, 0m), (BacktestRunner.RankSelectionScore(ranks, "aaa", day), BacktestRunner.RankSelectionScore(ranks, "BBB", day),
-            BacktestRunner.RankSelectionScore(ranks, "CCC", day)));
     }
 
     // Verified catalog bars carry CoverageVerifiedThroughUtc from partition provenance, clamped to slice end and any

@@ -286,9 +286,6 @@ public sealed class SharedOrderRiskPlanner
     private static int FloorToQuantity(decimal value) =>
         value <= 0m ? 0 : (int)Math.Min(decimal.Floor(value), int.MaxValue);
 
-    private static string Format(decimal value) =>
-        value.ToString("0.####", CultureInfo.InvariantCulture);
-
     private static string FormatCurrency(decimal value) =>
         value.ToString("C2", CultureInfo.InvariantCulture);
 

@@ -83,20 +83,17 @@ public sealed class RunConfigWriter
             .Select(artifact => artifact.ResolvedStrategy)
             .ToArray();
         baseConfig = BacktestExecutionProfileResolver.Resolve(baseConfig, selectedStrategies, request.ExecutionReplayPolicyId);
-        if (StrategyHorizonResolver.Resolve(selectedStrategies[0]) == "day" && request.ResolvedProfile is null)
-            throw new InvalidOperationException("Day research requires the normal saved-plan workflow to resolve its authoritative preceding-session calendar before generating market-data requests.");
         if (request.ResolvedProfile is { } resolvedProfile)
             baseConfig = baseConfig with { TimeWindow = resolvedProfile.TimeWindow };
         ValidateBacktestSettings(request, baseConfig);
         var unsupportedStrategies = selectedStrategies
-            .Where(strategy => !strategy.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase) &&
-                StrategyHorizonResolver.Resolve(strategy) != "day")
+            .Where(strategy => !strategy.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase))
             .Select(strategy => $"{strategy.StrategyId} ({strategy.Timeframe})")
             .ToArray();
         if (unsupportedStrategies.Length > 0)
         {
             throw new InvalidOperationException(
-                $"Backtesting requires a supported day or daily-primary swing artifact. Unsupported: {String.Join(", ", unsupportedStrategies)}.");
+                $"Backtesting requires a supported daily-primary swing artifact. Unsupported: {String.Join(", ", unsupportedStrategies)}.");
         }
         var generatedConfigNeedsNews = baseConfig.News.Enabled || selectedStrategies.Any(StrategyCapabilityInspector.UsesNews);
         var runName = SanitizeRunName(request.RunName);
@@ -127,7 +124,6 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"  wishlist_name: {RunYamlScalar(request.WishlistName ?? String.Empty, "universe.wishlist_name")}");
         yaml.AppendLine("  resolved_at_utc: " + (request.UniverseResolvedAtUtc ?? DateTimeOffset.UtcNow).ToString("O", CultureInfo.InvariantCulture));
         AppendDailyEligibility(yaml, request.DailyEligibility);
-        AppendDailyRanking(yaml, request.DailyRanking);
         AppendRankedMembership(yaml, request.RankedMembership);
         AppendRetrospectiveSubset(yaml, request.RetrospectiveSubset);
         yaml.AppendLine();
@@ -887,22 +883,6 @@ public sealed class RunConfigWriter
         if (rules.MinAverageRangePercent is { } range) yaml.AppendLine($"    min_average_range_pct: {Text(range)}");
     }
 
-    /// <summary>
-    /// Writes a saved plan's per-session ranking of the eligible stocks (stocks in play), every field explicit so the frozen
-    /// plan never depends on a code default. Writes nothing when the plan does not rank.
-    /// </summary>
-    private static void AppendDailyRanking(StringBuilder yaml, TradingFlow.Domain.Market.DailyRankingRules? rules)
-    {
-        if (rules is null) return;
-        rules.Validate();
-        yaml.AppendLine("  daily_ranking:");
-        yaml.AppendLine($"    measure: {rules.Measure}");
-        yaml.AppendLine($"    baseline_sessions: {rules.BaselineSessions.ToString(CultureInfo.InvariantCulture)}");
-        yaml.AppendLine($"    baseline_average: {TradingFlow.Domain.Market.DailyRankingRules.AverageName(rules.BaselineAverage)}");
-        yaml.AppendLine($"    min_relative_volume: {rules.MinRelativeVolume.ToString(CultureInfo.InvariantCulture)}");
-        yaml.AppendLine($"    max_per_session: {rules.MaxMembersPerSession.ToString(CultureInfo.InvariantCulture)}");
-    }
-
     /// <summary>Freezes retained later-observed cohort evidence beside the unchanged dated screen.</summary>
     private static void AppendRetrospectiveSubset(StringBuilder yaml, TradingFlow.Domain.Backtesting.RetrospectiveSubsetReference? subset)
     {
@@ -1466,8 +1446,6 @@ public sealed class RunConfigWriter
             throw new InvalidOperationException("Choose a positive rolling lookback or a fixed start and later end date.");
         if (request.StrategyPaths.Count == 0 || request.Tickers.Count == 0)
             throw new InvalidOperationException("Select at least one strategy and one stock for the backtest.");
-        if (profile.Engine.ExecutionReplayPolicyId is not (null or ExecutionReplayPolicy.DailyRthFiveMinuteV1 or ExecutionReplayPolicy.DailyRthSipPortfolioV1 or ExecutionReplayPolicy.IntradayRthFiveMinuteV1 or ExecutionReplayPolicy.IntradayRthFiveMinuteStopMarketV1 or ExecutionReplayPolicy.IntradayRthFiveMinuteNextBarMarketV1))
-            throw new InvalidOperationException($"Unsupported execution replay policy: {profile.Engine.ExecutionReplayPolicyId}.");
         if (profile.Engine.MaxRetainedReplayBars <= 0 || profile.Engine.MaxStrategyWorkItems <= 0 ||
             profile.Engine.MaxRetainedCandidates <= 0 || profile.Portfolio.MaxExecutionOrderHistory <= 0)
             throw new InvalidOperationException("Replay bars, strategy work, retained candidates and execution order history must each have a positive limit.");

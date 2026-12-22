@@ -2,25 +2,6 @@ export function normalizeTicker(value) {
     return String(value || "").trim().toUpperCase();
 }
 
-export function formatAge(timestamp, now = Date.now()) {
-    const parsed = Date.parse(timestamp || "");
-    if (!Number.isFinite(parsed)) {
-        return "No quote timestamp";
-    }
-
-    const ageSeconds = Math.max(0, Math.floor((now - parsed) / 1000));
-    return ageSeconds < 60 ? `${ageSeconds}s old` : `${Math.floor(ageSeconds / 60)}m old`;
-}
-
-export function isSafeArticleUrl(value) {
-    try {
-        const url = new URL(value);
-        return url.protocol === "https:" || url.protocol === "http:";
-    } catch {
-        return false;
-    }
-}
-
 export function createNamedEventStream(url, eventName, handlers) {
     const source = new EventSource(url);
     handlers.onState?.("connecting", "Connecting to the live server feed.");

@@ -63,14 +63,6 @@ public sealed partial class ConfigCatalogService
     public IReadOnlyList<RunConfigSummary> GetPaperConfigs() =>
         GetRunConfigs(paths.PaperConfigsRoot);
 
-    /// <summary>Shows disabled research and its reason alongside the selectable strategies in Strategy Lab.</summary>
-    public IReadOnlyList<(StrategyArtifact Artifact, string Reason)> GetDisabledResearchStrategies() =>
-        strategyArtifacts.GetSnapshot().ExecutableArtifacts
-            .Select(artifact => (Artifact: artifact, Reason: strategyArtifacts.GetDisabledReason(artifact)))
-            .Where(item => item.Reason is not null)
-            .Select(item => (item.Artifact, item.Reason!))
-            .ToArray();
-
     /// <summary>Offers enabled artifacts, including registered experiments, under the existing timeframe and grant rules.</summary>
     public async Task<IReadOnlyList<StrategyOption>> GetStrategiesAsync(
         StrategySelectionMode mode,
@@ -124,8 +116,7 @@ public sealed partial class ConfigCatalogService
                     StrategySelectionMode.RunLive => StrategyLifecycleState.Validated,
                     _ => artifact.EffectiveLifecycle
                 }))
-            .Where(option => option.Definition.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase) ||
-                mode == StrategySelectionMode.Backtest && StrategyHorizonResolver.Resolve(option.Definition) == "day")
+            .Where(option => option.Definition.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase))
             .ToArray();
     }
 

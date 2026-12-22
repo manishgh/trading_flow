@@ -472,11 +472,4 @@ public sealed class AlpacaManualOrderService : IDisposable, IReviewedOrderBroker
             ? normalized
             : throw new InvalidOperationException("Order side must be buy or sell.");
     }
-
-    private static string FormatPrice(decimal price)
-    {
-        return price >= 1m
-            ? price.ToString("0.00", CultureInfo.InvariantCulture)
-            : price.ToString("0.0000", CultureInfo.InvariantCulture);
-    }
 }

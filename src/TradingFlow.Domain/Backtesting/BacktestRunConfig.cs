@@ -140,10 +140,6 @@ public sealed record UniverseConfig(
     public bool MergesCuratedAndFinviz =>
         CandidateSource.Equals(BothCandidateSource, StringComparison.OrdinalIgnoreCase);
 
-    public IReadOnlyList<string> ResolvedSelectedSourceTickers => SelectedSourceTickers ?? [];
-
-    public IReadOnlyList<string> ResolvedScreenerTickers => ScreenerTickers ?? [];
-
     public static UniverseConfig StaticUniverse { get; } =
         new(StaticMode, Array.Empty<string>(), 0m, 0m, 20, null, null);
 }

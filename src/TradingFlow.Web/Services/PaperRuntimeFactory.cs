@@ -38,9 +38,6 @@ public sealed class PaperRuntimeFactory
             () => TradingFlow.Alpaca.AlpacaOptions.Create(ProductionProfile.Paper) with {
                 KeyId = alpacaCredentials.KeyId, SecretKey = alpacaCredentials.SecretKey
             },
-            () => TradingFlow.Finviz.FinvizOptions.CreateDefault() with {
-                AuthToken = Environment.GetEnvironmentVariable("FINVIZ_API_KEY") ?? String.Empty
-            },
             () => Environment.GetEnvironmentVariable("FINBERT_SENTIMENT_URL"), newsLogger: alpacaNewsLogger);
         this.rawArchiveWriter = rawArchiveWriter ?? new FileSystemRawArchiveWriter(
             new RawArchiveOptions(Path.Combine(paths.DataRoot, "raw")));

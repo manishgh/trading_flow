@@ -2602,22 +2602,6 @@ public sealed class OrderSubmissionService : IOrderSubmissionService
         StartedAtUtc = context.StartedAtUtc
     };
 
-    private static bool ResolveSubmittedOutsideRegularHours(string requestJson, bool fallback)
-    {
-        try
-        {
-            using var document = JsonDocument.Parse(requestJson);
-            return document.RootElement.TryGetProperty("submitOutsideRegularHours", out var value) &&
-                value.ValueKind is JsonValueKind.True or JsonValueKind.False
-                    ? value.GetBoolean()
-                    : fallback;
-        }
-        catch (JsonException)
-        {
-            return fallback;
-        }
-    }
-
     private static void Validate(ProtectiveStopSubmission submission)
     {
         if (submission.IntentId == Guid.Empty || submission.RunContext.RunId == Guid.Empty ||

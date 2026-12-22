@@ -93,17 +93,6 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         return new(consumers, OrderedTimeframes(consumers.SelectMany(consumer => consumer.NativeTimeframes)));
     }
 
-    // Compute the bitwise union of indicator features across a group of subscriptions sharing one calculation stream.
-    public static IndicatorFeatureFlags CombineFlags(IEnumerable<StrategySubscription> subscriptions)
-    {
-        var combined = IndicatorFeatureFlags.None;
-        foreach (var subscription in subscriptions)
-        {
-            combined |= subscription.Features.Flags;
-        }
-        return combined;
-    }
-
     // Declaratively resolve indicator flags, bounded lookback depth, catalyst window, and 5m snapshot dependency from strategy rules without family-name branching.
     public static IndicatorFeatureSet ResolveFeatureSet(StrategyDefinition strategy)
     {

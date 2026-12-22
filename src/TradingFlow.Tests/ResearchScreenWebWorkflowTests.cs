@@ -420,7 +420,7 @@ public sealed class ResearchScreenWebWorkflowTests
         var roundTripped = JsonSerializer.Deserialize<BacktestEligibilityRules>(jsonWithAdr, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.Equal(withAdr, roundTripped);
 
-        var mapped = BacktestEligibility.ToRules(roundTripped, executionReplayPolicyId: null);
+        var mapped = BacktestEligibility.ToRules(roundTripped);
         Assert.NotNull(mapped);
         Assert.Equal(2.5m, mapped!.MinAverageRangePercent);
         Assert.Equal(20_000_000m, mapped.MinAverageDollarVolume);
@@ -429,7 +429,7 @@ public sealed class ResearchScreenWebWorkflowTests
         var withoutAdr = new BacktestEligibilityRules(5m, "prior_close", 20, 20);
         var jsonWithoutAdr = JsonSerializer.Serialize(withoutAdr, new JsonSerializerOptions(JsonSerializerDefaults.Web));
         Assert.DoesNotContain("minAverageRangePct", jsonWithoutAdr, StringComparison.Ordinal);
-        Assert.Null(BacktestEligibility.ToRules(withoutAdr, executionReplayPolicyId: null)!.MinAverageRangePercent);
+        Assert.Null(BacktestEligibility.ToRules(withoutAdr)!.MinAverageRangePercent);
     }
 
     // Builds one synthetic as-traded market bar row matching this fixture's exact RunId/ConfigHash/CodeVersion provenance.

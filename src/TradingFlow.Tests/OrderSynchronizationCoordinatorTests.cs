@@ -609,16 +609,6 @@ public sealed class OrderSynchronizationCoordinatorTests
             stopReplacements);
     }
 
-    private static ProductionRun CreateRun(DateTimeOffset startedAt) => new()
-    {
-        RunId = Guid.Parse("22222222-2222-2222-2222-222222222222"),
-        Profile = "paper",
-        Status = "running",
-        StartedAtUtc = startedAt,
-        ConfigHash = new string('a', 64),
-        CodeVersion = new string('b', 40)
-    };
-
     private static OrderStateSnapshot CreateSnapshot(OrderState state, DateTimeOffset timestamp) => new(
         Guid.Parse("11111111-1111-1111-1111-111111111111"),
         "SWGA-B-MSFT-20260721-001-12345678",

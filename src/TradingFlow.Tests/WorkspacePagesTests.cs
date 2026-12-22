@@ -511,7 +511,7 @@ public sealed class WorkspacePagesTests
             StrategyId: "different_strategy"));
 
         var portfolioState = new BacktestPortfolioState(
-            ValuationBasis: TradingFlow.Backtesting.IntradayPortfolioExecution.ValuationBasis,
+            ValuationBasis: TradingFlow.Backtesting.PublishedIntradayResults.ValuationBasis,
             CutoffUtc: new DateTimeOffset(2026, 6, 30, 21, 0, 0, TimeSpan.Zero),
             AdmittedOrderCount: 31,
             FilledCandidateCount: 31,

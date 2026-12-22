@@ -23,11 +23,8 @@ public sealed partial class PreparedMarketDataServiceTests
     private static readonly DateTimeOffset Start = new(2026, 8, 3, 13, 30, 0, TimeSpan.Zero);
 
     /// <summary>Eight ordinary singleton books share one exact bounded calendar; every child reopens it through the normal pinned provider.</summary>
-    [Theory]
-    [InlineData(ExecutionReplayPolicy.IntradayRthFiveMinuteV1)]
-    [InlineData(ExecutionReplayPolicy.IntradayRthFiveMinuteStopMarketV1)]
-    [InlineData(ExecutionReplayPolicy.IntradayRthFiveMinuteNextBarMarketV1)]
-    public async Task IntradayEightBooks_PinOnlyRequiredCalendarDates(string replayPolicy)
+    [Fact]
+    public async Task EightEvidenceCatalogBooks_PinOnlyRequiredCalendarDates()
     {
         using var fixture = new Fixture();
         var provider = new CalendarSyntheticProvider(Path.Combine(fixture.Root, "raw"));
@@ -35,8 +32,8 @@ public sealed partial class PreparedMarketDataServiceTests
         var end = DateTimeOffset.Parse("2026-08-05T04:00:00Z");
         var runs = Enumerable.Range(0, 8).Select(index => fixture.Run("singleton-" + index, ["STOCK" + index]))
             .Select(run => run with { TimeWindow = run.TimeWindow with { End = end },
-                Engine = run.Engine with { ExecutionReplayPolicyId = replayPolicy } }).ToArray();
-        using var handle = await service.PrepareAsync(fixture.Request("eight-intraday", runs), null, default);
+                Provider = "evidence_catalog" }).ToArray();
+        using var handle = await service.PrepareAsync(fixture.Request("eight-books", runs), null, default);
         Assert.Equal(9, handle.Summary.DownloadedQueryCount);
         var captured = Assert.Single(provider.CalendarCaptures);
         Assert.Equal(new DateOnly(2026, 8, 2), captured.Start);
@@ -231,8 +228,12 @@ public sealed partial class PreparedMarketDataServiceTests
     {
         var repository = TestRepository.FindRoot();
         var text = (await File.ReadAllTextAsync(Path.Combine(repository, "configs", "backtest", "swing-backtest-profile.yaml"))).Replace("\r\n", "\n", StringComparison.Ordinal);
+        // A fixture ID, because technical.* strategies need a dated research screen that these admission checks do not use.
+        var strategy = new SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
+        var strategyPath = Path.Combine(fixture.Root, "admission-strategy-" + Guid.NewGuid().ToString("N") + ".yaml");
+        await File.WriteAllTextAsync(strategyPath, TradingFlow.Web.Services.RunConfigWriter.SerializeStrategyYaml(strategy with { StrategyId = "fixture.admission" }));
         var strategyStart = text.IndexOf("\nstrategies:", StringComparison.Ordinal);
-        text = text[..strategyStart] + "\nstrategies:\n  - " + RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml").Replace('\\', '/') + "\n";
+        text = text[..strategyStart] + "\nstrategies:\n  - " + strategyPath.Replace('\\', '/') + "\n";
         text = text.Replace("max_retained_replay_bars: 1000000", "max_retained_replay_bars: " + maximumBars, StringComparison.Ordinal)
             .Replace("  provider: alpaca", "  provider: " + provider, StringComparison.Ordinal)
             .Replace("mode: unresolved_wishlist", "mode: static", StringComparison.Ordinal);

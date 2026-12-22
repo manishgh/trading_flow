@@ -78,6 +78,9 @@ The pinned old `run-once.ps1` is preserved and is not the new entry point.
 
 ## Manual retry of an interrupted saved-plan book
 
+The saved-plan chain's source was removed from this repository on 22 December 2026.
+This section applies only to a copy that is already installed.
+
 The saved-plan chain has a separate operator-initiated retry for the first
 unpublished book. It requires the exact admitted code identity and an expired
 lease whose local worker process has exited. Use a retry-capable deployment with

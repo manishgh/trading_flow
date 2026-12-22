@@ -93,14 +93,6 @@ internal sealed class SipFormingBook(
         }
     }
 
-    // Let dedicated acceptance end immediately when the normal forming path invalidates any covered child.
-    public bool HasUnreconciledObservation(string symbol)
-    {
-        lock (gate)
-            return tracking.TryGetValue(symbol, out var state) &&
-                (state.LateChildren.Count > 0 || state.UnresolvedMutation is not null);
-    }
-
     // The existing subscription response must cover trades, corrections and cancel/errors for preview admission.
     public bool ApplyAcknowledgement(JsonElement message, DateTimeOffset observed)
     {

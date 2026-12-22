@@ -350,51 +350,6 @@ public sealed class VixSizingTests
         Assert.Equal(VixRegime.OffReason, off.Reason);
     }
 
-    // End-to-end IntradayPortfolioExecution: half-risk candidate gets half risk budget (49 vs 99 shares at 1 bps slippage),
-    // and the >22 candidate is refused with the VIX reason.
-    [Fact]
-    public void IntradayPortfolioExecution_ScalesHalfRiskQuantityAndRefusesVixOff()
-    {
-        var start = DateTimeOffset.Parse("2026-06-02T13:30:00Z");
-        var day = new DateOnly(2026, 6, 2);
-        var sessions = new Dictionary<DateOnly, MarketSessionSchedule> { [day] = new(day, true, new(9, 30), new(10, 15)) };
-        var baseStrategy = StrategyDecisionKernelTests.CreateRequest().Strategy;
-        var strategy = baseStrategy with
-        {
-            StrategyId = "s",
-            StrategyName = "S",
-            Timeframe = "5m",
-            Execution = baseStrategy.Execution with { Timeframe = "5m", SlippageBps = 1m },
-            Session = baseStrategy.Session with { IsContinuousMarket = false, UseExtendedHours = false }
-        };
-        var portfolio = new PortfolioConfig(10_000m, 1.0m, 100m, 4, 0m, 0m, 1, true, MaxBarParticipationPct: 100m);
-        OhlcvBar[] TickerBars(string ticker) => Enumerable.Range(0, 9)
-            .Select(i => new OhlcvBar(ticker, start.AddMinutes(i * 5), "5m", 10m, 10.5m, 9.5m, 10m, 10_000m, KnownAtUtc: start.AddMinutes(i * 5 + 5)))
-            .ToArray();
-        BacktestCandidateTrade IntraCand(string id, string ticker) => new(ticker, "S", "long", start.AddMinutes(10),
-            10m, 9m, 13m, start.AddMinutes(40), null, "session_deadline", 1m, StrategyId: "s", CandidateId: id)
-        {
-            ExecutionReplay = new(ExecutionReplayPolicy.IntradayRthFiveMinuteV1, start, start, start.AddMinutes(40), []),
-            IntradayExecution = new(10m, 0.01m, start.AddMinutes(10), start.AddMinutes(15), start.AddMinutes(40),
-                9.8m, 10.2m, start.AddMinutes(0), start.AddMinutes(5), "retest")
-        };
-
-        var bars = TickerBars("AAA").Concat(TickerBars("BBB")).Concat(TickerBars("CCC")).ToArray();
-        var candidates = new[] { IntraCand("full", "AAA"), IntraCand("half", "BBB"), IntraCand("off", "CCC") };
-        var excluded = new Dictionary<string, string> { ["off"] = VixRegime.OffReason };
-        var scales = new Dictionary<string, decimal> { ["half"] = 0.5m };
-
-        var replay = IntradayPortfolioExecution.Replay(new(portfolio, [strategy], candidates, bars, sessions,
-            start, start.AddMinutes(45), null, null, null, excluded, scales));
-
-        Assert.Equal(99, Assert.Single(replay.Trades, t => t.Ticker == "AAA").ShareQuantity);
-        Assert.Equal(49, Assert.Single(replay.Trades, t => t.Ticker == "BBB").ShareQuantity);
-        Assert.DoesNotContain(replay.Trades, t => t.Ticker == "CCC");
-        var off = Assert.Single(replay.Dispositions, d => d.CandidateId == "off");
-        Assert.False(off.Accepted);
-        Assert.Equal(VixRegime.OffReason, off.Reason);
-    }
-
     // Independent BacktestOpportunityShadowReplay preserves both half-risk EntryRiskScale and exact VIX/Nasdaq refusal reasons.
     [Fact]
     public void ShadowOpportunityReplay_PreservesVixRiskScaleAndExactRefusalReasons()

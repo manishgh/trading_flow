@@ -45,7 +45,7 @@ public sealed class ConfiguredDataProvidersTests
         }
         var factory = new ConfiguredDataProviders(
             () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "host-key", SecretKey = "host-secret" },
-            FinvizOptions.CreateDefault, () => null, CreateClient);
+            () => null, CreateClient);
         var archive = new FileSystemRawArchiveWriter(new RawArchiveOptions(root));
         var paper = new PaperRuntimeFactory(new(new ConfigurationBuilder().Build(), _ => null), new(root),
             rawArchiveWriter: archive, dataProviders: factory);
@@ -84,7 +84,7 @@ public sealed class ConfiguredDataProvidersTests
     [Fact]
     public void UnsupportedOrDisabledSources_DoNotCreateNetworkClients()
     {
-        var factory = new ConfiguredDataProviders(() => AlpacaOptions.Create(ProductionProfile.Paper), FinvizOptions.CreateDefault,
+        var factory = new ConfiguredDataProviders(() => AlpacaOptions.Create(ProductionProfile.Paper),
             () => null, () => throw new InvalidOperationException("No HTTP client should be created."));
         var archive = new Moq.Mock<IRawArchiveWriter>().Object;
         Assert.Null(factory.CreateNews(Run() with { News = Run().News with { Enabled = false } }, archive));
@@ -97,11 +97,10 @@ public sealed class ConfiguredDataProvidersTests
     [InlineData(null, "all")]
     [InlineData(ExecutionReplayPolicy.DailyRthFiveMinuteV1, "raw")]
     [InlineData(ExecutionReplayPolicy.DailyRthSipPortfolioV1, "raw")]
-    [InlineData(ExecutionReplayPolicy.IntradayRthFiveMinuteNextBarMarketV1, "all")]
     public void ExecutionPolicy_SelectsTheActualProviderPriceBasis(string? executionPolicy, string expectedAdjustment)
     {
         using var http = new HttpClient();
-        var factory = new ConfiguredDataProviders(() => AlpacaOptions.Create(ProductionProfile.Paper), FinvizOptions.CreateDefault,
+        var factory = new ConfiguredDataProviders(() => AlpacaOptions.Create(ProductionProfile.Paper),
             () => null, () => http);
         var run = Run();
         var market = factory.CreateMarket(run with { Engine = run.Engine with { ExecutionReplayPolicyId = executionPolicy } },

@@ -14,7 +14,7 @@ public static class HistoricalStrategyScreen
         (identity is not null && StrategyArtifactIdentity.IsTechnicalStrategyId(identity.StrategyId)) ||
         StrategyArtifactIdentity.IsTechnicalStrategyId(strategy.StrategyId);
 
-    /// <summary>Checks that the filter uses prior sessions and any opening-volume rank is known before entry.</summary>
+    /// <summary>Checks that the filter uses only completed earlier sessions; a rank by opening volume is not known at a daily entry.</summary>
     public static void RequireDailyRules(DailyScreenRules daily, DailyRankingRules? ranking, bool intradayStrategy, string? replayPolicy)
     {
         daily.Validate();
@@ -25,14 +25,9 @@ public static class HistoricalStrategyScreen
             daily.RequirePriceAboveSma200 || daily.RequireStage2Template;
         if (!priorSessionFilter)
             throw new InvalidDataException("Technical research requires a filter on completed earlier sessions, such as a prior-close minimum or an average-volume requirement.");
-        var intradayReplay = ExecutionReplayPolicy.IsIntradayCandle(replayPolicy);
-        if (intradayStrategy)
-        {
-            if (!intradayReplay || ranking is null)
-                throw new InvalidDataException("Intraday technical research requires a daily eligibility filter and ranking after the first five minutes have completed.");
-            return;
-        }
-        if (intradayReplay || ranking is not null || daily.PriceBasis != DailyScreenPriceBasis.PriorClose)
+        if (intradayStrategy || ExecutionReplayPolicy.IsIntradayCandle(replayPolicy))
+            throw new InvalidDataException(ExecutionReplayPolicy.RemovedIntradayReplayMessage);
+        if (ranking is not null || daily.PriceBasis != DailyScreenPriceBasis.PriorClose)
             throw new InvalidDataException("Swing technical research requires prior-close eligibility known before the decision. Remove session-open prices and opening-volume ranking.");
     }
 }

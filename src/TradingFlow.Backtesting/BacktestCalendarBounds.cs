@@ -18,14 +18,13 @@ public static class BacktestCalendarBounds
     }
 
     /// <summary>
-    /// Returns the final exchange date before <paramref name="exclusiveEndUtc"/> for intraday replays and
+    /// Returns the final exchange date before <paramref name="exclusiveEndUtc"/> for
     /// <c>evidence_catalog</c> runs (avoiding calendar requests past frozen exchange-session datasets); other consumers
     /// retain their existing calendar buffers.
     /// </summary>
-    public static DateOnly? IntradayLastRequiredDate(BacktestRunConfig run, DateTimeOffset exclusiveEndUtc, string exchangeTimezone)
+    public static DateOnly? LastRequiredDate(BacktestRunConfig run, DateTimeOffset exclusiveEndUtc, string exchangeTimezone)
     {
-        if (!ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId) &&
-            !run.Provider.Equals("evidence_catalog", StringComparison.OrdinalIgnoreCase))
+        if (!run.Provider.Equals("evidence_catalog", StringComparison.OrdinalIgnoreCase))
             return null;
         var zone = TimeZoneInfo.FindSystemTimeZoneById(exchangeTimezone);
         return DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(exclusiveEndUtc.AddTicks(-1), zone).DateTime);

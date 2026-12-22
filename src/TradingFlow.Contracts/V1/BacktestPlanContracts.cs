@@ -58,8 +58,8 @@ public sealed record SaveBacktestPlanRequest(StartBacktestRequest Run, int? Grou
 
 /// <summary>
 /// Per-day stock eligibility judged only from completed earlier sessions; a stock may trade only on days it passes.
-/// PriceBasis is prior_close or session_open. Null thresholds are not applied. Ranking, when present, keeps only each
-/// session's highest-ranked eligible stocks.
+/// PriceBasis must be prior_close for a new run. Null thresholds are not applied. session_open and Ranking remain only so
+/// plans saved for the removed same-day backtest can still be read; starting one is refused.
 /// </summary>
 public sealed record BacktestEligibilityRules(decimal MinPrice, string PriceBasis, int AverageSessions, int MinHistorySessions,
     decimal? MinAverageVolume = null, decimal? MinAverageDollarVolume = null, int? AtrPeriod = null, decimal? MinAtr = null,

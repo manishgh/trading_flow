@@ -182,16 +182,16 @@ public sealed class StocksInPlaySelectionTests
             .Select(rejection => rejection.Symbol));
     }
 
-    // The ranking is known only at 09:35, so a plan whose entries fill at a daily open is refused.
+    // The ranking is known only at 09:35 New York, so a plan is refused: every backtest entry fills at the daily open.
     [Fact]
     public void PlanRanking_IsRefusedForDailyOpenReplays()
     {
-        var requested = new BacktestEligibilityRules(5m, "session_open", 14, 14, 1_000_000m, AtrPeriod: 14, MinAtr: 0.5m,
+        var requested = new BacktestEligibilityRules(5m, "prior_close", 14, 14, 1_000_000m, AtrPeriod: 14, MinAtr: 0.5m,
             Ranking: new BacktestRankingRules(DailyRankingRules.FirstFiveMinuteRelativeVolume, 14, "mean", 1m, 20));
 
-        Assert.Equal(Paper, BacktestEligibility.ToRanking(requested, ExecutionReplayPolicy.ForEntryMode(TradingFlow.Domain.Strategies.IntradayEntryOrderMode.StopMarket)));
-        Assert.Throws<InvalidOperationException>(() => BacktestEligibility.ToRanking(requested with { PriceBasis = "prior_close" }, null));
-        Assert.Null(BacktestEligibility.ToRanking(requested with { Ranking = null }, null));
+        var error = Assert.Throws<InvalidOperationException>(() => BacktestEligibility.ToRules(requested));
+        Assert.Contains("09:35", error.Message, StringComparison.Ordinal);
+        Assert.NotNull(BacktestEligibility.ToRules(requested with { Ranking = null }));
     }
 
     // The opening-bar plan asks for 09:30-09:35 New York (13:30Z in summer, 14:30Z in winter) on each eligible session and on

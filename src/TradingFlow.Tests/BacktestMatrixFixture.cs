@@ -49,26 +49,24 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
         _ => provider, new PreparedMarketDataEventBindingStore(Database.Workflows));
 
     // Exercise normal daily/five-minute candidate generation and one chronological portfolio over a lazy multi-session synthetic source.
-    internal async Task<(BacktestResult Result, long FineRows, bool UsedRolling, long ScratchBytes)> RunRollingMemoryCaseAsync(
-        int symbols, bool referenceInputs, string logicalRoot, int sessions = 300, bool newsAndDependencies = false, bool capacityStage = false)
+    internal async Task<(BacktestResult Result, long FineRows, bool UsedRolling)> RunFiveMinuteSwingAsync(
+        bool referenceInputs, string logicalRoot, int sessions, bool newsAndDependencies)
     {
-        var source = new SyntheticDailyProvider(false, Root, fullFineHistory: true, sessionCount: sessions,
-            firstFineSession: capacityStage ? 250 : 0);
+        var source = new SyntheticDailyProvider(false, Root, fullFineHistory: true, sessionCount: sessions);
         var sourceSessions = source.SourceSessions;
         var run = reader.ReadBacktestRun(Path.Combine(Root, "configs", "backtest", "matrix.yaml"));
         var validator = new StrategyRunArtifactValidator(reader, artifacts);
         var selected = run.Strategies.Select(path => validator.ReadAndAuthorizeRuntimeArtifact(path, StrategySelectionMode.Backtest)).ToArray();
-        var tickers = Enumerable.Range(0, symbols).Select(index => "S" + index.ToString("D3")).ToArray();
-        run = run with { RunName = "rolling-memory-swing-" + symbols + "-" + sessions, Strategies = [],
+        string[] tickers = ["S000"];
+        run = run with { RunName = "rolling-parity-swing-" + sessions, Strategies = [],
             Universe = UniverseConfig.StaticUniverse with { Mode = UniverseConfig.ResolvedSnapshotMode,
-                ResolvedSource = "synthetic_memory_fixture", SelectedSourceTickers = tickers, ResolvedAtUtc = sourceSessions[0] },
+                ResolvedSource = "synthetic_parity_fixture", SelectedSourceTickers = tickers, ResolvedAtUtc = sourceSessions[0] },
             Tickers = tickers, Intervals = ["1d", "5m"],
             News = run.News with { Enabled = newsAndDependencies, ProviderName = "alpaca" },
             Validation = run.Validation with { Benchmark = new(newsAndDependencies, "SPY") },
             TimeWindow = new("fixed", 0, sourceSessions[270], sourceSessions[^1].AddDays(1), 400),
             Engine = run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthFiveMinuteV1,
-                PrecommittedLiquidationSourceUtc = null, MaxRetainedReplayBars = capacityStage ? 3_000_000 : 2_000_000,
-                MaxRetainedCandidates = capacityStage ? 25_000 : run.Engine.MaxRetainedCandidates,
+                PrecommittedLiquidationSourceUtc = null, MaxRetainedReplayBars = 2_000_000,
                 MaxStrategyWorkItems = 1000, TickerTimeoutSeconds = 120 } };
         var logical = run with { RawRoot = Path.Combine(logicalRoot, "raw"), NormalizedRoot = Path.Combine(logicalRoot, "normalized"),
             ResultsRoot = Path.Combine(logicalRoot, "results") };
@@ -78,24 +76,14 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
             return source;
         }, dataProviders: SyntheticOnlyProviders(),
             logicalReplayConfiguration: logical) { UseReferenceExecutionInputs = referenceInputs };
-        BacktestResult result;
-        var resultPath = Path.Combine(Root, "memory-case", "result.json");
-        try { result = await runner.RunResolvedAsync(run, selected, DateTimeOffset.UtcNow, resultPath, default); }
-        catch (InvalidDataException failure) when (failure.Message.Contains("unowned path", StringComparison.Ordinal))
-        {
-            throw new InvalidDataException("Synthetic memory fixture workspace paths: " + JsonSerializer.Serialize(new {
-                Root, run.RawRoot, run.NormalizedRoot, resultPath,
-                Inputs = Directory.GetDirectories(Root, ".run-inputs-*", SearchOption.AllDirectories)
-            }), failure);
-        }
+        var result = await runner.RunResolvedAsync(run, selected, DateTimeOffset.UtcNow, Path.Combine(Root, "parity-case", "result.json"), default);
         var usedRolling = Directory.GetFiles(Root, "rolling-input-*.sqlite", SearchOption.AllDirectories).Length > 0;
-        return (result, source.FineRowsRead, usedRolling,
-            Directory.EnumerateFiles(Root, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length));
+        return (result, source.FineRowsRead, usedRolling);
     }
 
     internal static ConfiguredDataProviders SyntheticOnlyProviders() => new(
         () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "synthetic", SecretKey = "synthetic" },
-        TradingFlow.Finviz.FinvizOptions.CreateDefault, () => null,
+        () => null,
         () => new HttpClient(new RejectExternalRequestHandler()));
 
     private sealed class RejectExternalRequestHandler : HttpMessageHandler
@@ -115,14 +103,14 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
 
     /// <summary>Builds an isolated catalog and captured source while preserving the application's actual admission, configuration and execution paths.</summary>
     public static async Task<BacktestMatrixFixture> CreateAsync(int stockCount, int strategyCount, bool sip = false,
-        EngineConfig? evidence = null, bool rollingMemory = false, bool newsMemory = false, bool overlappingProjections = false)
+        EngineConfig? evidence = null, bool keptGapTiming = false, bool requireNews = false, bool overlappingProjections = false)
     {
         var fixture = new BacktestMatrixFixture();
         try
         {
             Directory.CreateDirectory(fixture.Root);
             await fixture.Database.InitializeAsync();
-            await fixture.WriteCatalogAsync(strategyCount, sip, rollingMemory, newsMemory, overlappingProjections);
+            await fixture.WriteCatalogAsync(strategyCount, sip, keptGapTiming, requireNews, overlappingProjections);
             fixture.provider = new(sip, fixture.Root);
             var profilePath = Path.Combine(fixture.Root, "configs", "backtest", "matrix.yaml");
             Directory.CreateDirectory(Path.GetDirectoryName(profilePath)!);
@@ -294,12 +282,12 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
         }
     }
 
-    private async Task WriteCatalogAsync(int strategyCount, bool sip, bool rollingMemory, bool newsMemory, bool overlappingProjections)
+    private async Task WriteCatalogAsync(int strategyCount, bool sip, bool keptGapTiming, bool requireNews, bool overlappingProjections)
     {
         var strategiesRoot = Path.Combine(Root, "configs", "strategies");
         Directory.CreateDirectory(strategiesRoot);
         var template = StrategyDecisionKernelTests.CreateRequest().Strategy;
-        var profileId = rollingMemory ? "fixture-raw-kept-gap-v1" : sip ? "fixture-terminal-open-v4" : "causal-market-exits-v3";
+        var profileId = keptGapTiming ? "fixture-raw-kept-gap-v1" : sip ? "fixture-terminal-open-v4" : "causal-market-exits-v3";
         for (var index = 0; index < strategyCount; index++)
         {
             var strategy = template with
@@ -307,11 +295,11 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
                 StrategyId = "fixture.matrix." + index,
                 StrategyName = "Matrix fixture " + index,
                 EntryRules = template.EntryRules with { MinVolumeSpike = 0, MinEntryRsi = 55, VolumeConfirmationMode = "none",
-                    RequirePositiveNews = newsMemory, MinNewsSentiment = newsMemory ? .1m : null },
+                    RequirePositiveNews = requireNews, MinNewsSentiment = requireNews ? .1m : null },
                 Confluence = overlappingProjections && index > 0 ? new(true, "1h", 20, "none") : template.Confluence,
                 ExitRules = template.ExitRules with { MaxHoldHours = 10000, MaxHoldBars = 1, TargetRMultiple = 1m + index / 2m, AllowSameBarStopTarget = false },
                 Execution = template.Execution with { SlippageBps = 0,
-                    OpeningGapPolicy = rollingMemory ? ExecutionRules.KeepAndExitNextOpen : template.Execution.OpeningGapPolicy }
+                    OpeningGapPolicy = keptGapTiming ? ExecutionRules.KeepAndExitNextOpen : template.Execution.OpeningGapPolicy }
             };
             await File.WriteAllTextAsync(Path.Combine(strategiesRoot, "matrix-" + index + ".yaml"), RunConfigWriter.SerializeStrategyYaml(strategy));
         }
@@ -321,8 +309,8 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
             admissionProfiles = new[] { new {
                 profileId, profileVersion = sip ? "4.0.0" : "3.0.0", parserProfile = "simple-yaml-strict-v2",
                 standardIndicatorLibrary = "Skender.Stock.Indicators", standardIndicatorLibraryVersion = "2.7.1",
-                derivedIndicatorProfile = "TradingFlow.DerivedIndicators", derivedIndicatorProfileVersion = rollingMemory ? "2.5.0" : "2.1.0",
-                riskPolicy = "account-risk-budget-v1", executionTimingPolicy = rollingMemory ? ExecutionRules.KeptGapAsTradedTimingPolicy : sip
+                derivedIndicatorProfile = "TradingFlow.DerivedIndicators", derivedIndicatorProfileVersion = keptGapTiming ? "2.5.0" : "2.1.0",
+                riskPolicy = "account-risk-budget-v1", executionTimingPolicy = keptGapTiming ? ExecutionRules.KeptGapAsTradedTimingPolicy : sip
                     ? "completed-bar-precommitted-terminal-open-v4" : "completed-bar-next-slice-market-exits-v3"
             } },
             strategies = Enumerable.Range(0, strategyCount).Select(index => new {
@@ -455,7 +443,7 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
     }
 
     /// <summary>Provides synthetic daily bars and a complete synthetic weekday calendar without external requests.</summary>
-    private sealed class SyntheticDailyProvider(bool sip, string root, bool fullFineHistory = false, int sessionCount = 300, int firstFineSession = 0) : IMarketDataProvider, IMarketSessionScheduleProvider,
+    private sealed class SyntheticDailyProvider(bool sip, string root, bool fullFineHistory = false, int sessionCount = 300) : IMarketDataProvider, IMarketSessionScheduleProvider,
         IMarketDataProvenanceProvider, IMarketDataCacheSourceDescriptorProvider, IHistoricalMarketDataEvidenceProvider
     {
         private readonly IRawArchiveWriter archive = new FileSystemRawArchiveWriter(new RawArchiveOptions(Path.Combine(root, "raw")));
@@ -520,7 +508,7 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
                     for (var slot = 0; slot < 6; slot++)
                         yield return new(ticker, SourceSessions[index].AddHours(9.5 + slot), "1h", close - .05m,
                             close + 1m, close - 1m, close, 1000000m, "sip", sip || fullFineHistory ? "raw" : "all");
-                if ((fullFineHistory && index >= firstFineSession || sip && index >= 270) && timeframes.Contains("5m"))
+                if ((fullFineHistory || sip && index >= 270) && timeframes.Contains("5m"))
                     for (var slot = 0; slot < 78; slot++)
                     {
                         var timestamp = SourceSessions[index].AddHours(9.5).AddMinutes(slot * 5);

@@ -6,7 +6,7 @@
 .execution-workspace .execution-section-head .note { margin: 0; max-width: 60ch; text-align: right; }
 .execution-count { font-size: 12px; font-weight: 600; color: var(--workspace-muted); vertical-align: middle; margin-left: 7px; }
 .execution-help { border-top: 1px solid var(--workspace-border); padding-top: 12px; margin-top: 12px; }
-.execution-help > summary, .lab-optional > summary, .lab-strategy-details > summary, .orders-rail-history > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--workspace-muted); }
+.execution-help > summary, .lab-strategy-details > summary, .orders-rail-history > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--workspace-muted); }
 .execution-help p { line-height: 1.6; }
 
 /* Configuration occupies the canvas instead of a nested scrolling rail. */
@@ -18,9 +18,7 @@
 .lab-page .lab-config-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 24px; padding: 4px 20px 18px; align-items: start; }
 .lab-page .lab-config-grid > * { min-width: 0; }
 .lab-page .lab-config-grid > [data-run-validation] { grid-column: 1 / -1; margin: 12px 0; }
-.lab-page .lab-profile-block, .lab-page .lab-config-grid > .lab-block { padding: 18px 0; border: 0; border-bottom: 1px solid var(--workspace-border); }
-.lab-page .lab-profile-block .section-heading { margin-bottom: 14px; }
-.lab-page .lab-profile-block label { display: block; margin: 12px 0 6px; }
+.lab-page .lab-config-grid > .lab-block { padding: 18px 0; border: 0; border-bottom: 1px solid var(--workspace-border); }
 .lab-page .lab-config-grid > .lab-block:has(.lab-strategy-list) { grid-column: 1 / -1; }
 .lab-page .lab-config-grid .lab-block .section-heading { margin-bottom: 12px; }
 .lab-page .lab-strategy-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border: 0; gap: 10px; }
@@ -34,24 +32,18 @@
 .lab-page .lab-strategy-heading { display: flex; align-items: baseline; gap: 7px; width: 100%; min-width: 0; }
 .lab-page .lab-strategy-heading .lab-strategy-name { flex: 1; min-width: 0; }
 .lab-page .lab-strategy-heading small { font: inherit; font-weight: 500; color: var(--workspace-muted); white-space: nowrap; margin-left: 5px; }
-.lab-page .lab-strategy-meta, .lab-page .lab-strategy-audit { font-size: 11px; line-height: 1.5; }
+.lab-page .lab-strategy-meta { font-size: 11px; line-height: 1.5; }
 .lab-page .lab-strategy .tag { font-size: 9px; padding: 3px 6px; }
 .lab-page .lab-strategy-details { margin: 0 14px 12px 42px; }
 .lab-page .lab-strategy-details > summary { font-size: 11px; font-weight: 500; }
 .lab-page .lab-strategy-exact { display: grid; gap: 7px; padding-top: 12px; overflow-wrap: anywhere; font-size: 12px; }
 .lab-page .lab-strategy-exact strong { font-size: 12px; font-weight: 600; }
-.lab-page .lab-optional { border-bottom: 1px solid var(--workspace-border); padding: 15px 0; }
-.lab-page .lab-optional > summary { display: list-item; font-size: 13px; color: inherit; }
-.lab-page .lab-optional > summary span { color: var(--workspace-muted); font-size: 11px; font-weight: 400; margin-left: 7px; }
-.lab-page .lab-optional .lab-block { padding: 18px 0 0; border: 0; }
-.lab-page .lab-optional .lab-block legend { display: none; }
 .lab-page .lab-parameters { gap: 12px; }
 .lab-page .lab-config-grid .note { font-size: 11px; line-height: 1.55; margin: 8px 0 0; }
 .lab-page .lab-run { padding: 16px 20px; border-top: 1px solid var(--workspace-border); display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; align-items: center; }
 .lab-page .lab-run > .btn-block { width: 100%; margin: 0; min-height: 40px; }
 .lab-page .lab-run > label { margin: 0; }
 .lab-page .lab-run > .note, .lab-page .lab-run > [data-backtest-plan-preview] { grid-column: 1 / -1; margin: 0; }
-.lab-page .lab-freeze-heading { grid-column: 1 / -1; margin: 0; }
 .lab-page .lab-run-list a { flex-wrap: wrap; }
 .lab-page .lab-main { padding: 0; display: grid; gap: 16px; }
 .lab-page .lab-panel { border: 1px solid var(--workspace-border); border-radius: 10px; padding: 18px 20px; background: var(--color-surface, var(--panel, #fff)); }
@@ -144,6 +136,3 @@
   .paper-page.execution-workspace .paper-step-fields { padding: 10px 16px 16px; }
   .paper-page.execution-workspace .paper-pair { grid-template-columns: minmax(0, 1fr); }
 }
-
-/* Optional research settings follow the paired core inputs across the whole configuration canvas. */
-.lab-page .lab-config-grid > .lab-optional { grid-column: 1 / -1; }

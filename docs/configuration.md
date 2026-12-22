@@ -24,9 +24,7 @@ New canonical declarations may choose a smaller supported seed. A 20-period
 Bollinger-only rule can request 30 sessions, but a squeeze ranking 60 historical
 widths needs at least 80 observations. A rising 50-session SPY/QQQ regime with a
 20-session slope comparison needs 71 completed observations including the prior
-decision close. Opening-range strategies retain at least 20 prior completed
-sessions and any larger declared ATR/volume requirement. Under-minimum overrides
-fail before provider reads.
+decision close. Under-minimum overrides fail before provider reads.
 
 Opted-in runs resolve sessions from the authoritative exchange calendar, including
 closed dates, early closes and DST. Effective session counts and the first test
@@ -35,7 +33,7 @@ Preparation rejects an unresolved session override. Existing prepared requests a
 their exact source windows are replayed unchanged; changing the requested history
 requires a new plan/request/review and never rewrites the original queue.
 
-Paper and live trading are swing-only; backtests also run same-day research strategies. Runtime profiles select providers, universe sources,
+Backtests, paper and live trading are swing-only. Runtime profiles select providers, universe sources,
 portfolio limits, execution policy, and exact strategy artifacts; strategy YAML owns
 only strategy behavior.
 
@@ -82,7 +80,7 @@ universe:
   mode: resolved_snapshot
   daily_eligibility:
     min_price: 5
-    price_basis: session_open      # or prior_close
+    price_basis: prior_close       # the only supported basis
     average_sessions: 14
     min_average_volume: 1000000    # optional, shares
     atr_period: 14                 # optional
@@ -91,10 +89,9 @@ universe:
 ```
 
 For every session in the test window, each stock is judged with the shared
-`DailyScreen` rule from completed earlier daily candles only (plus that session's open
-when `price_basis: session_open`). A candidate on a day its stock did not qualify is
-refused as `universe_membership_missing`, in daily swing runs and in the five-minute
-opening-range replay alike. Each stock's eligible days are published as
+`DailyScreen` rule from completed earlier daily candles only. `price_basis` must be
+`prior_close`, because daily entries fill at the session open. A candidate on a day its stock did not qualify is
+refused as `universe_membership_missing`. Each stock's eligible days are published as
 `universe/{run}-daily-eligibility.json` beside the results. This removes look-ahead in
 which days a listed stock may trade; it does not make today's wishlist or Finviz list
 a historical membership record.
@@ -232,12 +229,9 @@ values in `src/TradingFlow.Web/appsettings.local.json` (never committed):
 
 ## Generated Artifacts
 
-ORB five-minute runs without a benchmark evaluate indicators one stock at a time,
-then retain canonical candles in run-owned SQLite projections with a fixed read
-cache (at most eight windows of 512 candles). Matching still uses one shared
-portfolio clock, capital balance, admission order and position limit. The source
-archives and frozen strategy/request identities are unchanged. Benchmark-enabled
-intraday runs retain the original preparation path.
+Five-minute replay runs evaluate indicators one stock at a time, then keep canonical
+candles in run-owned SQLite files with a fixed read cache. Matching uses one shared
+portfolio clock, capital balance, admission order and position limit.
 
 This does not admit unlimited single-stock indicator history. Each indicator pass
 and the cumulative source and replay candle counts still enforce the accepted

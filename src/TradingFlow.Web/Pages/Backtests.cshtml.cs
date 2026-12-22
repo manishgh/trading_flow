@@ -31,10 +31,6 @@ public sealed class BacktestsModel : PageModel
     public string? HeldBackError { get; private set; }
     public IReadOnlyList<TradingFlow.Contracts.V1.BacktestStockSource> StockSources { get; private set; } = [];
 
-    // Supplies the read-only list without making disabled paths available for selection.
-    public IReadOnlyList<(StrategyArtifact Artifact, string Reason)> DisabledResearchStrategies =>
-        catalog.GetDisabledResearchStrategies();
-
     public BacktestsModel(
         ConfigCatalogService catalog,
         BacktestJobService backtestJobs,

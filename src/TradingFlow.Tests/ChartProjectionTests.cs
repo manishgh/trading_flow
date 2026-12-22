@@ -692,14 +692,6 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         return date;
     }
 
-    // Give most bars identical extrema so deliberate fixture pivots are the only strict candidates.
-    private static ChartCompletedBar PivotBar(DateTimeOffset timestamp, DateOnly date)
-    {
-        var bar = BarAt(timestamp, "15m", 100m).Bar;
-        return new ChartCompletedBar(bar, timestamp.AddMinutes(15), date, "regular", 0,
-            "fixture", null, timestamp.AddMinutes(15));
-    }
-
     // Supply a completed SIP price with independent point-in-time availability.
     private static ChartSourceBar BarAt(DateTimeOffset timestamp, string interval, decimal close)
     {

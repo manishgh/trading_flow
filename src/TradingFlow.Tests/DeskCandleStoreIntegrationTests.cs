@@ -498,7 +498,6 @@ public sealed class DeskCandleStoreIntegrationTests : IDisposable
         var rawWriter = new FileSystemRawArchiveWriter(new RawArchiveOptions(rawArchiveDir));
         var providers = new ConfiguredDataProviders(
             () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "test-key", SecretKey = "test-secret" },
-            () => FinvizOptions.CreateDefault(),
             () => null,
             createHttpClient: () =>
             {

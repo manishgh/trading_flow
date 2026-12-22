@@ -227,9 +227,6 @@ public sealed record WishlistDeskRow(
         ? change / previous.Close * 100m
         : null;
 
-    /// <summary>Quantity times entry price of the tracked position, or null with none open.</summary>
-    public decimal? PositionCost => Trade is null ? null : Math.Abs(Trade.Quantity) * Trade.EntryPrice;
-
     /// <summary>Quantity times current price of the tracked position, or null with none open.</summary>
     public decimal? PositionValue => Trade is null ? null : Math.Abs(Trade.Quantity) * Trade.CurrentPrice;
 
@@ -250,22 +247,11 @@ public sealed record WishlistDeskRow(
     /// <summary>Inside mid, rendered as the grid's Last column.</summary>
     public decimal? LastPrice => Quote.MidPrice;
 
-    /// <summary>Last formatted with the same precision rule as bid and ask.</summary>
-    public string DisplayLast => Quote.DisplayPrice;
-
     /// <summary>Quoted size on the bid, straight from the Alpaca quote payload.</summary>
     public decimal? BidSize => Quote.BidSize;
 
     /// <summary>Quoted size on the ask, straight from the Alpaca quote payload.</summary>
     public decimal? AskSize => Quote.AskSize;
-
-    /// <summary>
-    /// Displayed depth at the inside market. Sorting the Size column by the two
-    /// sides added together ranks rows by how much can actually trade at the touch.
-    /// </summary>
-    public decimal? TopOfBookSize => BidSize is { } bid && AskSize is { } ask
-        ? bid + ask
-        : BidSize ?? AskSize;
 
     /// <summary>
     /// Inside spread in basis points, or null when either side is missing. This is
@@ -288,17 +274,6 @@ public sealed record WishlistDeskRow(
     /// <summary>Exchange timestamp of the quote backing this row.</summary>
     public DateTimeOffset? QuoteTimestamp => Quote.Timestamp;
 
-    /// <summary>Name of the latest persisted setup, spaced out for reading.</summary>
-    public string SetupLabel => LatestSignal is null
-        ? "No setup"
-        : LatestSignal.SignalType.Replace('_', ' ');
-
-    /// <summary>When the latest persisted setup was detected.</summary>
-    public DateTimeOffset? SetupDetectedAtUtc => LatestSignal?.DetectedAtUtc;
-
     /// <summary>Headline of the most recent story matched to this ticker.</summary>
     public string NewsHeadline => LatestNews?.Headline ?? "No matched story";
-
-    /// <summary>Timestamp of the most recent story matched to this ticker.</summary>
-    public DateTimeOffset? NewsTimestamp => LatestNews?.Timestamp;
 }

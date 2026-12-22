@@ -252,8 +252,7 @@ public sealed class BacktestValidator
             resolvedSnapshot ? universe!.ResolvedSource : "static_config";
         var name = researchScreen ? reporting.ResolvedScreenName :
             resolvedSnapshot && source.Contains("wishlist", StringComparison.OrdinalIgnoreCase) ? universe!.WishlistName : null;
-        var method = researchScreen ? "published_daily_membership" : universe?.DailyRanking is not null ? "daily_ranking" :
-            universe?.DailyEligibility is not null ? "daily_eligibility" : null;
+        var method = researchScreen ? "published_daily_membership" : universe?.DailyEligibility is not null ? "daily_eligibility" : null;
         var asOf = historicalScreen ? reporting.UniverseAsOfDate : resolvedSnapshot && !researchScreen && universe!.ResolvedAtUtc is { } observed
             ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(observed, NewYork).DateTime) : (DateOnly?)null;
         var staticSource = source == "static_config" || source.Contains("wishlist", StringComparison.OrdinalIgnoreCase);

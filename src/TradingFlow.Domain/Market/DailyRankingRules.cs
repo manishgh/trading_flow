@@ -26,6 +26,10 @@ public sealed record DailyRankingRules(
     /// <summary>First five-minute volume over the average of the same interval in earlier sessions.</summary>
     public const string FirstFiveMinuteRelativeVolume = "first_five_minute_relative_volume";
 
+    /// <summary>Why a backtest refuses this ranking: every backtest entry fills at the session open.</summary>
+    public const string KnownAfterDailyEntryMessage =
+        "A first-five-minute volume ranking is known only at 09:35 New York, after a daily strategy's entry at the open. Remove the ranking.";
+
     /// <summary>Length of the ranked opening interval in minutes; one five-minute bar.</summary>
     public const int OpeningMinutes = 5;
 

@@ -123,13 +123,6 @@ public sealed partial class PreparedMarketDataService
                     if (regime.UsesNasdaqHomeMarket) Add(regime.NasdaqListingBenchmark!, interval, benchmarkStart, end);
                 }
             }
-            // A strategy that exits at the official close reads each session's daily close.
-            if (strategies.Any(strategy => strategy.EntryRules.OpeningRangeBreakout is { ExitAtSessionClose: true }))
-                foreach (var ticker in run.Tickers.Distinct(StringComparer.OrdinalIgnoreCase)) Add(ticker, "1d", start, end);
-            // A research-screen run reads the one-minute bars collected for its ranked list, which order an entry and a stop
-            // inside one five-minute bar on the stock's selected sessions. Daily research-screen runs read no minute bars.
-            if (run.Universe?.RankedMembership is not null && ExecutionReplayPolicy.IsIntradayCandle(run.Engine.ExecutionReplayPolicyId))
-                foreach (var ticker in run.Tickers.Distinct(StringComparer.OrdinalIgnoreCase)) Add(ticker, "1m", start, end);
             // Per-day screens (historical screener or a saved plan's daily eligibility) read daily bars from before the window.
             if (run.Universe is { IsHistoricalScreener: true } or { DailyEligibility: not null })
             {
@@ -140,21 +133,18 @@ public sealed partial class PreparedMarketDataService
                 {
                     if (screen.IsHistoricalScreener) Add(ticker, daily, screeningStart, run.TimeWindow.Start.Value);
                     if (screen.IsPerDayRescreen || screen.DailyEligibility is not null) Add(ticker, daily, screeningStart, end);
-                    // A first-five-minute ranking reads the opening five-minute bar of the sessions before each decision day.
-                    if (screen.DailyRanking is { } ranking)
-                        Add(ticker, "5m", run.TimeWindow.Start.Value.AddDays(-ranking.BaselineFetchCalendarDays), end);
                 }
             }
             if (provider is IMarketSessionScheduleProvider)
             {
                 var zoneName = strategies.FirstOrDefault()?.Session.ExchangeTimezone ?? "America/New_York";
                 var zone = TimeZoneInfo.FindSystemTimeZoneById(zoneName);
-                var intradayEnd = BacktestCalendarBounds.IntradayLastRequiredDate(run, end, zoneName);
+                var lastRequired = BacktestCalendarBounds.LastRequiredDate(run, end, zoneName);
                 AddCalendar(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(start, zone).DateTime).AddDays(-1),
-                    intradayEnd ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(end, zone).DateTime).AddDays(1));
+                    lastRequired ?? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(end, zone).DateTime).AddDays(1));
                 // Pin the same explicit calendar request used by candidate/regime evaluation for every calendar-capable source.
                 AddCalendar(BacktestCalendarBounds.CandidateFirstRequiredDate(run, start, run.TimeWindow.Start.Value),
-                    intradayEnd ?? DateOnly.FromDateTime(end.UtcDateTime).AddDays(10));
+                    lastRequired ?? DateOnly.FromDateTime(end.UtcDateTime).AddDays(10));
             }
 
             // These local builders retain each book's allowance and deduplicate only identical source requests.

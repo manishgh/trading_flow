@@ -57,7 +57,6 @@ internal static partial class ResearchBacktestCommand
             if (!run.Mode.Equals("backtest", StringComparison.OrdinalIgnoreCase) ||
                 strategies.Any(value => HistoricalNewsPresenceEvaluation.StrategyUsesNews(value.Definition)))
                 throw new InvalidDataException("This prepared replay requires a backtest whose strategy inputs are wholly covered by its frozen market selection.");
-            RequireFrozenReplayExecutionPolicy(run.Engine.ExecutionReplayPolicyId);
             var cutoff = originalStart.Binding.ProtectedObservationStartUtc
                 ?? throw new InvalidDataException("The original research start has no reviewed observation cutoff.");
             if (cutoff.Offset != TimeSpan.Zero || run.TimeWindow.End != cutoff || binding.Summary.EndUtc > cutoff)
@@ -134,13 +133,6 @@ internal static partial class ResearchBacktestCommand
                 prior.Publication ?? throw new InvalidDataException("The recorded replay lacks publication evidence."));
             return result;
         }, token);
-    }
-
-    /// <summary>Refuses policies whose quiet-interval evidence would require trade prints outside the selected candle snapshot.</summary>
-    internal static void RequireFrozenReplayExecutionPolicy(string? policy)
-    {
-        if (ExecutionReplayPolicy.IsIntradayCandle(policy))
-            throw new InvalidDataException("Prepared intraday replay requires separately frozen interval trade prints, which this submission does not contain.");
     }
 
     /// <summary>Reads the existing queue and journal with SQLite read-only access; caller-supplied alternative selections cannot replace the original binding.</summary>

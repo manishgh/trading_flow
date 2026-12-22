@@ -9,7 +9,6 @@ namespace TradingFlow.Domain.Backtesting;
 public sealed class UniverseMembershipLedger
 {
     private readonly IReadOnlyDictionary<UniverseSnapshotReference, UniverseProviderSnapshot> snapshotsByReference;
-    private readonly IReadOnlyDictionary<(DateOnly SessionDate, string Symbol), UniverseMembershipDecision> decisionsBySessionAndSymbol;
 
     public UniverseMembershipLedger(
         IEnumerable<UniverseProviderSnapshot> snapshots,
@@ -29,7 +28,7 @@ public sealed class UniverseMembershipLedger
         }
 
         var decisionArray = (decisions ?? throw new ArgumentNullException(nameof(decisions))).ToArray();
-        var decisionMap = new Dictionary<(DateOnly SessionDate, string Symbol), UniverseMembershipDecision>();
+        var decisionKeys = new HashSet<(DateOnly SessionDate, string Symbol)>();
         foreach (var decision in decisionArray)
         {
             ArgumentNullException.ThrowIfNull(decision);
@@ -41,7 +40,7 @@ public sealed class UniverseMembershipLedger
             }
 
             var key = (decision.SessionDate, decision.Security.Symbol.ToUpperInvariant());
-            if (!decisionMap.TryAdd(key, decision))
+            if (!decisionKeys.Add(key))
             {
                 throw new ArgumentException(
                     $"Duplicate membership decision for {decision.Security.Symbol} on {decision.SessionDate}.",
@@ -52,8 +51,6 @@ public sealed class UniverseMembershipLedger
         Snapshots = new ReadOnlyCollection<UniverseProviderSnapshot>(snapshotArray);
         Decisions = new ReadOnlyCollection<UniverseMembershipDecision>(decisionArray);
         snapshotsByReference = new ReadOnlyDictionary<UniverseSnapshotReference, UniverseProviderSnapshot>(snapshotMap);
-        decisionsBySessionAndSymbol =
-            new ReadOnlyDictionary<(DateOnly SessionDate, string Symbol), UniverseMembershipDecision>(decisionMap);
     }
 
     public IReadOnlyList<UniverseProviderSnapshot> Snapshots { get; }

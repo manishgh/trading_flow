@@ -37,19 +37,6 @@ public sealed class IntradayQuietIntervalsTests
         Assert.False(SipNonPriceSettingConditions.IsNonPriceSetting(Trade(Open, "", "I")));
     }
 
-    // Only intervals without a candle in sessions that have candles are gaps.
-    [Fact]
-    public void ListGaps_FindsMissingRegularSessionIntervals()
-    {
-        var bars = Enumerable.Range(0, 78).Where(slot => slot is not (8 or 9 or 40))
-            .Select(slot => Bar(Open.AddMinutes(slot * 5))).ToArray();
-        var sessions = new Dictionary<DateOnly, MarketSessionSchedule> { [Day] = MarketSessionSchedule.RegularDay(Day) };
-
-        var gaps = IntradayQuietIntervals.ListGaps(new Dictionary<DateOnly, OhlcvBar[]> { [Day] = bars }, sessions, NewYork);
-
-        Assert.Equal([Open.AddMinutes(40), Open.AddMinutes(45), Open.AddMinutes(200)], gaps);
-    }
-
     // One request per run of back-to-back gaps; an interval is quiet only when it holds trades and none sets a price. A
     // regular sale, no trade records at all (indistinguishable from an outage) or an unavailable request keeps it a gap.
     [Fact]
@@ -208,7 +195,6 @@ public sealed class IntradayQuietIntervalsTests
         };
         var online = new ConfiguredDataProviders(
             () => throw new InvalidOperationException("Alpaca options were accessed."),
-            () => throw new InvalidOperationException("Finviz options were accessed."),
             () => throw new InvalidOperationException("Sentiment options were accessed."),
             () => throw new InvalidOperationException("HTTP client was created."));
         var runner = new BacktestRunner(reader, catalog, dataProviders: online,

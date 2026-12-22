@@ -80,17 +80,6 @@ public sealed record SealedAfterCloseScreen(
     public bool IsUsable => EvidenceHash is not null && RejectedEvidenceReason is null &&
         Status is "succeeded" or "partial" && Profiles.Any(profile => profile.IsUsable);
 
-    /// <summary>
-    /// True only when all profiles succeeded after <paramref name="sourceSessionDate"/> closed and target
-    /// <paramref name="targetSessionDate"/>, so premature, partial, or failed captures never suppress a fresh post-close run.
-    /// </summary>
-    public bool IsPostCloseFor(DateOnly sourceSessionDate, DateOnly targetSessionDate) =>
-        IsUsable && Status == "succeeded" &&
-        Profiles.Count > 0 &&
-        Profiles.All(p => p.IsUsable) &&
-        SourceSessionDate == sourceSessionDate &&
-        TargetSessionDate == targetSessionDate;
-
     /// <summary>Finds the unique profile outcome bound to the exact strategy ID and version for display.</summary>
     public bool TryGetProfileForStrategy(
         string strategyId,
@@ -100,26 +89,6 @@ public sealed record SealedAfterCloseScreen(
         profile = StrategyScreeningCatalog.MatchByStrategy(
             Profiles, p => p.Strategies, strategyId, semanticVersion);
         return profile is not null;
-    }
-
-    /// <summary>
-    /// Resolves the stored symbol set by exact strategy version. Execution also needs the content and calendar checks.
-    /// Returns false when the snapshot failed, no profile is bound, or the bound profile failed verification.
-    /// </summary>
-    public bool TryGetEligibleTickersForStrategy(
-        string strategyId,
-        string? semanticVersion,
-        out IReadOnlySet<string> tickers)
-    {
-        tickers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        if (!IsUsable || GetEvidenceRejection() is not null) return false;
-        if (!TryGetProfileForStrategy(strategyId, semanticVersion, out var match) || match is not { IsUsable: true })
-        {
-            return false;
-        }
-
-        tickers = match.VerifiedMembers.Select(m => m.Ticker).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return true;
     }
 
     /// <summary>

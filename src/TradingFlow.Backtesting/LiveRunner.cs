@@ -122,7 +122,7 @@ public sealed partial class LiveRunner(
         ArgumentNullException.ThrowIfNull(strategies);
         return RunCoreAsync(
             run,
-            ApplyRunSessionPolicy(run, strategies),
+            strategies.ToArray(),
             new Dictionary<StrategyDefinition, AuthorizedRuntimeStrategy>(StrategyReferenceComparer.Instance),
             cancellationToken,
             progress);

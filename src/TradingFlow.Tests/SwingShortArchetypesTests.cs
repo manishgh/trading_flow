@@ -544,43 +544,6 @@ public sealed class SwingShortArchetypesTests
         return bars;
     }
 
-    private static List<OhlcvBar> BuildBearishOrbFiveMinuteBars(string ticker, IReadOnlyList<OhlcvBar> daily, bool staysAtOrBelowVwap)
-    {
-        var bars = new List<OhlcvBar>();
-        // Populate prior 21 sessions + signal day with regular-session 5m bars (09:30-16:00 NY).
-        var startIdx = Math.Max(0, daily.Count - 22);
-        for (var idx = startIdx; idx < daily.Count; idx++)
-        {
-            var day = ToNewYorkDate(daily[idx].Timestamp);
-            var isSignalDay = idx == daily.Count - 1;
-            var openUtc = ToNewYorkUtc(day, new TimeOnly(9, 30));
-            for (var m = 0; m < 78; m++)
-            {
-                var start = openUtc.AddMinutes(m * 5);
-                if (!isSignalDay)
-                {
-                    bars.Add(new OhlcvBar(ticker, start, "5m", 100m, 100.3m, 99.7m, 100m, 10_000m, DataFeed: "sip", AdjustmentPolicy: "raw"));
-                    continue;
-                }
-
-                // Signal day: first 6 bars (09:30-10:00) have 3x baseline volume (30k each -> RVOL = 3.0 >= 2.0),
-                // falling monotonically from 95 -> 92.5 with close near bar low so every bar closes <= running VWAP
-                // (unless staysAtOrBelowVwap == false, which spikes bar 4 above running VWAP).
-                var basePrice = m < 6 ? 95m - (m * 0.45m) : 92m - Math.Min(0.5m, (m - 6) * 0.005m);
-                var high = basePrice + 0.2m;
-                var low = basePrice - 0.2m;
-                var close = basePrice - 0.15m;
-                if (!staysAtOrBelowVwap && m == 4)
-                {
-                    high = 96.5m;
-                    close = 96.0m;
-                }
-                bars.Add(new OhlcvBar(ticker, start, "5m", basePrice, high, low, close, m < 6 ? 30_000m : 15_000m, DataFeed: "sip", AdjustmentPolicy: "raw"));
-            }
-        }
-        return bars;
-    }
-
     private static Dictionary<DateOnly, MarketSessionSchedule> BuildWeekdaySchedules(DateOnly start, DateOnly end)
     {
         var map = new Dictionary<DateOnly, MarketSessionSchedule>();

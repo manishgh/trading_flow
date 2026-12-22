@@ -31,10 +31,7 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         var from = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(request.TestWindowStartUtc, zone).DateTime);
         var to = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(request.TestWindowEndUtc.AddTicks(-1), zone).DateTime);
         var (firstEligible, stockSessions) = screen.EligibleSpan(from, to);
-        var memberDates = screen.IsRanked
-            ? screen.Members.Where(member => member.Session >= from && member.Session <= to).Select(member => member.Session)
-            : firstEligible.Values;
-        var firstMemberSession = memberDates.Select(day => (DateOnly?)day).Min();
+        var firstMemberSession = firstEligible.Values.Select(day => (DateOnly?)day).Min();
         return new(reference, screen.PoolSymbols(from, to), stockSessions, firstMemberSession);
     }
 
@@ -195,10 +192,10 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
                 RequiresFrozenVix: item.Definition.Regime is { IsActive: true, UsesVix: true },
                 RequiresSecurityMaster: item.Definition.Regime is { IsActive: true, UsesNasdaqHomeMarket: true })).ToArray(),
             string.Join(Environment.NewLine, selected.Select(item =>
-                $"{item.Definition.StrategyName}: {ExecutionAssumptionNote(run, item.Definition)}")),
+                $"{item.Definition.StrategyName}: {ExecutionAssumptionNote(run)}")),
             StrategyHorizonResolver.Resolve(selected[0].Definition),
-            SourceHistoryNote(run, selected[0].Definition), AccountLossAssumption(run.Engine.AccountLossReplay),
-            run.Engine.Warmup is { } warmup ? new(warmup.MinimumSessions, warmup.StrategySessions,
+            AccountLossReplay: AccountLossAssumption(run.Engine.AccountLossReplay),
+            Warmup: run.Engine.Warmup is { } warmup ? new(warmup.MinimumSessions, warmup.StrategySessions,
                 warmup.RequestedSessions, warmup.EffectiveSessions, warmup.FirstEligibleSessionUtc) : DefaultWarmup(run, selected));
     }
 
@@ -214,26 +211,12 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         ? FormattableString.Invariant($"{config.PolicyId}, daily {config.Limits.DailyPct}%, weekly {config.Limits.WeeklyPct}%, peak-to-trough {config.Limits.PeakToTroughPct}%. {BacktestAccountLossReplayConfig.Limitations}")
         : "Disabled";
 
-    /// <summary>Describes the selected server execution contract for each strategy horizon.</summary>
-    private static string ExecutionAssumptionNote(BacktestRunConfig run, StrategyDefinition strategy)
+    /// <summary>States how positions still open at the end of the test window are treated.</summary>
+    private static string ExecutionAssumptionNote(BacktestRunConfig run)
     {
-        if (strategy.EntryRules.OpeningRangeBreakout is { IsPublishedRecipe: true } recipe)
-            return $"Published opening-range recipe (Zarattini, Barbon and Aziz) on the run's own stock list: the first {recipe.RangeMinutes} minutes set the range and direction (no order on a doji); first-interval volume must be at least {recipe.MinRelativeVolume} times its {recipe.VolumeLookbackSessions}-session mean. A stop order at the range high or low stays live until five minutes before the close. The protective stop is {strategy.ExitRules.StopAtrMultiple} times the prior {recipe.AtrSessions}-session daily ATR beyond the trigger; no target; exit five minutes before the close. One filled entry per stock per session. No daily top-20 stock selection: a rules check, not a replication. Five-minute OHLC fills; short borrow is diagnostic.";
-        if (strategy.EntryRules.OpeningRangeBreakout is { PolicyId: OpeningRangeBreakoutRules.CompletedBreakoutPolicyId } completed)
-            return $"Opening-range diagnostic: first fifteen minutes freeze body direction and twenty-session median RVOL > 1. A completed post-range five-minute close strictly beyond the valid trigger commits a next-bar-opening market entry (earliest 09:50 New York). Stop is that completed candle low/high, rounded outward without an extra buffer; size uses completed close, actual fills determine 3R. Filled parent trade limit per stock per session: {completed.MaxFilledParentTradesPerSession}, with a fresh completed inside-range return after resolution before another breakout. Partial market remainder persists until fill, protection or session deadline. Lagged completed volume supplies opening capacity; gaps including through the stop are filled and reduced through shared risk protection. Existing continuation protection, adverse OHLC ordering, costs, caps and session liquidation remain diagnostic.";
-        if (strategy.EntryRules.OpeningRangeBreakout is { } openingRange)
-            return $"Opening-range diagnostic: direction and relative volume freeze after the first fifteen minutes; stop-market entry remains active until the session deadline. Filled parent trade limit per stock per session: {openingRange.MaxFilledParentTradesPerSession}, with a completed return inside the frozen range before re-entry. Triggered entry remainder remains a market order. Liquidation is scheduled five minutes before the authoritative close. Missing executable evidence leaves unresolved exposure; five-minute OHLC uses participation and adverse ordering assumptions; short borrow is diagnostic.";
         return run.Engine.PrecommittedLiquidationSourceUtc is { } liquidation
             ? $"Liquidation is precommitted at source time {liquidation:O}; ordinary fills still require executable market evidence."
             : "Positions remain open at the exclusive cutoff; no forced terminal exit.";
-    }
-
-    /// <summary>Shows the calendar-derived source requirement that was frozen through ordinary plan review.</summary>
-    private static string? SourceHistoryNote(BacktestRunConfig run, StrategyDefinition strategy)
-    {
-        if (StrategyHorizonResolver.Resolve(strategy) != "day") return null;
-        const string context = "the immediately preceding twenty authoritative exchange sessions for the opening-volume median (twenty valid observations required), plus previous-session context";
-        return $"Native five-minute regular-session candles, including {context}; calendar-derived warmup {run.TimeWindow.WarmupLookbackDays} days. No inherited daily indicator history.";
     }
 
     /// <summary>Extracts reviewed server evidence facts with the exact selected recipe's lookback settings.</summary>
@@ -336,8 +319,7 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
             request.StartingCapital, request.AccountRiskBudgetPct, request.MaxPositionNotionalPct, request.MaxConcurrentPositions,
             request.CachePolicy, [], request.TestWindowStartUtc, request.TestWindowEndUtc, universe.UniverseSnapshotId, universe.ResolvedAtUtc,
             String.Join("+", universe.Members.SelectMany(item => item.Sources).Select(item => item.SourceKind).Distinct().Order()),
-            evidence.Engine, run.Engine.ExecutionReplayPolicyId, run, TradingFlow.Application.Jobs.BacktestEligibility.ToRules(request.Eligibility, run.Engine.ExecutionReplayPolicyId),
-            TradingFlow.Application.Jobs.BacktestEligibility.ToRanking(request.Eligibility, run.Engine.ExecutionReplayPolicyId), ranked,
+            evidence.Engine, run.Engine.ExecutionReplayPolicyId, run, TradingFlow.Application.Jobs.BacktestEligibility.ToRules(request.Eligibility), ranked,
             request.RetrospectiveSubset is { } subset ? new TradingFlow.Domain.Backtesting.RetrospectiveSubsetReference(
                 subset.SymbolsPath, subset.SymbolsSha256, subset.SourcePath, subset.SourceSha256, subset.ObservedAtUtc, subset.SelectionRule, subset.OriginalPlanSha256) : null));
         try
@@ -369,25 +351,7 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
                 request.TestWindowStartUtc, request.TestWindowEndUtc,
                 dataProviders ?? TradingFlow.Backtesting.ConfiguredDataProviders.FromEnvironment(), token);
         }
-        if (StrategyHorizonResolver.Resolve(selected[0].Definition) != "day") return run;
-        run = writer.ResolveBacktestDataRoots(run);
-        var zone = TimeZoneInfo.FindSystemTimeZoneById(selected[0].Definition.Session.ExchangeTimezone);
-        var firstDate = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(request.TestWindowStartUtc, zone).DateTime);
-        var provider = (dataProviders ?? TradingFlow.Backtesting.ConfiguredDataProviders.FromEnvironment()).CreateCalendarSource(run,
-            new FileSystemRawArchiveWriter(new RawArchiveOptions(run.RawRoot)));
-        try
-        {
-            // This is a bounded session-calendar read; no candles or news are requested during plan review.
-            var calendar = new CachedMarketDataProvider(provider, run.NormalizedRoot,
-                TradingFlow.Backtesting.BacktestWarmupResolver.CalendarCachePolicy(run));
-            var requiredSessions = selected.Any(item => item.Definition.EntryRules.OpeningRangeBreakout is not null) ? 20 : 1;
-            var schedules = await calendar.LoadSessionContextCalendarAsync(firstDate, token, requiredSessions);
-            return BacktestSessionContextResolver.IncludeCompletedSessions(run, request.TestWindowStartUtc, schedules, zone, requiredSessions);
-        }
-        finally
-        {
-            if (provider is IDisposable disposable) disposable.Dispose();
-        }
+        return run;
     }
 
     /// <summary>Writes the reviewed source identities without reading the editable sources again at confirmation.</summary>

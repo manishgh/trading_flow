@@ -65,20 +65,6 @@ public sealed partial class BacktestRunner
         run.Provider.Equals("alpaca", StringComparison.OrdinalIgnoreCase) &&
         run.Providers.Alpaca.DataFeed.Equals("sip", StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>
-    /// Publishes each stock's confirmed quiet intervals, unresolved gaps and trade-archive references beside the results,
-    /// and returns the quiet intervals per stock for the fill replay. Nothing is written when no stock had a gap.
-    /// </summary>
-    private Task<IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>?> PublishQuietIntervalsAsync(BacktestRunConfig run,
-        IReadOnlyList<StrategyTickerBacktestBatch> batches, CancellationToken token)
-    {
-        var byTicker = batches
-            .Where(batch => batch.IntradayQuietIntervals is { } item &&
-                (item.QuietIntervals.Count > 0 || item.UnresolvedGaps.Count > 0))
-            .ToDictionary(batch => batch.Ticker, batch => batch.IntradayQuietIntervals!, StringComparer.OrdinalIgnoreCase);
-        return PublishQuietIntervalsAsync(run, byTicker, token);
-    }
-
     // Writes evidence/{runName}-quiet-intervals.json for any run whose stocks had confirmed quiet intervals or unresolved gaps,
     // and returns the confirmed quiet intervals keyed by upper-case ticker symbol for chronological replay.
     private async Task<IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>?> PublishQuietIntervalsAsync(

@@ -58,7 +58,6 @@
 #watch-strategy-checks pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;font-size:11px}
 .watch-runs{border:1px solid var(--watch-line);border-radius:8px;margin:18px 0 0;background:var(--watch-panel)}
 .watch-runs>summary{display:flex;gap:16px;align-items:center;padding:14px 20px;cursor:pointer}
-.watch-runs .candidate-workflow{border:0;margin:0;padding:0 20px 18px}
 .watch-view-switch{display:flex;gap:0;margin:18px 0 0;border:1px solid var(--watch-line);border-radius:6px;width:max-content;max-width:100%;overflow:hidden}
 .watch-view-switch button{border:0;border-right:1px solid var(--watch-line);background:var(--watch-panel);padding:9px 16px;min-height:44px;cursor:pointer;font-weight:600;color:var(--color-text)}
 .watch-view-switch button:last-child{border-right:0}

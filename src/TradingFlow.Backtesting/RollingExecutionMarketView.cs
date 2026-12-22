@@ -11,7 +11,7 @@ namespace TradingFlow.Backtesting;
 /// monotonic-receipt checks, frame-filtered scans, and O(1) data-quality metadata.
 /// </summary>
 internal sealed class RollingExecutionMarketView
-    : IReadOnlyCollection<OhlcvBar>, IExecutionMarketTimeIndex, IIntradayMarketBarLookup
+    : IReadOnlyCollection<OhlcvBar>, IExecutionMarketTimeIndex
 {
     private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
 
@@ -20,8 +20,6 @@ internal sealed class RollingExecutionMarketView
     private readonly Dictionary<string, Slice> dailyBySymbol;
     private readonly DateTimeOffset windowStartUtc;
     private readonly DateTimeOffset windowEndUtc;
-    private readonly string lookupTimeframe;
-
     public int Count { get; }
     internal int InvalidOhlc { get; }
     internal int NegativeVolume { get; }
@@ -33,7 +31,6 @@ internal sealed class RollingExecutionMarketView
         Slice[] slices,
         DateTimeOffset windowStartUtc,
         DateTimeOffset windowEndUtc,
-        string lookupTimeframe,
         int invalidOhlc,
         int negativeVolume,
         int zeroVolume)
@@ -41,7 +38,6 @@ internal sealed class RollingExecutionMarketView
         this.slices = slices;
         this.windowStartUtc = windowStartUtc;
         this.windowEndUtc = windowEndUtc;
-        this.lookupTimeframe = lookupTimeframe;
         InvalidOhlc = invalidOhlc;
         NegativeVolume = negativeVolume;
         ZeroVolume = zeroVolume;
@@ -61,8 +57,7 @@ internal sealed class RollingExecutionMarketView
         DateTimeOffset windowStartUtc,
         DateTimeOffset windowEndUtc,
         CancellationToken cancellationToken,
-        bool requireMonotonicReceipts = true,
-        string lookupTimeframe = "5m")
+        bool requireMonotonicReceipts = true)
     {
         var slices = new List<Slice>();
         var totalInvalid = 0;
@@ -136,7 +131,6 @@ internal sealed class RollingExecutionMarketView
             slices.ToArray(),
             windowStartUtc,
             windowEndUtc,
-            lookupTimeframe.Trim().ToLowerInvariant(),
             totalInvalid,
             totalNegative,
             totalZero);
@@ -201,26 +195,6 @@ internal sealed class RollingExecutionMarketView
             }
         }
     }
-
-    public OhlcvBar this[(string Symbol, DateTimeOffset Time) key] => TryGetValue(key, out var bar)
-        ? bar
-        : throw new KeyNotFoundException("The requested execution interval is absent from its rolling source view.");
-
-    // Resolves an exact interval for lookupTimeframe within the evaluation window.
-    public bool TryGetValue((string Symbol, DateTimeOffset Time) key, out OhlcvBar bar)
-    {
-        if (key.Time >= windowStartUtc && key.Time <= windowEndUtc &&
-            byKey.TryGetValue((key.Symbol.Trim().ToUpperInvariant(), lookupTimeframe), out var slice))
-        {
-            return slice.Series.TryGetBar(key.Time, out bar);
-        }
-
-        bar = null!;
-        return false;
-    }
-
-    public OhlcvBar? GetValueOrDefault((string Symbol, DateTimeOffset Time) key) =>
-        TryGetValue(key, out var bar) ? bar : null;
 
     // Enumerates all in-window bars in original ticker/timeframe insertion order.
     public IEnumerator<OhlcvBar> GetEnumerator()

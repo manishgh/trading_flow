@@ -713,12 +713,6 @@ public class BacktestRunnerExecutionQualityTests
             CandidateId: $"{strategyId}:{ticker}:{entryTimestamp}:{exitTimestamp}");
     }
 
-    private static DateOnly ToNewYorkDate(DateTimeOffset timestamp)
-    {
-        var timeZone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
-        return DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(timestamp, timeZone).DateTime);
-    }
-
     private static CatalystEvent Catalyst(string timestamp, string headline)
     {
         return new CatalystEvent(

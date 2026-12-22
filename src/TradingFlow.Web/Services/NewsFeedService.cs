@@ -40,7 +40,6 @@ public sealed class NewsFeedService : BackgroundService
     private readonly PaperRuntimeFactory runtimeFactory;
     private readonly ProjectPaths paths;
     private readonly SqliteNewsFeedRepository repository;
-    private readonly ConfigCatalogService catalog;
     private readonly AlpacaCredentialProvider alpacaCredentials;
     private readonly ArticleTextFetcher articleTextFetcher;
     private readonly IEarningsRepository earningsRepository;
@@ -98,7 +97,6 @@ public sealed class NewsFeedService : BackgroundService
         PaperRuntimeFactory runtimeFactory,
         ProjectPaths paths,
         SqliteNewsFeedRepository repository,
-        ConfigCatalogService catalog,
         AlpacaCredentialProvider alpacaCredentials,
         ArticleTextFetcher articleTextFetcher,
         IEarningsRepository earningsRepository,
@@ -113,7 +111,6 @@ public sealed class NewsFeedService : BackgroundService
         this.runtimeFactory = runtimeFactory;
         this.paths = paths;
         this.repository = repository;
-        this.catalog = catalog;
         this.alpacaCredentials = alpacaCredentials;
         this.articleTextFetcher = articleTextFetcher;
         this.earningsRepository = earningsRepository;
@@ -650,12 +647,6 @@ public sealed class NewsFeedService : BackgroundService
     internal static string NewsDedupeKey(CatalystEvent item)
     {
         if (IsAlpaca(item.Provider) && !String.IsNullOrWhiteSpace(item.ExternalId)) return $"{SqliteNewsFeedRepository.StorageId(item)}|{item.Ticker}";
-        var identity = !String.IsNullOrWhiteSpace(item.Url) ? item.Url : item.Headline;
-        return $"{item.Provider}|{item.Ticker}|{item.Timestamp.UtcDateTime:yyyyMMddHHmm}|{identity}";
-    }
-
-    private static string NewsDedupeKey(PersistedNewsItem item)
-    {
         var identity = !String.IsNullOrWhiteSpace(item.Url) ? item.Url : item.Headline;
         return $"{item.Provider}|{item.Ticker}|{item.Timestamp.UtcDateTime:yyyyMMddHHmm}|{identity}";
     }

@@ -232,21 +232,6 @@
         return (Number(later) - Number(reference)) / Number(reference) * 100;
     }
 
-    function safeLink(url, label, className) {
-        if (!url) return null;
-        try {
-            const parsed = new URL(url);
-            if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
-            const link = text("a", label, className);
-            link.href = parsed.toString();
-            link.target = "_blank";
-            link.rel = "noopener noreferrer";
-            return link;
-        } catch {
-            return null;
-        }
-    }
-
     /* --- lanes ------------------------------------------------------------
        Recomputed on every render and on the one-second tick, because two of the
        three depend on wall clock. The tick never re-fetches. */

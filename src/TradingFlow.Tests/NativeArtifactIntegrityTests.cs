@@ -167,7 +167,7 @@ public sealed class NativeArtifactIntegrityTests
         // Recalculate the full accounting projection so timestamp tampering cannot be caught only by stale arithmetic.
         public BacktestPortfolioState State(BacktestPortfolioFill fill)
         {
-            var basis = intraday ? IntradayPortfolioExecution.ValuationBasis : NativeDailySessionLedger.ValuationBasis;
+            var basis = intraday ? PublishedIntradayResults.ValuationBasis : NativeDailySessionLedger.ValuationBasis;
             var state = new BacktestPortfolioState(basis, Cutoff, 1, 1, 0,
                 [fill], [new("candidate", "strategy", "ABC", 10, 100, null, null, null)],
                 [new("candidate", "strategy", "ABC", "candidate:entry", "Buy", "Market", 10, "partially_filled", 1000, Start)],
@@ -193,8 +193,8 @@ public sealed class NativeArtifactIntegrityTests
                 payload[nameof(BacktestPortfolioFill.FillTiming)] = JsonSerializer.SerializeToNode(originalTiming ?? Timing);
             if (intraday)
             {
-                payload[nameof(IntradayExecutionFill.SourceIntervalStartUtc)] = JsonSerializer.SerializeToNode(IntervalStart);
-                payload[nameof(IntradayExecutionFill.ExecutionPhase)] = "opening_entry";
+                payload[PublishedIntradayResults.SourceIntervalStartUtc] = JsonSerializer.SerializeToNode(IntervalStart);
+                payload[PublishedIntradayResults.ExecutionPhase] = "opening_entry";
             }
             var cutoff = new { CutoffUtc = Cutoff, AdmittedOrder = original.AdmittedOrders.Single(),
                 original.PendingOrders, original.PendingExits, TerminalSignedQuantity = 10 };

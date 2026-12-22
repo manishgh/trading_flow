@@ -86,7 +86,7 @@ public sealed class BacktestProviderRetentionTests
         }
         var providers = new ConfiguredDataProviders(
             () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "fixture", SecretKey = "fixture" },
-            FinvizOptions.CreateDefault, () => null, CreateClient);
+            () => null, CreateClient);
         var catalog = new StrategyArtifactCatalog(fixture.Root, Path.Combine(fixture.Root, "configs", "strategy-catalog.json"), reader);
         var runner = new BacktestRunner(reader, catalog, dataProviders: providers);
         var strategy = reader.ReadStrategy(run.Strategies.Single());
@@ -172,7 +172,7 @@ public sealed class BacktestProviderRetentionTests
         }
         var providers = new ConfiguredDataProviders(
             () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "fixture", SecretKey = "fixture" },
-            FinvizOptions.CreateDefault, () => null, CreateClient);
+            () => null, CreateClient);
         var runner = new BacktestRunner(reader, new StrategyArtifactCatalog(fixture.Root,
             Path.Combine(fixture.Root, "configs", "strategy-catalog.json"), reader), dataProviders: providers);
         var strategy = reader.ReadStrategy(run.Strategies.Single());
@@ -233,7 +233,7 @@ public sealed class BacktestProviderRetentionTests
         }
         var providers = new ConfiguredDataProviders(
             () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "fixture", SecretKey = "fixture" },
-            FinvizOptions.CreateDefault, () => null, CreateClient);
+            () => null, CreateClient);
         var runner = new BacktestRunner(reader, new StrategyArtifactCatalog(fixture.Root,
             Path.Combine(fixture.Root, "configs", "strategy-catalog.json"), reader), dataProviders: providers);
         try

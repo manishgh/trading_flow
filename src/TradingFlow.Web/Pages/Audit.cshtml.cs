@@ -274,13 +274,6 @@ namespace TradingFlow.Web.Pages
             return new AuditExportResult(_auditRepo, normalizedRun, query, format == "json", ToView);
         }
 
-        /// <summary>Quotes a CSV field, doubling any embedded quote.</summary>
-        private static string Csv(string? value)
-        {
-            var text = value ?? String.Empty;
-            return $"\"{text.Replace("\"", "\"\"")}\"";
-        }
-
         /// <summary>Run this one is compared against, when the operator picks one.</summary>
         [BindProperty(SupportsGet = true)]
         public string? CompareWith { get; set; }

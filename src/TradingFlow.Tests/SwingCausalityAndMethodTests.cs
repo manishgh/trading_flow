@@ -148,7 +148,7 @@ public sealed class SwingCausalityAndMethodTests
     public async Task FrozenSource_IsPreservedAcrossOwnedRunWorkspace()
     {
         var root=TestRepository.FindRoot();var reader=new SimpleYamlReader();var profile=reader.ReadBacktestRun(Path.Combine(root,"configs","backtest","swing-backtest-profile.yaml"));
-        var strategy=Read("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml");
+        var strategy=Read("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml") with {StrategyId="fixture.frozen-source"};
         var bars=Enumerable.Range(0,12).Select(i=>Bar("2026-06-01T04:00:00Z",105) with {Timestamp=DateTimeOffset.Parse("2026-06-01T04:00:00Z").AddDays(i)}).ToArray();
         var captured=new FrozenProvider(bars);var run=profile with {Provider="csv",Tickers=["SPY"],Intervals=["1d"],
             DerivedTimeframes=new TradingFlow.Domain.Backtesting.DerivedTimeframeConfig("1d"),
@@ -218,11 +218,8 @@ public sealed class SwingCausalityAndMethodTests
         var profile=reader.ReadBacktestRun(Path.Combine(root,"configs","backtest","swing-backtest-profile.yaml"));
         var artifact=catalog.RequireSourcePath(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
         const string version="7.0.0-test-snapshot";
-        var hash=TradingFlow.Domain.Research.EvidenceCanonicalJson.ComputeSha256(new TradingFlow.Domain.Strategies.CanonicalStrategyDocument(
-            artifact.Identity.StrategyId,version,artifact.ResolvedStrategy,artifact.AdmissionProfile));
-        var runtime=new TradingFlow.Domain.Strategies.AuthorizedRuntimeStrategy(
-            new(artifact.Identity.StrategyId,version,hash),TradingFlow.Domain.Strategies.StrategySelectionMode.Backtest,
-            artifact.ResolvedStrategy,artifact.AdmissionProfile);
+        var runtime=TestRepository.DiagnosticRuntime(artifact,artifact.ResolvedStrategy,version);
+        var hash=runtime.Identity.ContentSha256;
         var bars=Enumerable.Range(0,300).Select(i=>Bar("2025-01-01T05:00:00Z",100+i/10m) with {
             Timestamp=DateTimeOffset.Parse("2025-01-01T05:00:00Z").AddDays(i)}).ToArray();
         var scratch=Path.Combine(Path.GetTempPath(),"tf-id-"+Guid.NewGuid().ToString("N")[..8]);Directory.CreateDirectory(scratch);
@@ -256,10 +253,8 @@ public sealed class SwingCausalityAndMethodTests
         var root=TestRepository.FindRoot();var reader=new SimpleYamlReader();
         var catalog=RetiredStrategyFixtures.Catalog(reader);
         var profile=reader.ReadBacktestRun(Path.Combine(root,"configs","backtest","swing-backtest-profile.yaml"));
-        var validated=new StrategyRunArtifactValidator(reader,catalog).ReadAndValidateRuntimeArtifact(
-            RetiredStrategyFixtures.Strategy("swing-connors-rsi2-published.bt-v9.yaml"),
-            TradingFlow.Domain.Strategies.StrategySelectionMode.Backtest);
-        var runtime=StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(validated.Definition,catalog);
+        var artifact=catalog.RequireSourcePath(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-published.bt-v9.yaml"));
+        var runtime=TestRepository.DiagnosticRuntime(artifact,artifact.ResolvedStrategy,artifact.Identity.SemanticVersion);
         var start=DateTimeOffset.Parse("2025-01-01T05:00:00Z");
         // Uptrend, a three-day dip that stays above SMA200 (RSI2 < 5), a 50% wick on the entry day, then a rebound.
         var closes=Enumerable.Range(0,280).Select(i=>100+i/10m).Concat([125m,122m,119m,120m,126m,128m,129m,130m]).ToArray();

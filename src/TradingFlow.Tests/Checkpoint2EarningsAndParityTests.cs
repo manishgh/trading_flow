@@ -1452,7 +1452,7 @@ public sealed class Checkpoint2EarningsAndParityTests
     }
 
     [Fact]
-    public async Task BacktestRunner_RejectsEarningsRules_InDecisionHourAndIntradayOrbReplay()
+    public async Task BacktestRunner_RejectsEarningsRules_InDecisionHourReplay()
     {
         var tempDir = CreateTempDirectory();
         try
@@ -1462,7 +1462,7 @@ public sealed class Checkpoint2EarningsAndParityTests
             var provider = new StaticScheduleMarketDataProvider(dailyBars, schedules);
             var runner = CreateBacktestRunner(tempDir, provider);
 
-            // 1. Decision-hour timing (completed-bar-decision-hour-v1) must reject earnings rules explicitly.
+            // Decision-hour timing (completed-bar-decision-hour-v1) must reject earnings rules explicitly.
             var decisionHourStrategy = CreateSimpleDailyLongStrategy("dh_earn", "Decision Hour Earnings") with
             {
                 EntryRules = CreateSimpleDailyLongStrategy("dh_earn", "Decision Hour Earnings").EntryRules with
@@ -1483,37 +1483,6 @@ public sealed class Checkpoint2EarningsAndParityTests
                 Path.Combine(tempDir, "results", "dh-reject.json"),
                 CancellationToken.None));
             Assert.Contains("exclude_days_before_earnings", dhEx.Message, StringComparison.OrdinalIgnoreCase);
-
-            // 2. Intraday ORB replay must reject earnings rules explicitly.
-            var orbStrategy = CreateSimpleDailyLongStrategy("orb_earn", "ORB Earnings") with
-            {
-                Timeframe = "5m",
-                Execution = new ExecutionRules("5m", 0m),
-                EntryRules = CreateSimpleDailyLongStrategy("orb_earn", "ORB Earnings").EntryRules with
-                {
-                    OpeningRangeBreakout = new OpeningRangeBreakoutRules(
-                        OpeningRangeBreakoutRules.CompletedBreakoutPolicyId,
-                        MaxFilledParentTradesPerSession: 1)
-                },
-                ExitRules = CreateSimpleDailyLongStrategy("orb_earn", "ORB Earnings").ExitRules with
-                {
-                    ExitBeforeEarningsClose = true
-                }
-            };
-            var orbRun = CreateDailyBacktestRunConfig(tempDir, ["AAPL"], dailyBars[18].Timestamp, dailyBars[^1].Timestamp.AddDays(1), null) with
-            {
-                Intervals = ["5m"],
-                Engine = new EngineConfig(
-                    "tpl", 1, 64, 5, 60, true,
-                    ExecutionReplayPolicyId: ExecutionReplayPolicy.IntradayRthFiveMinuteNextBarMarketV1)
-            };
-            var orbEx = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(
-                orbRun,
-                [orbStrategy],
-                DateTimeOffset.UtcNow,
-                Path.Combine(tempDir, "results", "orb-reject.json"),
-                CancellationToken.None));
-            Assert.Contains("exit_before_earnings_close", orbEx.Message, StringComparison.OrdinalIgnoreCase);
         }
         finally
         {

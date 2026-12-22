@@ -1,7 +1,5 @@
 namespace TradingFlow.Web.Models;
 
-public sealed record MobileStockPulseRequest(string Ticker, string PulseType, string Message);
-
 public sealed record MobileNotificationItem(
     DateTimeOffset Timestamp,
     string Severity,

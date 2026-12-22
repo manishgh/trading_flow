@@ -112,14 +112,6 @@
 .market-workspace .market-more-filters[open] > summary { border-bottom: 1px solid var(--market-line); }
 .earnings-page .market-secondary-filters { display: grid; gap: 12px; padding: 16px; }
 .earnings-page .earnings-filter-row { grid-template-columns: 90px minmax(0, 1fr); gap: 12px; }
-.earnings-page .earnings-range { margin-top: 0; }
-.earnings-page .market-filter-subheading { padding: 0 16px; margin: 2px 0 12px; font-size: 12px; font-weight: 600; letter-spacing: 0; text-transform: none; }
-.earnings-page .market-advanced-grid { padding: 0 16px 16px; margin: 0; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-.earnings-page .market-advanced-grid > div { min-width: 0; }
-.earnings-page .market-advanced-grid label { display: block; margin-bottom: 5px; color: var(--market-muted); font-size: 11px; }
-.earnings-page .market-advanced-grid :is(input:not([type="checkbox"]), select) { width: 100%; min-height: 34px; }
-.earnings-page .market-advanced-grid > button { align-self: end; }
-.earnings-page .market-advanced-grid .checkbox-field { display: flex; align-items: center; gap: 7px; }
 .earnings-page .earnings-body { gap: 18px; grid-template-columns: minmax(0, 1fr) minmax(260px, 32%); }
 .earnings-page .earnings-timeline,
 .earnings-page .earnings-rail {
@@ -178,7 +170,6 @@
 
 @media (max-width: 1250px) {
   .news-page .news-filter-bar { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .earnings-page .market-advanced-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .earnings-page .earnings-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 1100px) {
@@ -194,16 +185,13 @@
   .market-workspace .market-filter-panel { padding: 12px; }
   .earnings-page .market-primary-toolbar { gap: 8px; }
   .earnings-page .market-primary-toolbar > .tab-strip { flex-basis: 100%; }
-  .earnings-page .market-advanced-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .earnings-page .earnings-filter-row { grid-template-columns: minmax(0, 1fr); gap: 5px; }
   .earnings-page .earnings-refine { align-items: flex-start; }
-  .earnings-page .earnings-range .input { max-width: 100%; }
   .news-page .news-filter-bar { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .news-page .news-filter-actions { padding-top: 21px; flex-wrap: wrap; }
   .news-page .news-advanced-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 420px) {
-  .earnings-page .market-advanced-grid { grid-template-columns: minmax(0, 1fr); }
   .earnings-page .earnings-monitor { gap: 10px; }
   .earnings-page .earnings-lane { grid-template-columns: minmax(0, 1fr); }
   .earnings-page .earnings-lane-tickers { grid-column: auto; grid-row: auto; max-width: 100%; }

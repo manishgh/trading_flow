@@ -25,7 +25,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
             throw new InvalidOperationException("Save a retrospective restriction through the exact original saved-plan subset route.");
         RunWorkflowService.ValidateBacktest(request.Run, clock.GetUtcNow());
         request = request with { Run = await configuration.NormalizeBacktestRequestAsync(request.Run, token) };
-        _ = BacktestEligibility.ToRules(request.Run.Eligibility, request.Run.ExecutionReplayPolicyId);
+        _ = BacktestEligibility.ToRules(request.Run.Eligibility);
         var groupOrder = NormalizeGroupOrder(request);
         await workflow.RequireSelectedStrategiesAsync(request.Run.Strategies, "backtest", token);
         var stored = await previews.GetAsync(request.Run.UniverseSnapshotId, token)

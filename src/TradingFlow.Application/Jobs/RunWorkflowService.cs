@@ -133,10 +133,11 @@ public sealed partial class RunWorkflowService(
                 throw new InvalidDataException("A published research screen already supplies its frozen daily rules. Remove the replacement eligibility or ranking settings.");
             return;
         }
-        var eligibility = BacktestEligibility.ToRules(request.Eligibility, request.ExecutionReplayPolicyId)
+        if (horizon == "day" || ExecutionReplayPolicy.IsIntradayCandle(request.ExecutionReplayPolicyId))
+            throw new InvalidDataException(ExecutionReplayPolicy.RemovedIntradayReplayMessage);
+        var eligibility = BacktestEligibility.ToRules(request.Eligibility)
             ?? throw new InvalidDataException(HistoricalStrategyScreen.MissingScreenMessage);
-        HistoricalStrategyScreen.RequireDailyRules(eligibility, BacktestEligibility.ToRanking(request.Eligibility, request.ExecutionReplayPolicyId),
-            horizon == "day", request.ExecutionReplayPolicyId);
+        HistoricalStrategyScreen.RequireDailyRules(eligibility, ranking: null, intradayStrategy: false, request.ExecutionReplayPolicyId);
     }
 
     /// <summary>

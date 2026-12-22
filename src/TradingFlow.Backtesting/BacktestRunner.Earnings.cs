@@ -36,7 +36,7 @@ public sealed partial class BacktestRunner
 
     // Resolves point-in-time upcoming earnings context for a backtest signal using the shared entry decision clock
     // (completed daily bar D's exchange date and regular close UTC for daily next-open strategies; decisionTime for
-    // intraday strategies) and updates schedule coverage counters once per setup bar (recordCoverage = true).
+    // sub-daily decisions) and updates schedule coverage counters once per setup bar (recordCoverage = true).
     private StrategyEarningsContext? ResolveBacktestEarningsContext(
         StrategyDefinition strategy,
         string ticker,

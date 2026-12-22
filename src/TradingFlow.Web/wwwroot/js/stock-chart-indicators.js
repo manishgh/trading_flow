@@ -37,7 +37,6 @@
         swing_squeeze: ['ema21:1d', 'sma50:1d', 'bb20:1d', 'rsi14', 'atrpct14:readout']
     };
     const swingPresets = new Set(['swing', 'swing_squeeze']);
-    const intradayPresets = new Set(['intraday', 'intraday_open']);
     const maximumStudies = 5;
     const maximumPanes = 2;
     const statusLabels = { ready: '', partial: 'Partial history', unavailable: 'Unavailable', retry: 'Retry available' };

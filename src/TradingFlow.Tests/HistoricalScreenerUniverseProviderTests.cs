@@ -126,8 +126,8 @@ public sealed class HistoricalScreenerUniverseProviderTests
             (universe with { DailyEligibility = rules with { AtrPeriod = 14, MinAtr = 0.5m } }).ScreenFetchCalendarDays);
         // A longer ATR period reads seven periods of earlier sessions so its starting estimate no longer matters.
         Assert.Equal(350, (rules with { AtrPeriod = 50, MinAtr = 0.5m }).PriorSessionsNeeded);
-        Assert.Throws<ArgumentException>(() => rules.RequireKnownBeforeEntry(entriesFillAtSessionOpen: true));
-        (rules with { PriceBasis = DailyScreenPriceBasis.PriorClose }).RequireKnownBeforeEntry(entriesFillAtSessionOpen: true);
+        Assert.Throws<ArgumentException>(() => rules.RequireKnownBeforeEntry());
+        (rules with { PriceBasis = DailyScreenPriceBasis.PriorClose }).RequireKnownBeforeEntry();
     }
 
     private static Task<UniverseResolution> Resolve(IReadOnlyList<OhlcvBar> bars)

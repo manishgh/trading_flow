@@ -63,11 +63,6 @@ public static class HistoricalScreenAdmission
             ? new DailyRankingRules(opening.Measure, opening.BaselineSessions, DailyRankingRules.ParseAverage(opening.BaselineAverage),
                 opening.MinRelativeVolume, opening.MaxPerSession)
             : null;
-        if (intradayStrategy &&
-            (String.IsNullOrWhiteSpace(inputs.OpeningBarsDatasetId) ||
-                !manifest.Outputs.ContainsKey(ResearchScreenManifest.EligibleListFileName) ||
-                !manifest.Outputs.ContainsKey(ResearchScreenManifest.RankedCountsFileName)))
-            throw new InvalidDataException($"Intraday technical research requires a published daily filter and completed-opening ranking, with opening bars and dated counts. '{name}' cannot supply that evidence.");
         HistoricalStrategyScreen.RequireDailyRules(daily, ranking, intradayStrategy, replayPolicy);
     }
 

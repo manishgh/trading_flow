@@ -62,7 +62,7 @@ public sealed partial class BacktestRunner
         await DispatchPreparedDecisionClocksAsync(series, clock, end, token);
     }
 
-    // Both intraday and native daily adapters borrow the same availability merge and decision barrier.
+    // Merges candles by the time they were available and stops at each decision time.
     private static async Task DispatchPreparedDecisionClocksAsync(CandleFanoutSeries[] series, BacktestDecisionClock clock,
         DateTimeOffset end, CancellationToken token)
     {

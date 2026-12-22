@@ -61,12 +61,12 @@ public sealed record DailyScreenRules(
             RequireStage2Template ? Stage2PriorSessionsRequired : RequirePriceAboveSma200 ? Sma200PriorSessionsRequired : 0);
 
     /// <summary>
-    /// Fails when the price compared is the decision day's open but the strategy's orders fill at that same open: a
-    /// market-on-open order cannot wait for its own opening price. Intraday entries after the open may use it.
+    /// Fails when the price compared is the decision day's open: backtest entries fill at that same open, and a
+    /// market-on-open order cannot wait for its own opening price.
     /// </summary>
-    public void RequireKnownBeforeEntry(bool entriesFillAtSessionOpen)
+    public void RequireKnownBeforeEntry()
     {
-        if (PriceBasis == DailyScreenPriceBasis.SessionOpen && entriesFillAtSessionOpen)
+        if (PriceBasis == DailyScreenPriceBasis.SessionOpen)
             throw new ArgumentException("price_basis session_open is known only after the open; use prior_close for strategies that fill at the open.");
     }
 

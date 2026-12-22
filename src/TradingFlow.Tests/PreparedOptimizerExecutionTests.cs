@@ -47,7 +47,7 @@ public sealed class PreparedOptimizerExecutionTests
         using var transport = new SyntheticAlpacaTransport();
         var providers = new ConfiguredDataProviders(
             () => AlpacaOptions.Create(ProductionProfile.Paper) with { KeyId = "synthetic-fixture-key", SecretKey = "synthetic-fixture-secret" },
-            FinvizOptions.CreateDefault, () => null, transport.CreateClient);
+            () => null, transport.CreateClient);
         var artifacts = new StrategyArtifactCatalog(fixture.Root, Path.Combine(fixture.Root, "configs", "strategy-catalog.json"), reader);
         // No injected provider factory: the ordinary runner must prepare and archive through ConfiguredDataProviders.
         var runner = new BacktestRunner(reader, artifacts, dataProviders: providers);

@@ -9,7 +9,6 @@ public sealed partial class BacktestRunner
 {
     private readonly List<RollingCandleSeriesStore> ownedRollingInputs = new();
     internal bool UseReferenceExecutionInputs { get; init; }
-    internal bool CompactIntradayAudit { get; init; }
     internal bool UseDiskIndicatorProjectionCache { get; init; } = true;
     internal BacktestReplayMetrics? ReplayMetrics { get; init; }
 
