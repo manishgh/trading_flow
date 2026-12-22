@@ -1,0 +1,121 @@
+# O'Neil CAN SLIM 1.2.0 (sell at 1R), research only (22 December 2026). Written before its backtest.
+# Entries, first stop and market rules are those of O'Neil 1.0.0. Only the exits change:
+# - sell everything at +1R (R is the amount risked), as the user requested;
+# - sell on a close below the 50-day average on >= 1.25x volume, or two closes in a row.
+# No trailing stop and no time limit.
+strategy_id: research.oneil-canslim.bt-v1-2
+strategy_name: RESEARCH O'Neil CAN SLIM base breakout V1.2 (V1 entries, sell all at 1R, 50-day exit)
+source: oneil_canslim_base_breakout_v1_2
+version: 1
+timeframe: 1d
+direction: long
+entry_rules:
+  setup_type: oneil_base_breakout
+  oneil_base:
+    prior_uptrend_lookback_bars: 65
+    min_prior_uptrend_pct: 30.0
+    enable_flat_base: true
+    flat_base_min_bars: 25
+    flat_base_max_bars: 65
+    flat_base_max_depth_pct: 15.0
+    enable_cup_with_handle: true
+    cup_min_bars: 35
+    cup_max_bars: 130
+    saucer_min_depth_pct: 10.0
+    cup_min_depth_pct: 12.0
+    cup_max_depth_pct: 33.0
+    handle_min_bars: 5
+    handle_max_bars: 20
+    handle_max_depth_pct: 12.0
+    max_handle_volume_ratio: 0.85
+    enable_double_bottom: true
+    double_bottom_max_bars: 100
+    double_bottom_max_depth_pct: 33.0
+    double_bottom_lows_tolerance_pct: 3.0
+    double_bottom_min_low_spacing_bars: 10
+    max_heavy_red_pause_bars: 0
+    heavy_red_volume_ratio: 1.5
+    heavy_red_min_drop_pct: 2.5
+    max_pivot_extension_pct: 5.0
+    max_stop_pct: 8.0
+  require_price_above_sma50: true
+  require_price_above_sma150: true
+  require_price_above_sma200: true
+  require_sma50_above_sma150: true
+  require_sma150_above_sma200: true
+  sma200_rising_lookback_bars: 20
+  min_price_vs_52_week_low_pct: 30.0
+  max_price_vs_52_week_high_pct: -10.0
+  min_breakout_volume_vs_50_day_average: 1.4
+  min_close_location_value: 0.60
+  min_average_range_pct: 1.5
+  min_average_dollar_volume: 20000000
+  min_volume_spike: 0.0
+  volume_confirmation_mode: hard_gate
+  min_entry_rsi: 0.0
+  max_entry_rsi: 100.0
+  trend_filter: none
+  macd_filter: none
+  require_price_above_bb_middle: false
+  require_macd_histogram_positive: false
+  require_price_above_vwap: false
+  require_price_above_ema20: false
+  require_price_above_ema50: false
+  portfolio_rank_mode: close_vs_52w_high_descending
+  exclude_days_before_earnings: 5
+  max_vwap_extension_atr:
+  require_positive_news: false
+regime:
+  benchmark: SPY
+  rule: market_traffic_light
+  sma_period: 50
+  nasdaq_listing_benchmark: QQQ
+  market_gate:
+    distribution_window_sessions: 25
+    distribution_min_drop_pct: 0.20
+    distribution_rally_expire_pct: 5.0
+    yellow_min_distribution_days: 4
+    red_min_distribution_days: 6
+    yellow_risk_scale: 0.50
+    enable_follow_through_day: true
+    ftd_min_rally_day: 4
+    ftd_min_gain_pct: 1.25
+    rally_lookback_sessions: 60
+confluence:
+  enabled: false
+  timeframe: 1d
+  ema_period: 200
+  macd_filter: none
+exit_rules:
+  stop_atr_multiple: 1.5
+  target_r_multiple: 1.0
+  max_hold_hours: 10000.0
+  exit_on_rsi2_above:
+  exit_on_close_above_sma5: false
+  enable_atr_trailing_stop: false
+  exit_on_close_below_sma50: true
+  require_confirmed_sma50_exit: true
+  sma50_exit_min_volume_vs_50_day_average: 1.25
+  exit_before_earnings_close: true
+  check_protective_stops_on_fill_day: true
+  exit_on_close_below_ema20: false
+  exit_on_close_below_vwap: false
+  exit_on_macd_histogram_negative: false
+  min_hold_bars_before_technical_exit: 1
+  initial_stop_mode: swing_low
+  profit_target_mode: r_multiple
+  allow_same_bar_stop_target: false
+execution:
+  timeframe: 1d
+  slippage_bps: 5.0
+  opening_gap_policy: keep_and_exit_next_open
+  max_chase_open_gap_r: 0.50
+  max_adverse_open_gap_r: 0.35
+session:
+  exchange_timezone: America/New_York
+  quiet_minutes_after_open: 0
+  close_buffer_minutes: 30
+  friday_close_buffer_minutes: 30
+research:
+  horizon: swing
+  warmup_sessions: 260

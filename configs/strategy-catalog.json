@@ -105,6 +105,71 @@
         "horizon": "swing",
         "warmupSessions": 260
       }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/oneil-canslim.bt-v1.yaml",
+      "strategyId": "technical.oneil-canslim",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Requested 22 December 2026: O'Neil base breakout from the 19 December 2026 plan. Price, volume and market rules only; past company fundamentals are not stored. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/minervini-vcp.bt-v1-1.yaml",
+      "strategyId": "technical.minervini-vcp",
+      "semanticVersion": "1.1.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Requested 22 December 2026: 1.0.0 entries with new exits, trailing stop and early sale of losing trades. Not backtested yet: the user stopped the runs. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/minervini-vcp.bt-v1-2.yaml",
+      "strategyId": "technical.minervini-vcp",
+      "semanticVersion": "1.2.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Requested 22 December 2026: 1.0.0 entries with new exits, selling everything at 1R. Not backtested yet: the user stopped the runs. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/oneil-canslim.bt-v1-1.yaml",
+      "strategyId": "technical.oneil-canslim",
+      "semanticVersion": "1.1.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Requested 22 December 2026: 1.0.0 entries with new exits, trailing stop and early sale of losing trades. Not backtested yet: the user stopped the runs. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/oneil-canslim.bt-v1-2.yaml",
+      "strategyId": "technical.oneil-canslim",
+      "semanticVersion": "1.2.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Requested 22 December 2026: 1.0.0 entries with new exits, selling everything at 1R. Not backtested yet: the user stopped the runs. Diagnostic backtest research only.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
     }
   ]
 }

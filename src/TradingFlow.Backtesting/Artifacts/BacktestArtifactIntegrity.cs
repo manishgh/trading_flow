@@ -130,6 +130,9 @@ public static class BacktestArtifactIntegrity
         {
             await using var connection = new SqliteConnection($"Data Source={indexPath};Mode=ReadWriteCreate");
             await connection.OpenAsync(cancellationToken);
+            // The index is discarded after this check, so one never-committed transaction replaces a separate disk
+            // flush for every row. CreateCommand attaches it, and this connection reads its own uncommitted rows.
+            await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
             await ExecuteAsync(connection,
                 "CREATE TABLE ids(candidate_id TEXT PRIMARY KEY, ticker TEXT, strategy_id TEXT, has_hypothesis INTEGER NOT NULL DEFAULT 0, has_portfolio INTEGER NOT NULL DEFAULT 0, has_completed_trade INTEGER NOT NULL DEFAULT 0);",
                 cancellationToken);

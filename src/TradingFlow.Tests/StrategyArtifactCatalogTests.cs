@@ -16,11 +16,16 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Equal(
             new[]
             {
-                // Focused 5-strategy swing catalog (pruned 19 December 2026).
+                // Focused swing catalog (pruned 19 December 2026) plus the Minervini and O'Neil exit tests (22 December 2026).
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.minervini-vcp@1.0.0",
+                "technical.minervini-vcp@1.1.0",
+                "technical.minervini-vcp@1.2.0",
+                "technical.oneil-canslim@1.0.0",
+                "technical.oneil-canslim@1.1.0",
+                "technical.oneil-canslim@1.2.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             snapshot.ExecutableArtifacts
@@ -61,6 +66,11 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.minervini-vcp@1.0.0",
+                "technical.minervini-vcp@1.1.0",
+                "technical.minervini-vcp@1.2.0",
+                "technical.oneil-canslim@1.0.0",
+                "technical.oneil-canslim@1.1.0",
+                "technical.oneil-canslim@1.2.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             artifacts

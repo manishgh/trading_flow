@@ -30,6 +30,11 @@ public sealed class ConfigCatalogServiceTests
                 "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.minervini-vcp@1.0.0",
+                "technical.minervini-vcp@1.1.0",
+                "technical.minervini-vcp@1.2.0",
+                "technical.oneil-canslim@1.0.0",
+                "technical.oneil-canslim@1.1.0",
+                "technical.oneil-canslim@1.2.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             strategies

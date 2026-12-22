@@ -79,7 +79,7 @@ public sealed class StrategySubscriptionPlanTests
             .Where(artifact => !artifact.Identity.SemanticVersion.Contains("-gate-", StringComparison.Ordinal))
             .ToArray();
 
-        Assert.Equal(5, curatedArtifacts.Length);
+        Assert.Equal(10, curatedArtifacts.Length);
 
         var runtimes = curatedArtifacts.Select(artifact => new AuthorizedRuntimeStrategy(
             artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile)).ToArray();
@@ -90,7 +90,7 @@ public sealed class StrategySubscriptionPlanTests
             StringComparer.Ordinal);
 
         // Parity Guards 1 & 2: every kept swing variant keeps Atr14 + DailyRvol and never requires 5m snapshots.
-        Assert.Equal(5, byKey.Count);
+        Assert.Equal(10, byKey.Count);
         foreach (var (_, sub) in byKey)
         {
             Assert.True(sub.Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14));

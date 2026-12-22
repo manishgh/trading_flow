@@ -108,6 +108,30 @@ public sealed class BacktestArtifactIntegrityTests
         finally { Directory.Delete(root, recursive: true); }
     }
 
+    // A repeated decision ID must be named in the error, even though the index rows are written in one open transaction.
+    [Fact]
+    public async Task PublishedManifest_RejectsRepeatedCandidateDecisionIdentity()
+    {
+        var root = CreateRoot();
+        try
+        {
+            var (manifestPath, references) = await WriteValidManifestAsync(root);
+            var decisions = references.Single(item => item.Kind == "candidate_decisions");
+            var path = Path.Combine(root, decisions.Path);
+            var items = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(path))!.AsArray();
+            items.Add(items[0]!.DeepClone());
+            await File.WriteAllTextAsync(path, items.ToJsonString());
+            var replacement = await BacktestArtifactIntegrity.CreateReferenceAsync(root, decisions.Kind, path, items.Count);
+            File.Delete(manifestPath);
+            await WriteManifestAsync(manifestPath, references.Select(item => item.Kind == decisions.Kind ? replacement : item).ToArray());
+
+            var error = await Assert.ThrowsAsync<InvalidDataException>(() =>
+                BacktestArtifactIntegrity.VerifyManifestAsync(manifestPath));
+            Assert.Contains("is duplicated", error.Message, StringComparison.Ordinal);
+        }
+        finally { Directory.Delete(root, recursive: true); }
+    }
+
     [Fact]
     public async Task PublishedManifest_RejectsCompletedTradeWithoutPortfolioEvidence()
     {
