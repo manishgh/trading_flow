@@ -5,6 +5,7 @@ using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Execution;
 using TradingFlow.Engine.Indicators;
+using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Risk;
 using TradingFlow.Engine.Strategies;
 
@@ -88,26 +89,39 @@ public sealed partial class BacktestRunner
         var target = ResolveTakeProfitPrice(plan, planningPrice, distance);
         if (strategy.ExitRules.HasProfitTarget && (isShort ? (target <= 0m || target >= planningPrice) : target <= planningPrice)) return null;
 
-        var (exitIndex, reason, evidence) = FineExecutionTiming.DailyExit(strategy, daily, snapshots, entryIndex,
+        // The chronological book fills an opening IOC at one fixed-price slice. With quantity-dependent impact disabled,
+        // its fill price is known even if that IOC fills only partially. The planning price remains the sizing reference.
+        var progressEntryPrice = TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy)
+            ? ResolveProgressEntryFillPrice(strategy, isShort, opening.Open)
+            : entryPrice;
+        var progressDistance = TechnicalExecutionEngine.ResolveProgressRiskDistance(strategy, isShort, progressEntryPrice,
+            plan.InitialStopPrice, distance);
+        // A kept gap through the initial stop remains an entry candidate. Its resting stop handles the exit; no positive
+        // initial risk exists for a stale-trade or breakeven decision in that case.
+        var progressStrategy = TechnicalExecutionEngine.WithoutProgressRulesUnlessRiskPositive(strategy, progressDistance);
+
+        var (exitIndex, reason, evidence) = FineExecutionTiming.DailyExit(progressStrategy, daily, snapshots, entryIndex,
             precommittedTerminal, bar => _sessionClock.ValidateExecutionWindow(bar.Timestamp, strategy.Execution.Timeframe, strategy.Session),
             source => FineExecutionTiming.SessionOpen(source, strategy.Session.ExchangeTimezone, schedules), schedules, isShort,
             earningsLookup: _earningsScheduleLookup,
-            entryPrice: entryPrice,
+            entryPrice: progressEntryPrice,
+            stopDistance: progressDistance,
             tickerCatalysts: tickerCatalysts);
         if (reason == TechnicalExecutionEngine.PreEarningsExitReason)
         {
             RecordBacktestPreEarningsExit();
         }
         var steppedStops = BuildSteppedTrailingStopsBySession(
-            strategy,
+            progressStrategy,
             daily,
             snapshots,
             entryIndex,
             exitIndex ?? daily.Count - 1,
-            entryPrice,
+            progressEntryPrice,
             plan.InitialStopPrice,
-            distance,
-            isShort);
+            progressDistance,
+            isShort,
+            schedules);
         var exitSource = exitIndex is { } resolvedExit ? daily[resolvedExit].Timestamp : daily[^1].Timestamp;
         DateTimeOffset? exitOpen = exitIndex is { } resolvedExitIdx
             ? FineExecutionTiming.SessionOpen(daily[resolvedExitIdx].Timestamp, strategy.Session.ExchangeTimezone, schedules)
@@ -131,7 +145,7 @@ public sealed partial class BacktestRunner
         var required = FineExecutionTiming.RequiredSlices(entryOpen, lastRequiredSlice,
             strategy.Session.ExchangeTimezone, schedules);
         var candidate = BuildCandidate(candidateId, strategy, signal, isShort ? "short" : "long", entryOpen,
-            entryPrice, plan.InitialStopPrice, target, exitOpen, exitOpen.HasValue ? 0m : null, reason, distance,
+            progressEntryPrice, plan.InitialStopPrice, target, exitOpen, exitOpen.HasValue ? 0m : null, reason, distance,
             daily[entryIndex - 1].Volume) with
         {
             ExitEvidence = evidence,
@@ -144,9 +158,42 @@ public sealed partial class BacktestRunner
         return (candidate, exitIndex ?? daily.Count - 1);
     }
 
-    // Refuse unevidenced entry, protection, or accounting combinations before execution starts.
-    private static void ValidateFineExecutionPolicy(BacktestRunConfig run, AuthorizedRuntimeStrategy? runtimeStrategy, StrategyDefinition strategy)
+    // Computes the exact fixed-price opening fill used by DeterministicExecutionSimulator when ImpactBpsAtMaxParticipation == 0.
+    internal static decimal ResolveProgressEntryFillPrice(StrategyDefinition strategy, bool isShort, decimal referenceOpen) =>
+        Decimal.Round(referenceOpen * (1m + (isShort ? -1m : 1m) * Math.Max(0m, strategy.Execution.SlippageBps) / 10_000m), 6);
+
+    // Refuses runs whose actual entry fill differs from the price the pivot-extension and stop caps are checked on:
+    // size-dependent impact raises the fill above the open plus fixed slippage, and SIP replay fills from later trades.
+    internal static void RequireFillCapPreconditions(BacktestRunConfig run, StrategyDefinition strategy)
     {
+        if (!OpeningGapEntryGuard.HasFillCaps(strategy)) return;
+        if (run.Portfolio.ImpactBpsAtMaxParticipation != 0m)
+            throw new NotSupportedException(
+                "Pivot-extension and stop caps are checked on the open plus fixed slippage; they require ImpactBpsAtMaxParticipation == 0.");
+        if (run.Engine.ExecutionReplayPolicyId == ExecutionReplayPolicy.DailyRthSipPortfolioV1)
+            throw new NotSupportedException(
+                "SIP replay fills from later trades and quotes, so the pivot-extension and stop caps cannot be checked on the actual fill.");
+    }
+
+    // Enforces fixed-price entry fill preconditions before progress-based exits precompute candidate exits.
+    internal static void RequireProgressExitPreconditions(BacktestRunConfig run, StrategyDefinition strategy)
+    {
+        if (!TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy)) return;
+        if (!strategy.ExitRules.HasProtectiveStop || run.Portfolio.ImpactBpsAtMaxParticipation != 0m)
+            throw new NotSupportedException(
+                "Progress-based exits require an original protective stop and ImpactBpsAtMaxParticipation == 0 so the entry fill price is known independently of order size.");
+    }
+
+    // Refuse unevidenced entry, protection, or accounting combinations before execution starts.
+    internal static void ValidateFineExecutionPolicy(BacktestRunConfig run, AuthorizedRuntimeStrategy? runtimeStrategy, StrategyDefinition strategy)
+    {
+        RequireFillCapPreconditions(run, strategy);
+        if (TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy))
+        {
+            if (run.Engine.ExecutionReplayPolicyId == ExecutionReplayPolicy.DailyRthSipPortfolioV1)
+                throw new NotSupportedException("SIP replay determines the actual fill from later trade and quote events; progress-based exits cannot be preplanned from a daily opening estimate.");
+            RequireProgressExitPreconditions(run, strategy);
+        }
         if (run.Engine.AccountLossReplay is { Enabled: true } &&
             (run.Engine.ExecutionReplayPolicyId != ExecutionReplayPolicy.DailyRthFiveMinuteV1 ||
              strategy.Session.ExchangeTimezone != "America/New_York" || run.Portfolio.StartingCapital <= 0m))
@@ -159,7 +206,7 @@ public sealed partial class BacktestRunner
         var allowsWindowCutoffHorizon = run.Engine.ExecutionReplayPolicyId == ExecutionReplayPolicy.DailyRthFiveMinuteV1 &&
             runtimeStrategy is not null &&
             ExecutionRules.IsAsTradedResearchTiming(runtimeStrategy.AdmissionProfile.ExecutionTimingPolicy);
-        var trailingStopUnsupported = strategy.ExitRules.EnableAtrTrailingStop &&
+        var trailingStopUnsupported = (strategy.ExitRules.EnableAtrTrailingStop || strategy.ExitRules.BreakevenActivationR is not null) &&
             run.Engine.ExecutionReplayPolicyId != ExecutionReplayPolicy.DailyRthFiveMinuteV1;
         if (run.Engine.ExecutionReplayPolicyId is not (ExecutionReplayPolicy.DailyRthFiveMinuteV1 or ExecutionReplayPolicy.DailyRthSipPortfolioV1) ||
             run.Mode != "backtest" || strategy.Timeframe != "1d" || strategy.Execution.Timeframe != "1d" ||
@@ -172,10 +219,10 @@ public sealed partial class BacktestRunner
             throw new InvalidOperationException("Unsupported daily/five-minute execution-policy combination.");
     }
 
-    // Computes strictly causal end-of-day stepped ATR/MTR trailing stops for DailyRthFiveMinuteV1 replay:
+    // Computes strictly causal end-of-day stepped ATR/MTR or breakeven stops for DailyRthFiveMinuteV1 replay:
     // each completed daily bar d >= entryIndex updates the watermark and stop using ONLY data through session d's close,
     // and any tightened stop takes effect starting at session d + 1's open (zero intraday look-ahead).
-    private static IReadOnlyDictionary<DateOnly, decimal>? BuildSteppedTrailingStopsBySession(
+    internal static IReadOnlyDictionary<DateOnly, decimal>? BuildSteppedTrailingStopsBySession(
         StrategyDefinition strategy,
         IReadOnlyList<OhlcvBar> daily,
         IReadOnlyList<IndicatorSnapshot> snapshots,
@@ -184,9 +231,10 @@ public sealed partial class BacktestRunner
         decimal entryPrice,
         decimal initialStopLossPrice,
         decimal stopDistance,
-        bool isShort)
+        bool isShort,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> schedules)
     {
-        if (!strategy.ExitRules.EnableAtrTrailingStop ||
+        if ((!strategy.ExitRules.EnableAtrTrailingStop && strategy.ExitRules.BreakevenActivationR is null) ||
             !strategy.ExitRules.HasProtectiveStop ||
             stopDistance <= 0m ||
             entryIndex >= lastSessionIndex)
@@ -203,6 +251,7 @@ public sealed partial class BacktestRunner
 
         for (var d = entryIndex; d < upper; d++)
         {
+            RequireTimelyProgressEvidence(strategy, daily[d], snapshots[d], daily[d + 1], schedules);
             if (isShort)
             {
                 lowestLow = Math.Min(lowestLow, daily[d].Low);
@@ -240,6 +289,25 @@ public sealed partial class BacktestRunner
         }
 
         return stepped;
+    }
+
+    // A replay cannot retroactively tighten a stop or sell at an opening before the inputs were known.
+    // Without a session calendar, only a decision known by the next source timestamp is provable.
+    internal static void RequireTimelyProgressEvidence(StrategyDefinition strategy, OhlcvBar source,
+        IndicatorSnapshot snapshot, OhlcvBar next, IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules)
+    {
+        if (!TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy))
+            return;
+
+        var cutoff = schedules is { Count: > 0 } && strategy.Execution.Timeframe == "1d"
+            ? FineExecutionTiming.SessionOpen(next.Timestamp, strategy.Session.ExchangeTimezone, schedules)
+            : next.Timestamp;
+        var available = source.Timestamp.Add(TimeframeParser.Parse(source.Timeframe));
+        if (source.KnownAtUtc > available) available = source.KnownAtUtc.Value;
+        if (snapshot.AvailableAtUtc > available) available = snapshot.AvailableAtUtc.Value;
+        if (available > cutoff)
+            throw new InvalidDataException(
+                $"Progress exit inputs for {source.Ticker} at {source.Timestamp:O} were available at {available:O}, after the next execution cutoff {cutoff:O}.");
     }
 
     // Evaluates SEC Rule 201 at session D+1 open: if the D+1 opening print (daily open or 09:30 NY 5m open when
@@ -328,6 +396,7 @@ internal static class FineExecutionTiming
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool isShort = false,
         IEarningsScheduleLookup? earningsLookup = null,
         decimal entryPrice = 0m,
+        decimal stopDistance = 0m,
         IReadOnlyCollection<CatalystEvent>? tickerCatalysts = null)
     {
         var entrySource = daily[entryIndex].Timestamp;
@@ -365,6 +434,8 @@ internal static class FineExecutionTiming
                     entryBar, strategy, [condition], schedules);
                 var available = entryBar.Timestamp.AddDays(1);
                 if (entryBar.KnownAtUtc > available) available = entryBar.KnownAtUtc.Value;
+                if (TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy) && snapshots[entryIndex].AvailableAtUtc > available)
+                    available = snapshots[entryIndex].AvailableAtUtc!.Value;
                 var exitIdx = Enumerable.Range(entryIndex + 1, daily.Count - entryIndex - 1)
                     .FirstOrDefault(j => eligible(daily[j]) && sessionOpen(daily[j].Timestamp) >= available, daily.Count);
                 if (terminalSource is { } forcedTerminal)
@@ -405,7 +476,7 @@ internal static class FineExecutionTiming
                 if (isShort)
                 {
                     reason = TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(strategy, snapshots[i], barsHeld,
-                        bar.Timestamp, entrySource, snapshots[i - 1], observations);
+                        bar.Timestamp, entrySource, snapshots[i - 1], observations, resolvedEntryPrice, stopDistance);
                 }
                 else
                 {
@@ -419,7 +490,8 @@ internal static class FineExecutionTiming
                             strategy.ExitRules.ExitLogVolumeLookbackBars, b => b.Volume, true)
                         : null;
                     reason = engine.GetTechnicalOrTimeExitReason(strategy, snapshots[i], barsHeld,
-                        bar.Timestamp, entrySource, priceTrend?.Slope, volumeTrend?.Slope, snapshots[i - 1], observations);
+                        bar.Timestamp, entrySource, priceTrend?.Slope, volumeTrend?.Slope, snapshots[i - 1], observations,
+                        resolvedEntryPrice, stopDistance);
                 }
                 if (reason is null &&
                     TechnicalExecutionEngine.GetCompletedBarPreEarningsExitReason(
@@ -447,6 +519,8 @@ internal static class FineExecutionTiming
                 evidence = BacktestDecisionTiming.DescribeCompletedExit(bar, strategy, observations, schedules);
                 var available = bar.Timestamp.AddDays(1);
                 if (bar.KnownAtUtc > available) available = bar.KnownAtUtc.Value;
+                if (TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy) && snapshots[i].AvailableAtUtc > available)
+                    available = snapshots[i].AvailableAtUtc!.Value;
                 exitIndex = Enumerable.Range(i + 1, daily.Count - i - 1)
                     .FirstOrDefault(j => eligible(daily[j]) && sessionOpen(daily[j].Timestamp) >= available, daily.Count);
                 if (terminalSource is { } forcedTerminal)

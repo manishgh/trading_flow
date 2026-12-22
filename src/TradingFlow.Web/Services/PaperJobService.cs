@@ -77,6 +77,7 @@ public sealed class PaperJobService : IDurableJobHandler
     private readonly IVixCloseSource? vixCloses;
     private readonly IEarningsScheduleLookup? earningsScheduleLookup;
     private readonly TradingFlow.Engine.Universe.IAfterCloseScreenVerifier? afterCloseScreenVerifier;
+    private readonly TradingFlow.Domain.Persistence.IProtectiveStopReplacementRepository? stopReplacements;
 
     // Compose the paper worker and its lease-fenced journal without starting runtime work.
     public PaperJobService(
@@ -111,7 +112,9 @@ public sealed class PaperJobService : IDurableJobHandler
         // Read-only point-in-time earnings schedule lookup backed by tradingflow.db EarningsCalendarEvents.
         IEarningsScheduleLookup? earningsScheduleLookup = null,
         // Disabled collection withholds new entries while the worker keeps processing exposure.
-        TradingFlow.Engine.Universe.IAfterCloseScreenVerifier? afterCloseScreenVerifier = null)
+        TradingFlow.Engine.Universe.IAfterCloseScreenVerifier? afterCloseScreenVerifier = null,
+        // Verified stop replacements, so the runner keeps moving a stop the broker lists without its parent order.
+        TradingFlow.Domain.Persistence.IProtectiveStopReplacementRepository? stopReplacements = null)
     {
         this.yamlReader = yamlReader;
         _ = alpacaCredentials;
@@ -142,6 +145,7 @@ public sealed class PaperJobService : IDurableJobHandler
         this.vixCloses = vixCloses;
         this.earningsScheduleLookup = earningsScheduleLookup;
         this.afterCloseScreenVerifier = afterCloseScreenVerifier;
+        this.stopReplacements = stopReplacements;
     }
 
     public string JobType => "paper";
@@ -745,7 +749,8 @@ public sealed class PaperJobService : IDurableJobHandler
                 earningsScheduleLookup: earningsScheduleLookup,
                 afterCloseScreenVerifier: afterCloseScreenVerifier,
                 reviewedScreen: reviewedScreenReference,
-                reviewedEligibleTickers: reviewedEligibleTickers);
+                reviewedEligibleTickers: reviewedEligibleTickers,
+                stopReplacements: stopReplacements);
 
             var progress = new Progress<string>(msg =>
             {

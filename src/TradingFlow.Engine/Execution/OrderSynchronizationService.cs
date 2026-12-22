@@ -181,6 +181,18 @@ public sealed class OrderSynchronizationCoordinator : IOrderSynchronizationCoord
                 ownedIntent = await intents.GetByClientOrderIdAsync(
                     replacement.OwnerClientOrderId,
                     cancellationToken);
+                // A moved stop leg belongs to its entry order, but the entry's history describes the filled entry
+                // (a buy for a long), so the stop's sell updates cannot be applied to it. Before its first move the
+                // same leg carries a broker-generated client ID and is ignored above; ignore the moved leg the same way.
+                if (ownedIntent is not null && !ProtectiveStopOwnership.OwnerHistoryFollowsStop(ownedIntent))
+                {
+                    logger.LogDebug(
+                        "Ignoring broker update {BrokerOrderId} ({ClientOrderId}) for a moved stop leg owned by entry {OwnerClientOrderId}; the entry's order history is not changed by its protective leg.",
+                        update.OrderId,
+                        update.ClientOrderId,
+                        ownedIntent.ClientOrderId);
+                    return;
+                }
             }
         }
 
@@ -334,6 +346,15 @@ public sealed class OrderSynchronizationCoordinator : IOrderSynchronizationCoord
                 var replacement = await stopReplacements.GetVerifiedByReplacementClientOrderIdAsync(
                     order.ClientOrderId,
                     cancellationToken);
+                if (replacement is not null &&
+                    await intents.GetByClientOrderIdAsync(replacement.OwnerClientOrderId, cancellationToken) is { } owner &&
+                    !ProtectiveStopOwnership.OwnerHistoryFollowsStop(owner))
+                {
+                    // A moved stop leg listed without its parent is a protective child of its entry, like the
+                    // nested legs skipped above; it must not be compared with the entry's own lifecycle.
+                    continue;
+                }
+
                 ownerClientOrderId = replacement?.OwnerClientOrderId ?? ownerClientOrderId;
             }
 

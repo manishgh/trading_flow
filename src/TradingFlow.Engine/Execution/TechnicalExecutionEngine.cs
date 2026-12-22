@@ -2,11 +2,62 @@ using System;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Strategies;
+using TradingFlow.Engine.Market;
 
 namespace TradingFlow.Engine.Execution;
 
 public sealed class TechnicalExecutionEngine
 {
+    /// <summary>Identifies exit rules which express progress in units of the original entry-to-stop risk.</summary>
+    public static bool UsesOriginalRiskForProgress(StrategyDefinition strategy) =>
+        strategy.ExitRules.BreakevenActivationR is not null || strategy.ExitRules.StaleTradeMaxHoldBars is not null;
+
+    /// <summary>
+    /// Returns the strategy without its stale-trade and breakeven rules when they measure progress in original fill risk
+    /// and that risk is not positive (the fill gapped through the stop, which the resting stop then handles). Otherwise
+    /// returns the strategy unchanged. Shared by the daily, short and five-minute backtest paths.
+    /// </summary>
+    public static StrategyDefinition WithoutProgressRulesUnlessRiskPositive(StrategyDefinition strategy, decimal progressDistance) =>
+        UsesOriginalRiskForProgress(strategy) && progressDistance <= 0m
+            ? strategy with
+            {
+                ExitRules = strategy.ExitRules with
+                {
+                    StaleTradeMaxHoldBars = null,
+                    StaleTradeMinProfitR = null,
+                    BreakevenActivationR = null,
+                    BreakevenOffsetR = null
+                }
+            }
+            : strategy;
+
+    /// <summary>Uses the actual fill and original protective stop for progress rules, preserving legacy planning risk otherwise.</summary>
+    public static decimal ResolveProgressRiskDistance(StrategyDefinition strategy, bool isShort, decimal fillPrice,
+        decimal initialStop, decimal planningDistance)
+    {
+        if (!UsesOriginalRiskForProgress(strategy)) return planningDistance;
+        return isShort ? initialStop - fillPrice : fillPrice - initialStop;
+    }
+
+    /// <summary>Finds the completed entry session for daily progress rules, whose source timestamp is midnight rather than the fill time.</summary>
+    public static int FindProgressEntryIndex(StrategyDefinition strategy, IReadOnlyList<OhlcvBar> bars, DateTimeOffset entryTimestamp)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(strategy.Session.ExchangeTimezone);
+        var entryDate = TimeZoneInfo.ConvertTime(entryTimestamp, zone).Date;
+        var daily = TimeframeParser.IsDailyOrHigher(strategy.Execution.Timeframe);
+        for (var index = 0; index < bars.Count; index++)
+        {
+            if (daily)
+            {
+                var sessionDate = TimeZoneInfo.ConvertTime(bars[index].Timestamp, zone).Date;
+                if (sessionDate == entryDate) return index;
+                if (sessionDate > entryDate) return bars.Count;
+            }
+            else if (bars[index].Timestamp >= entryTimestamp) return index;
+        }
+        return bars.Count;
+    }
+
     /// <summary>Rejects policies whose paired stop/target lifecycle is not supported by the caller.</summary>
     public static void RequireSupportedExitPolicy(StrategyDefinition strategy)
     {
@@ -14,6 +65,8 @@ public sealed class TechnicalExecutionEngine
         if (strategy.ExitRules.ContinuationProtection is not null)
             throw new NotSupportedException(
                 "Continuation protection requires the day-trading order lifecycle; this execution path cannot apply its stop and target updates yet.");
+        if (UsesOriginalRiskForProgress(strategy) && !strategy.ExitRules.HasProtectiveStop)
+            throw new NotSupportedException("Breakeven and stale-trade exits require an original protective stop to establish entry risk.");
     }
 
     /// <summary>
@@ -24,6 +77,12 @@ public sealed class TechnicalExecutionEngine
     public static void RequireNoBacktestOnlyRules(StrategyDefinition strategy)
     {
         ArgumentNullException.ThrowIfNull(strategy);
+        // The shared stop-replacement command can only raise sell stops. A short position's buy stop would be
+        // refused at the broker step after entry, leaving the backtest's tighter stop unapplied, so refuse it first.
+        if (strategy.AllowsShortEntries() &&
+            (strategy.ExitRules.BreakevenActivationR is not null || strategy.ExitRules.EnableAtrTrailingStop))
+            throw new NotSupportedException(
+                $"{strategy.StrategyName} is a short strategy with a break-even or ATR trailing stop; paper and live trading can only move stops for long positions.");
         if (strategy.EntryRules.DecisionSchedule is not null || strategy.ExitRules.ExitOnEntryFactorAtOrBelow is not null ||
             strategy.ExitRules.EntryFactorExitSchedule is not null || strategy.ExitRules.ExitWhenOffList)
             throw new NotSupportedException(
@@ -266,7 +325,7 @@ public sealed class TechnicalExecutionEngine
         return evidence.Value is { } value && value <= threshold ? EntryFactorExitReason : null;
     }
 
-    /// <summary>Evaluates supported long exits with existing protection before technical or time exits.</summary>
+    /// <summary>Evaluates supported long exits with resting protection first; a breakeven update from this completed bar applies to the next bar.</summary>
     public (decimal? ExitPrice, string? ExitReason) EvaluateBarForExit(
         StrategyDefinition strategy,
         OhlcvBar bar,
@@ -285,7 +344,8 @@ public sealed class TechnicalExecutionEngine
     {
         RequireSupportedExitPolicy(strategy);
         // Update Effective Stop Loss
-        currentStopLossPrice = CalculateEffectiveStopLoss(
+        if (strategy.ExitRules.BreakevenActivationR is null)
+            currentStopLossPrice = CalculateEffectiveStopLoss(
             strategy,
             snapshot,
             entryPrice,
@@ -308,11 +368,15 @@ public sealed class TechnicalExecutionEngine
         }
 
         var scheduledReason = GetTechnicalOrTimeExitReason(strategy, snapshot, barsHeld,
-            bar.Timestamp, entryTimestamp, priceLogSlope, volumeLogSlope, previousSnapshot);
+            bar.Timestamp, entryTimestamp, priceLogSlope, volumeLogSlope, previousSnapshot,
+            entryPrice: entryPrice, stopDistance: stopDistance);
         if (scheduledReason is not null) return (bar.Close, scheduledReason);
 
         // Update High Watermark for next iteration
         highestHighSinceEntry = Math.Max(highestHighSinceEntry, bar.High);
+        if (strategy.ExitRules.BreakevenActivationR is not null)
+            currentStopLossPrice = CalculateEffectiveStopLoss(strategy, snapshot, entryPrice, stopDistance,
+                initialStopLossPrice, currentStopLossPrice, highestHighSinceEntry);
 
         return (null, null);
     }
@@ -320,8 +384,8 @@ public sealed class TechnicalExecutionEngine
     /// <summary>
     /// Evaluates supported short exits on one completed bar with existing protection before technical or time exits,
     /// mirroring <see cref="EvaluateBarForExit"/> so backtest and live short execution share identical precedence.
-    /// Updates <paramref name="currentStopLossPrice"/> when ATR trailing is active and <paramref name="lowestLowSinceEntry"/>
-    /// when the position remains open.
+    /// Updates <paramref name="currentStopLossPrice"/> when ATR trailing is active or breakeven tightens on the completed bar,
+    /// and <paramref name="lowestLowSinceEntry"/> when the position remains open.
     /// </summary>
     public (decimal? ExitPrice, string? ExitReason) EvaluateShortBarForExit(
         StrategyDefinition strategy,
@@ -338,7 +402,8 @@ public sealed class TechnicalExecutionEngine
         IndicatorSnapshot? previousSnapshot = null)
     {
         RequireSupportedExitPolicy(strategy);
-        currentStopLossPrice = CalculateEffectiveShortStopLoss(
+        if (strategy.ExitRules.BreakevenActivationR is null)
+            currentStopLossPrice = CalculateEffectiveShortStopLoss(
             strategy,
             snapshot,
             entryPrice,
@@ -364,13 +429,18 @@ public sealed class TechnicalExecutionEngine
             barsHeld,
             bar.Timestamp,
             entryTimestamp,
-            previousSnapshot);
+            previousSnapshot,
+            entryPrice: entryPrice,
+            stopDistance: stopDistance);
         if (scheduledReason is not null)
         {
             return (bar.Close, scheduledReason);
         }
 
         lowestLowSinceEntry = Math.Min(lowestLowSinceEntry, bar.Low);
+        if (strategy.ExitRules.BreakevenActivationR is not null)
+            currentStopLossPrice = CalculateEffectiveShortStopLoss(strategy, snapshot, entryPrice, stopDistance,
+                initialStopLossPrice, currentStopLossPrice, lowestLowSinceEntry);
         return (null, null);
     }
 
@@ -379,7 +449,7 @@ public sealed class TechnicalExecutionEngine
     // the first exit reason or null; optional observations retain all true conditions in the same precedence.
     public static string? GetShortTechnicalOrTimeExitReason(StrategyDefinition strategy, IndicatorSnapshot snapshot, int barsHeld,
         DateTimeOffset sourceTimestamp, DateTimeOffset entryTimestamp, IndicatorSnapshot? previousSnapshot,
-        ICollection<BacktestExitCondition>? observations = null)
+        ICollection<BacktestExitCondition>? observations = null, decimal entryPrice = 0m, decimal stopDistance = 0m)
     {
         var match = new ExitConditionSelection(observations);
         if (barsHeld >= strategy.ExitRules.MinHoldBarsBeforeTechnicalExit)
@@ -399,7 +469,7 @@ public sealed class TechnicalExecutionEngine
                 return match.Reason;
         }
 
-        return CheckTimeExits(strategy, barsHeld, sourceTimestamp, entryTimestamp, match);
+        return CheckTimeExits(strategy, snapshot, barsHeld, sourceTimestamp, entryTimestamp, entryPrice, stopDistance, isShort: true, match);
     }
 
     // Use the same technical and time predicates for the primary reason and reporting.
@@ -407,18 +477,34 @@ public sealed class TechnicalExecutionEngine
         IndicatorSnapshot snapshot, int barsHeld, DateTimeOffset sourceTimestamp,
         DateTimeOffset entrySourceTimestamp, decimal? priceLogSlope = null,
         decimal? volumeLogSlope = null, IndicatorSnapshot? previousSnapshot = null,
-        ICollection<BacktestExitCondition>? observations = null)
+        ICollection<BacktestExitCondition>? observations = null,
+        decimal entryPrice = 0m, decimal stopDistance = 0m)
     {
         var technical = GetTechnicalExitReason(strategy, snapshot, barsHeld,
             priceLogSlope, volumeLogSlope, previousSnapshot, observations);
         if (technical is not null && observations is null) return technical;
-        return CheckTimeExits(strategy, barsHeld, sourceTimestamp, entrySourceTimestamp, new(observations, technical));
+        return CheckTimeExits(strategy, snapshot, barsHeld, sourceTimestamp, entrySourceTimestamp, entryPrice, stopDistance, isShort: false, new(observations, technical));
     }
 
-    // Both directions prefer the bar limit over the elapsed-time limit when both are reached.
-    private static string? CheckTimeExits(StrategyDefinition strategy, int barsHeld, DateTimeOffset sourceTimestamp,
-        DateTimeOffset entryTimestamp, ExitConditionSelection match)
+    // Evaluates stale-trade no-progress exit first (closing laggards below StaleTradeMinProfitR), then absolute bar and elapsed-hour caps.
+    private static string? CheckTimeExits(StrategyDefinition strategy, IndicatorSnapshot snapshot, int barsHeld, DateTimeOffset sourceTimestamp,
+        DateTimeOffset entryTimestamp, decimal entryPrice, decimal stopDistance, bool isShort, ExitConditionSelection match)
     {
+        if (strategy.ExitRules.StaleTradeMaxHoldBars is { } staleBars &&
+            strategy.ExitRules.StaleTradeMinProfitR is { } minProfitR &&
+            barsHeld >= staleBars)
+        {
+            if (entryPrice <= 0m || stopDistance <= 0m)
+                throw new InvalidOperationException("Stale-trade exits require the actual entry fill price and its positive distance to the original protective stop.");
+            var currentProfitR = isShort
+                ? (entryPrice - snapshot.CurrentPrice) / stopDistance
+                : (snapshot.CurrentPrice - entryPrice) / stopDistance;
+            if (currentProfitR < minProfitR &&
+                match.Add("stale_trade_exit", BacktestExitCondition.StaleTradeNoProgress))
+            {
+                return match.Reason;
+            }
+        }
         if (strategy.ExitRules.MaxHoldBars is { } maximum && maximum > 0 && barsHeld >= maximum &&
             match.Add("max_hold_bars", BacktestExitCondition.MaxHoldBars))
             return match.Reason;
@@ -451,21 +537,30 @@ public sealed class TechnicalExecutionEngine
         decimal highestHighSinceEntry)
     {
         RequireSupportedExitPolicy(strategy);
-        var volatilityUnit = strategy.ExitRules.ResolveVolatilityUnit(snapshot);
-        if (!strategy.ExitRules.EnableAtrTrailingStop ||
-            volatilityUnit is not > 0m)
+        if (stopDistance <= 0m)
         {
             return currentStopLossPrice;
         }
 
         var profitR = (highestHighSinceEntry - entryPrice) / stopDistance;
-        if (profitR < strategy.ExitRules.TrailingActivationR)
+        var updatedStop = currentStopLossPrice;
+        if (strategy.ExitRules.BreakevenActivationR is { } beActR && profitR >= beActR)
         {
-            return currentStopLossPrice;
+            var offsetR = strategy.ExitRules.BreakevenOffsetR ?? 0.05m;
+            var breakevenStop = entryPrice + (offsetR * stopDistance);
+            updatedStop = Math.Max(initialStopLossPrice, Math.Max(updatedStop, breakevenStop));
+        }
+
+        var volatilityUnit = strategy.ExitRules.ResolveVolatilityUnit(snapshot);
+        if (!strategy.ExitRules.EnableAtrTrailingStop ||
+            volatilityUnit is not > 0m ||
+            profitR < strategy.ExitRules.TrailingActivationR)
+        {
+            return updatedStop;
         }
 
         var trailingStop = highestHighSinceEntry - (strategy.ExitRules.TrailingStopAtrMultiple * volatilityUnit.Value);
-        return Math.Max(initialStopLossPrice, Math.Max(currentStopLossPrice, trailingStop));
+        return Math.Max(initialStopLossPrice, Math.Max(updatedStop, trailingStop));
     }
 
     /// <summary>
@@ -483,22 +578,30 @@ public sealed class TechnicalExecutionEngine
         decimal lowestLowSinceEntry)
     {
         RequireSupportedExitPolicy(strategy);
-        var volatilityUnit = strategy.ExitRules.ResolveVolatilityUnit(snapshot);
-        if (!strategy.ExitRules.EnableAtrTrailingStop ||
-            volatilityUnit is not > 0m ||
-            stopDistance <= 0m)
+        if (stopDistance <= 0m)
         {
             return currentStopLossPrice;
         }
 
         var profitR = (entryPrice - lowestLowSinceEntry) / stopDistance;
-        if (profitR < strategy.ExitRules.TrailingActivationR)
+        var updatedStop = currentStopLossPrice;
+        if (strategy.ExitRules.BreakevenActivationR is { } beActR && profitR >= beActR)
         {
-            return currentStopLossPrice;
+            var offsetR = strategy.ExitRules.BreakevenOffsetR ?? 0.05m;
+            var breakevenStop = entryPrice - (offsetR * stopDistance);
+            updatedStop = Math.Min(initialStopLossPrice, Math.Min(updatedStop, breakevenStop));
+        }
+
+        var volatilityUnit = strategy.ExitRules.ResolveVolatilityUnit(snapshot);
+        if (!strategy.ExitRules.EnableAtrTrailingStop ||
+            volatilityUnit is not > 0m ||
+            profitR < strategy.ExitRules.TrailingActivationR)
+        {
+            return updatedStop;
         }
 
         var trailingStop = lowestLowSinceEntry + (strategy.ExitRules.TrailingStopAtrMultiple * volatilityUnit.Value);
-        return Math.Min(initialStopLossPrice, Math.Min(currentStopLossPrice, trailingStop));
+        return Math.Min(initialStopLossPrice, Math.Min(updatedStop, trailingStop));
     }
 
     // Observe true long technical predicates only after the configured minimum holding period.
@@ -525,6 +628,31 @@ public sealed class TechnicalExecutionEngine
                 (previousSnapshot is { Ema20: { } previousEma20 } && previousSnapshot.CurrentPrice < previousEma20)) &&
             match.Add("technical_exit_below_ema20", BacktestExitCondition.CloseBelowEma20))
             return match.Reason;
+
+        // Institutional 10-week (50-SMA) floor exit (PDF Figure 6): triggers on a heavy-volume break below SMA50 (today's
+        // volume >= Sma50ExitMinVolumeVs50DayAverage x the prior 50 sessions' mean volume) or on 2 consecutive closes below
+        // SMA50 when confirmed exit is enabled. Without 50 earlier sessions the heavy-volume test cannot pass.
+        if (strategy.ExitRules.ExitOnCloseBelowSma50 &&
+            snapshot.Sma50 is { } sma50 &&
+            snapshot.CurrentPrice < sma50)
+        {
+            var heavyVolumeBreak = strategy.ExitRules.Sma50ExitMinVolumeVs50DayAverage is { } minVolumeRatio &&
+                snapshot.AverageVolume50 is { } averageVolume50 &&
+                averageVolume50 > 0m &&
+                snapshot.CurrentVolume >= minVolumeRatio * averageVolume50;
+            var confirmedBreak = !strategy.ExitRules.RequireConfirmedSma50Exit ||
+                (previousSnapshot is { Sma50: { } prevSma50 } && previousSnapshot.CurrentPrice < prevSma50);
+            if (strategy.ExitRules.Sma50ExitMinVolumeVs50DayAverage is not null && !strategy.ExitRules.RequireConfirmedSma50Exit)
+            {
+                if (heavyVolumeBreak && match.Add("technical_exit_below_sma50_heavy_volume", BacktestExitCondition.CloseBelowSma50))
+                    return match.Reason;
+            }
+            else if ((heavyVolumeBreak || confirmedBreak) &&
+                match.Add(heavyVolumeBreak ? "technical_exit_below_sma50_heavy_volume" : "technical_exit_below_sma50", BacktestExitCondition.CloseBelowSma50))
+            {
+                return match.Reason;
+            }
+        }
 
         // If confirmed VWAP failure is enabled, a single close below VWAP is only a warning.
         // The caller should use ShouldExitLongOnConfirmedVwapFailure before evaluating standard exits.

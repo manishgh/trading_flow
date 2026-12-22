@@ -41,7 +41,8 @@ public sealed partial class LiveRunner
     }
 
     // Evaluates technical, time, pre-earnings, and continuous adverse-news reversal exits for a run-owned open long or
-    // short position and updates protective broker trailing stops (raising sell stops for longs; lowering buy stops for shorts).
+    // short position and raises a long position's protective broker stop when trailing or break-even protection tightens.
+    // Short strategies with moving stops are refused before the run starts, so a short position's stop is never moved.
     private async Task<bool> TrySubmitTechnicalExitAsync(
         BacktestRunConfig run,
         StrategyDefinition strategy,
@@ -130,9 +131,11 @@ public sealed partial class LiveRunner
             return false;
         }
 
+        var usesProgressRisk = TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy);
+        // A limit is an instruction, not evidence of the original fill used for a progress exit.
         var entryPrice = position.EntryPrice > 0
             ? position.EntryPrice
-            : entryState.FillPrice ?? entryIntent.LimitPrice ?? 0m;
+            : entryState.FillPrice ?? (usesProgressRisk ? 0m : entryIntent.LimitPrice ?? 0m);
         if (entryPrice <= 0)
         {
             logger.LogWarning(
@@ -143,7 +146,14 @@ public sealed partial class LiveRunner
         }
 
         var entryTimestamp = entryState.BrokerTimestampUtc ?? entryIntent.CreatedAtUtc;
-        var entryIndex = FindFirstBarIndexAtOrAfter(executionBars, entryTimestamp);
+        if (usesProgressRisk && (entryState.BrokerTimestampUtc is null || entryIntent.StopPrice is not > 0m))
+        {
+            logger.LogWarning("Cannot evaluate progress-based exits for {Ticker}; the broker entry fill time or original protective stop is missing.", ticker);
+            return false;
+        }
+        var entryIndex = usesProgressRisk
+            ? TechnicalExecutionEngine.FindProgressEntryIndex(strategy, executionBars, entryTimestamp)
+            : FindFirstBarIndexAtOrAfter(executionBars, entryTimestamp);
         if (entryIndex >= executionBars.Count)
         {
             // Even when filled on the current still-open session bar, honor pre-earnings and continuous adverse-news reversal exits immediately.
@@ -230,6 +240,7 @@ public sealed partial class LiveRunner
             initialStopLossPrice,
             takeProfitPrice,
             stopDistance,
+            FilledAtSessionOpen(strategy, entryTimestamp, schedules),
             ref currentStopLossPrice);
 
         if (exitReason is null &&
@@ -265,16 +276,19 @@ public sealed partial class LiveRunner
 
         if (exitReason is null)
         {
-            await TryUpdateBrokerTrailingStopAsync(
-                strategy,
-                ticker,
-                isShort,
-                ownedPosition.PositionGenerationEventId,
-                openOrders,
-                initialStopLossPrice,
-                currentStopLossPrice,
-                cancellationToken,
-                progress);
+            if (!isShort)
+            {
+                await TryUpdateBrokerTrailingStopAsync(
+                    strategy,
+                    ticker,
+                    ownedPosition.PositionGenerationEventId,
+                    entryIntent.ClientOrderId,
+                    openOrders,
+                    initialStopLossPrice,
+                    currentStopLossPrice,
+                    cancellationToken,
+                    progress);
+            }
 
             return false;
         }
@@ -295,8 +309,9 @@ public sealed partial class LiveRunner
     }
 
     // Walks completed execution bars since entry for either a long or short open position, updating the trailing stop
-    // watermark and returning the first triggered stop, target, technical, or time exit.
-    private (string? ExitReason, decimal? ExitPrice, DateTimeOffset SignalTimestamp) EvaluateOpenPositionExits(
+    // watermark and returning the first triggered stop, target, technical, or time exit. The fill day's high or low
+    // seeds the breakeven watermark only when fillDayCountsTowardProgress says the fill happened at the session open.
+    internal (string? ExitReason, decimal? ExitPrice, DateTimeOffset SignalTimestamp) EvaluateOpenPositionExits(
         StrategyDefinition strategy,
         bool isShort,
         IReadOnlyList<OhlcvBar> executionBars,
@@ -307,9 +322,14 @@ public sealed partial class LiveRunner
         decimal initialStopLossPrice,
         decimal takeProfitPrice,
         decimal stopDistance,
+        bool fillDayCountsTowardProgress,
         ref decimal currentStopLossPrice)
     {
-        var exitStartIndex = TimeframeParser.IsDailyOrHigher(strategy.Execution.Timeframe) ||
+        var dailyProgressRules = TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy) &&
+            TimeframeParser.IsDailyOrHigher(strategy.Execution.Timeframe);
+        var exitStartIndex = dailyProgressRules
+            ? (strategy.ExitRules.CheckExitsFromFillDay ? entryIndex : entryIndex + 1)
+            : TimeframeParser.IsDailyOrHigher(strategy.Execution.Timeframe) ||
             !strategy.ExitRules.AllowSameBarStopTarget
             ? entryIndex + 1
             : entryIndex;
@@ -317,11 +337,27 @@ public sealed partial class LiveRunner
         if (isShort)
         {
             var lowestLowSinceEntry = entryPrice;
+            if (dailyProgressRules && strategy.ExitRules.BreakevenActivationR is not null && exitStartIndex > entryIndex &&
+                fillDayCountsTowardProgress)
+            {
+                lowestLowSinceEntry = Math.Min(entryPrice, executionBars[entryIndex].Low);
+                currentStopLossPrice = _technicalExecutionEngine.CalculateEffectiveShortStopLoss(strategy, executionSnapshots[entryIndex],
+                    entryPrice, stopDistance, initialStopLossPrice, currentStopLossPrice, lowestLowSinceEntry);
+            }
             for (var index = exitStartIndex; index < executionBars.Count; index++)
             {
                 var bar = executionBars[index];
                 var snapshot = executionSnapshots[index];
                 var previousSnapshot = index > 0 ? executionSnapshots[index - 1] : null;
+                if (strategy.ExitRules.BreakevenActivationR is not null)
+                {
+                    var barsHeld = dailyProgressRules ? index - exitStartIndex + 1 : index - entryIndex;
+                    var (price, reason) = _technicalExecutionEngine.EvaluateShortBarForExit(strategy, bar, snapshot,
+                        entryPrice, initialStopLossPrice, takeProfitPrice, entryTimestamp, stopDistance, barsHeld,
+                        ref currentStopLossPrice, ref lowestLowSinceEntry, previousSnapshot);
+                    if (reason is not null) return (reason, price, bar.Timestamp);
+                    continue;
+                }
                 currentStopLossPrice = _technicalExecutionEngine.CalculateEffectiveShortStopLoss(
                     strategy,
                     snapshot,
@@ -345,10 +381,12 @@ public sealed partial class LiveRunner
                 var shortReason = TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(
                     strategy,
                     snapshot,
-                    index - entryIndex,
+                    dailyProgressRules ? index - exitStartIndex + 1 : index - entryIndex,
                     bar.Timestamp,
                     entryTimestamp,
-                    previousSnapshot);
+                    previousSnapshot,
+                    entryPrice: entryPrice,
+                    stopDistance: stopDistance);
                 if (shortReason is not null)
                 {
                     return (shortReason, bar.Close, bar.Timestamp);
@@ -361,6 +399,13 @@ public sealed partial class LiveRunner
         }
 
         var highestHighSinceEntry = entryPrice;
+        if (dailyProgressRules && strategy.ExitRules.BreakevenActivationR is not null && exitStartIndex > entryIndex &&
+                fillDayCountsTowardProgress)
+        {
+            highestHighSinceEntry = Math.Max(entryPrice, executionBars[entryIndex].High);
+            currentStopLossPrice = _technicalExecutionEngine.CalculateEffectiveStopLoss(strategy, executionSnapshots[entryIndex],
+                entryPrice, stopDistance, initialStopLossPrice, currentStopLossPrice, highestHighSinceEntry);
+        }
         for (var index = exitStartIndex; index < executionBars.Count; index++)
         {
             var exitPriceLogTrend = TechnicalExecutionEngine.ComputeLogTrend(
@@ -397,7 +442,7 @@ public sealed partial class LiveRunner
                 takeProfitPrice,
                 entryTimestamp,
                 stopDistance,
-                index - entryIndex,
+                dailyProgressRules ? index - exitStartIndex + 1 : index - entryIndex,
                 ref currentStopLossPrice,
                 ref highestHighSinceEntry,
                 exitPriceLogTrend?.Slope,
@@ -806,42 +851,38 @@ public sealed partial class LiveRunner
         return true;
     }
 
-    // Updates run-owned protective broker stop legs when ATR/MTR trailing stop tightens beyond $0.01:
-    // raises sell stops for long positions and lowers buy stops for short positions, never loosening past initialStopLossPrice.
+    // Raises a long position's run-owned protective sell stops when ATR/MTR or break-even protection has tightened
+    // above the initial stop and above the current broker stop by more than $0.01. Never lowers a stop. A sell stop for
+    // this ticker that this position does not own is left alone and logged once per broker order, so a missed stop move
+    // is visible without repeating on every poll.
     private async Task TryUpdateBrokerTrailingStopAsync(
         StrategyDefinition strategy,
         string ticker,
-        bool isShort,
         long positionGenerationEventId,
+        string positionEntryClientOrderId,
         IReadOnlyCollection<ActiveBrokerOrder> openOrders,
         decimal initialStopLossPrice,
         decimal calculatedStopLossPrice,
         CancellationToken cancellationToken,
         IProgress<string>? progress)
     {
-        var tightenedFromInitial = isShort
-            ? calculatedStopLossPrice < initialStopLossPrice
-            : calculatedStopLossPrice > initialStopLossPrice;
         if (_brokerClient is null ||
             _orderIntents is null ||
-            !strategy.ExitRules.EnableAtrTrailingStop ||
+            (!strategy.ExitRules.EnableAtrTrailingStop && strategy.ExitRules.BreakevenActivationR is null) ||
             calculatedStopLossPrice <= 0m ||
-            !tightenedFromInitial ||
+            calculatedStopLossPrice <= initialStopLossPrice ||
             positionGenerationEventId <= 0)
         {
             return;
         }
 
-        var expectedStopSide = isShort ? "buy" : "sell";
         var candidateStopOrders = openOrders
             .Where(order =>
                 order.Ticker.Equals(ticker, StringComparison.OrdinalIgnoreCase) &&
-                order.Side.Equals(expectedStopSide, StringComparison.OrdinalIgnoreCase) &&
+                order.Side.Equals("sell", StringComparison.OrdinalIgnoreCase) &&
                 order.OrderType is "stop" or "stop_limit" &&
                 order.StopPrice is not null &&
-                (isShort
-                    ? calculatedStopLossPrice < order.StopPrice.Value - 0.01m
-                    : calculatedStopLossPrice > order.StopPrice.Value + 0.01m))
+                calculatedStopLossPrice > order.StopPrice.Value + 0.01m)
             .OrderByDescending(order => order.CreatedAt)
             .ToArray();
         if (candidateStopOrders.Length == 0)
@@ -849,18 +890,32 @@ public sealed partial class LiveRunner
             return;
         }
 
-        var stopOrders = new List<ActiveBrokerOrder>();
+        var stopOrders = new List<(ActiveBrokerOrder Order, string OwnerClientOrderId)>();
         foreach (var candidate in candidateStopOrders)
         {
-            var owner = await _orderIntents.GetByClientOrderIdAsync(
-                candidate.ParentClientOrderId ?? candidate.ClientOrderId,
-                cancellationToken);
-            if (owner is not null &&
-                owner.Kind == OrderIntentKind.ProtectiveStop &&
-                owner.PositionGenerationEventId == positionGenerationEventId)
+            var ownerClientOrderId = await ResolveMovableStopOwnerAsync(
+                candidate, positionEntryClientOrderId, positionGenerationEventId, cancellationToken);
+            if (ownerClientOrderId is null)
             {
-                stopOrders.Add(candidate);
+                if (!_reportedUnownedStops.TryAdd(candidate.OrderId, 0))
+                {
+                    continue;
+                }
+
+                logger.LogWarning(
+                    "Left sell stop {BrokerOrderId} ({ClientOrderId}) for {Ticker} {StrategyName} unchanged: it does not belong to this position's entry {EntryClientOrderId} or position generation {PositionGenerationEventId}. CalculatedStop={StopLossPrice} BrokerStop={BrokerStopPrice}",
+                    candidate.OrderId,
+                    candidate.ClientOrderId,
+                    ticker,
+                    strategy.StrategyName,
+                    positionEntryClientOrderId,
+                    positionGenerationEventId,
+                    calculatedStopLossPrice,
+                    candidate.StopPrice);
+                continue;
             }
+
+            stopOrders.Add((candidate, ownerClientOrderId));
         }
         if (stopOrders.Count == 0)
         {
@@ -873,12 +928,13 @@ public sealed partial class LiveRunner
                 "Trailing-stop replacement requires the common order command service.");
         }
 
-        var replacementReason = isShort ? "atr_trailing_stop_lower" : "atr_trailing_stop_raise";
-        foreach (var stopOrder in stopOrders)
+        var stopKind = strategy.ExitRules.EnableAtrTrailingStop ? "atr_trailing_stop" : "breakeven_stop";
+        var replacementReason = $"{stopKind}_raise";
+        foreach (var (stopOrder, ownerClientOrderId) in stopOrders)
         {
             await _orderSubmissionService.ReplaceProtectiveStopAsync(
                 new ProtectiveStopReplacementSubmission(
-                    stopOrder.ParentClientOrderId ?? stopOrder.ClientOrderId,
+                    ownerClientOrderId,
                     stopOrder.OrderId,
                     ticker,
                     calculatedStopLossPrice,
@@ -888,15 +944,73 @@ public sealed partial class LiveRunner
                 cancellationToken);
         }
 
-        var actionVerb = isShort ? "Lowered" : "Raised";
         logger.LogInformation(
-            "{ActionVerb} {StopCount} trailing stop tranche(s) for {Ticker} {StrategyName}. NewStop={StopLossPrice}",
-            actionVerb,
+            "Raised {StopCount} protective stop tranche(s) for {Ticker} {StrategyName}. NewStop={StopLossPrice} Reason={Reason}",
             stopOrders.Count,
             ticker,
             strategy.StrategyName,
-            calculatedStopLossPrice);
-        progress?.Report($"{actionVerb} trailing stop for {ticker} to {calculatedStopLossPrice:0.00}.");
+            calculatedStopLossPrice,
+            replacementReason);
+        progress?.Report($"Raised protective stop for {ticker} to {calculatedStopLossPrice:0.00}.");
+    }
+
+    // Returns the client order ID of the order intent that owns a broker stop this position may move, or null.
+    // Two owners qualify: the exact entry order that opened this position (paper entries carry their stop as an
+    // attached leg), or a separately placed protective stop recorded for the same position generation.
+    // The broker reports a stop's owner in one of three ways:
+    //  - as a leg nested under its entry order, carrying the entry's client order ID as its parent;
+    //  - as a stand-alone order whose client order ID is the protective-stop intent's own ID;
+    //  - as a stand-alone order created by an earlier verified replacement, whose client order ID is that
+    //    replacement's ID; the replacement record names the original owner, so the stop keeps moving after its first move.
+    // The shared replacement service re-verifies ownership against the live broker order before any change is sent.
+    private async Task<string?> ResolveMovableStopOwnerAsync(
+        ActiveBrokerOrder candidate,
+        string positionEntryClientOrderId,
+        long positionGenerationEventId,
+        CancellationToken cancellationToken)
+    {
+        var ownerClientOrderId = candidate.ParentClientOrderId;
+        if (String.IsNullOrWhiteSpace(ownerClientOrderId))
+        {
+            var replacement = _stopReplacements is null
+                ? null
+                : await _stopReplacements.GetVerifiedByReplacementClientOrderIdAsync(candidate.ClientOrderId, cancellationToken);
+            ownerClientOrderId = replacement?.OwnerClientOrderId ?? candidate.ClientOrderId;
+        }
+
+        if (ownerClientOrderId.Equals(positionEntryClientOrderId, StringComparison.Ordinal))
+        {
+            return ownerClientOrderId;
+        }
+
+        var owner = await _orderIntents!.GetByClientOrderIdAsync(ownerClientOrderId, cancellationToken);
+        return owner is not null &&
+            owner.Kind == OrderIntentKind.ProtectiveStop &&
+            owner.PositionGenerationEventId == positionGenerationEventId
+            ? ownerClientOrderId
+            : null;
+    }
+
+    // Replay fills daily entries in the opening five-minute bar, so the whole fill-day range happens after its
+    // fill. A paper fill later in the session did not hold the earlier part of that range. Only a fill inside the
+    // opening five minutes may count the fill day's high or low toward breakeven; an unknown schedule counts as late.
+    internal static bool FilledAtSessionOpen(
+        StrategyDefinition strategy,
+        DateTimeOffset fillTimestampUtc,
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(strategy.Session.ExchangeTimezone);
+        var localFill = TimeZoneInfo.ConvertTime(fillTimestampUtc, zone);
+        var sessionDate = DateOnly.FromDateTime(localFill.DateTime);
+        if (schedules is null ||
+            !schedules.TryGetValue(sessionDate, out var schedule) ||
+            !schedule.IsTradingDay)
+        {
+            return false;
+        }
+
+        var fillTime = TimeOnly.FromDateTime(localFill.DateTime);
+        return fillTime >= schedule.RegularOpen && fillTime < schedule.RegularOpen.AddMinutes(5);
     }
 
     // Resolves short broker position direction from explicit Side or signed Qty.

@@ -996,6 +996,7 @@ public sealed partial class BacktestRunner
         }
 
         execution.Complete(accounting?.AllowOpenAtCutoff == true ? accounting.CutoffUtc : null);
+        RequireMatchingProgressExitFillBasis(candidates, resolveStrategy, execution.PortfolioFills);
         // Native failed executions are already admitted orders, and remain separate from admission rejections.
         foreach (var failure in accounting is null ? execution.Failures : Array.Empty<BacktestExecutionFailure>())
         {
@@ -1024,6 +1025,22 @@ public sealed partial class BacktestRunner
                 .Where(pair => pair.Value > 0)
                 .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal)
         };
+    }
+
+    // A precomputed progress exit is credible only when its assumed entry price and session match every actual portfolio
+    // entry fill. Reject the result before publishing whenever later fills or quantity-based costs changed that basis.
+    internal static void RequireMatchingProgressExitFillBasis(IReadOnlyCollection<BacktestCandidateTrade> candidates,
+        Func<BacktestCandidateTrade, StrategyDefinition> resolveStrategy, IReadOnlyList<BacktestPortfolioFill> fills)
+    {
+        var progressCandidates = candidates.Where(candidate => TechnicalExecutionEngine.UsesOriginalRiskForProgress(resolveStrategy(candidate)))
+            .ToDictionary(candidate => candidate.CandidateId, StringComparer.Ordinal);
+        foreach (var fill in fills)
+        {
+            if (!fill.IsEntry || !progressCandidates.TryGetValue(fill.CandidateId, out var candidate)) continue;
+            var session = ToExchangeDate(candidate.EntryTimestamp, resolveStrategy(candidate).Session.ExchangeTimezone);
+            if (fill.Price != candidate.EntryPrice || fill.SourceSessionDate != session)
+                throw new InvalidDataException($"Progress exit for {candidate.Ticker} candidate {candidate.CandidateId} assumed {candidate.EntryPrice} on {session}; portfolio entry filled at {fill.Price} on {fill.SourceSessionDate}. Actual fill-dependent exits cannot be published from this candidate.");
+        }
     }
 
     /// <summary>Admission refusal of a decision-hour entry whose next trading session is a split ex-date of the stock.</summary>

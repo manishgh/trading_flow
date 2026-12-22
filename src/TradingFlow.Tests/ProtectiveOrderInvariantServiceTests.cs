@@ -544,6 +544,79 @@ public sealed class ProtectiveOrderInvariantServiceTests
         fixture.Submissions.VerifyNoOtherCalls();
     }
 
+    // After TradingFlow moves an entry's stop leg, the broker may list the new stop nested under the entry again or
+    // as a stand-alone order. A stand-alone stop covers the position only when it is exactly the broker order the
+    // latest verified replacement of this entry's stop produced, in the entry's bracket group if one is reported.
+    [Theory]
+    [InlineData("stand-alone verified", true)]
+    [InlineData("nested again", true)]
+    [InlineData("stand-alone, no replacement record", false)]
+    [InlineData("stand-alone, replacement owned by another order", false)]
+    [InlineData("stand-alone, replacement verified a different broker order", false)]
+    [InlineData("stand-alone, replacement not verified", false)]
+    [InlineData("stand-alone, different bracket group", false)]
+    public async Task MovedEntryStop_CoversThePositionOnlyWhenTheVerifiedReplacementNamesIt(string scenario, bool expected)
+    {
+        var fixture = new NativeProtectionFixture("long", "bracket", OrderIntentKind.StrategyEntry);
+        const string movedClientId = "TFR-moved-stop";
+        var moved = fixture.Stop with
+        {
+            OrderId = "moved-stop-broker-id",
+            ClientOrderId = movedClientId,
+            StopPrice = 100.25m,
+            ReplacesOrderId = fixture.Stop.OrderId,
+            ParentClientOrderId = null,
+            ParentOrderId = null,
+            OrderClass = "simple"
+        };
+        var replacement = new ProtectiveStopReplacementRecord
+        {
+            OwnerClientOrderId = "entry-client-id",
+            ReplacementClientOrderId = movedClientId,
+            VerifiedBrokerOrderId = moved.OrderId,
+            State = ProtectiveStopReplacementState.Verified
+        };
+        switch (scenario)
+        {
+            case "nested again":
+                moved = moved with
+                {
+                    ParentClientOrderId = "entry-client-id",
+                    ParentOrderId = "entry-broker-id",
+                    OrderClass = "bracket"
+                };
+                fixture.Parent = fixture.Parent with { NestedLegOrderIds = [moved.OrderId, "native-target-broker-id"] };
+                break;
+            case "stand-alone, no replacement record":
+                replacement = null;
+                break;
+            case "stand-alone, replacement owned by another order":
+                replacement.OwnerClientOrderId = "other-entry-client-id";
+                break;
+            case "stand-alone, replacement verified a different broker order":
+                replacement.VerifiedBrokerOrderId = "older-stop-broker-id";
+                break;
+            case "stand-alone, replacement not verified":
+                replacement.State = ProtectiveStopReplacementState.Pending;
+                break;
+            case "stand-alone, different bracket group":
+                moved = moved with { GroupId = "different-group" };
+                break;
+        }
+        fixture.Replacements.Setup(repository => repository.GetVerifiedByReplacementClientOrderIdAsync(
+                movedClientId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(replacement);
+
+        Assert.Equal(expected, await fixture.Service.HasVerifiedCoverageAsync(
+            fixture.Broker.Object, "paper-account", fixture.Position, [moved]));
+        if (expected)
+        {
+            Assert.Empty(await fixture.Service.EnsureAsync(
+                fixture.Broker.Object, "paper-account", [fixture.Position], [moved]));
+            fixture.Submissions.VerifyNoOtherCalls();
+        }
+    }
+
     // Release depends on the current account, same generation, and one executable closing leg.
     [Theory]
     [InlineData("account")]
@@ -1053,6 +1126,7 @@ public sealed class ProtectiveOrderInvariantServiceTests
         public OrderStateSnapshot ParentState { get; set; }
         public Mock<IBrokerClient> Broker { get; } = new(MockBehavior.Strict);
         public Mock<IOrderSubmissionService> Submissions { get; } = new(MockBehavior.Strict);
+        public Mock<IProtectiveStopReplacementRepository> Replacements { get; } = new();
         public ProtectiveOrderInvariantService Service { get; }
 
         // Build a mutually consistent journal, ledger and pair of nested broker orders.
@@ -1111,7 +1185,7 @@ public sealed class ProtectiveOrderInvariantServiceTests
             orderEvents.Setup(repository => repository.GetCurrentAsync(parentClientId, It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => ParentState);
             Service = CreateService(intents.Object, positions.Object, Submissions.Object,
-                new EmptyMarketDataProvider(), now, orderEvents.Object);
+                new EmptyMarketDataProvider(), now, orderEvents.Object, Replacements.Object);
         }
     }
 
@@ -1121,7 +1195,8 @@ public sealed class ProtectiveOrderInvariantServiceTests
         IOrderSubmissionService submissions,
         IMarketDataProvider marketData,
         DateTimeOffset now,
-        IOrderEventRepository? orderEvents = null)
+        IOrderEventRepository? orderEvents = null,
+        IProtectiveStopReplacementRepository? stopReplacements = null)
     {
         var run = new ProductionRun
         {
@@ -1142,7 +1217,8 @@ public sealed class ProtectiveOrderInvariantServiceTests
             new ProtectiveOrderOptions(1.5m),
             new ReconciliationRunContext(run),
             new FixedTimeProvider(now),
-            NullLogger<ProtectiveOrderInvariantService>.Instance);
+            NullLogger<ProtectiveOrderInvariantService>.Instance,
+            stopReplacements: stopReplacements);
     }
 
     private static PositionLedgerSnapshot Snapshot(

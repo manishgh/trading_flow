@@ -454,10 +454,9 @@ public sealed partial class LiveRunner
                     ? $"{strategy.Regime.EvidenceRule}:{now:O}"
                     : $"not-required:{now:O}",
                 now,
-                // The VIX reading is recorded only for strategies with VIX sizing, so other strategies' evidence is unchanged.
-                regimeDecision.Vix is not { } vixReading
-                    ? JsonSerializer.Serialize(new { eligible = regimeOn, strategy.Regime, regimeRejection })
-                    : JsonSerializer.Serialize(new { eligible = regimeOn, strategy.Regime, regimeRejection, vix = vixReading, regimeDecision.RiskScale }));
+                // The VIX reading and the market traffic light (with the risk scale they set) are recorded only for
+                // strategies that use them, so other strategies' evidence is unchanged.
+                SerializeRegimeEvidence(strategy, regimeOn, regimeRejection, regimeDecision));
             var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(
                 strategy.StrategyId,
                 strategy.Timeframe,
@@ -1293,9 +1292,11 @@ public sealed partial class LiveRunner
         CancellationToken cancellationToken,
         IProgress<string>? progress)
     {
-        // Enforce the shared opening-gap chase/adverse guard against a fresh live warm market price before reserving cash or slots.
-        // Fails closed when a strategy enables opening-gap guards but no price newer than the completed trigger bar has arrived yet.
-        if (strategy.Execution.MaxChaseOpenGapR is not null || strategy.Execution.MaxAdverseOpenGapR is not null)
+        // Enforce the shared opening-gap chase/adverse guard and the setup's pivot-extension / stop-width caps against a fresh
+        // live warm market price before reserving cash or slots. Fails closed when a strategy enables either check but no
+        // price newer than the completed trigger bar has arrived yet.
+        if (strategy.Execution.MaxChaseOpenGapR is not null || strategy.Execution.MaxAdverseOpenGapR is not null ||
+            OpeningGapEntryGuard.HasFillCaps(strategy))
         {
             var triggerBarEndUtc = lastSnapshot.Timestamp.Add(TimeframeParser.Parse(strategy.Execution.Timeframe)).ToUniversalTime();
             if (liveMarketPriceTimestampUtc is null || liveMarketPriceTimestampUtc.Value.ToUniversalTime() <= triggerBarEndUtc)
@@ -1319,12 +1320,19 @@ public sealed partial class LiveRunner
                     ? canonicalOrderPlan.InitialStopPrice - canonicalOrderPlan.TriggerReferencePrice
                     : canonicalOrderPlan.TriggerReferencePrice - canonicalOrderPlan.InitialStopPrice)
                 : canonicalOrderPlan.TriggerReferencePrice;
-            if (OpeningGapEntryGuard.GetRejectionReason(
+            var entryPriceRejection = OpeningGapEntryGuard.GetRejectionReason(
                     strategy.Execution,
                     isShortPlan,
                     canonicalOrderPlan.TriggerReferencePrice,
                     liveMarketPrice,
-                    plannedStopDistance) is { } openingGapRejection)
+                    plannedStopDistance) ??
+                OpeningGapEntryGuard.GetFillCapRejectionReason(
+                    strategy,
+                    isShortPlan,
+                    orderSignal.SetupPivotPrice,
+                    liveMarketPrice,
+                    canonicalOrderPlan.InitialStopPrice);
+            if (entryPriceRejection is { } openingGapRejection)
             {
                 logger.LogWarning("Live entry rejected by opening-gap guard for {Ticker} {StrategyName}: {Reason}", ticker, strategy.StrategyName, openingGapRejection);
                 progress?.Report($"Skipped {ticker}: {openingGapRejection}");
@@ -1692,4 +1700,24 @@ public sealed partial class LiveRunner
         run.Execution.OrderExpiration.Equals("day", StringComparison.OrdinalIgnoreCase)
             ? "day"
             : "gtc";
+
+    // Regime evidence JSON for a paper decision: the base fields, plus the VIX reading or the SPY/QQQ traffic-light
+    // snapshots and the resulting risk scale when the strategy's regime produced them (a Yellow light halves risk).
+    private static string SerializeRegimeEvidence(
+        StrategyDefinition strategy, bool regimeOn, string? regimeRejection, RegimeEntryDecision regimeDecision)
+    {
+        if (regimeDecision.Vix is { } vixReading)
+            return JsonSerializer.Serialize(new { eligible = regimeOn, strategy.Regime, regimeRejection, vix = vixReading, regimeDecision.RiskScale });
+        if (regimeDecision.TrafficLight is not null || regimeDecision.NasdaqTrafficLight is not null)
+            return JsonSerializer.Serialize(new
+            {
+                eligible = regimeOn,
+                strategy.Regime,
+                regimeRejection,
+                trafficLight = regimeDecision.TrafficLight,
+                nasdaqTrafficLight = regimeDecision.NasdaqTrafficLight,
+                regimeDecision.RiskScale
+            });
+        return JsonSerializer.Serialize(new { eligible = regimeOn, strategy.Regime, regimeRejection });
+    }
 }

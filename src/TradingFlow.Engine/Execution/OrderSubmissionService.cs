@@ -2090,6 +2090,7 @@ public sealed class OrderSubmissionService : IOrderSubmissionService
                 expectedCurrent: null);
             await MarkProtectiveReplacementVerifiedAsync(
                 command,
+                owner,
                 lease.LeaseToken,
                 verifiedAdoption,
                 predecessorBrokerOrderId,
@@ -2113,6 +2114,7 @@ public sealed class OrderSubmissionService : IOrderSubmissionService
         {
             await MarkProtectiveReplacementVerifiedAsync(
                 command,
+                owner,
                 lease.LeaseToken,
                 current,
                 predecessorBrokerOrderId,
@@ -2177,6 +2179,7 @@ public sealed class OrderSubmissionService : IOrderSubmissionService
             current);
         await MarkProtectiveReplacementVerifiedAsync(
             command,
+            owner,
             lease.LeaseToken,
             verified,
             predecessorBrokerOrderId,
@@ -2184,15 +2187,21 @@ public sealed class OrderSubmissionService : IOrderSubmissionService
         return verified;
     }
 
+    // Marks the replacement command verified. A separately placed stop's own order history follows the
+    // successor broker order, so that history gains a replacement event. A stop leg attached to an entry
+    // order belongs to the entry, whose history describes the filled entry order and must not be rewritten;
+    // the verified replacement command alone records the predecessor and successor stop IDs.
     private async Task MarkProtectiveReplacementVerifiedAsync(
         ProtectiveStopReplacementRecord command,
+        OrderIntentRecord owner,
         Guid leaseToken,
         ActiveBrokerOrder verified,
         string predecessorBrokerOrderId,
         CancellationToken cancellationToken)
     {
         var verifiedAtUtc = timeProvider.GetUtcNow().ToUniversalTime();
-        var lifecycleTransition = verified.OrderId.Equals(predecessorBrokerOrderId, StringComparison.Ordinal)
+        var lifecycleTransition = verified.OrderId.Equals(predecessorBrokerOrderId, StringComparison.Ordinal) ||
+            !ProtectiveStopOwnership.OwnerHistoryFollowsStop(owner)
             ? null
             : new BrokerOrderReplacementTransition(
                 command.OwnerClientOrderId,
@@ -2245,6 +2254,7 @@ public sealed class OrderSubmissionService : IOrderSubmissionService
                 expectedCurrent: null);
             await RecordProtectiveReplacementLifecycleAsync(
                 command,
+                owner,
                 verified,
                 timeProvider.GetUtcNow().ToUniversalTime(),
                 cancellationToken);
@@ -2260,19 +2270,24 @@ public sealed class OrderSubmissionService : IOrderSubmissionService
             command.StopPrice);
         await RecordProtectiveReplacementLifecycleAsync(
             command,
+            owner,
             owned,
             timeProvider.GetUtcNow().ToUniversalTime(),
             cancellationToken);
         return owned;
     }
 
+    // Re-records an already verified replacement in the owner's order history, for the same owners as
+    // MarkProtectiveReplacementVerifiedAsync: never for an entry order that owns an attached stop leg.
     private async Task RecordProtectiveReplacementLifecycleAsync(
         ProtectiveStopReplacementRecord command,
+        OrderIntentRecord owner,
         ActiveBrokerOrder verified,
         DateTimeOffset localTimestampUtc,
         CancellationToken cancellationToken)
     {
-        if (verified.OrderId.Equals(command.BrokerOrderId, StringComparison.Ordinal))
+        if (verified.OrderId.Equals(command.BrokerOrderId, StringComparison.Ordinal) ||
+            !ProtectiveStopOwnership.OwnerHistoryFollowsStop(owner))
         {
             return;
         }

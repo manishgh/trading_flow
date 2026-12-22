@@ -75,6 +75,7 @@ public static class SignalStudyOutcomes
             (entry.DecisionSchedule is not null || exits.ExitOnEntryFactorAtOrBelow is not null || exits.ExitWhenOffList,
                 "a decision schedule, entry-factor exit or off-list exit"),
             (exits.HasProtectiveStop || exits.HasProfitTarget || exits.EnableAtrTrailingStop, "intrabar stop or target orders"),
+            (TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy), "breakeven or stale-trade exits requiring an original protective stop and entry risk"),
             (exits.EnableConfirmedVwapExit || exits.ExitOnLogPriceFade, "VWAP-confirmation or log-price-fade exits")
         }.Where(item => item.Present).Select(item => item.Name).ToArray();
         if (unsupported.Length > 0)
@@ -198,6 +199,8 @@ public static class SignalStudyOutcomes
     private static (int? ExitIndex, string? Reason) ExitByRule(StrategyDefinition strategy, SignalStudyStock stock, int signalIndex,
         string direction, bool nextOpen)
     {
+        if (TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy))
+            throw new NotSupportedException("The signal study has no original protective stop from which to compute breakeven or stale-trade risk.");
         var first = nextOpen && !strategy.ExitRules.CheckExitsFromFillDay ? signalIndex + 2 : signalIndex + 1;
         var entryStamp = stock.Bars[nextOpen ? signalIndex + 1 : signalIndex].Timestamp;
         var engine = new TechnicalExecutionEngine();

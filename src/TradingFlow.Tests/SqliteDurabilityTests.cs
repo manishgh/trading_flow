@@ -3028,6 +3028,114 @@ public sealed class SqliteDurabilityTests
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // Paper entries carry their protective stop as a leg attached to the entry order, so the filled entry intent (strategy
+    // or operator entry; this seed creates an operator entry) owns
+    // the stop. Moving that leg must verify the replacement command without rewriting the entry's own order history,
+    // which still describes the filled entry order. A second move must also work when the broker then lists the moved
+    // stop as a stand-alone order: the verified replacement chain proves the entry still owns it.
+    [Fact]
+    public async Task ReplaceProtectiveStopAsync_EntryAttachedLeg_MovesTwiceWithoutRewritingEntryHistory()
+    {
+        await using var database = new TemporarySqliteDatabase();
+        var options = database.CreateOptions(withDurabilityInterceptor: true);
+        var factory = new TestDbContextFactory(options);
+        var now = new DateTimeOffset(2026, 7, 21, 15, 0, 0, TimeSpan.Zero);
+        var clock = new MutableTimeProvider(now);
+        var intents = new SqliteOrderIntentRepository(factory, clock);
+        var events = new SqliteOrderEventRepository(factory);
+        await InitializeAsync(options);
+        var entry = await SeedAcknowledgedOrderAsync(
+            intents, events, CreateRun(Guid.NewGuid()), Guid.NewGuid(), "MSFT", "broker-entry", now);
+        Assert.Contains(entry.Kind, new[] { OrderIntentKind.StrategyEntry, OrderIntentKind.OperatorEntry });
+        await events.TransitionAsync(new OrderTransitionRequest(
+            entry.ClientOrderId,
+            OrderState.Acked,
+            OrderState.Filled,
+            "broker_rest",
+            now,
+            BrokerTimestampUtc: now,
+            BrokerOrderId: "broker-entry",
+            FilledQuantity: entry.RequestedQuantity,
+            FillPrice: 100m,
+            PayloadJson: "{\"status\":\"filled\"}"));
+
+        var firstLeg = CreateProtectiveBrokerOrder("broker-stop-leg", "stop-leg-client", "MSFT", 98m, now) with
+        {
+            ParentClientOrderId = entry.ClientOrderId
+        };
+        var firstReplacementClientOrderId = ProtectiveStopReplacementIdFactory.CreateReplacementClientOrderId(
+            ProtectiveStopReplacementIdFactory.Create("paper-account", entry.ClientOrderId, "broker-stop-leg", "MSFT", 99m));
+        var movedOnce = firstLeg with
+        {
+            OrderId = "broker-stop-leg-v2",
+            ClientOrderId = firstReplacementClientOrderId,
+            StopPrice = 99m,
+            UpdatedAt = now.AddSeconds(1),
+            ReplacesOrderId = "broker-stop-leg",
+            ParentClientOrderId = null
+        };
+        var broker = new Mock<IBrokerClient>(MockBehavior.Strict);
+        broker.Setup(client => client.GetAccountSnapshotAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(CreateAccountSnapshot("paper-account", now));
+        broker.Setup(client => client.GetOrderByClientOrderIdAsync(
+                It.Is<string>(value => value.StartsWith("TFR-", StringComparison.Ordinal)),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((ActiveBrokerOrder?)null);
+        broker.SetupSequence(client => client.GetOpenOrdersAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([firstLeg])
+            .ReturnsAsync([movedOnce]);
+        broker.Setup(client => client.ReplaceProtectiveOrderAsync(
+                It.IsAny<BrokerProtectiveOrderReplacement>(),
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync((BrokerProtectiveOrderReplacement replacement, CancellationToken _) =>
+                replacement.BrokerOrderId == "broker-stop-leg"
+                    ? movedOnce
+                    : movedOnce with
+                    {
+                        OrderId = replacement.BrokerOrderId + "-next",
+                        ClientOrderId = replacement.ReplacementClientOrderId,
+                        StopPrice = replacement.StopPrice,
+                        ReplacesOrderId = replacement.BrokerOrderId
+                    });
+        var service = CreateCommandService(
+            intents,
+            events,
+            clock,
+            new SqliteProtectiveStopReplacementRepository(factory, clock));
+
+        var first = await service.ReplaceProtectiveStopAsync(
+            new ProtectiveStopReplacementSubmission(
+                entry.ClientOrderId, "broker-stop-leg", "MSFT", 99m, "breakeven_stop_raise", now),
+            broker.Object,
+            CancellationToken.None);
+        var second = await service.ReplaceProtectiveStopAsync(
+            new ProtectiveStopReplacementSubmission(
+                entry.ClientOrderId, "broker-stop-leg-v2", "MSFT", 100m, "atr_trailing_stop_raise", now.AddMinutes(5)),
+            broker.Object,
+            CancellationToken.None);
+
+        Assert.Equal("broker-stop-leg-v2", first.OrderId);
+        Assert.Equal(99m, first.StopPrice);
+        Assert.Equal("broker-stop-leg-v2-next", second.OrderId);
+        Assert.Equal(100m, second.StopPrice);
+        await using (var verification = new TradingFlowDbContext(options))
+        {
+            var commands = await verification.ProtectiveStopReplacements
+                .AsNoTracking()
+                .OrderBy(command => command.StopPrice)
+                .ToListAsync();
+            Assert.Equal(2, commands.Count);
+            Assert.All(commands, command => Assert.Equal(ProtectiveStopReplacementState.Verified, command.State));
+            Assert.All(commands, command => Assert.Null(command.LastError));
+            Assert.Equal(
+                new[] { "broker-stop-leg-v2", "broker-stop-leg-v2-next" },
+                commands.Select(command => command.VerifiedBrokerOrderId ?? "").ToArray());
+        }
+        var entryState = await events.GetCurrentAsync(entry.ClientOrderId);
+        Assert.Equal(OrderState.Filled, entryState!.State);
+        Assert.Equal("broker-entry", entryState.BrokerOrderId);
+    }
+
     [Fact]
     public async Task ReplaceProtectiveStopAsync_ResponseLost_AdoptsVerifiedBrokerState()
     {

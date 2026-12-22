@@ -74,6 +74,7 @@ public sealed class IndicatorEngine : IIndicatorCalculator
             ? ComputeVolumeEvidence(bars)
             : VolumeEvidenceSeries.Unavailable(bars.Length);
         var vwap = ComputeVwap(bars);
+        var averageVolume50 = ComputePriorAverageVolume50(bars);
 
         var snapshots = new List<IndicatorSnapshot>(bars.Length);
         for (var i = 0; i < bars.Length; i++)
@@ -121,10 +122,30 @@ public sealed class IndicatorEngine : IIndicatorCalculator
                 MarketEvidenceReliability: marketEvidenceReliability,
                 Ema21: standardIndicators.Ema21[i],
                 Mtr14: standardIndicators.Mtr14[i],
-                MaxTr14: standardIndicators.MaxTr14[i]));
+                MaxTr14: standardIndicators.MaxTr14[i],
+                AverageVolume50: averageVolume50[i]));
         }
 
         return snapshots;
+    }
+
+    // Mean volume of the 50 bars before each bar (that bar excluded); null until 50 earlier bars exist.
+    private static decimal?[] ComputePriorAverageVolume50(OhlcvBar[] bars)
+    {
+        var result = new decimal?[bars.Length];
+        var sum = 0m;
+        for (var i = 0; i < bars.Length; i++)
+        {
+            if (i >= 50)
+            {
+                result[i] = sum / 50m;
+                sum -= bars[i - 50].Volume;
+            }
+
+            sum += bars[i].Volume;
+        }
+
+        return result;
     }
 
     private static StandardIndicatorSeries ComputeStandardIndicators(IReadOnlyList<OhlcvBar> bars)

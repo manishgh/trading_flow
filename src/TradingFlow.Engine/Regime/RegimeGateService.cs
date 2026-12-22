@@ -11,7 +11,12 @@ namespace TradingFlow.Engine.Regime;
 /// The live/paper regime decision for one entry: a refusal reason, or the per-trade risk scale the shared order planner
 /// applies (1 = the strategy's normal risk). <paramref name="Vix"/> holds the VIX reading when the rule uses VIX sizing.
 /// </summary>
-public sealed record RegimeEntryDecision(string? Rejection, decimal RiskScale, VixEntryDecision? Vix = null)
+public sealed record RegimeEntryDecision(
+    string? Rejection,
+    decimal RiskScale,
+    VixEntryDecision? Vix = null,
+    MarketTrafficLightSnapshot? TrafficLight = null,
+    MarketTrafficLightSnapshot? NasdaqTrafficLight = null)
 {
     /// <summary>An entry allowed at the strategy's normal risk.</summary>
     public static RegimeEntryDecision Allowed { get; } = new(null, 1m);
@@ -118,17 +123,45 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
     {
         if (!regime.IsActive) return RegimeEntryDecision.Allowed;
         var validBenchmark = VixRegime.FilterTradingDayBars(benchmarkDailyBars, schedules);
-        if (!IsFilteredBenchmarkOn(validBenchmark, regime, decisionTime, schedules))
+        MarketTrafficLightSnapshot? primaryLight = null;
+        MarketTrafficLightSnapshot? nasdaqLight = null;
+        var riskScale = 1m;
+        if (regime.IsMarketTrafficLightRule)
+        {
+            primaryLight = MarketTrafficLightEvaluator.EvaluateAt(
+                regime.BenchmarkSymbol, validBenchmark, regime.SmaPeriod, regime.SlopeLookbackBars,
+                regime.RequireBenchmarkAboveEma21, regime.EffectiveMarketGate, decisionTime, schedules);
+            if (primaryLight.Light == MarketTrafficLightState.Red)
+                return new(MarketTrafficLightEvaluator.MarketRedReason, 0m, TrafficLight: primaryLight);
+            riskScale = primaryLight.RiskScale;
+        }
+        else if (!IsFilteredBenchmarkOn(validBenchmark, regime, decisionTime, schedules))
+        {
             return RegimeEntryDecision.Refused(RegimeCalendar.MarketOffReason);
+        }
+
         if (regime.UsesNasdaqHomeMarket)
         {
             if (listingLookupFailed)
                 return RegimeEntryDecision.Refused(RegimeCalendar.ListingExchangeLookupFailedReason);
             if (String.IsNullOrWhiteSpace(listingExchange))
                 return RegimeEntryDecision.Refused(RegimeCalendar.ListingExchangeUnknownReason);
-            if (listingExchange.Equals(RegimeRules.NasdaqExchange, StringComparison.OrdinalIgnoreCase) &&
-                !IsBenchmarkOn(nasdaqHomeMarketBars ?? [], regime, decisionTime, schedules))
-                return RegimeEntryDecision.Refused(RegimeCalendar.NasdaqMarketOffReason);
+            if (listingExchange.Equals(RegimeRules.NasdaqExchange, StringComparison.OrdinalIgnoreCase))
+            {
+                if (regime.IsMarketTrafficLightRule)
+                {
+                    nasdaqLight = MarketTrafficLightEvaluator.EvaluateAt(
+                        regime.NasdaqListingBenchmark!, nasdaqHomeMarketBars ?? [], regime.SmaPeriod, regime.SlopeLookbackBars,
+                        regime.RequireBenchmarkAboveEma21, regime.EffectiveMarketGate, decisionTime, schedules);
+                    if (nasdaqLight.Light == MarketTrafficLightState.Red)
+                        return new(MarketTrafficLightEvaluator.NasdaqMarketRedReason, 0m, TrafficLight: primaryLight, NasdaqTrafficLight: nasdaqLight);
+                    riskScale = Math.Min(riskScale, nasdaqLight.RiskScale);
+                }
+                else if (!IsBenchmarkOn(nasdaqHomeMarketBars ?? [], regime, decisionTime, schedules))
+                {
+                    return RegimeEntryDecision.Refused(RegimeCalendar.NasdaqMarketOffReason);
+                }
+            }
         }
         if (regime.UsesMarketBreadth)
         {
@@ -138,9 +171,10 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
             if (breadth.PctAboveSma50 < regime.MinMarketBreadthAboveSma50Pct!.Value)
                 return RegimeEntryDecision.Refused(RegimeCalendar.MarketBreadthOffReason);
         }
-        if (!regime.UsesVix) return RegimeEntryDecision.Allowed;
+        if (!regime.UsesVix)
+            return new(null, riskScale, TrafficLight: primaryLight, NasdaqTrafficLight: nasdaqLight);
         var vix = VixRegime.Decide(regime, vixCloses, VixRegime.PreviousSession(validBenchmark, decisionTime));
-        return new(vix.Rejection, vix.Rejection is null ? vix.RiskScale : 0m, vix);
+        return new(vix.Rejection, vix.Rejection is null ? riskScale * vix.RiskScale : 0m, vix, primaryLight, nasdaqLight);
     }
 
     /// <summary>
@@ -162,13 +196,25 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
         IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Universe.MarketBreadthObservation>? marketBreadth = null)
     {
         if (!regime.IsActive) return RegimeEntryDecision.Allowed;
+        // An explicitly configured traffic-light rule cannot bypass the gate with an invalid SMA or benchmark.
+        if (regime.IsMarketTrafficLightRule && (regime.SmaPeriod <= 0 || String.IsNullOrWhiteSpace(regime.BenchmarkSymbol)))
+            return Evaluate(regime, [], now);
         var (scheduleSucceeded, schedules) = await TryLoadRecentSchedulesAsync(provider, now, cancellationToken);
         if (!scheduleSucceeded)
-            return RegimeEntryDecision.Refused(RegimeCalendar.MarketOffReason);
+            return regime.IsMarketTrafficLightRule
+                ? Evaluate(regime, [], now)
+                : RegimeEntryDecision.Refused(RegimeCalendar.MarketOffReason);
 
         var daily = await LoadRegimeBarsAsync(regime, provider, availableIntervals, now, cancellationToken);
         var validDaily = VixRegime.FilterTradingDayBars(daily, schedules);
-        if (!IsFilteredBenchmarkOn(validDaily, regime, now, schedules))
+        if (regime.IsMarketTrafficLightRule)
+        {
+            var light = MarketTrafficLightEvaluator.EvaluateAt(regime.BenchmarkSymbol, validDaily, regime.SmaPeriod,
+                regime.SlopeLookbackBars, regime.RequireBenchmarkAboveEma21, regime.EffectiveMarketGate, now, schedules);
+            if (light.Light == MarketTrafficLightState.Red)
+                return new(MarketTrafficLightEvaluator.MarketRedReason, 0m, TrafficLight: light);
+        }
+        else if (!IsFilteredBenchmarkOn(validDaily, regime, now, schedules))
             return RegimeEntryDecision.Refused(RegimeCalendar.MarketOffReason);
 
         string? exchange = null;
@@ -214,6 +260,13 @@ public sealed class RegimeGateService(IVixCloseSource? vixCloses = null)
         if (schedules is { Count: > 0 } &&
             !VixRegime.HasFreshBenchmarkSession(VixRegime.PreviousSession(validBars, decisionTime), schedules, decisionTime))
             return false;
+        if (regime.IsMarketTrafficLightRule)
+        {
+            var snapshot = MarketTrafficLightEvaluator.EvaluateAt(
+                regime.BenchmarkSymbol, validBars, regime.SmaPeriod, regime.SlopeLookbackBars,
+                regime.RequireBenchmarkAboveEma21, regime.EffectiveMarketGate, decisionTime, schedules);
+            return snapshot.Light != MarketTrafficLightState.Red;
+        }
         return RegimeCalendarBuilder.IsRegimeOnAt(validBars, regime.SmaPeriod, decisionTime, regime.SlopeLookbackBars, regime.IsBearishRule, regime.RequireBenchmarkAboveEma21);
     }
 

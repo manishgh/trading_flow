@@ -348,7 +348,9 @@ public sealed partial class BacktestRunner
     /// <summary>
     /// The longest number of daily sessions a strategy's entry indicators read: SMA200, SMA50 (plus rising or pullback
     /// look-back), EMA21 pullback look-back, Bollinger squeeze/stretch look-back, 20-session opening-range volume
-    /// baseline, confluence EMA, technical factor completed bars (for example 210 for the ETF trend average), or 20.
+    /// baseline, VCP base, O'Neil base search plus prior uptrend (196 by default), the 50-day floor exit's average and
+    /// prior 50-session volume (51), confluence EMA, technical factor completed bars (for example 210 for the ETF trend
+    /// average), or 20.
     /// </summary>
     internal static int LongestIndicatorLookback(StrategyDefinition strategy) => new[]
     {
@@ -370,6 +372,8 @@ public sealed partial class BacktestRunner
         strategy.EntryRules.EnableLowerBollingerStretch ? 20 + Math.Max(0, strategy.EntryRules.ReversionStretchLookbackBars) : 0,
         strategy.EntryRules.OpeningRangeMinutes > 0 ? 21 : 0,
         strategy.EntryRules.VcpContraction is { } vcp ? Math.Max(vcp.BaseLookbackBars, 50) + 1 : 0,
+        strategy.EntryRules.OneilBase is { } oneil ? oneil.RequiredHistoryBars : 0,
+        strategy.ExitRules.ExitOnCloseBelowSma50 ? 51 : 0,
         strategy.Confluence.Enabled ? strategy.Confluence.EmaPeriod : 0,
         strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0,
         20

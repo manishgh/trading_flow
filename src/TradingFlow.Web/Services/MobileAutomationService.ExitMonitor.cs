@@ -14,6 +14,15 @@ namespace TradingFlow.Web.Services;
 // trailing-stop raises. Split into a partial file for readability; behavior is unchanged.
 public sealed partial class MobileAutomationService
 {
+    // Refuses new fill-dependent rules before submitting a mobile entry. The monitor currently records order submission time
+    // and a replaceable displayed stop; it has no authoritative receipt of the actual entry fill session or original stop.
+    internal static void RequireProgressExitEvidenceSupported(StrategyDefinition strategy)
+    {
+        if (TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy))
+            throw new NotSupportedException("Mobile automation cannot apply breakeven or stale-trade exits until it receives the authoritative entry fill and preserves the original protective stop.");
+    }
+
+    // Monitors the broker-owned open position and supplies completed-market decisions through the shared guardian.
     private async Task MonitorExitAsync(
         MutableAutomationSession session,
         BacktestRunConfig runConfig,
@@ -282,6 +291,7 @@ public sealed partial class MobileAutomationService
         await PersistAsync(cancellationToken);
     }
 
+    // Replaces existing broker sell stops only when the shared guardian has calculated a tighter level.
     private async Task TryRaiseBrokerTrailingStopAsync(
         MutableAutomationSession session,
         StrategyDefinition strategy,
@@ -292,7 +302,7 @@ public sealed partial class MobileAutomationService
         CancellationToken cancellationToken)
     {
         var sessionSnapshot = session.ToSnapshot();
-        if (!strategy.ExitRules.EnableAtrTrailingStop ||
+        if ((!strategy.ExitRules.EnableAtrTrailingStop && strategy.ExitRules.BreakevenActivationR is null) ||
             calculatedStopLossPrice <= initialStopLossPrice ||
             calculatedStopLossPrice <= (sessionSnapshot.StopLossPrice ?? initialStopLossPrice) + 0.01m)
         {
@@ -327,7 +337,7 @@ public sealed partial class MobileAutomationService
                     stopOrder.OrderId,
                     session.Ticker,
                     calculatedStopLossPrice,
-                    "atr_trailing_stop_raise",
+                    strategy.ExitRules.EnableAtrTrailingStop ? "atr_trailing_stop_raise" : "breakeven_stop_raise",
                     timeProvider.GetUtcNow().ToUniversalTime()),
                 brokerClient,
                 cancellationToken);

@@ -781,8 +781,10 @@ public sealed class Checkpoint2EarningsAndParityTests
     // 1D — Short Live Broker Trailing Stop & DailyRthFiveMinuteV1 Stepped Stops
     // -------------------------------------------------------------------------
 
+    // The shared replacement command can only raise sell stops, so a short position's buy stop could never be
+    // lowered at the broker. Paper must refuse the strategy at start-up, before any broker or order work.
     [Fact]
-    public async Task LiveRunner_LowersShortBrokerBuyStop_WhenAtrTrailingStopActivates()
+    public async Task LiveRunner_RefusesShortAtrTrailingStop_BeforeAnyBrokerWork()
     {
         var tempDir = CreateTempDirectory();
         try
@@ -930,12 +932,12 @@ public sealed class Checkpoint2EarningsAndParityTests
             {
                 Intervals = ["1d", "5m"]
             };
-            await RunOneLiveIterationAsync(runner, run, [runtimeStrategy]);
+            var refusal = await Assert.ThrowsAsync<NotSupportedException>(() => RunOneLiveIterationAsync(runner, run, [runtimeStrategy]));
 
-            Assert.NotNull(capturedReplace);
-            Assert.Equal("short-stop-leg-1", capturedReplace!.BrokerOrderId);
-            Assert.Equal("atr_trailing_stop_lower", capturedReplace.Reason);
-            Assert.True(capturedReplace.StopPrice < 105m, $"Expected lowered short trailing stop < 105, got {capturedReplace.StopPrice}.");
+            Assert.Contains("short strategy", refusal.Message, StringComparison.Ordinal);
+            Assert.Null(capturedReplace);
+            submissions.VerifyNoOtherCalls();
+            broker.VerifyNoOtherCalls();
         }
         finally
         {

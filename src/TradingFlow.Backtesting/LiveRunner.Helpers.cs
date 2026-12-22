@@ -147,14 +147,6 @@ public sealed partial class LiveRunner
             strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool AllowsShort(StrategyDefinition strategy)
-    {
-        return strategy.EntryRules.EnableShort &&
-            (strategy.Direction.Equals("short", StringComparison.OrdinalIgnoreCase) ||
-             strategy.Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
-             strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase));
-    }
-
     private static string ChoosePrimaryRejection(string longRejection, string shortRejection)
     {
         if (!longRejection.StartsWith("direction_", StringComparison.OrdinalIgnoreCase))

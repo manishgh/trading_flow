@@ -21,14 +21,6 @@ public sealed partial class BacktestRunner
             strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static bool AllowsShort(StrategyDefinition strategy)
-    {
-        return strategy.EntryRules.EnableShort &&
-            (strategy.Direction.Equals("short", StringComparison.OrdinalIgnoreCase) ||
-             strategy.Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
-             strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase));
-    }
-
     private static string ChoosePrimaryRejection(string longRejection, string shortRejection)
     {
         if (!longRejection.StartsWith("direction_", StringComparison.OrdinalIgnoreCase))
@@ -121,8 +113,12 @@ public sealed partial class BacktestRunner
         }
 
         // Approximate trade amount based on portfolio config
+        RequireProgressExitPreconditions(run, strategy);
+        RequireFillCapPreconditions(run, strategy);
         var approximateTradeAmount = run.Portfolio.StartingCapital / run.Portfolio.MaxConcurrentPositions;
-        var entryPrice = TradingFlow.Engine.Risk.DynamicSlippageModel.ApplyLongSlippage(entryBar.Open, relativeVolume, strategy.Execution.SlippageBps, approximateTradeAmount);
+        var entryPrice = TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy)
+            ? ResolveProgressEntryFillPrice(strategy, isShort: false, entryBar.Open)
+            : TradingFlow.Engine.Risk.DynamicSlippageModel.ApplyLongSlippage(entryBar.Open, relativeVolume, strategy.Execution.SlippageBps, approximateTradeAmount);
 
         var initialStopLossPrice = canonicalOrderPlan.InitialStopPrice;
         // The open is unknown when the decision is made, so a kept-gap plan uses only the prior close.
@@ -210,6 +206,10 @@ public sealed partial class BacktestRunner
         }
 
         var technicalEngine = new TradingFlow.Engine.Execution.TechnicalExecutionEngine();
+        var progressDistance = TechnicalExecutionEngine.ResolveProgressRiskDistance(strategy, false, entryPrice,
+            initialStopLossPrice, stopDistance);
+        // A kept gap through the initial stop is handled by the resting stop; disable progress exits when actual fill risk is non-positive.
+        strategy = TechnicalExecutionEngine.WithoutProgressRulesUnlessRiskPositive(strategy, progressDistance);
 
         BacktestPendingExitDecision? pendingExit = null;
         var eligibleBarsHeld = 1;
@@ -256,11 +256,12 @@ public sealed partial class BacktestRunner
             var previousEligibleIndex = FindPreviousValidExecutionBarIndex(bars, i - 1, strategy);
             if (previousEligibleIndex >= entryIndex)
             {
+                RequireTimelyProgressEvidence(strategy, bars[previousEligibleIndex], snapshots[previousEligibleIndex], bar, candidateSessionSchedules);
                 currentStopLossPrice = technicalEngine.CalculateEffectiveStopLoss(
                     strategy,
                     snapshots[previousEligibleIndex],
                     entryPrice,
-                    stopDistance,
+                    progressDistance,
                     initialStopLossPrice,
                     currentStopLossPrice,
                     highestHighSinceEntry);
@@ -284,7 +285,7 @@ public sealed partial class BacktestRunner
                 entryIndex, entryPrice, stopDistance, Math.Max(highestHighSinceEntry, bar.High), barsHeld);
             var strategyWithoutTrailing = strategy with
             {
-                ExitRules = strategy.ExitRules with { EnableAtrTrailingStop = false }
+                ExitRules = strategy.ExitRules with { EnableAtrTrailingStop = false, BreakevenActivationR = null, BreakevenOffsetR = null }
             };
             var previousSnapshot = previousEligibleIndex >= 0 ? snapshots[previousEligibleIndex] : null;
             var (exitPrice, exitReason) = confirmedVwapFailure
@@ -297,7 +298,7 @@ public sealed partial class BacktestRunner
                 initialStopLossPrice,
                 takeProfitPrice,
                 entryTimestamp,
-                stopDistance,
+                progressDistance,
                 barsHeld,
                 ref currentStopLossPrice,
                 ref highestHighSinceEntry,
@@ -383,8 +384,12 @@ public sealed partial class BacktestRunner
         IReadOnlyCollection<CatalystEvent>? tickerCatalysts = null)
     {
         var entryBar = bars[entryIndex];
+        RequireProgressExitPreconditions(run, strategy);
+        RequireFillCapPreconditions(run, strategy);
         var approximateTradeAmount = run.Portfolio.StartingCapital / run.Portfolio.MaxConcurrentPositions;
-        var entryPrice = ApplyShortEntrySlippage(entryBar.Open, relativeVolume, strategy, approximateTradeAmount);
+        var entryPrice = TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy)
+            ? ResolveProgressEntryFillPrice(strategy, isShort: true, entryBar.Open)
+            : ApplyShortEntrySlippage(entryBar.Open, relativeVolume, strategy, approximateTradeAmount);
         var initialStopLossPrice = canonicalOrderPlan.InitialStopPrice;
         var planningPrice = strategy.Execution.KeepsOpeningGaps() ? bars[entryIndex - 1].Close : entryPrice;
         // Without a protective stop the risk unit is the planning price, mirroring the long side.
@@ -470,6 +475,10 @@ public sealed partial class BacktestRunner
         }
 
         var technicalEngine = new TradingFlow.Engine.Execution.TechnicalExecutionEngine();
+        var progressDistance = TechnicalExecutionEngine.ResolveProgressRiskDistance(strategy, true, entryPrice,
+            initialStopLossPrice, stopDistance);
+        // A kept gap through the initial stop is handled by the resting stop; disable progress exits when actual fill risk is non-positive.
+        strategy = TechnicalExecutionEngine.WithoutProgressRulesUnlessRiskPositive(strategy, progressDistance);
 
         BacktestPendingExitDecision? pendingExit = null;
         var eligibleBarsHeld = 1;
@@ -499,11 +508,12 @@ public sealed partial class BacktestRunner
             var previousEligibleIndex = FindPreviousValidExecutionBarIndex(bars, i - 1, strategy);
             if (previousEligibleIndex >= entryIndex)
             {
+                RequireTimelyProgressEvidence(strategy, bars[previousEligibleIndex], snapshots[previousEligibleIndex], bar, candidateSessionSchedules);
                 currentStopLossPrice = technicalEngine.CalculateEffectiveShortStopLoss(
                     strategy,
                     snapshots[previousEligibleIndex],
                     entryPrice,
-                    stopDistance,
+                    progressDistance,
                     initialStopLossPrice,
                     currentStopLossPrice,
                     lowestLowSinceEntry);
@@ -528,7 +538,7 @@ public sealed partial class BacktestRunner
                 entryPrice, stopDistance, Math.Min(lowestLowSinceEntry, bar.Low), barsHeld);
             var strategyWithoutTrailing = strategy with
             {
-                ExitRules = strategy.ExitRules with { EnableAtrTrailingStop = false }
+                ExitRules = strategy.ExitRules with { EnableAtrTrailingStop = false, BreakevenActivationR = null, BreakevenOffsetR = null }
             };
             var previousSnapshot = previousEligibleIndex >= 0 ? snapshots[previousEligibleIndex] : null;
             var (exitPrice, exitReason) = confirmedVwapReclaim
@@ -541,7 +551,7 @@ public sealed partial class BacktestRunner
                 initialStopLossPrice,
                 takeProfitPrice,
                 entryTimestamp,
-                stopDistance,
+                progressDistance,
                 barsHeld,
                 ref currentStopLossPrice,
                 ref lowestLowSinceEntry,
@@ -667,6 +677,7 @@ public sealed partial class BacktestRunner
             }
 
             var nextBar = context.Bars[nextExitIndex];
+            RequireTimelyProgressEvidence(context.Strategy, bar, context.Snapshots[barIndex], nextBar, candidateSessionSchedules);
             var nextRelativeVolume = context.Run.Engine.PrecommittedLiquidationSourceUtc == nextBar.Timestamp
                 ? context.Snapshots[barIndex].RelativeVolume ?? context.RelativeVolume
                 : context.Snapshots[nextExitIndex].RelativeVolume ?? context.RelativeVolume;
@@ -736,6 +747,8 @@ public sealed partial class BacktestRunner
         string exitReason)
     {
         var observations = new List<BacktestExitCondition>();
+        var progressDistance = TechnicalExecutionEngine.ResolveProgressRiskDistance(context.Strategy, context.IsShort,
+            context.EntryPrice, context.InitialStopLossPrice, context.StopDistance);
         if (context.IsShort)
         {
             if (confirmedVwapExit) observations.Add(BacktestExitCondition.ConfirmedVwapReclaim);
@@ -746,7 +759,9 @@ public sealed partial class BacktestRunner
                 context.Bars[barIndex].Timestamp,
                 context.EntryTimestamp,
                 previousSnapshot,
-                observations);
+                observations,
+                context.EntryPrice,
+                progressDistance);
         }
         else
         {
@@ -760,7 +775,9 @@ public sealed partial class BacktestRunner
                 exitPriceLogSlope,
                 exitVolumeLogSlope,
                 previousSnapshot,
-                observations);
+                observations,
+                context.EntryPrice,
+                progressDistance);
             ObserveLongScheduledExits(context.Strategy, context.Bars, context.Snapshots, barIndex, context.Membership, exitReason, observations);
         }
 
@@ -821,6 +838,7 @@ public sealed partial class BacktestRunner
             approximateTradeAmount);
     }
 
+    // Preserves the exact synthetic fill used by new progress rules so the portfolio can verify its actual entry basis.
     private static BacktestCandidateTrade BuildCandidate(
         string candidateId,
         StrategyDefinition strategy,
@@ -841,7 +859,7 @@ public sealed partial class BacktestRunner
             strategy.StrategyName,
             direction,
             entryTimestamp,
-            Decimal.Round(entryPrice, 4),
+            TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy) ? entryPrice : Decimal.Round(entryPrice, 4),
             Decimal.Round(stopLossPrice, 4),
             Decimal.Round(takeProfitPrice, 4),
             exitTimestamp,
@@ -995,16 +1013,19 @@ public sealed partial class BacktestRunner
     }
 
     // Evaluates optional opening-gap chase/adverse entry guards against TriggerReferencePrice (falling back to prior close)
-    // and planned 1R; under DailyRthFiveMinuteV1 resolves the 09:30 NY 5m opening print to match actual fine execution fills.
+    // and planned 1R, then the setup's pivot-extension and stop-width caps against the same opening price; under
+    // DailyRthFiveMinuteV1 resolves the 09:30 NY 5m opening print to match actual fine execution fills.
     private string? GetBacktestOpeningGapRejection(
         BacktestRunConfig run,
         StrategyDefinition strategy,
         StrategyOrderPlan canonicalOrderPlan,
+        decimal? setupPivotPrice,
         IReadOnlyList<OhlcvBar> executionBars,
         IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> barsByTimeframe,
         int plannedEntryIndex)
     {
-        if (strategy.Execution.MaxChaseOpenGapR is null && strategy.Execution.MaxAdverseOpenGapR is null)
+        if (strategy.Execution.MaxChaseOpenGapR is null && strategy.Execution.MaxAdverseOpenGapR is null &&
+            !OpeningGapEntryGuard.HasFillCaps(strategy))
         {
             return null;
         }
@@ -1039,11 +1060,14 @@ public sealed partial class BacktestRunner
         }
 
         return OpeningGapEntryGuard.GetRejectionReason(
-            strategy.Execution,
-            isShort,
-            planningPrice,
-            openPrice,
-            stopDistance);
+                strategy.Execution,
+                isShort,
+                planningPrice,
+                openPrice,
+                stopDistance) ??
+            // The caps are checked on the modeled fill: the open plus the fixed slippage the simulator applies.
+            OpeningGapEntryGuard.GetFillCapRejectionReason(strategy, isShort, setupPivotPrice,
+                ResolveProgressEntryFillPrice(strategy, isShort, openPrice), initialStop);
     }
 
     // Resolves the economic entry UTC timestamp for a backtest bar: for non-continuous daily bars stamped at 00:00 exchange

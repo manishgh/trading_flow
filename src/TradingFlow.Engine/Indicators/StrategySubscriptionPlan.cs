@@ -17,7 +17,8 @@ public enum IndicatorFeatureFlags : ulong
     Atr14 = 1UL << 14, Mtr14 = 1UL << 15, MaxTr14 = 1UL << 16, Adx14 = 1UL << 17,
     Obv = 1UL << 18, Macd = 1UL << 19, Bollinger20 = 1UL << 20, Vwap = 1UL << 21,
     DailyRvol = 1UL << 22, FiveMinuteRvol = 1UL << 23,
-    All = (1UL << 24) - 1
+    AverageVolume50 = 1UL << 24,
+    All = (1UL << 25) - 1
 }
 
 /// <summary>Declarative feature mask, bounded lookback bar depth (null when full history is required), catalyst window, and 5m snapshot requirement.</summary>
@@ -131,7 +132,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         }
 
         var horizon = StrategyHorizonResolver.Resolve(strategy);
-        var usesShort = AllowsShortEntries(strategy);
+        var usesShort = strategy.AllowsShortEntries();
         // Parity Guard 1: SignalGenerator unconditionally requires Atr != null, and EMA21 1.1.0 pullback/rejection zones still use Wilder ATR(14).
         var flags = IndicatorFeatureFlags.Atr14;
 
@@ -189,7 +190,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         }
 
         var horizon = StrategyHorizonResolver.Resolve(strategy);
-        var usesShort = AllowsShortEntries(strategy);
+        var usesShort = strategy.AllowsShortEntries();
         var isDecision = normalized.Equals(strategy.Timeframe.Trim(), StringComparison.OrdinalIgnoreCase);
         var isExecution = normalized.Equals(strategy.Execution.Timeframe.Trim(), StringComparison.OrdinalIgnoreCase);
         var isConfluence = strategy.Confluence.Enabled &&
@@ -284,13 +285,6 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             StrategyWarmupRequirements.MinimumSessions(strategy), lookback, samples, native, features);
     }
 
-    // Determine whether short entry rules are active for a strategy definition.
-    private static bool AllowsShortEntries(StrategyDefinition strategy) =>
-        strategy.EntryRules.EnableShort &&
-        (strategy.Direction.Equals("short", StringComparison.OrdinalIgnoreCase) ||
-         strategy.Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
-         strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase));
-
     // Determine whether a non-swing strategy explicitly reads relative volume in entry, ranking, or execution confirmation rules.
     private static bool UsesRelativeVolumeRule(StrategyDefinition strategy) =>
         strategy.EntryRules.MinVolumeSpike > 0m ||
@@ -324,7 +318,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         }
         if (rules.RequirePriceAboveSma50 || rules.RequirePriceAboveSma50Daily || rules.RequireSma20AboveSma50 ||
             rules.RequireSma50AboveSma150 || rules.Sma50RisingLookbackBars > 0 ||
-            rules.RequirePullbackLowAboveSma50 ||
+            rules.RequirePullbackLowAboveSma50 || rules.OneilBase is not null ||
             rules.TrendFilter.Equals("sma_stack_10_20_50", StringComparison.OrdinalIgnoreCase) ||
             (usesShort && (rules.RequirePriceBelowSma50ForShort || rules.Sma50FallingLookbackBars > 0)))
         {
@@ -416,6 +410,10 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             flags |= IndicatorFeatureFlags.Sma10 | IndicatorFeatureFlags.Sma20;
         if (exit.ExitOnEma10CrossBelowEma20) flags |= IndicatorFeatureFlags.Ema10 | IndicatorFeatureFlags.Ema20;
         if (exit.ExitOnCloseBelowEma20 || exit.RequireConfirmedEma20Exit) flags |= IndicatorFeatureFlags.Ema20;
+        if (exit.ExitOnCloseBelowSma50 || exit.RequireConfirmedSma50Exit)
+        {
+            flags |= IndicatorFeatureFlags.Sma50 | IndicatorFeatureFlags.AverageVolume50;
+        }
         if (exit.ExitOnCloseBelowVwap || exit.EnableConfirmedVwapExit || exit.RequireBelowVwapForLogFadeExit ||
             exit.InitialStopMode.Contains("vwap", StringComparison.OrdinalIgnoreCase) ||
             exit.ProfitTargetMode.Contains("vwap", StringComparison.OrdinalIgnoreCase))
@@ -487,7 +485,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         {
             return null;
         }
-        var usesShort = AllowsShortEntries(strategy);
+        var usesShort = strategy.AllowsShortEntries();
         var maxBars = 25; // Covers index-1, 20-bar ADR/ADV, and short setup lookbacks.
         maxBars = Math.Max(maxBars, checked(rules.Sma200RisingLookbackBars + 1));
         maxBars = Math.Max(maxBars, checked(rules.Sma50RisingLookbackBars + 1));
@@ -519,6 +517,8 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             maxBars = Math.Max(maxBars, factor.RequiredCompletedBars);
         if (rules.VcpContraction is { } vcp)
             maxBars = Math.Max(maxBars, checked(Math.Max(vcp.BaseLookbackBars, 50) + 1));
+        if (rules.OneilBase is { } oneil)
+            maxBars = Math.Max(maxBars, oneil.RequiredHistoryBars);
         return maxBars;
     }
 

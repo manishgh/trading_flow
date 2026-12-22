@@ -178,23 +178,23 @@ public sealed partial class SignalGenerator
     /// <summary>
     /// Evaluates the clean Minervini VCP contraction breakout setup on completed bar D (<paramref name="index"/>) using
     /// strictly prior completed bars for base depth, progressive range contraction into the tight pivot window, volume
-    /// dry-up against the 50-bar average, close breakout above the tight pivot high, and an 8%-capped structural
-    /// contraction-low stop. Fails closed with a concrete rejection detail when history or any condition fails.
+    /// dry-up against the 50-bar average, optional v2 ATR(5)/ATR(20) &amp; VDU(5/50) &amp; heavy-red-pause vetoes, close breakout
+    /// above the tight pivot high with optional max-extension cap, and a structural stop distance cap.
     /// </summary>
-    internal static (bool IsBreakout, string? RejectionDetail, decimal? ContractionLow) GetVcpContractionBreakoutContext(
+    internal static (bool IsBreakout, string? RejectionDetail, decimal? ContractionLow, decimal? PivotPrice, decimal? PivotExtensionPct) GetVcpContractionBreakoutContext(
         StrategyDefinition strategy,
         IReadOnlyList<OhlcvBar> bars,
         int index)
     {
         if (strategy.EntryRules.VcpContraction is not { } rules || rules.TightWindowBars < 1 || rules.BaseLookbackBars <= rules.TightWindowBars)
         {
-            return (false, "vcp_contraction_rules_missing", null);
+            return (false, "vcp_contraction_rules_missing", null, null, null);
         }
 
         var requiredPrior = Math.Max(rules.BaseLookbackBars, 50);
         if (index < requiredPrior || index >= bars.Count)
         {
-            return (false, "insufficient_vcp_history", null);
+            return (false, "insufficient_vcp_history", null, null, null);
         }
 
         var baseStart = index - rules.BaseLookbackBars;
@@ -225,58 +225,138 @@ public sealed partial class SignalGenerator
 
         if (baseHigh <= 0m || tightHigh <= 0m || outerHigh <= 0m)
         {
-            return (false, "invalid_vcp_base_prices", null);
+            return (false, "invalid_vcp_base_prices", null, null, null);
         }
 
         var baseDepthPct = (baseHigh - baseLow) / baseHigh * 100m;
         if (baseDepthPct > rules.MaxBaseDepthPct)
         {
-            return (false, "base_depth_exceeds_maximum", null);
+            return (false, "base_depth_exceeds_maximum", null, null, null);
         }
 
         var tightRangePct = (tightHigh - tightLow) / tightHigh * 100m;
         if (tightRangePct > rules.MaxTightRangePct)
         {
-            return (false, "tight_range_exceeds_maximum", null);
+            return (false, "tight_range_exceeds_maximum", null, null, null);
         }
 
         var outerRangePct = (outerHigh - outerLow) / outerHigh * 100m;
         if (outerRangePct <= 0m || (tightRangePct / outerRangePct) > rules.MaxContractionRatio)
         {
-            return (false, "contraction_ratio_exceeds_maximum", null);
+            return (false, "contraction_ratio_exceeds_maximum", null, null, null);
         }
 
-        decimal vol50Sum = 0m;
-        for (var i = index - 50; i < index; i++)
+        if (rules.RequireProgressiveContractions &&
+            !HasProgressiveOuterToTightContraction(bars, baseStart, tightStart, tightRangePct, tightLow))
         {
-            vol50Sum += bars[i].Volume;
+            return (false, "progressive_contraction_not_confirmed", null, null, null);
         }
 
-        var vol50Avg = vol50Sum / 50m;
+        if (rules.MaxAtrContractionRatio is { } maxAtrRatio)
+        {
+            var atrRatio = OneilBaseDetector.ComputePriorTrueRangeRatio(bars, index, 5, 20);
+            if (atrRatio is null || atrRatio.Value > maxAtrRatio)
+            {
+                return (false, "atr_contraction_ratio_exceeds_maximum", null, null, null);
+            }
+        }
+
+        var vol50Avg = OneilBaseDetector.ComputePriorAverageVolume(bars, index, 50);
         var tightAvgVol = tightVolumeSum / rules.TightWindowBars;
         if (vol50Avg <= 0m || (tightAvgVol / vol50Avg) > rules.MaxDryUpVolumeRatio)
         {
-            return (false, "tight_volume_not_dried_up", null);
+            return (false, "tight_volume_not_dried_up", null, null, null);
+        }
+
+        if (rules.MaxVduVolumeRatio5Vs50 is { } maxVdu5Ratio)
+        {
+            var vol5Avg = OneilBaseDetector.ComputePriorAverageVolume(bars, index, 5);
+            if ((vol5Avg / vol50Avg) > maxVdu5Ratio)
+            {
+                return (false, "vdu_5d_volume_not_dried_up", null, null, null);
+            }
+        }
+
+        if (rules.MaxHeavyRedPauseBars is { } maxHeavyRedBars)
+        {
+            var redMult = rules.HeavyRedVolumeRatio ?? 1.5m;
+            var redBars = OneilBaseDetector.CountHeavyRedPauseBars(
+                bars, tightStart, index, vol50Avg, redMult, rules.HeavyRedMinDropPct ?? 2.5m);
+            if (redBars > maxHeavyRedBars)
+            {
+                return (false, "heavy_red_selling_bars_in_pause", null, null, null);
+            }
         }
 
         var breakoutBar = bars[index];
         if (breakoutBar.Close <= tightHigh)
         {
-            return (false, "close_not_above_pivot_high", null);
+            return (false, "close_not_above_pivot_high", null, null, null);
         }
 
-        if (tightLow <= 0m || tightLow >= breakoutBar.Close)
+        var extensionPct = (breakoutBar.Close - tightHigh) / tightHigh * 100m;
+        if (rules.MaxPivotExtensionPct is { } maxExtPct && extensionPct > maxExtPct)
         {
-            return (false, "invalid_contraction_stop", null);
+            return (false, "pivot_extension_exceeds_maximum", null, null, null);
         }
 
-        var stopPct = (breakoutBar.Close - tightLow) / breakoutBar.Close * 100m;
+        var structuralStop = rules.UseBreakoutBarLowStopFloor
+            ? Math.Max(tightLow, Math.Min(breakoutBar.Low, tightHigh * 0.985m))
+            : tightLow;
+        if (structuralStop <= 0m || structuralStop >= breakoutBar.Close)
+        {
+            return (false, "invalid_contraction_stop", null, null, null);
+        }
+
+        var stopPct = (breakoutBar.Close - structuralStop) / breakoutBar.Close * 100m;
         if (stopPct > rules.MaxStopPct)
         {
-            return (false, "contraction_stop_exceeds_maximum", null);
+            return (false, "contraction_stop_exceeds_maximum", null, null, null);
         }
 
-        return (true, null, tightLow);
+        return (true, null, structuralStop, tightHigh, extensionPct);
+    }
+
+    // Verifies progressive 3-stage contraction (left outer half -> right outer half -> tight pivot) with rising lows.
+    private static bool HasProgressiveOuterToTightContraction(
+        IReadOnlyList<OhlcvBar> bars,
+        int baseStart,
+        int tightStart,
+        decimal tightRangePct,
+        decimal tightLow)
+    {
+        var outerSpan = tightStart - baseStart;
+        if (outerSpan < 10)
+        {
+            return false;
+        }
+
+        var midSplit = baseStart + (outerSpan / 2);
+        decimal leftHigh = bars[baseStart].High, leftLow = bars[baseStart].Low;
+        for (var i = baseStart + 1; i < midSplit; i++)
+        {
+            if (bars[i].High > leftHigh) leftHigh = bars[i].High;
+            if (bars[i].Low < leftLow) leftLow = bars[i].Low;
+        }
+
+        decimal midHigh = bars[midSplit].High, midLow = bars[midSplit].Low;
+        for (var i = midSplit + 1; i < tightStart; i++)
+        {
+            if (bars[i].High > midHigh) midHigh = bars[i].High;
+            if (bars[i].Low < midLow) midLow = bars[i].Low;
+        }
+
+        if (leftHigh <= 0m || midHigh <= 0m)
+        {
+            return false;
+        }
+
+        var leftRangePct = (leftHigh - leftLow) / leftHigh * 100m;
+        var midRangePct = (midHigh - midLow) / midHigh * 100m;
+        return leftRangePct > midRangePct &&
+            midRangePct > tightRangePct &&
+            midLow >= leftLow * 0.99m &&
+            tightLow >= midLow * 0.99m;
     }
 
     /// <summary>Computes the lowest bar low across the inclusive completed-bar slice [<paramref name="fromIndex"/>, <paramref name="toIndex"/>].</summary>

@@ -150,6 +150,7 @@ public sealed partial class MobileAutomationService
             cancellationToken);
         var strategy = selectedStrategy.Definition;
         var entryMode = NormalizeEntryMode(request.EntryMode);
+        RequireProgressExitEvidenceSupported(strategy);
         RequireSupportedEntryWindow(strategy, entryMode);
         if (!TimeframeParser.IsDailyOrHigher(strategy.Timeframe))
         {
@@ -345,6 +346,7 @@ public sealed partial class MobileAutomationService
         try
         {
             cancellationToken.ThrowIfCancellationRequested();
+            RequireProgressExitEvidenceSupported(strategy);
             RequireSupportedEntryWindow(strategy, entryMode);
             session.Update(current =>
             {

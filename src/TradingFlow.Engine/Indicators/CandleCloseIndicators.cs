@@ -23,6 +23,8 @@ public sealed class CandleCloseIndicators
     private readonly Ema? fast, slow, signal;
     private readonly Rsi? rsi14, rsi2;
     private IncrementalVolumeEvidenceState? volume;
+    private readonly Queue<decimal>? priorVolumes;
+    private decimal priorVolumeSum;
     private bool volumeChecked;
     private OhlcvBar? prior;
     private DateOnly? volumeDate;
@@ -53,6 +55,7 @@ public sealed class CandleCloseIndicators
         }
         var closeCapacity = ResolveCloseWindowCapacity(enabledFeatures);
         if (closeCapacity > 0) closes = new CloseWindow(closeCapacity);
+        if (Has(IndicatorFeatureFlags.AverageVolume50)) priorVolumes = new Queue<decimal>(51);
         if ((enabledFeatures & RangeFlags) != 0) ranges = new PriceRangeIndicators();
         if (Has(IndicatorFeatureFlags.Ema5)) ema5 = new Ema(5);
         if (Has(IndicatorFeatureFlags.Ema10)) ema10 = new Ema(10);
@@ -116,6 +119,7 @@ public sealed class CandleCloseIndicators
         }
         prior = bar;
 
+        var averageVolume50 = AdvancePriorVolumeAverage(bar.Volume);
         var snapshot = new IndicatorSnapshot(
             bar.Ticker,
             bar.Timestamp,
@@ -148,9 +152,30 @@ public sealed class CandleCloseIndicators
             Rsi2: D(shortRsi),
             Obv: Has(IndicatorFeatureFlags.Obv) ? D(obv) : null,
             Mtr14: Has(IndicatorFeatureFlags.Mtr14) ? ranges!.Median : null,
-            MaxTr14: Has(IndicatorFeatureFlags.MaxTr14) ? ranges!.Maximum : null);
+            MaxTr14: Has(IndicatorFeatureFlags.MaxTr14) ? ranges!.Maximum : null,
+            AverageVolume50: averageVolume50);
 
         return evidence is not null ? evidence.ApplyTo(snapshot) : ApplyMetadataOnly(snapshot, bar);
+    }
+
+    // Returns the mean volume of the 50 bars before this one (null until 50 exist), then adds this bar's volume to the
+    // window. Matches IndicatorEngine.ComputePriorAverageVolume50 exactly.
+    private decimal? AdvancePriorVolumeAverage(decimal currentVolume)
+    {
+        if (priorVolumes is null)
+        {
+            return null;
+        }
+
+        decimal? average = priorVolumes.Count == 50 ? priorVolumeSum / 50m : null;
+        priorVolumes.Enqueue(currentVolume);
+        priorVolumeSum += currentVolume;
+        if (priorVolumes.Count > 50)
+        {
+            priorVolumeSum -= priorVolumes.Dequeue();
+        }
+
+        return average;
     }
 
     // Check whether a specific feature flag is active on this indicator calculator instance.

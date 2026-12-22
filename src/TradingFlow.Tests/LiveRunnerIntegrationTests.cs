@@ -1694,6 +1694,257 @@ public class LiveRunnerIntegrationTests
         }
     }
 
+    // Paper entries submit the protective stop as a leg of the entry order. The runner may move that leg only when it
+    // belongs to the exact entry that opened this position. After a first move the broker may list the moved stop
+    // either still nested under the entry or as a stand-alone order carrying the replacement's client order ID; the
+    // verified replacement record then names the owner, so the stop keeps moving on later polls. A stop owned by any
+    // other order, or by nothing this run recorded, is left alone.
+    [Theory]
+    [InlineData("entry-client", "bracket-stop-leg-client", null, true)]
+    [InlineData("entry-client", "replacement-1", null, true)]
+    [InlineData(null, "replacement-1", "entry-client", true)]
+    [InlineData(null, "replacement-1", "other-entry-client", false)]
+    [InlineData("other-entry-client", "bracket-stop-leg-client", null, false)]
+    [InlineData(null, "unknown-stop-client", null, false)]
+    public async Task RunAsync_MovesOnlyThePositionsOwnStop_NestedOrAfterAnEarlierMove(
+        string? parentClientOrderId,
+        string stopClientOrderId,
+        string? replacementOwnerClientOrderId,
+        bool expectMove)
+    {
+        var replacements = new Mock<IProtectiveStopReplacementRepository>();
+        if (replacementOwnerClientOrderId is not null)
+        {
+            replacements.Setup(repository => repository.GetVerifiedByReplacementClientOrderIdAsync(
+                    stopClientOrderId,
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new ProtectiveStopReplacementRecord
+                {
+                    OwnerClientOrderId = replacementOwnerClientOrderId,
+                    ReplacementClientOrderId = stopClientOrderId,
+                    State = ProtectiveStopReplacementState.Verified
+                });
+        }
+
+        var moved = await RunWithOpenStopAsync(
+            parentClientOrderId,
+            stopClientOrderId,
+            replacements.Object,
+            CreateStrategy(
+                primaryTimeframe: "1d",
+                executionTimeframe: "5m",
+                enableAtrTrailingStop: true,
+                trailingStopAtrMultiple: 2.0m,
+                trailingActivationR: 1.0m));
+
+        if (expectMove)
+        {
+            var replace = Assert.Single(moved);
+            Assert.Equal("entry-client", replace.OwnerClientOrderId);
+            Assert.Equal("open-stop", replace.BrokerOrderId);
+            Assert.Equal("atr_trailing_stop_raise", replace.Reason);
+        }
+        else
+        {
+            Assert.Empty(moved);
+        }
+    }
+
+    // A separately placed protective stop keeps moving after its first move: the broker lists the new stop under the
+    // replacement's client ID, and the verified replacement names the protective-stop intent as owner. The runner
+    // moves it only when that intent belongs to this position's generation.
+    [Theory]
+    [InlineData(1L, true)]
+    [InlineData(2L, false)]
+    public async Task RunAsync_KeepsMovingASeparateProtectiveStop_OnlyForThisPositionGeneration(
+        long ownerGeneration, bool expectMove)
+    {
+        var replacements = new Mock<IProtectiveStopReplacementRepository>();
+        replacements.Setup(repository => repository.GetVerifiedByReplacementClientOrderIdAsync(
+                "replacement-1",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProtectiveStopReplacementRecord
+            {
+                OwnerClientOrderId = "protective-stop-client",
+                ReplacementClientOrderId = "replacement-1",
+                State = ProtectiveStopReplacementState.Verified
+            });
+
+        var moved = await RunWithOpenStopAsync(
+            parentClientOrderId: null,
+            "replacement-1",
+            replacements.Object,
+            CreateStrategy(
+                primaryTimeframe: "1d",
+                executionTimeframe: "5m",
+                enableAtrTrailingStop: true,
+                trailingStopAtrMultiple: 2.0m,
+                trailingActivationR: 1.0m),
+            intents => intents.Setup(repository => repository.GetByClientOrderIdAsync(
+                    "protective-stop-client",
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new OrderIntentRecord
+                {
+                    Kind = OrderIntentKind.ProtectiveStop,
+                    ClientOrderId = "protective-stop-client",
+                    AccountId = "paper-account",
+                    Symbol = "RGNT",
+                    Side = "sell",
+                    RequestedQuantity = 100m,
+                    PositionGenerationEventId = ownerGeneration
+                }));
+
+        if (expectMove)
+        {
+            Assert.Equal("protective-stop-client", Assert.Single(moved).OwnerClientOrderId);
+        }
+        else
+        {
+            Assert.Empty(moved);
+        }
+    }
+
+    // A long strategy with break-even protection and no ATR trailing must still raise its entry-attached stop once
+    // the position has gained the activation distance: 1R of 5.00 above the 100.00 fill, then entry + 0.05R = 100.25.
+    [Fact]
+    public async Task RunAsync_RaisesEntryAttachedStopToBreakeven_WithoutAtrTrailing()
+    {
+        var strategy = CreateStrategy(primaryTimeframe: "1d", executionTimeframe: "5m");
+        strategy = strategy with
+        {
+            ExitRules = strategy.ExitRules with { BreakevenActivationR = 1.0m, BreakevenOffsetR = 0.05m }
+        };
+
+        var moved = await RunWithOpenStopAsync(
+            "entry-client",
+            "bracket-stop-leg-client",
+            new Mock<IProtectiveStopReplacementRepository>().Object,
+            strategy);
+
+        var replace = Assert.Single(moved);
+        Assert.Equal("entry-client", replace.OwnerClientOrderId);
+        Assert.Equal(100.25m, replace.StopPrice);
+        Assert.Equal("breakeven_stop_raise", replace.Reason);
+    }
+
+    // Runs one paper iteration for a filled 100-share RGNT long (entry 100, stop 95) whose broker account lists one
+    // open sell stop at 95 with the given parent and client order IDs, and returns every stop replacement requested.
+    // configureIntents may add further order intents (such as a protective-stop owner) to the position's journal.
+    private async Task<IReadOnlyList<ProtectiveStopReplacementSubmission>> RunWithOpenStopAsync(
+        string? parentClientOrderId,
+        string stopClientOrderId,
+        IProtectiveStopReplacementRepository stopReplacements,
+        StrategyDefinition strategy,
+        Action<Mock<IOrderIntentRepository>>? configureIntents = null)
+    {
+        var resultsRoot = CreateTempDirectory();
+        try
+        {
+            var risingBars = CreateRisingFiveMinuteBars("RGNT");
+            var provider = new Mock<IMarketDataProvider>();
+            provider
+                .Setup(x => x.GetBarsAsync(
+                    It.IsAny<IReadOnlyCollection<string>>(),
+                    It.IsAny<IReadOnlyCollection<string>>(),
+                    It.IsAny<DateTimeOffset>(),
+                    It.IsAny<DateTimeOffset>(),
+                    It.IsAny<CancellationToken>()))
+                .Returns((IReadOnlyCollection<string> _, IReadOnlyCollection<string> _, DateTimeOffset _, DateTimeOffset _, CancellationToken token) =>
+                    YieldBars(risingBars, token));
+
+            var broker = new Mock<IBrokerClient>();
+            broker
+                .Setup(x => x.GetOpenOrdersAsync(It.IsAny<CancellationToken>()))
+                .ReturnsAsync([
+                    new ActiveBrokerOrder(
+                        "open-stop",
+                        "RGNT",
+                        "sell",
+                        "new",
+                        "stop",
+                        null,
+                        95m,
+                        100m,
+                        risingBars[^20].Timestamp,
+                        stopClientOrderId,
+                        0m,
+                        null,
+                        risingBars[^1].Timestamp,
+                        ParentClientOrderId: parentClientOrderId)
+                ]);
+            broker
+                .Setup(x => x.GetOpenPositionsAsync(It.IsAny<CancellationToken>()))
+                .ReturnsAsync([
+                    new BrokerPosition("RGNT", "long", 100m, 100m, 118m, 1800m)
+                ]);
+            var requested = new List<ProtectiveStopReplacementSubmission>();
+            var submissions = new Mock<IOrderSubmissionService>(MockBehavior.Strict);
+            submissions.Setup(service => service.ReplaceProtectiveStopAsync(
+                    It.IsAny<ProtectiveStopReplacementSubmission>(),
+                    broker.Object,
+                    It.IsAny<CancellationToken>()))
+                .ReturnsAsync((ProtectiveStopReplacementSubmission replace, IBrokerClient _, CancellationToken _) =>
+                {
+                    requested.Add(replace);
+                    return new ActiveBrokerOrder(
+                        replace.BrokerOrderId,
+                        replace.Symbol,
+                        "sell",
+                        "new",
+                        "stop",
+                        null,
+                        replace.StopPrice,
+                        100m,
+                        risingBars[^20].Timestamp,
+                        stopClientOrderId,
+                        0m,
+                        null,
+                        risingBars[^1].Timestamp,
+                        ParentClientOrderId: parentClientOrderId);
+                });
+
+            var journal = CreateFilledPositionJournal(
+                "RGNT",
+                100m,
+                100m,
+                95m,
+                1000m,
+                risingBars[^20].Timestamp);
+            configureIntents?.Invoke(journal.Intents);
+
+            var runner = CreateRunner(
+                provider.Object,
+                lockService: null,
+                brokerClient: broker.Object,
+                orderSubmissionService: submissions.Object,
+                orderIntentRepository: journal.Intents.Object,
+                orderEventRepository: journal.Events.Object,
+                positionLedgerRepository: journal.Positions.Object,
+                timeProvider: new FixedTimeProvider(risingBars[^1].Timestamp.AddHours(1)),
+                stopReplacements: stopReplacements);
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var progress = new Progress<string>(message =>
+            {
+                if (message.StartsWith("Iteration finished.", StringComparison.Ordinal))
+                {
+                    cts.Cancel();
+                }
+            });
+
+            await RunUntilCancelledAsync(
+                runner,
+                CreateRunConfig(resultsRoot, ["RGNT"], ["5m"], workerCount: 2, derivedSource: "5m", dryRun: false, allowLiveOrders: true),
+                [strategy],
+                cts,
+                progress);
+            return requested;
+        }
+        finally
+        {
+            TryDeleteDirectory(resultsRoot);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_CountsPositionWithSellExitLeg_AsSingleActiveExposure()
     {
@@ -1874,7 +2125,8 @@ public class LiveRunnerIntegrationTests
         Func<LivePipelineHealth, CancellationToken, Task>? publishPipelineHealth = null,
         IMarketStateSnapshotProvider? marketStateSnapshots = null,
         IStrategyDecisionContextProvider? decisionContextProvider = null,
-        bool exitOnly = false)
+        bool exitOnly = false,
+        IProtectiveStopReplacementRepository? stopReplacements = null)
     {
         var auditRepo = auditRepoMock ?? new Mock<IDecisionAuditRepository>();
         if (auditRepoMock is null)
@@ -1911,7 +2163,8 @@ public class LiveRunnerIntegrationTests
             decisionContextProvider: decisionContextProvider,
             initialPipelineHealth: initialPipelineHealth,
             publishPipelineHealth: publishPipelineHealth,
-            exitOnly: exitOnly);
+            exitOnly: exitOnly,
+            stopReplacements: stopReplacements);
     }
 
     private sealed record FilledPositionJournal(

@@ -26,7 +26,9 @@ public enum BacktestExitCondition
     EntryFactorAtOrBelowThreshold,
     OffList,
     PreEarningsExit,
-    AdverseNewsReversalExit
+    AdverseNewsReversalExit,
+    CloseBelowSma50,
+    StaleTradeNoProgress
 }
 
 /// <summary>The source session or interval close when known, and the replay's separate evidence availability.</summary>

@@ -947,6 +947,8 @@ public sealed class RunConfigWriter
     {
         strategy.ExitRules.ContinuationProtection?.Validate(strategy.ExitRules);
         strategy.ExitRules.ValidateVolatilityUnit();
+        strategy.ExitRules.ValidateAdverseNewsReversal();
+        strategy.ExitRules.ValidateWinnerHoldExits(strategy.AllowsShortEntries());
         strategy.EntryRules.OpeningRangeBreakout?.Validate(strategy);
         if (strategy.EntryRules.ExcludeDaysBeforeEarnings is < 0)
             throw new InvalidOperationException("entry_rules.exclude_days_before_earnings must be zero or positive when specified.");
@@ -1128,6 +1130,53 @@ public sealed class RunConfigWriter
             yaml.AppendLine($"    max_contraction_ratio: {vcpContraction.MaxContractionRatio.ToString(CultureInfo.InvariantCulture)}");
             yaml.AppendLine($"    max_dry_up_volume_ratio: {vcpContraction.MaxDryUpVolumeRatio.ToString(CultureInfo.InvariantCulture)}");
             yaml.AppendLine($"    max_stop_pct: {vcpContraction.MaxStopPct.ToString(CultureInfo.InvariantCulture)}");
+            if (vcpContraction.MaxAtrContractionRatio is { } maxAtrRatio)
+                yaml.AppendLine($"    max_atr_contraction_ratio: {maxAtrRatio.ToString(CultureInfo.InvariantCulture)}");
+            if (vcpContraction.MaxVduVolumeRatio5Vs50 is { } maxVdu5Ratio)
+                yaml.AppendLine($"    max_vdu_volume_ratio_5_vs_50: {maxVdu5Ratio.ToString(CultureInfo.InvariantCulture)}");
+            if (vcpContraction.RequireProgressiveContractions)
+                yaml.AppendLine("    require_progressive_contractions: true");
+            if (vcpContraction.MaxHeavyRedPauseBars is { } maxHeavyRedBars)
+                yaml.AppendLine($"    max_heavy_red_pause_bars: {maxHeavyRedBars.ToString(CultureInfo.InvariantCulture)}");
+            if (vcpContraction.HeavyRedVolumeRatio is { } heavyRedVolRatio)
+                yaml.AppendLine($"    heavy_red_volume_ratio: {heavyRedVolRatio.ToString(CultureInfo.InvariantCulture)}");
+            if (vcpContraction.MaxPivotExtensionPct is { } maxPivotExt)
+                yaml.AppendLine($"    max_pivot_extension_pct: {maxPivotExt.ToString(CultureInfo.InvariantCulture)}");
+            if (vcpContraction.UseBreakoutBarLowStopFloor)
+                yaml.AppendLine("    use_breakout_bar_low_stop_floor: true");
+            if (vcpContraction.HeavyRedMinDropPct is { } vcpHeavyRedDrop)
+                yaml.AppendLine($"    heavy_red_min_drop_pct: {vcpHeavyRedDrop.ToString(CultureInfo.InvariantCulture)}");
+        }
+        if (strategy.EntryRules.OneilBase is { } oneilBase)
+        {
+            yaml.AppendLine("  oneil_base:");
+            yaml.AppendLine($"    prior_uptrend_lookback_bars: {oneilBase.PriorUptrendLookbackBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    min_prior_uptrend_pct: {oneilBase.MinPriorUptrendPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    flat_base_min_bars: {oneilBase.FlatBaseMinBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    flat_base_max_bars: {oneilBase.FlatBaseMaxBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    flat_base_max_depth_pct: {oneilBase.FlatBaseMaxDepthPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    cup_min_bars: {oneilBase.CupMinBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    cup_max_bars: {oneilBase.CupMaxBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    saucer_min_depth_pct: {oneilBase.SaucerMinDepthPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    cup_min_depth_pct: {oneilBase.CupMinDepthPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    cup_max_depth_pct: {oneilBase.CupMaxDepthPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    handle_min_bars: {oneilBase.HandleMinBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    handle_max_bars: {oneilBase.HandleMaxBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    handle_max_depth_pct: {oneilBase.HandleMaxDepthPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    max_handle_volume_ratio: {oneilBase.MaxHandleVolumeRatio.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    double_bottom_max_depth_pct: {oneilBase.DoubleBottomMaxDepthPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    double_bottom_lows_tolerance_pct: {oneilBase.DoubleBottomLowsTolerancePct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    double_bottom_max_bars: {oneilBase.DoubleBottomMaxBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    double_bottom_min_low_spacing_bars: {oneilBase.DoubleBottomMinLowSpacingBars.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    heavy_red_min_drop_pct: {oneilBase.HeavyRedMinDropPct.ToString(CultureInfo.InvariantCulture)}");
+            // Omission means zero, so a disabled O'Neil heavy-red-bar veto must be written explicitly.
+            yaml.AppendLine($"    max_heavy_red_pause_bars: {oneilBase.MaxHeavyRedPauseBars?.ToString(CultureInfo.InvariantCulture) ?? "null"}");
+            yaml.AppendLine($"    heavy_red_volume_ratio: {oneilBase.HeavyRedVolumeRatio.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    max_pivot_extension_pct: {oneilBase.MaxPivotExtensionPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    max_stop_pct: {oneilBase.MaxStopPct.ToString(CultureInfo.InvariantCulture)}");
+            yaml.AppendLine($"    enable_flat_base: {oneilBase.EnableFlatBase.ToString().ToLowerInvariant()}");
+            yaml.AppendLine($"    enable_cup_with_handle: {oneilBase.EnableCupWithHandle.ToString().ToLowerInvariant()}");
+            yaml.AppendLine($"    enable_double_bottom: {oneilBase.EnableDoubleBottom.ToString().ToLowerInvariant()}");
         }
         if (strategy.EntryRules.RecentLowLookbackBars != 0)
             yaml.AppendLine($"  recent_low_lookback_bars: {strategy.EntryRules.RecentLowLookbackBars.ToString(CultureInfo.InvariantCulture)}");
@@ -1245,6 +1294,20 @@ public sealed class RunConfigWriter
                 yaml.AppendLine("  require_benchmark_above_ema21: true");
             if (regime.MinMarketBreadthAboveSma50Pct is { } minMarketBreadth)
                 yaml.AppendLine($"  min_market_breadth_pct_above_sma50: {minMarketBreadth.ToString(CultureInfo.InvariantCulture)}");
+            if (regime.MarketGate is { } marketGate)
+            {
+                yaml.AppendLine("  market_gate:");
+                yaml.AppendLine($"    distribution_window_sessions: {marketGate.DistributionWindowSessions.ToString(CultureInfo.InvariantCulture)}");
+                yaml.AppendLine($"    distribution_min_drop_pct: {marketGate.DistributionMinDropPct.ToString(CultureInfo.InvariantCulture)}");
+                yaml.AppendLine($"    distribution_rally_expire_pct: {marketGate.DistributionRallyExpirePct.ToString(CultureInfo.InvariantCulture)}");
+                yaml.AppendLine($"    yellow_min_distribution_days: {marketGate.YellowMinDistributionDays.ToString(CultureInfo.InvariantCulture)}");
+                yaml.AppendLine($"    red_min_distribution_days: {marketGate.RedMinDistributionDays.ToString(CultureInfo.InvariantCulture)}");
+                yaml.AppendLine($"    yellow_risk_scale: {marketGate.YellowRiskScale.ToString(CultureInfo.InvariantCulture)}");
+                yaml.AppendLine($"    enable_follow_through_day: {marketGate.EnableFollowThroughDay.ToString().ToLowerInvariant()}");
+                yaml.AppendLine($"    ftd_min_rally_day: {marketGate.FtdMinRallyDay.ToString(CultureInfo.InvariantCulture)}");
+                yaml.AppendLine($"    ftd_min_gain_pct: {marketGate.FtdMinGainPct.ToString(CultureInfo.InvariantCulture)}");
+                yaml.AppendLine($"    rally_lookback_sessions: {marketGate.RallyLookbackSessions.ToString(CultureInfo.InvariantCulture)}");
+            }
             if (regime.UsesShortVix)
             {
                 // The four short VIX sizing values are written together, matching the reader's invariants.
@@ -1322,6 +1385,20 @@ public sealed class RunConfigWriter
             yaml.AppendLine($"  adverse_news_exit_lookback_hours: {adverseNewsLookbackHours.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.ExitRules.AdverseNewsReversalMode is { } adverseNewsReversalMode)
             yaml.AppendLine($"  adverse_news_reversal_mode: {adverseNewsReversalMode}");
+        if (strategy.ExitRules.ExitOnCloseBelowSma50)
+            yaml.AppendLine("  exit_on_close_below_sma50: true");
+        if (strategy.ExitRules.RequireConfirmedSma50Exit)
+            yaml.AppendLine("  require_confirmed_sma50_exit: true");
+        if (strategy.ExitRules.Sma50ExitMinVolumeVs50DayAverage is { } sma50ExitMinVolumeRatio)
+            yaml.AppendLine($"  sma50_exit_min_volume_vs_50_day_average: {sma50ExitMinVolumeRatio.ToString(CultureInfo.InvariantCulture)}");
+        if (strategy.ExitRules.StaleTradeMaxHoldBars is { } staleMaxBars)
+            yaml.AppendLine($"  stale_trade_max_hold_bars: {staleMaxBars.ToString(CultureInfo.InvariantCulture)}");
+        if (strategy.ExitRules.StaleTradeMinProfitR is { } staleMinProfitR)
+            yaml.AppendLine($"  stale_trade_min_profit_r: {staleMinProfitR.ToString(CultureInfo.InvariantCulture)}");
+        if (strategy.ExitRules.BreakevenActivationR is { } breakevenActivationR)
+            yaml.AppendLine($"  breakeven_activation_r: {breakevenActivationR.ToString(CultureInfo.InvariantCulture)}");
+        if (strategy.ExitRules.BreakevenOffsetR is { } breakevenOffsetR)
+            yaml.AppendLine($"  breakeven_offset_r: {breakevenOffsetR.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  profit_target_mode: {strategy.ExitRules.ProfitTargetMode}");
         yaml.AppendLine($"  stop_tick_buffer: {strategy.ExitRules.StopTickBuffer.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  require_confirmed_ema20_exit: {strategy.ExitRules.RequireConfirmedEma20Exit.ToString().ToLowerInvariant()}");

@@ -209,7 +209,8 @@ public sealed class SimpleYamlReader
                 UsePreviousSessionCloseNewsWindow: OptionalBool(map, "entry_rules.use_previous_session_close_news_window", false),
                 VetoContradictoryGuidance: OptionalBool(map, "entry_rules.veto_contradictory_guidance", false),
                 ExcludeDaysBeforeEarnings: OptionalNullableInt(map, "entry_rules.exclude_days_before_earnings"),
-                VcpContraction: ReadVcpContraction(map)),
+                VcpContraction: ReadVcpContraction(map),
+                OneilBase: ReadOneilBase(map)),
             new ConfluenceRules(
                 OptionalBool(map, "confluence.enabled", false),
                 OptionalString(map, "confluence.timeframe", RequireString(map, "timeframe")),
@@ -262,7 +263,14 @@ public sealed class SimpleYamlReader
                 OptionalBool(map, "exit_rules.exit_on_adverse_news_reversal", false),
                 OptionalDecimal(map, "exit_rules.adverse_news_exit_sentiment_threshold"),
                 OptionalDecimal(map, "exit_rules.adverse_news_exit_lookback_hours"),
-                OptionalNullableString(map, "exit_rules.adverse_news_reversal_mode")?.Trim().ToLowerInvariant()),
+                OptionalNullableString(map, "exit_rules.adverse_news_reversal_mode")?.Trim().ToLowerInvariant(),
+                OptionalBool(map, "exit_rules.exit_on_close_below_sma50", false),
+                OptionalBool(map, "exit_rules.require_confirmed_sma50_exit", false),
+                OptionalDecimal(map, "exit_rules.sma50_exit_min_volume_vs_50_day_average"),
+                OptionalNullableInt(map, "exit_rules.stale_trade_max_hold_bars"),
+                OptionalDecimal(map, "exit_rules.stale_trade_min_profit_r"),
+                OptionalDecimal(map, "exit_rules.breakeven_activation_r"),
+                OptionalDecimal(map, "exit_rules.breakeven_offset_r")),
             new ExecutionRules(
                 OptionalString(map, "execution.timeframe", RequireString(map, "timeframe")),
                 RequireDecimal(map, "execution.slippage_bps"),
@@ -327,6 +335,7 @@ public sealed class SimpleYamlReader
         ValidateNoStopRules(strategy);
         ValidateExitVolatilityUnit(strategy.ExitRules);
         strategy.ExitRules.ValidateAdverseNewsReversal();
+        strategy.ExitRules.ValidateWinnerHoldExits(strategy.AllowsShortEntries());
         strategy.Execution.ValidateOpeningGapGuards();
         ValidateStretchAndShortThresholds(strategy.EntryRules);
         ValidateDailyOpeningRangeAndTierOneCatalyst(strategy);
@@ -345,10 +354,12 @@ public sealed class SimpleYamlReader
             RequireInt(map, "execution.entry_window.version"), RequireInt(map, "execution.entry_window.grace_seconds"));
     }
 
+    // Reads a regime declaration, requiring valid settings when a traffic-light rule is explicitly chosen.
     private static RegimeRules? ReadRegimeRules(IReadOnlyDictionary<string, List<string>> map)
     {
         var benchmark = OptionalString(map, "regime.benchmark", string.Empty);
-        if (string.IsNullOrWhiteSpace(benchmark))
+        var rule = OptionalString(map, "regime.rule", RegimeRules.PriceAboveSma);
+        if (string.IsNullOrWhiteSpace(benchmark) && !rule.Equals(RegimeRules.MarketTrafficLight, StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }
@@ -360,16 +371,36 @@ public sealed class SimpleYamlReader
         var minBreadth = OptionalDecimal(map, "regime.min_market_breadth_pct_above_sma50");
         var regime = new RegimeRules(
             benchmark.Trim().ToUpperInvariant(),
-            OptionalString(map, "regime.rule", RegimeRules.PriceAboveSma),
+            rule,
             OptionalInt(map, "regime.sma_period", 50),
             rising,
             nasdaq,
             SmaFallingLookbackBars: falling,
             RequireBenchmarkAboveEma21: requireAboveEma21,
-            MinMarketBreadthAboveSma50Pct: minBreadth);
+            MinMarketBreadthAboveSma50Pct: minBreadth,
+            MarketGate: ReadMarketGate(map));
         regime = ReadVixSizing(map, regime);
         regime.Validate(RequireString(map, "direction"));
         return regime;
+    }
+
+    /// <summary>Reads the optional regime.market_gate mapping for O'Neil / Minervini Traffic Light Market Gate (M) rules.</summary>
+    private static MarketGateRules? ReadMarketGate(IReadOnlyDictionary<string, List<string>> map)
+    {
+        const string section = "regime.market_gate";
+        if (!map.ContainsKey(section) && !map.Keys.Any(key => key.StartsWith(section + ".", StringComparison.OrdinalIgnoreCase)))
+            return null;
+        return new MarketGateRules(
+            DistributionWindowSessions: OptionalInt(map, section + ".distribution_window_sessions", 25),
+            DistributionMinDropPct: OptionalDecimal(map, section + ".distribution_min_drop_pct") ?? 0.20m,
+            DistributionRallyExpirePct: OptionalDecimal(map, section + ".distribution_rally_expire_pct") ?? 5.0m,
+            YellowMinDistributionDays: OptionalInt(map, section + ".yellow_min_distribution_days", 4),
+            RedMinDistributionDays: OptionalInt(map, section + ".red_min_distribution_days", 6),
+            YellowRiskScale: OptionalDecimal(map, section + ".yellow_risk_scale") ?? 0.50m,
+            EnableFollowThroughDay: OptionalBool(map, section + ".enable_follow_through_day", true),
+            FtdMinRallyDay: OptionalInt(map, section + ".ftd_min_rally_day", 4),
+            FtdMinGainPct: OptionalDecimal(map, section + ".ftd_min_gain_pct") ?? 1.25m,
+            RallyLookbackSessions: OptionalInt(map, section + ".rally_lookback_sessions", 60));
     }
 
     /// <summary>
@@ -969,6 +1000,7 @@ public sealed class SimpleYamlReader
         ValidateSma50AndLiquidityFilters(rules);
         ValidateEma21PullbackReclaim(rules);
         ValidateVcpContraction(rules);
+        ValidateOneilBase(rules);
         ValidateCombinedReversionStretch(rules);
     }
 
@@ -985,7 +1017,76 @@ public sealed class SimpleYamlReader
             MaxTightRangePct: OptionalDecimal(map, section + ".max_tight_range_pct") ?? 10m,
             MaxContractionRatio: OptionalDecimal(map, section + ".max_contraction_ratio") ?? 0.60m,
             MaxDryUpVolumeRatio: OptionalDecimal(map, section + ".max_dry_up_volume_ratio") ?? 0.85m,
-            MaxStopPct: OptionalDecimal(map, section + ".max_stop_pct") ?? 8m);
+            MaxStopPct: OptionalDecimal(map, section + ".max_stop_pct") ?? 8m,
+            MaxAtrContractionRatio: OptionalDecimal(map, section + ".max_atr_contraction_ratio"),
+            MaxVduVolumeRatio5Vs50: OptionalDecimal(map, section + ".max_vdu_volume_ratio_5_vs_50"),
+            RequireProgressiveContractions: OptionalBool(map, section + ".require_progressive_contractions", false),
+            MaxHeavyRedPauseBars: OptionalNullableInt(map, section + ".max_heavy_red_pause_bars"),
+            HeavyRedVolumeRatio: OptionalDecimal(map, section + ".heavy_red_volume_ratio"),
+            MaxPivotExtensionPct: OptionalDecimal(map, section + ".max_pivot_extension_pct"),
+            UseBreakoutBarLowStopFloor: OptionalBool(map, section + ".use_breakout_bar_low_stop_floor", false),
+            HeavyRedMinDropPct: OptionalDecimal(map, section + ".heavy_red_min_drop_pct"));
+    }
+
+    /// <summary>Reads the optional entry_rules.oneil_base mapping for William O'Neil CAN SLIM base breakouts.</summary>
+    private static OneilBaseBreakoutRules? ReadOneilBase(IReadOnlyDictionary<string, List<string>> map)
+    {
+        const string section = "entry_rules.oneil_base";
+        if (!map.ContainsKey(section) && !map.Keys.Any(key => key.StartsWith(section + ".", StringComparison.OrdinalIgnoreCase)))
+            return null;
+        return new OneilBaseBreakoutRules(
+            PriorUptrendLookbackBars: OptionalInt(map, section + ".prior_uptrend_lookback_bars", 65),
+            MinPriorUptrendPct: OptionalDecimal(map, section + ".min_prior_uptrend_pct") ?? 30m,
+            FlatBaseMinBars: OptionalInt(map, section + ".flat_base_min_bars", 25),
+            FlatBaseMaxBars: OptionalInt(map, section + ".flat_base_max_bars", 65),
+            FlatBaseMaxDepthPct: OptionalDecimal(map, section + ".flat_base_max_depth_pct") ?? 15m,
+            CupMinBars: OptionalInt(map, section + ".cup_min_bars", 35),
+            CupMaxBars: OptionalInt(map, section + ".cup_max_bars", 130),
+            SaucerMinDepthPct: OptionalDecimal(map, section + ".saucer_min_depth_pct") ?? 10m,
+            CupMinDepthPct: OptionalDecimal(map, section + ".cup_min_depth_pct") ?? 12m,
+            CupMaxDepthPct: OptionalDecimal(map, section + ".cup_max_depth_pct") ?? 33m,
+            HandleMinBars: OptionalInt(map, section + ".handle_min_bars", 5),
+            HandleMaxBars: OptionalInt(map, section + ".handle_max_bars", 20),
+            HandleMaxDepthPct: OptionalDecimal(map, section + ".handle_max_depth_pct") ?? 12m,
+            MaxHandleVolumeRatio: OptionalDecimal(map, section + ".max_handle_volume_ratio") ?? 0.85m,
+            DoubleBottomMaxDepthPct: OptionalDecimal(map, section + ".double_bottom_max_depth_pct") ?? 33m,
+            DoubleBottomLowsTolerancePct: OptionalDecimal(map, section + ".double_bottom_lows_tolerance_pct") ?? 3m,
+            MaxHeavyRedPauseBars: ReadOneilHeavyRedLimit(map, section + ".max_heavy_red_pause_bars"),
+            HeavyRedVolumeRatio: OptionalDecimal(map, section + ".heavy_red_volume_ratio") ?? 1.5m,
+            MaxPivotExtensionPct: OptionalDecimal(map, section + ".max_pivot_extension_pct") ?? 5.0m,
+            MaxStopPct: OptionalDecimal(map, section + ".max_stop_pct") ?? 8.0m,
+            EnableFlatBase: OptionalBool(map, section + ".enable_flat_base", true),
+            EnableCupWithHandle: OptionalBool(map, section + ".enable_cup_with_handle", true),
+            EnableDoubleBottom: OptionalBool(map, section + ".enable_double_bottom", true),
+            DoubleBottomMaxBars: OptionalInt(map, section + ".double_bottom_max_bars", 100),
+            DoubleBottomMinLowSpacingBars: OptionalInt(map, section + ".double_bottom_min_low_spacing_bars", 10),
+            HeavyRedMinDropPct: OptionalDecimal(map, section + ".heavy_red_min_drop_pct") ?? 2.5m);
+    }
+
+    // Omission uses the O'Neil rule's zero-red-bar default; explicit YAML null disables the veto.
+    private static int? ReadOneilHeavyRedLimit(IReadOnlyDictionary<string, List<string>> map, string key)
+    {
+        if (!map.ContainsKey(key)) return 0;
+        if (!TryGetScalar(map, key, out var value) || String.IsNullOrWhiteSpace(value) ||
+            value.Equals("null", StringComparison.OrdinalIgnoreCase) || value == "~")
+            return null;
+        return Int32.Parse(value, CultureInfo.InvariantCulture);
+    }
+
+    /// <summary>Validates that entry_rules.oneil_base is present and valid for oneil_base_breakout and absent elsewhere.</summary>
+    private static void ValidateOneilBase(EntryRules rules)
+    {
+        var isOneil = rules.SetupType.Equals(OneilBaseBreakoutRules.SetupType, StringComparison.OrdinalIgnoreCase);
+        if (isOneil)
+        {
+            if (rules.OneilBase is null)
+                throw new InvalidOperationException("setup_type oneil_base_breakout requires an entry_rules.oneil_base block.");
+            rules.OneilBase.Validate();
+            return;
+        }
+
+        if (rules.OneilBase is not null)
+            throw new InvalidOperationException("entry_rules.oneil_base applies only to setup_type oneil_base_breakout.");
     }
 
     /// <summary>Validates that entry_rules.vcp_contraction is present and valid for vcp_contraction_breakout and absent elsewhere.</summary>

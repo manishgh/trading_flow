@@ -311,9 +311,10 @@ public sealed class ProtectiveOrderInvariantService(
         {
             var ownerClientOrderId = order.ParentClientOrderId ?? order.ClientOrderId;
             var intent = await intents.GetByClientOrderIdAsync(ownerClientOrderId, cancellationToken);
+            ProtectiveStopReplacementRecord? replacement = null;
             if (intent is null && stopReplacements is not null)
             {
-                var replacement = await stopReplacements.GetVerifiedByReplacementClientOrderIdAsync(
+                replacement = await stopReplacements.GetVerifiedByReplacementClientOrderIdAsync(
                     order.ClientOrderId,
                     cancellationToken);
                 if (replacement is not null)
@@ -334,7 +335,7 @@ public sealed class ProtectiveOrderInvariantService(
             {
                 if (order.Status.Trim().ToLowerInvariant() is "new" or "partially_filled" or "accepted_for_bidding" &&
                     await IsOwnedNativeStopAsync(broker, accountId, position, positionGenerationIdentity,
-                        order, intent, cancellationToken))
+                        order, intent, replacement, cancellationToken))
                 {
                     owned.Add(order);
                 }
@@ -392,6 +393,11 @@ public sealed class ProtectiveOrderInvariantService(
             var ownerId = stop.ClientOrderId;
             if (stopReplacements is not null)
                 ownerId = (await stopReplacements.GetVerifiedByReplacementClientOrderIdAsync(ownerId, cancellationToken))?.OwnerClientOrderId ?? ownerId;
+            // A moved entry leg was already proved against its filled entry by IsOwnedNativeStopAsync; only a
+            // separately placed protective stop's own history must still show the stop as live.
+            if (await intents.GetByClientOrderIdAsync(ownerId, cancellationToken) is { } stopOwner &&
+                !ProtectiveStopOwnership.OwnerHistoryFollowsStop(stopOwner))
+                continue;
             var state = await orderEvents.GetCurrentAsync(ownerId, cancellationToken);
             if (state?.State is not (OrderState.Acked or OrderState.PartiallyFilled)) return false;
         }
@@ -413,18 +419,32 @@ public sealed class ProtectiveOrderInvariantService(
 
 
 
-    // A live nested stop inherits ownership only from the exact fully filled entry that opened
-    // this ledger generation. Held children, unrelated groups and replaced parents cannot qualify.
+    // A live stop leg inherits ownership only from the exact fully filled entry that opened this ledger generation.
+    // Two broker reports qualify:
+    //  - the leg nested under that entry, listed in the entry's legs; held children, unrelated groups and replaced
+    //    parents cannot qualify;
+    //  - a leg moved by TradingFlow that the broker lists on its own: the stop must be exactly the broker order the
+    //    latest verified replacement of this entry's stop produced, and must share the entry's bracket group when
+    //    the broker reports one. Its order class is not checked, because the broker does not document it for a
+    //    replaced leg. The entry's fill, side, quantity and generation checks apply to both.
     private async Task<bool> IsOwnedNativeStopAsync(IBrokerClient broker, string accountId,
         BrokerPosition position, string generation, ActiveBrokerOrder stop, OrderIntentRecord intent,
-        CancellationToken cancellationToken)
+        ProtectiveStopReplacementRecord? replacement, CancellationToken cancellationToken)
     {
+        var movedStandAlone = String.IsNullOrWhiteSpace(stop.ParentClientOrderId) &&
+            replacement is not null &&
+            replacement.State == ProtectiveStopReplacementState.Verified &&
+            replacement.OwnerClientOrderId == intent.ClientOrderId &&
+            replacement.ReplacementClientOrderId == stop.ClientOrderId &&
+            replacement.VerifiedBrokerOrderId == stop.OrderId;
         var local = await positions.GetCurrentAsync(accountId, NormalizeSymbol(position.Ticker), cancellationToken);
         if (local is null || generation != $"ledger:{local.PositionGenerationEventId}:{local.PositionGenerationClientOrderId}" ||
-            local.PositionGenerationClientOrderId != intent.ClientOrderId || stop.ParentClientOrderId != intent.ClientOrderId ||
+            local.PositionGenerationClientOrderId != intent.ClientOrderId ||
+            !movedStandAlone && stop.ParentClientOrderId != intent.ClientOrderId ||
             intent.AccountId != accountId || intent.Symbol != NormalizeSymbol(position.Ticker) ||
             !intent.Side.Equals(position.Side.Equals("long", StringComparison.OrdinalIgnoreCase) ? "buy" : "sell", StringComparison.OrdinalIgnoreCase) ||
-            !String.IsNullOrWhiteSpace(stop.ReplacedByOrderId) || stop.OrderClass?.ToLowerInvariant() is not ("bracket" or "oto") ||
+            !String.IsNullOrWhiteSpace(stop.ReplacedByOrderId) ||
+            !movedStandAlone && stop.OrderClass?.ToLowerInvariant() is not ("bracket" or "oto") ||
             stop.OrderType.Trim().ToLowerInvariant() is not ("stop" or "stop_limit") ||
             stop.Qty is not > 0m || stop.FilledQuantity < 0m || stop.FilledQuantity >= stop.Qty ||
             stop.GroupRole is not null && stop.GroupRole != "stop_loss" ||
@@ -435,11 +455,14 @@ public sealed class ProtectiveOrderInvariantService(
         }
         var parent = await broker.GetOrderByClientOrderIdAsync(intent.ClientOrderId, cancellationToken);
         var journal = await orderEvents.GetCurrentAsync(intent.ClientOrderId, cancellationToken);
+        var linkedToParent = movedStandAlone
+            ? stop.GroupId is null || stop.GroupId == parent?.GroupId
+            : stop.ParentOrderId == parent?.OrderId && parent?.NestedLegOrderIds?.Count(id => id == stop.OrderId) == 1 &&
+              (stop.GroupId is null && parent.GroupId is null || stop.GroupId is not null && stop.GroupId == parent.GroupId);
         return parent is not null && journal is not null && journal.State == OrderState.Filled &&
             parent.ClientOrderId == intent.ClientOrderId && parent.OrderId == journal.BrokerOrderId &&
-            stop.ParentOrderId == parent.OrderId && parent.NestedLegOrderIds?.Count(id => id == stop.OrderId) == 1 &&
+            linkedToParent &&
             (parent.GroupRole is null || parent.GroupRole == "entry") &&
-            (stop.GroupId is null && parent.GroupId is null || stop.GroupId is not null && stop.GroupId == parent.GroupId) &&
             parent.Ticker.Equals(intent.Symbol, StringComparison.OrdinalIgnoreCase) &&
             parent.Side.Equals(intent.Side, StringComparison.OrdinalIgnoreCase) &&
             parent.Status.Equals("filled", StringComparison.OrdinalIgnoreCase) &&

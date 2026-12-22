@@ -50,4 +50,7 @@ public sealed record IndicatorSnapshot(
     // Maximum of those 14 completed True Ranges, used to classify gap-inflated setups (MaxTr14 > 3 * Mtr14).
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxTr14 = null,
     // A later receipt can delay the entire dependent prefix beyond the normal candle close.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? AvailableAtUtc = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateTimeOffset? AvailableAtUtc = null,
+    // Mean volume of the 50 completed bars before this one (this bar excluded); null until 50 earlier bars exist.
+    // Used by the 50-day-average floor exit's heavy-volume test.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? AverageVolume50 = null);

@@ -108,6 +108,135 @@ public sealed class OrderSynchronizationCoordinatorTests
         Assert.Empty(coordinator.GetHealth().DivergenceCycles);
     }
 
+    // After TradingFlow moves the stop leg of a filled entry, the broker streams the new stop's updates under the
+    // replacement's client ID. The replacement record names the entry as owner, but the entry's history describes the
+    // filled buy, so the sell stop's updates are ignored exactly as the leg's updates were before its first move:
+    // no history change and no account-wide entry block, whether the stop is accepted, cancelled or filled.
+    [Theory]
+    [InlineData(OrderStatus.New, 0)]
+    [InlineData(OrderStatus.Canceled, 0)]
+    [InlineData(OrderStatus.Filled, 10)]
+    public async Task StreamUpdate_ForAMovedEntryStopLeg_IsIgnoredWithoutBlockingEntries(OrderStatus status, int filled)
+    {
+        var now = new DateTimeOffset(2026, 7, 21, 15, 0, 0, TimeSpan.Zero);
+        var filledEntry = CreateSnapshot(OrderState.Filled, now) with { FilledQuantity = 10m, FillPrice = 100m };
+        var repository = new InMemoryEventRepository(filledEntry);
+        var admission = new EntryAdmissionControl();
+        var intents = new Mock<IOrderIntentRepository>(MockBehavior.Strict);
+        intents.Setup(store => store.GetByClientOrderIdAsync("TFR-moved-stop", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((OrderIntentRecord?)null);
+        intents.Setup(store => store.GetByClientOrderIdAsync(filledEntry.ClientOrderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OrderIntentRecord
+            {
+                Kind = OrderIntentKind.StrategyEntry,
+                ClientOrderId = filledEntry.ClientOrderId,
+                AccountId = "paper-account",
+                StrategyId = "SWGA",
+                Symbol = "MSFT",
+                Side = "buy",
+                RequestedQuantity = 10m
+            });
+        var replacements = new Mock<IProtectiveStopReplacementRepository>();
+        replacements.Setup(store => store.GetVerifiedByReplacementClientOrderIdAsync("TFR-moved-stop", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProtectiveStopReplacementRecord
+            {
+                OwnerClientOrderId = filledEntry.ClientOrderId,
+                ReplacementClientOrderId = "TFR-moved-stop",
+                VerifiedBrokerOrderId = "moved-stop",
+                State = ProtectiveStopReplacementState.Verified
+            });
+        var coordinator = CreateCoordinator(
+            repository, admission, new MutableTimeProvider(now), intents: intents.Object, stopReplacements: replacements.Object);
+        coordinator.MarkStreamConnected();
+
+        await coordinator.ProcessStreamUpdateAsync(
+            new OrderUpdate(
+                "moved-stop",
+                "TFR-moved-stop",
+                "MSFT",
+                "sell",
+                status,
+                filled,
+                filled > 0 ? 100.25m : 0m,
+                filled,
+                filled > 0 ? 0m : 10m,
+                filled > 0 ? "stop-execution-1" : null,
+                now.AddDays(1),
+                BrokerUpdateSource.TradeStream),
+            CancellationToken.None);
+
+        Assert.Equal(filledEntry, repository.Current);
+        Assert.Empty(repository.Sources);
+        Assert.DoesNotContain(
+            admission.GetSnapshot().Blocks,
+            block => block.Code == "ORDER_STREAM_APPLY_FAILED");
+    }
+
+    // The REST cross-check must not compare a moved entry stop with the entry's own lifecycle. The entry has just
+    // filled on the stream and waits for REST confirmation; the broker lists only the moved stop, stand-alone, under
+    // the replacement's client ID. The stop is skipped like a nested leg, and the entry is confirmed from its own
+    // broker order, so no disagreement is counted.
+    [Fact]
+    public async Task CrossCheck_SkipsAMovedEntryStopListedOnItsOwn()
+    {
+        var now = new DateTimeOffset(2026, 7, 21, 15, 0, 0, TimeSpan.Zero);
+        var repository = new InMemoryEventRepository(CreateSnapshot(OrderState.Submitted, now));
+        var admission = new EntryAdmissionControl();
+        var entryClientOrderId = repository.Current.ClientOrderId;
+        var intents = new Mock<IOrderIntentRepository>(MockBehavior.Strict);
+        intents.Setup(store => store.GetByClientOrderIdAsync(entryClientOrderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new OrderIntentRecord
+            {
+                Kind = OrderIntentKind.StrategyEntry,
+                ClientOrderId = entryClientOrderId,
+                AccountId = "paper-account",
+                StrategyId = "SWGA",
+                Symbol = "MSFT",
+                Side = "buy",
+                RequestedQuantity = 10m
+            });
+        var replacements = new Mock<IProtectiveStopReplacementRepository>();
+        replacements.Setup(store => store.GetVerifiedByReplacementClientOrderIdAsync("TFR-moved-stop", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProtectiveStopReplacementRecord
+            {
+                OwnerClientOrderId = entryClientOrderId,
+                ReplacementClientOrderId = "TFR-moved-stop",
+                VerifiedBrokerOrderId = "moved-stop",
+                State = ProtectiveStopReplacementState.Verified
+            });
+        var coordinator = CreateCoordinator(
+            repository, admission, new MutableTimeProvider(now), intents: intents.Object, stopReplacements: replacements.Object);
+        coordinator.MarkStreamConnected();
+        await coordinator.ProcessStreamUpdateAsync(
+            new OrderUpdate(
+                "broker-1", entryClientOrderId, "MSFT", "buy", OrderStatus.Filled, 10m, 100.50m, 10m, 10m,
+                "execution-1", now.AddSeconds(1), BrokerUpdateSource.TradeStream, 100.50m),
+            CancellationToken.None);
+        var movedStop = CreateBrokerOrder("new", 0m, now.AddSeconds(2)) with
+        {
+            OrderId = "moved-stop",
+            ClientOrderId = "TFR-moved-stop",
+            Side = "sell",
+            OrderType = "stop",
+            LimitPrice = null,
+            StopPrice = 100.25m,
+            ReplacesOrderId = "original-stop-leg"
+        };
+        var broker = new RecordingBrokerReader
+        {
+            ByClientOrderId = CreateBrokerOrder("filled", 10m, now.AddSeconds(2), 100.50m),
+            OpenOrders = [movedStop]
+        };
+
+        var openOrders = await coordinator.CrossCheckAsync(broker, CancellationToken.None);
+
+        Assert.Equal([movedStop], openOrders);
+        Assert.Equal<string>([entryClientOrderId], broker.ByClientOrderIdQueries);
+        Assert.Equal(OrderState.Filled, repository.Current.State);
+        Assert.Empty(coordinator.GetHealth().DivergenceCycles);
+        Assert.True(admission.GetSnapshot().EntriesAllowed);
+    }
+
     [Fact]
     public async Task StreamFill_IsPrimary_AndTerminalStateWaitsForRestConfirmation()
     {
@@ -445,7 +574,8 @@ public sealed class OrderSynchronizationCoordinatorTests
         EntryAdmissionControl admission,
         TimeProvider timeProvider,
         InMemoryPositionLedgerRepository? positions = null,
-        IOrderIntentRepository? intents = null)
+        IOrderIntentRepository? intents = null,
+        IProtectiveStopReplacementRepository? stopReplacements = null)
     {
         if (intents is null)
         {
@@ -475,7 +605,8 @@ public sealed class OrderSynchronizationCoordinatorTests
             admission,
             new AccountReconciliationOptions(60, 30),
             timeProvider,
-            NullLogger<OrderSynchronizationCoordinator>.Instance);
+            NullLogger<OrderSynchronizationCoordinator>.Instance,
+            stopReplacements);
     }
 
     private static ProductionRun CreateRun(DateTimeOffset startedAt) => new()

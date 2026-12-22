@@ -16,6 +16,21 @@ public sealed partial class BacktestRunner
     private sealed record DecisionHourExitContext(StrategyDefinition Strategy, IReadOnlyList<DecisionHourSession> Sessions,
         IReadOnlyList<OhlcvBar> HourlyBars, IReadOnlyList<IndicatorSnapshot> DailySnapshots);
 
+    // Refuses exit policies that decision-hour replay cannot faithfully reproduce against actual fills.
+    internal static void ValidateDecisionHourExitPolicy(BacktestRunConfig run, StrategyDefinition strategy)
+    {
+        if (strategy.ExitRules.ExitOnAdverseNewsReversal)
+        {
+            throw new InvalidOperationException(
+                $"Strategy '{strategy.StrategyName}' enables exit_on_adverse_news_reversal, which is not yet supported in decision-hour backtest replay.");
+        }
+        if (strategy.ExitRules.BreakevenActivationR is not null)
+            throw new NotSupportedException("Decision-hour replay does not yet update resting protection from a completed daily breakeven watermark.");
+        if (OpeningGapEntryGuard.HasFillCaps(strategy))
+            throw new NotSupportedException("Decision-hour replay does not check pivot-extension and stop caps at the last-hour fill.");
+        RequireProgressExitPreconditions(run, strategy);
+    }
+
     /// <summary>
     /// Builds the candidate of a decision triggered on session <paramref name="entrySession"/>: fill on its last-hour bar at
     /// the open plus slippage, stop distance and target planned from the decision price, then the first exit of the walk, or an
@@ -25,20 +40,18 @@ public sealed partial class BacktestRunner
         int entrySession, TradeSignal signal, StrategyOrderPlan orderPlan, ExecutionAuditor auditor)
     {
         var strategy = context.Strategy;
-        if (strategy.ExitRules.ExitOnAdverseNewsReversal)
-        {
-            throw new InvalidOperationException(
-                $"Strategy '{strategy.StrategyName}' enables exit_on_adverse_news_reversal, which is not yet supported in decision-hour backtest replay.");
-        }
+        ValidateDecisionHourExitPolicy(run, strategy);
         var session = context.Sessions[entrySession];
         var fillBar = session.Decision!.LastHourBar;
         var isShort = orderPlan.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
         var direction = isShort ? "short" : "long";
         var approximateTradeAmount = run.Portfolio.StartingCapital / run.Portfolio.MaxConcurrentPositions;
         var relativeVolume = session.Snapshot!.RelativeVolume ?? 1.0m;
-        var entryPrice = isShort
-            ? ApplyShortEntrySlippage(fillBar.Open, relativeVolume, strategy, approximateTradeAmount)
-            : DynamicSlippageModel.ApplyLongSlippage(fillBar.Open, relativeVolume, strategy.Execution.SlippageBps, approximateTradeAmount);
+        var entryPrice = TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy)
+            ? ResolveProgressEntryFillPrice(strategy, isShort, fillBar.Open)
+            : isShort
+                ? ApplyShortEntrySlippage(fillBar.Open, relativeVolume, strategy, approximateTradeAmount)
+                : DynamicSlippageModel.ApplyLongSlippage(fillBar.Open, relativeVolume, strategy.Execution.SlippageBps, approximateTradeAmount);
         var (stop, stopDistance, target) = DecisionHourProtection(strategy, orderPlan, isShort);
         if (stopDistance is null) return null;
 
@@ -46,7 +59,14 @@ public sealed partial class BacktestRunner
             $"{direction.ToUpperInvariant()} decision-hour signal at {signal.CurrentPrice}", candidateId);
         auditor.LogEvent(signal.Ticker, strategy.StrategyName, fillBar.Timestamp, ExecutionState.OrderFilled,
             $"Simulated last-hour fill at {entryPrice} (Stop: {stop}, TP: {target})", candidateId);
-        var exit = FindDecisionHourExit(context, entrySession, isShort, stop, target, relativeVolume, approximateTradeAmount);
+        var progressDistance = TechnicalExecutionEngine.ResolveProgressRiskDistance(strategy, isShort, entryPrice, stop, stopDistance.Value);
+        // A fill at or through the stop has no positive original risk: the resting stop handles it, as on the daily paths.
+        var exitContext = context with
+        {
+            Strategy = TechnicalExecutionEngine.WithoutProgressRulesUnlessRiskPositive(strategy, progressDistance)
+        };
+        var exit = FindDecisionHourExit(exitContext, entrySession, isShort, stop, target, relativeVolume, approximateTradeAmount,
+            entryPrice, progressDistance);
         var volume = session.Decision.ProvisionalDailyBar.Volume;
         if (exit is null)
             return BuildOpenCandidate(run, candidateId, strategy, signal, direction, fillBar.Timestamp, entryPrice, stop, target,
@@ -79,7 +99,7 @@ public sealed partial class BacktestRunner
     /// the bar is checked against the stop and target. Returns null when nothing exits before the data ends.
     /// </summary>
     private DecisionHourExit? FindDecisionHourExit(DecisionHourExitContext context, int entrySession, bool isShort, decimal stop,
-        decimal target, decimal relativeVolume, decimal approximateTradeAmount)
+        decimal target, decimal relativeVolume, decimal approximateTradeAmount, decimal entryPrice, decimal progressDistance)
     {
         var entry = context.Sessions[entrySession];
         var fillBar = entry.Decision!.LastHourBar;
@@ -96,7 +116,10 @@ public sealed partial class BacktestRunner
                 // the limit is never silently extended; its exit then fills at the next session that can decide.
                 barsHeld++;
                 if (context.Sessions[next] is not { Decision: { } decision, Snapshot: { } snapshot } session) continue;
-                var reason = DecisionHourExitReason(context, session, snapshot, isShort, barsHeld, entry.DecisionTimeUtc);
+                var entryClock = TechnicalExecutionEngine.UsesOriginalRiskForProgress(context.Strategy)
+                    ? fillBar.Timestamp : entry.DecisionTimeUtc;
+                var reason = DecisionHourExitReason(context, session, snapshot, isShort, barsHeld, entryClock,
+                    entryPrice, progressDistance);
                 if (reason is null) continue;
                 var lastHour = decision.LastHourBar;
                 var price = isShort
@@ -123,13 +146,14 @@ public sealed partial class BacktestRunner
     /// previous observation; null keeps the position.
     /// </summary>
     private static string? DecisionHourExitReason(DecisionHourExitContext context, DecisionHourSession session, IndicatorSnapshot snapshot,
-        bool isShort, int barsHeld, DateTimeOffset entryDecisionTime)
+        bool isShort, int barsHeld, DateTimeOffset entryDecisionTime, decimal entryPrice, decimal progressDistance)
     {
         var previous = session.DailyIndex > 0 ? context.DailySnapshots[session.DailyIndex - 1] : null;
         return isShort
-            ? TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(context.Strategy, snapshot, barsHeld, session.DecisionTimeUtc, entryDecisionTime, previous)
+            ? TechnicalExecutionEngine.GetShortTechnicalOrTimeExitReason(context.Strategy, snapshot, barsHeld, session.DecisionTimeUtc,
+                entryDecisionTime, previous, entryPrice: entryPrice, stopDistance: progressDistance)
             : new TechnicalExecutionEngine().GetTechnicalOrTimeExitReason(context.Strategy, snapshot, barsHeld, session.DecisionTimeUtc,
-                entryDecisionTime, previousSnapshot: previous);
+                entryDecisionTime, previousSnapshot: previous, entryPrice: entryPrice, stopDistance: progressDistance);
     }
 
     /// <summary>

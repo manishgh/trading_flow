@@ -120,6 +120,9 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
 
     public IReadOnlyList<BacktestTrade> CompletedTrades => _completed;
 
+    // Exposes observed portfolio fills for checking any precomputed entry-dependent exit against its actual fill basis.
+    internal IReadOnlyList<BacktestPortfolioFill> PortfolioFills => _fills;
+
     public IReadOnlyList<BacktestExecutionFailure> Failures => _failures;
 
     public BacktestAccountLossBookSummary? AccountLossSummary => _accountLoss?.Summary;

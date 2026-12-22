@@ -118,15 +118,38 @@ public sealed class RegimeCalendar
     public RegimeEntryDecision EntryDecisionFor(DateTimeOffset decisionTime, string ticker)
     {
         if (fixedDecision is not null) return fixedDecision;
-        if (!IsOn(decisionTime)) return RegimeEntryDecision.Refused(MarketOffReason);
+        var primaryLight = TrafficLightAt(decisionTime);
+        if (primaryLight is not null)
+        {
+            if (primaryLight.Light == MarketTrafficLightState.Red)
+                return new(MarketTrafficLightEvaluator.MarketRedReason, 0m, TrafficLight: primaryLight);
+        }
+        else if (!IsOn(decisionTime))
+        {
+            return RegimeEntryDecision.Refused(MarketOffReason);
+        }
+
         if (!IsActive) return RegimeEntryDecision.Allowed;
+        var riskScale = primaryLight?.RiskScale ?? 1m;
+        MarketTrafficLightSnapshot? nasdaqLight = null;
         if (nasdaqCalendar is not null)
         {
             if (!listingExchanges!.TryGetValue(ticker.Trim().ToUpperInvariant(), out var exchange))
                 return RegimeEntryDecision.Refused(ListingExchangeUnknownReason);
-            if (exchange.Equals(RegimeRules.NasdaqExchange, StringComparison.OrdinalIgnoreCase) &&
-                !nasdaqCalendar.IsOn(decisionTime))
-                return RegimeEntryDecision.Refused(NasdaqMarketOffReason);
+            if (exchange.Equals(RegimeRules.NasdaqExchange, StringComparison.OrdinalIgnoreCase))
+            {
+                nasdaqLight = nasdaqCalendar.TrafficLightAt(decisionTime);
+                if (nasdaqLight is not null)
+                {
+                    if (nasdaqLight.Light == MarketTrafficLightState.Red)
+                        return new(MarketTrafficLightEvaluator.NasdaqMarketRedReason, 0m, TrafficLight: primaryLight, NasdaqTrafficLight: nasdaqLight);
+                    riskScale = Math.Min(riskScale, nasdaqLight.RiskScale);
+                }
+                else if (!nasdaqCalendar.IsOn(decisionTime))
+                {
+                    return RegimeEntryDecision.Refused(NasdaqMarketOffReason);
+                }
+            }
         }
         if (minMarketBreadthAboveSma50Pct is { } minBreadth)
         {
@@ -136,9 +159,10 @@ public sealed class RegimeCalendar
             if (breadth.PctAboveSma50 < minBreadth)
                 return RegimeEntryDecision.Refused(MarketBreadthOffReason);
         }
-        if (vixRules is null) return RegimeEntryDecision.Allowed;
+        if (vixRules is null)
+            return new(null, riskScale, TrafficLight: primaryLight, NasdaqTrafficLight: nasdaqLight);
         var vix = VixDecisionAt(decisionTime);
-        return new(vix.Rejection, vix.Rejection is null ? vix.RiskScale : 0m, vix);
+        return new(vix.Rejection, vix.Rejection is null ? riskScale * vix.RiskScale : 0m, vix, primaryLight, nasdaqLight);
     }
 
     /// <summary>
@@ -155,7 +179,12 @@ public sealed class RegimeCalendar
     /// <see cref="RejectionFor"/> allowed the entry.
     /// </summary>
     public decimal EntryRiskScaleAt(DateTimeOffset decisionTime) =>
-        fixedDecision is not null ? fixedDecision.RiskScale : VixDecisionAt(decisionTime).RiskScale;
+        fixedDecision is not null
+            ? fixedDecision.RiskScale
+            : (TrafficLightAt(decisionTime)?.RiskScale ?? 1m) * VixDecisionAt(decisionTime).RiskScale;
+
+    /// <summary>Returns the pre-indexed Market Gate (M) snapshot at <paramref name="decisionTime"/> when using a traffic-light calendar.</summary>
+    public MarketTrafficLightSnapshot? TrafficLightAt(DateTimeOffset decisionTime) => benchmarkIndex?.TrafficLightAt(decisionTime);
 
     /// <summary>The VIX rule's decision for an entry at <paramref name="decisionTime"/> (allowed at full risk when unused).</summary>
     public VixEntryDecision VixDecisionAt(DateTimeOffset decisionTime) => vixRules is null
@@ -187,9 +216,10 @@ public sealed class RegimeCalendar
         (evaluateAt?.Invoke(decisionTime) ?? onDates.Contains(DateOnly.FromDateTime(decisionTime.UtcDateTime)));
 
     internal static RegimeCalendar FromBenchmark(IReadOnlySet<DateOnly> dates, IReadOnlyList<OhlcvBar> bars, int period, int slopeLookback,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool bearish = false, bool requireAboveEma21 = false)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool bearish = false, bool requireAboveEma21 = false,
+        MarketGateRules? marketGate = null, string? benchmarkSymbol = null)
     {
-        var index = new BenchmarkSessionIndex(bars, period, slopeLookback, schedules, bearish, requireAboveEma21);
+        var index = new BenchmarkSessionIndex(bars, period, slopeLookback, schedules, bearish, requireAboveEma21, marketGate, benchmarkSymbol);
         return new(dates, true, index.IsOnAt, benchmarkIndex: index);
     }
 
@@ -204,11 +234,16 @@ public sealed class RegimeCalendar
         private readonly DateTimeOffset[] availableAt;
         private readonly DateOnly[] prefixMaxSession;
         private readonly bool[]? prefixIsOn;
+        private readonly DateTimeOffset[]? trafficAvailableAt;
+        private readonly DateOnly[]? trafficPrefixMaxSession;
+        private readonly MarketTrafficLightSnapshot[]? trafficSnapshots;
         private readonly ScheduleIndex? scheduleIndex;
         private readonly int smaPeriod;
         private readonly int slopeLookback;
         private readonly bool bearish;
         private readonly bool requireAboveEma21;
+        private readonly MarketGateRules? marketGate;
+        private readonly string benchmarkSymbol;
 
         public BenchmarkSessionIndex(
             IReadOnlyList<OhlcvBar> benchmarkDailyBars,
@@ -216,14 +251,25 @@ public sealed class RegimeCalendar
             int slopeLookback,
             IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules,
             bool bearish = false,
-            bool requireAboveEma21 = false)
+            bool requireAboveEma21 = false,
+            MarketGateRules? marketGate = null,
+            string? benchmarkSymbol = null)
         {
             this.smaPeriod = smaPeriod;
             this.slopeLookback = slopeLookback;
             this.bearish = bearish;
             this.requireAboveEma21 = requireAboveEma21;
+            this.marketGate = marketGate;
+            this.benchmarkSymbol = String.IsNullOrWhiteSpace(benchmarkSymbol)
+                ? (benchmarkDailyBars.Count > 0 ? benchmarkDailyBars[0].Ticker : "SPY")
+                : benchmarkSymbol;
             scheduleIndex = schedules is { Count: > 0 } ? new ScheduleIndex(schedules) : null;
             validBars = VixRegime.FilterTradingDayBars(benchmarkDailyBars, schedules);
+            if (marketGate is not null)
+            {
+                (trafficAvailableAt, trafficPrefixMaxSession, trafficSnapshots) =
+                    MarketTrafficLightEvaluator.BuildIndexedSeries(this.benchmarkSymbol, validBars, smaPeriod, slopeLookback, requireAboveEma21, marketGate);
+            }
 
             var entries = new (DateTimeOffset AvailableAt, DateTimeOffset Timestamp, DateOnly Day, decimal Close)[validBars.Count];
             for (var i = 0; i < validBars.Count; i++)
@@ -295,6 +341,11 @@ public sealed class RegimeCalendar
         /// </summary>
         public bool IsOnAt(DateTimeOffset decisionTime)
         {
+            if (marketGate is not null)
+            {
+                var light = TrafficLightAt(decisionTime);
+                return light is not null && light.Light != MarketTrafficLightState.Red;
+            }
             var index = UpperBound(availableAt, decisionTime);
             if (index < 0) return false;
             if (scheduleIndex is not null &&
@@ -305,9 +356,25 @@ public sealed class RegimeCalendar
                 : RegimeCalendarBuilder.IsRegimeOnAt(validBars, smaPeriod, decisionTime, slopeLookback, bearish, requireAboveEma21);
         }
 
+        /// <summary>Returns the causal Market Gate (M) snapshot at <paramref name="decisionTime"/>, failing closed to Red when stale or falling back to point-in-time evaluation on revised bars.</summary>
+        public MarketTrafficLightSnapshot? TrafficLightAt(DateTimeOffset decisionTime)
+        {
+            if (marketGate is null || trafficAvailableAt is null || trafficPrefixMaxSession is null)
+                return null;
+            var index = UpperBound(trafficAvailableAt, decisionTime);
+            if (index < 0)
+                return new MarketTrafficLightSnapshot(benchmarkSymbol, DateOnly.FromDateTime(decisionTime.UtcDateTime), MarketTrafficLightState.Red, 0, false, false, 0, 0m);
+            if (scheduleIndex is not null &&
+                (!scheduleIndex.TryExpectedPreviousSession(decisionTime, out var expected) || trafficPrefixMaxSession[index] < expected))
+                return new MarketTrafficLightSnapshot(benchmarkSymbol, DateOnly.FromDateTime(decisionTime.UtcDateTime), MarketTrafficLightState.Red, 0, false, false, 0, 0m);
+            return trafficSnapshots is not null
+                ? trafficSnapshots[index]
+                : MarketTrafficLightEvaluator.EvaluateAt(benchmarkSymbol, validBars, smaPeriod, slopeLookback, requireAboveEma21, marketGate, decisionTime);
+        }
+
         /// <summary>Rebuilds the index over the same bars bound to <paramref name="schedules"/>.</summary>
         public BenchmarkSessionIndex WithSchedules(IReadOnlyDictionary<DateOnly, MarketSessionSchedule> schedules) =>
-            new(validBars, smaPeriod, slopeLookback, schedules, bearish, requireAboveEma21);
+            new(validBars, smaPeriod, slopeLookback, schedules, bearish, requireAboveEma21, marketGate, benchmarkSymbol);
 
         private static int UpperBound(DateTimeOffset[] sorted, DateTimeOffset target)
         {
@@ -407,10 +474,29 @@ public static class RegimeCalendarBuilder
     /// <param name="risingLookback">0 = off; otherwise the average must also rise (bullish) or fall (bearish) relative to that many sessions earlier.</param>
     /// <param name="requireAboveEma21">When true, also requires benchmark close &gt; EMA(21) (bullish) or &lt; EMA(21) (bearish).</param>
     public static RegimeCalendar Build(IReadOnlyList<OhlcvBar> benchmarkDailyBars, int smaPeriod, int risingLookback = 0,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool bearish = false, bool requireAboveEma21 = false)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? schedules = null, bool bearish = false, bool requireAboveEma21 = false,
+        MarketGateRules? marketGate = null, string? benchmarkSymbol = null)
     {
-        if (smaPeriod <= 0) return RegimeCalendar.Inactive;
+        // A disabled legacy SMA rule stays inactive; an explicit traffic-light rule fails closed even when invalid.
+        if (smaPeriod <= 0 && marketGate is null) return RegimeCalendar.Inactive;
         var filtered = VixRegime.FilterTradingDayBars(benchmarkDailyBars, schedules);
+
+        if (marketGate is not null)
+        {
+            marketGate.Validate();
+            var symbol = String.IsNullOrWhiteSpace(benchmarkSymbol) ? filtered.FirstOrDefault()?.Ticker ?? "SPY" : benchmarkSymbol;
+            var (_, _, snapshots) = MarketTrafficLightEvaluator.BuildIndexedSeries(symbol, filtered, smaPeriod, risingLookback, requireAboveEma21, marketGate);
+            var trafficOnDates = new HashSet<DateOnly>();
+            if (snapshots is not null)
+            {
+                for (var index = 1; index < snapshots.Length; index++)
+                {
+                    if (snapshots[index - 1].Light != MarketTrafficLightState.Red)
+                        trafficOnDates.Add(snapshots[index].AsOfSession);
+                }
+            }
+            return RegimeCalendar.FromBenchmark(trafficOnDates, filtered, smaPeriod, risingLookback, schedules, bearish, requireAboveEma21, marketGate, symbol);
+        }
         if (filtered.Count == 0) return RegimeCalendar.FromOnDates(new HashSet<DateOnly>());
 
         // Collapse to one close per date, ascending.

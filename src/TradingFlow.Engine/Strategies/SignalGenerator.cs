@@ -222,7 +222,10 @@ public sealed partial class SignalGenerator
             : (IsReclaim: false, RejectionDetail: (string?)null, PullbackLow: (decimal?)null);
         var vcpContractionContext = UsesLongSetup(strategy, VcpContractionRules.SetupType)
             ? GetVcpContractionBreakoutContext(strategy, bars, index)
-            : (IsBreakout: false, RejectionDetail: (string?)null, ContractionLow: (decimal?)null);
+            : (IsBreakout: false, RejectionDetail: (string?)null, ContractionLow: (decimal?)null, PivotPrice: (decimal?)null, PivotExtensionPct: (decimal?)null);
+        var oneilBaseContext = UsesLongSetup(strategy, OneilBaseBreakoutRules.SetupType)
+            ? OneilBaseDetector.Evaluate(strategy, bars, snapshots, index)
+            : default;
         var connorsRsi2Context = UsesLongSetup(strategy, "rsi2_oversold")
             ? new ConnorsRsi2SignalAnalyzer().AnalyzeCompletedDailyBar(
                 bar,
@@ -332,7 +335,7 @@ public sealed partial class SignalGenerator
             IsSma50Rising: isSma50Rising,
             IsEma21PullbackReclaim: ema21PullbackContext.IsReclaim,
             Ema21PullbackRejectionDetail: ema21PullbackContext.RejectionDetail,
-            SetupStructuralStopPrice: ema21PullbackContext.PullbackLow ?? vcpContractionContext.ContractionLow,
+            SetupStructuralStopPrice: ema21PullbackContext.PullbackLow ?? vcpContractionContext.ContractionLow ?? oneilBaseContext.StructuralStopLow,
             CurrentMtr14: strategy.ExitRules.UsesMtr14 ? snapshot.Mtr14 : null,
             GapUpAtr: gapUpAtr,
             OpeningRangeHigh: openingRangeEvidence?.OpeningRangeHigh,
@@ -350,7 +353,12 @@ public sealed partial class SignalGenerator
             IsSma50Falling: isSma50Falling,
             RelativeVolume: StrategyDecisionBrain.ResolveEntryRelativeVolume(strategy, snapshot),
             IsVcpContractionBreakout: vcpContractionContext.IsBreakout,
-            VcpContractionRejectionDetail: vcpContractionContext.RejectionDetail);
+            VcpContractionRejectionDetail: vcpContractionContext.RejectionDetail,
+            IsOneilBaseBreakout: oneilBaseContext.IsBreakout,
+            OneilBasePattern: oneilBaseContext.Pattern,
+            OneilBaseRejectionDetail: oneilBaseContext.RejectionDetail,
+            SetupPivotPrice: vcpContractionContext.PivotPrice ?? oneilBaseContext.PivotPrice,
+            SetupPivotExtensionPct: vcpContractionContext.PivotExtensionPct ?? oneilBaseContext.PivotExtensionPct);
     }
 
     /// <summary>

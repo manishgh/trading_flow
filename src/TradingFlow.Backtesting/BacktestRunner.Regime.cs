@@ -69,7 +69,15 @@ public sealed partial class BacktestRunner
 
                 if (bars.Count < regime.RequiredCloses + 1)
                     throw new InvalidOperationException($"Benchmark {regime.BenchmarkSymbol} history is unavailable or insufficient for SMA{regime.SmaPeriod} ({(regime.IsBearishRule ? "falling" : "rising")} over {regime.SlopeLookbackBars} sessions); active market filter cannot be evaluated.");
-                var calendar = RegimeCalendarBuilder.Build(bars, regime.SmaPeriod, regime.SlopeLookbackBars, candidateSessionSchedules, regime.IsBearishRule, regime.RequireBenchmarkAboveEma21);
+                var calendar = RegimeCalendarBuilder.Build(
+                    bars,
+                    regime.SmaPeriod,
+                    regime.SlopeLookbackBars,
+                    candidateSessionSchedules,
+                    regime.IsBearishRule,
+                    regime.RequireBenchmarkAboveEma21,
+                    regime.IsMarketTrafficLightRule ? regime.EffectiveMarketGate : null,
+                    regime.BenchmarkSymbol);
                 if (regime.UsesNasdaqHomeMarket)
                     calendar = await WithNasdaqHomeMarketAsync(run, provider!, regime, calendar, dataStart, windowEnd, cancellationToken);
                 if (regime.UsesMarketBreadth)
@@ -180,7 +188,16 @@ public sealed partial class BacktestRunner
             throw new InvalidOperationException("The listing-exchange source returned no listings; the Nasdaq home-market rule cannot be evaluated.");
         RecordListingCoverage(run, exchanges);
         return calendar.WithNasdaqHomeMarket(
-            RegimeCalendarBuilder.Build(nasdaqBars, regime.SmaPeriod, regime.SlopeLookbackBars, candidateSessionSchedules, regime.IsBearishRule, regime.RequireBenchmarkAboveEma21), exchanges);
+            RegimeCalendarBuilder.Build(
+                nasdaqBars,
+                regime.SmaPeriod,
+                regime.SlopeLookbackBars,
+                candidateSessionSchedules,
+                regime.IsBearishRule,
+                regime.RequireBenchmarkAboveEma21,
+                regime.IsMarketTrafficLightRule ? regime.EffectiveMarketGate : null,
+                regime.NasdaqListingBenchmark),
+            exchanges);
     }
 
     // Listings come from the run's own data source. Prepared and cached runs wrap that source, so when the wrapper cannot

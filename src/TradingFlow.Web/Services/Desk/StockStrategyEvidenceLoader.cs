@@ -243,9 +243,11 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
                     System.Text.Json.JsonSerializer.Serialize(new { eligible = false, rejection = shortBorrowRejection }));
         }
         var bars = benchmarks.GetValueOrDefault(rule.BenchmarkSymbol) ?? [];
-        missing = MissingBenchmark(rule.BenchmarkSymbol, bars, rule.RequiredCloses, calendar, asOf, strategy.Session.ExchangeTimezone);
+        missing = MissingBenchmark(rule.BenchmarkSymbol, bars, rule.RequiredCloses, calendar, asOf, strategy.Session.ExchangeTimezone,
+            allowRevisions: rule.IsMarketTrafficLightRule);
         if (missing is not null) return null;
-        var available = bars.Where(bar => bar.Timestamp.AddDays(1) <= asOf && (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOf))
+        var knownBars = rule.IsMarketTrafficLightRule ? MarketTrafficLightEvaluator.SelectKnownSessionBars(bars, asOf, calendar) : bars;
+        var available = knownBars.Where(bar => bar.Timestamp.AddDays(1) <= asOf && (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOf))
             .Select(bar => bar.Timestamp).Distinct().Count();
 
         var lookupFailed = listing == ListingLookupFailed || eligibilityLookupFailed;
@@ -255,10 +257,13 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
             !lookupFailed &&
             !String.IsNullOrWhiteSpace(exchange) &&
             exchange.Equals(RegimeRules.NasdaqExchange, StringComparison.OrdinalIgnoreCase) &&
-            RegimeCalendarBuilder.IsRegimeOnAt(VixRegime.FilterTradingDayBars(bars, calendar), rule.SmaPeriod, asOf, rule.SlopeLookbackBars, rule.IsBearishRule, rule.RequireBenchmarkAboveEma21))
+            (rule.IsMarketTrafficLightRule
+                ? MarketTrafficLightEvaluator.EvaluateAt(rule.BenchmarkSymbol, bars, rule.SmaPeriod, rule.SlopeLookbackBars, rule.RequireBenchmarkAboveEma21, rule.EffectiveMarketGate, asOf, calendar).Light != MarketTrafficLightState.Red
+                : RegimeCalendarBuilder.IsRegimeOnAt(VixRegime.FilterTradingDayBars(bars, calendar), rule.SmaPeriod, asOf, rule.SlopeLookbackBars, rule.IsBearishRule, rule.RequireBenchmarkAboveEma21)))
         {
             homeBars = benchmarks.GetValueOrDefault(rule.NasdaqListingBenchmark!) ?? [];
-            missing = MissingBenchmark(rule.NasdaqListingBenchmark!, homeBars, rule.RequiredCloses, calendar, asOf, strategy.Session.ExchangeTimezone);
+            missing = MissingBenchmark(rule.NasdaqListingBenchmark!, homeBars, rule.RequiredCloses, calendar, asOf, strategy.Session.ExchangeTimezone,
+                allowRevisions: rule.IsMarketTrafficLightRule);
             if (missing is not null) return null;
         }
 
@@ -266,8 +271,8 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         var rejection = decision.Rejection ?? shortBorrowRejection;
         var eligible = rejection is null;
         var evidenceJson = decision.Vix is null
-            ? System.Text.Json.JsonSerializer.Serialize(new { eligible, rule, available, latest = bars.Max(bar => bar.Timestamp), listing, rejection })
-            : System.Text.Json.JsonSerializer.Serialize(new { eligible, rule, available, latest = bars.Max(bar => bar.Timestamp), listing, rejection,
+            ? System.Text.Json.JsonSerializer.Serialize(new { eligible, rule, available, latest = knownBars.Max(bar => bar.Timestamp), listing, rejection })
+            : System.Text.Json.JsonSerializer.Serialize(new { eligible, rule, available, latest = knownBars.Max(bar => bar.Timestamp), listing, rejection,
                 vix = decision.Vix, decision.RiskScale });
         return new(eligible, "shared_regime_gate", $"{rule.EvidenceRule}:{asOf:O}", asOf, evidenceJson);
     }
@@ -281,12 +286,13 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
             calendar, cutoff, strategy.Session.ExchangeTimezone);
         if (missing is not null) return missing;
         if (strategy.Regime is { IsActive: true } regime)
-            missing = MissingBenchmark(regime.BenchmarkSymbol, stock.RegimeBars, regime.RequiredCloses, calendar, cutoff, strategy.Session.ExchangeTimezone);
+            missing = MissingBenchmark(regime.BenchmarkSymbol, stock.RegimeBars, regime.RequiredCloses, calendar, cutoff, strategy.Session.ExchangeTimezone,
+                allowRevisions: regime.IsMarketTrafficLightRule);
         // A Nasdaq-listed stock under the home-market rule also needs current home-market fund bars at the decision time.
         if (missing is null && strategy.Regime is { IsActive: true, UsesNasdaqHomeMarket: true } homeRule &&
             RegimeRules.NasdaqExchange.Equals(stock.ListingExchange, StringComparison.OrdinalIgnoreCase))
             missing = MissingBenchmark(homeRule.NasdaqListingBenchmark!, stock.HomeMarketBars, homeRule.RequiredCloses, calendar, cutoff,
-                strategy.Session.ExchangeTimezone);
+                strategy.Session.ExchangeTimezone, allowRevisions: homeRule.IsMarketTrafficLightRule);
         if (missing is not null) return missing;
         if (strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } factor)
             missing = MissingBenchmark(factor.BenchmarkSymbol, stock.ReferenceBars, factor.LookbackBars + 1, calendar, cutoff, strategy.Session.ExchangeTimezone);
@@ -316,11 +322,13 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         return null;
     }
 
-    /// <summary>Requires actual benchmark candles for the latest authoritative completed sessions, not merely enough older rows.</summary>
+    /// <summary>Requires actual benchmark candles for the latest authoritative completed sessions. Traffic-light rules select revisions at the decision clock using the same evaluator as execution.</summary>
     internal static string? MissingBenchmark(string symbol, IReadOnlyList<OhlcvBar>? bars, int requiredBars,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset cutoff, string timezone)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset cutoff, string timezone, bool allowRevisions = false)
     {
         if (bars is null || bars.Count == 0) return $"No completed daily benchmark candles were collected for {symbol}.";
+        if (allowRevisions)
+            bars = MarketTrafficLightEvaluator.SelectKnownSessionBars(bars, cutoff, calendar);
         var state = new TickerMarketState(symbol, new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = bars },
             new Dictionary<string, IReadOnlyList<IndicatorSnapshot>>());
         var freshness = MissingCurrentMarket(state, ["1d"], calendar, cutoff, timezone);

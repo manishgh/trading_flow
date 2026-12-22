@@ -55,7 +55,9 @@ public sealed partial class LiveRunner(
     // The verified capture is re-read independently of the immutable reviewed job.
     IAfterCloseScreenVerifier? afterCloseScreenVerifier = null,
     PaperScreenReference? reviewedScreen = null,
-    IReadOnlySet<string>? reviewedEligibleTickers = null)
+    IReadOnlySet<string>? reviewedEligibleTickers = null,
+    // Verified stop replacements, used to recognize a moved stop that the broker lists without its parent order.
+    IProtectiveStopReplacementRepository? stopReplacements = null)
 {
     private readonly IStrategyDecisionContextProvider? _configuredDecisionContextProvider = decisionContextProvider;
     private IStrategyDecisionContextProvider? _decisionContextProvider;
@@ -69,6 +71,9 @@ public sealed partial class LiveRunner(
     private readonly IBrokerClient? _brokerClient = brokerClient;
     private readonly TradingFlow.Domain.Locking.ITickerLockService? _lockService = lockService;
     private readonly IOrderIntentRepository? _orderIntents = orderIntents;
+    private readonly IProtectiveStopReplacementRepository? _stopReplacements = stopReplacements;
+    // Broker stop order IDs already reported as not owned by their position, so each is logged once per run.
+    private readonly ConcurrentDictionary<string, byte> _reportedUnownedStops = new(StringComparer.Ordinal);
     private readonly IOrderEventRepository? _orderEvents = orderEvents;
     private readonly IPositionLedgerRepository? _positionLedger = positionLedger;
     private readonly TradingFlow.Domain.Audit.IDecisionAuditRepository? _auditRepo = auditRepo;

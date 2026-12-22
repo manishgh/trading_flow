@@ -230,7 +230,7 @@ public sealed class BasicStrategyEvaluator
     // declared short rule passes, otherwise the first failing rule with concrete diagnostics.
     public string? GetShortEntryRejection(StrategyDefinition strategy, TradeSignal signal, decimal relativeVolume)
     {
-        if (!AllowsShort(strategy))
+        if (!strategy.AllowsShortEntries())
         {
             return "direction_not_short";
         }
@@ -426,6 +426,7 @@ public sealed class BasicStrategyEvaluator
             "ema21_pullback_reclaim" => signal.IsEma21PullbackReclaim,
             "news_orb_swing" => IsNewsOrbSwing(strategy, signal),
             VcpContractionRules.SetupType => signal.IsVcpContractionBreakout,
+            OneilBaseBreakoutRules.SetupType => signal.IsOneilBaseBreakout,
             _ => throw new NotSupportedException($"Unsupported setup_type: {setupType}.")
         };
     }
@@ -439,8 +440,16 @@ public sealed class BasicStrategyEvaluator
             "ema21_pullback_reclaim" => DescribeEma21PullbackRejection(strategy, signal),
             "news_orb_swing" => DescribeNewsOrbSwingRejection(strategy, signal),
             VcpContractionRules.SetupType => DescribeVcpContractionRejection(signal),
+            OneilBaseBreakoutRules.SetupType => DescribeOneilBaseRejection(signal),
             _ => $"setup_{strategy.EntryRules.SetupType}_not_triggered"
         };
+    }
+
+    /// <summary>Formats the O'Neil CAN SLIM base breakout rejection with the concrete failing detail.</summary>
+    private static string DescribeOneilBaseRejection(TradeSignal signal)
+    {
+        var detail = signal.OneilBaseRejectionDetail ?? "oneil_base_not_triggered";
+        return $"setup_oneil_base_breakout_not_triggered (Reason: {detail})";
     }
 
     /// <summary>Formats the VCP contraction breakout rejection with the concrete failing detail.</summary>
@@ -829,14 +838,6 @@ public sealed class BasicStrategyEvaluator
         return strategy.Direction.Equals("long", StringComparison.OrdinalIgnoreCase) ||
             strategy.Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
             strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool AllowsShort(StrategyDefinition strategy)
-    {
-        return strategy.EntryRules.EnableShort &&
-            (strategy.Direction.Equals("short", StringComparison.OrdinalIgnoreCase) ||
-             strategy.Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
-             strategy.Direction.Equals("both", StringComparison.OrdinalIgnoreCase));
     }
 
     private static string? GetRedVolumeRejection(StrategyDefinition strategy, TradeSignal signal)

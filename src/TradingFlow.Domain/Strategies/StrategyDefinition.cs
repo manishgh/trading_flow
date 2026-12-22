@@ -24,6 +24,14 @@ public sealed record StrategyDefinition(
     // Exact catalog metadata supplies labels and conservative history without rewriting historical strategy documents.
     [System.Text.Json.Serialization.JsonIgnore]
     public StrategyResearchSettings? CatalogResearch { get; init; }
+
+    // True when this strategy can open short positions: short entries are enabled and the direction is short,
+    // long_short or both. A method rather than a property so strategy identity serialization stays unchanged.
+    public bool AllowsShortEntries() =>
+        EntryRules.EnableShort &&
+        (Direction.Equals("short", StringComparison.OrdinalIgnoreCase) ||
+         Direction.Equals("long_short", StringComparison.OrdinalIgnoreCase) ||
+         Direction.Equals("both", StringComparison.OrdinalIgnoreCase));
 }
 
 /// <summary>
@@ -62,7 +70,9 @@ public sealed record RegimeRules(
     // Fast tape check: require benchmark prior close strictly above its 21-session EMA (or below for bearish rules). Omitted when false.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireBenchmarkAboveEma21 = false,
     // Causal T-1 market-breadth floor (% of liquid US stocks closing above SMA50 from market-breadth.csv). Omitted when null.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinMarketBreadthAboveSma50Pct = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinMarketBreadthAboveSma50Pct = null,
+    // O'Neil / Minervini Market Gate (M) Traffic Light parameters (used when Rule == MarketTrafficLight). Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] MarketGateRules? MarketGate = null)
 {
     /// <summary>Alpaca's exchange code for a Nasdaq listing, as in its asset records and the security master.</summary>
     public const string NasdaqExchange = "NASDAQ";
@@ -72,11 +82,20 @@ public sealed record RegimeRules(
 
     public const string PriceAboveSma = "price_above_sma";
     public const string PriceBelowFallingSma = "price_below_falling_sma";
+    public const string MarketTrafficLight = "market_traffic_light";
     public const string Off = "off";
 
     /// <summary>True when this regime rule uses the reversed bearish rule (<see cref="PriceBelowFallingSma"/>).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public bool IsBearishRule => Rule.Equals(PriceBelowFallingSma, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True when this regime rule uses the O'Neil / Minervini Market Gate (M) Traffic Light rule.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool IsMarketTrafficLightRule => Rule.Equals(MarketTrafficLight, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Effective Market Gate parameters (defaults when <see cref="MarketGate"/> is null on a traffic-light rule).</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public MarketGateRules EffectiveMarketGate => MarketGate ?? MarketGateRules.Default;
 
     /// <summary>The active SMA slope lookback sessions (falling lookback for bearish rules, rising lookback for bullish rules).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -102,9 +121,11 @@ public sealed record RegimeRules(
     [System.Text.Json.Serialization.JsonIgnore]
     public bool UsesMarketBreadth => MinMarketBreadthAboveSma50Pct is not null;
 
-    /// <summary>Completed daily closes one decision needs: the average's window plus the earlier average it is compared with.</summary>
+    /// <summary>Completed daily closes one decision needs: the average's window plus the earlier average or distribution-day history.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public int RequiredCloses => Math.Max(SmaPeriod + Math.Max(0, SlopeLookbackBars), RequireBenchmarkAboveEma21 ? 21 : 0);
+    public int RequiredCloses => IsMarketTrafficLightRule
+        ? EffectiveMarketGate.RequiredCloses(SmaPeriod, SlopeLookbackBars, RequireBenchmarkAboveEma21)
+        : Math.Max(SmaPeriod + Math.Max(0, SlopeLookbackBars), RequireBenchmarkAboveEma21 ? 21 : 0);
 
     /// <summary>
     /// The rule part of a regime evidence key ("SPY:50", or "SPY:50:rising20" with a rising average, or
@@ -113,13 +134,15 @@ public sealed record RegimeRules(
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public string EvidenceRule =>
-        (IsBearishRule
-            ? (SmaFallingLookbackBars > 0
-                ? $"{BenchmarkSymbol}:{SmaPeriod}:below:falling{SmaFallingLookbackBars}"
-                : $"{BenchmarkSymbol}:{SmaPeriod}:below")
-            : (SmaRisingLookbackBars > 0
-                ? $"{BenchmarkSymbol}:{SmaPeriod}:rising{SmaRisingLookbackBars}"
-                : $"{BenchmarkSymbol}:{SmaPeriod}")) +
+        (IsMarketTrafficLightRule
+            ? FormattableString.Invariant($"{BenchmarkSymbol}:{SmaPeriod}:trafficlight:{EffectiveMarketGate.DistributionWindowSessions}:{EffectiveMarketGate.DistributionMinDropPct}:{EffectiveMarketGate.DistributionRallyExpirePct}:{EffectiveMarketGate.YellowMinDistributionDays}:{EffectiveMarketGate.RedMinDistributionDays}:{EffectiveMarketGate.YellowRiskScale}:{EffectiveMarketGate.EnableFollowThroughDay}:{EffectiveMarketGate.FtdMinRallyDay}:{EffectiveMarketGate.FtdMinGainPct}:{EffectiveMarketGate.RallyLookbackSessions}:{SlopeLookbackBars}:{RequireBenchmarkAboveEma21}")
+            : IsBearishRule
+                ? (SmaFallingLookbackBars > 0
+                    ? $"{BenchmarkSymbol}:{SmaPeriod}:below:falling{SmaFallingLookbackBars}"
+                    : $"{BenchmarkSymbol}:{SmaPeriod}:below")
+                : (SmaRisingLookbackBars > 0
+                    ? $"{BenchmarkSymbol}:{SmaPeriod}:rising{SmaRisingLookbackBars}"
+                    : $"{BenchmarkSymbol}:{SmaPeriod}")) +
         (RequireBenchmarkAboveEma21 ? ":ema21" : "") +
         (UsesNasdaqHomeMarket ? $":nasdaq{NasdaqListingBenchmark}" : "") +
         (MinMarketBreadthAboveSma50Pct is { } minBreadth
@@ -131,7 +154,8 @@ public sealed record RegimeRules(
                 ? FormattableString.Invariant($":vix{VixSeries}:{VixFullRiskBelow}:{VixNoLongsAbove}:{VixReducedRiskScale}")
                 : "");
 
-    public bool IsActive =>
+    // An explicitly configured traffic-light gate must still refuse entries when its settings are invalid.
+    public bool IsActive => IsMarketTrafficLightRule ||
         !string.IsNullOrWhiteSpace(BenchmarkSymbol) &&
         (Rule.Equals(PriceAboveSma, StringComparison.OrdinalIgnoreCase) || IsBearishRule) &&
         SmaPeriod > 0;
@@ -147,9 +171,20 @@ public sealed record RegimeRules(
             !String.IsNullOrWhiteSpace(Rule) &&
             !Rule.Equals(PriceAboveSma, StringComparison.OrdinalIgnoreCase) &&
             !Rule.Equals(PriceBelowFallingSma, StringComparison.OrdinalIgnoreCase) &&
+            !Rule.Equals(MarketTrafficLight, StringComparison.OrdinalIgnoreCase) &&
             !Rule.Equals(Off, StringComparison.OrdinalIgnoreCase) &&
             !Rule.Equals("none", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException($"Unsupported regime.rule '{Rule}'; expected {PriceAboveSma}, {PriceBelowFallingSma}, {Off}, or none.");
+            throw new InvalidOperationException($"Unsupported regime.rule '{Rule}'; expected {PriceAboveSma}, {PriceBelowFallingSma}, {MarketTrafficLight}, {Off}, or none.");
+        if (MarketGate is not null && !IsMarketTrafficLightRule)
+            throw new InvalidOperationException($"regime.market_gate requires regime.rule '{MarketTrafficLight}'.");
+        if (IsMarketTrafficLightRule)
+        {
+            if (String.IsNullOrWhiteSpace(BenchmarkSymbol) || SmaPeriod <= 0)
+                throw new InvalidOperationException($"regime.rule '{MarketTrafficLight}' requires a benchmark and a strictly positive regime.sma_period.");
+            if (direction is not null && direction.Equals("short", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"regime.rule '{MarketTrafficLight}' applies to long or long_short strategies, not short-only strategies.");
+            EffectiveMarketGate.Validate();
+        }
         if (SmaRisingLookbackBars < 0)
             throw new InvalidOperationException("regime.sma_rising_lookback_bars must be zero or positive.");
         if (SmaFallingLookbackBars < 0)
@@ -423,12 +458,76 @@ public sealed record EntryRules(
     // this many NY trading sessions (0 = same session, 1 = next session, etc.). Omitted when null to preserve existing hashes.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? ExcludeDaysBeforeEarnings = null,
     // Clean Minervini VCP progressive volatility/volume contraction breakout rules (setup_type: vcp_contraction_breakout). Omitted when null.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] VcpContractionRules? VcpContraction = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] VcpContractionRules? VcpContraction = null,
+    // William O'Neil CAN SLIM base breakout rules (setup_type: oneil_base_breakout: Cup-with-Handle, Saucer, Double Bottom "W", Flat Base). Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] OneilBaseBreakoutRules? OneilBase = null);
+
+/// <summary>O'Neil / Minervini Market Gate (M) traffic-light state evaluated causally from completed benchmark daily bars.</summary>
+public enum MarketTrafficLightState
+{
+    Green,
+    Yellow,
+    Red
+}
+
+/// <summary>Causal O'Neil / Minervini Market Gate (M) distribution-day, Follow-Through Day (FTD), and risk-scaling rules.</summary>
+public sealed record MarketGateRules(
+    int DistributionWindowSessions = 25,
+    decimal DistributionMinDropPct = 0.20m,
+    decimal DistributionRallyExpirePct = 5.0m,
+    int YellowMinDistributionDays = 4,
+    int RedMinDistributionDays = 6,
+    decimal YellowRiskScale = 0.50m,
+    bool EnableFollowThroughDay = true,
+    int FtdMinRallyDay = 4,
+    decimal FtdMinGainPct = 1.25m,
+    int RallyLookbackSessions = 60)
+{
+    public static MarketGateRules Default { get; } = new();
+
+    /// <summary>
+    /// The fixed trailing window of completed sessions every traffic-light snapshot is computed from, on every path:
+    /// the trend average's warm-up plus the declared rally / distribution-day lookback. Snapshots never look further
+    /// back, so the answer does not depend on how much history a caller loaded; fewer sessions fail closed.
+    /// </summary>
+    public int RequiredCloses(int smaPeriod, int slopeLookback, bool requireAboveEma21) =>
+        Math.Max(smaPeriod + Math.Max(0, slopeLookback), requireAboveEma21 ? 21 : 0) +
+        Math.Max(RallyLookbackSessions, DistributionWindowSessions);
+
+    /// <summary>Validates that all distribution-day, FTD, and risk-scale parameters are positive and ordered consistently.</summary>
+    public void Validate()
+    {
+        if (DistributionWindowSessions is < 5 or > 100 ||
+            DistributionMinDropPct is <= 0m or > 5m ||
+            DistributionRallyExpirePct is <= 0m or > 25m ||
+            YellowMinDistributionDays < 1 ||
+            RedMinDistributionDays <= YellowMinDistributionDays ||
+            RedMinDistributionDays > DistributionWindowSessions ||
+            YellowRiskScale is <= 0m or >= 1m ||
+            FtdMinRallyDay is < 2 or > 20 ||
+            FtdMinGainPct is <= 0m or > 10m ||
+            RallyLookbackSessions is < 20 or > 250)
+        {
+            throw new InvalidOperationException("Invalid regime.market_gate parameters.");
+        }
+    }
+}
+
+/// <summary>Point-in-time Market Gate (M) observation for a single benchmark index on one decision date.</summary>
+public sealed record MarketTrafficLightSnapshot(
+    string BenchmarkSymbol,
+    DateOnly AsOfSession,
+    MarketTrafficLightState Light,
+    int ActiveDistributionDays,
+    bool AboveSma,
+    bool HasActiveFollowThroughDay,
+    int RallyAttemptDay,
+    decimal RiskScale);
 
 /// <summary>
 /// Clean, strictly causal Minervini VCP contraction breakout rules: bounded base depth, progressive range contraction
 /// into a tight pivot window, dry-up volume inside the tight pivot, breakout close above the pivot high, and a structural
-/// contraction-low stop distance cap.
+/// contraction-low stop distance cap. Optional v2 fields are omitted when unset so v1 content hashes remain unchanged.
 /// </summary>
 public sealed record VcpContractionRules(
     int BaseLookbackBars = 65,
@@ -437,11 +536,20 @@ public sealed record VcpContractionRules(
     decimal MaxTightRangePct = 10m,
     decimal MaxContractionRatio = 0.60m,
     decimal MaxDryUpVolumeRatio = 0.85m,
-    decimal MaxStopPct = 8m)
+    decimal MaxStopPct = 8m,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxAtrContractionRatio = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxVduVolumeRatio5Vs50 = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireProgressiveContractions = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? MaxHeavyRedPauseBars = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? HeavyRedVolumeRatio = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxPivotExtensionPct = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool UseBreakoutBarLowStopFloor = false,
+    // Minimum one-day drop for a heavy red bar (or a close in the bar's bottom quarter); null uses the plan's 2.5%.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? HeavyRedMinDropPct = null)
 {
     public const string SetupType = "vcp_contraction_breakout";
 
-    /// <summary>Validates that all VCP contraction bounds are positive and internally consistent.</summary>
+    /// <summary>Validates that all VCP v1 and optional v2 contraction bounds are positive and internally consistent.</summary>
     public void Validate()
     {
         if (BaseLookbackBars < 20 || TightWindowBars < 3 || TightWindowBars >= BaseLookbackBars / 2 ||
@@ -449,8 +557,87 @@ public sealed record VcpContractionRules(
             MaxTightRangePct <= 0m || MaxTightRangePct >= MaxBaseDepthPct ||
             MaxContractionRatio is <= 0m or >= 1m ||
             MaxDryUpVolumeRatio is <= 0m or > 2m ||
-            MaxStopPct is <= 0m or > 25m)
+            MaxStopPct is <= 0m or > 8m ||
+            MaxAtrContractionRatio is <= 0m or > 1.5m ||
+            MaxVduVolumeRatio5Vs50 is <= 0m or > 1.5m ||
+            MaxHeavyRedPauseBars is < 0 ||
+            (HeavyRedVolumeRatio is not null && (MaxHeavyRedPauseBars is null || HeavyRedVolumeRatio <= 0m || HeavyRedVolumeRatio > 5m)) ||
+            (HeavyRedMinDropPct is not null && (MaxHeavyRedPauseBars is null || HeavyRedMinDropPct <= 0m || HeavyRedMinDropPct > 20m)) ||
+            MaxPivotExtensionPct is <= 0m or > 20m)
             throw new InvalidOperationException("Invalid entry_rules.vcp_contraction parameters.");
+    }
+}
+
+/// <summary>
+/// Strictly causal William O'Neil CAN SLIM base breakout rules supporting Flat Base, Cup-with-Handle,
+/// Saucer-with-Handle, and Double Bottom ("W" middle-peak pivot), plus upper-half handle enforcement,
+/// heavy-red-pause veto, max pivot extension anti-chase cap, and 7%-8% hard stop safety cap.
+/// </summary>
+public sealed record OneilBaseBreakoutRules(
+    int PriorUptrendLookbackBars = 65,
+    decimal MinPriorUptrendPct = 30m,
+    int FlatBaseMinBars = 25,
+    int FlatBaseMaxBars = 65,
+    decimal FlatBaseMaxDepthPct = 15m,
+    int CupMinBars = 35,
+    int CupMaxBars = 130,
+    decimal SaucerMinDepthPct = 10m,
+    decimal CupMinDepthPct = 12m,
+    decimal CupMaxDepthPct = 33m,
+    int HandleMinBars = 5,
+    int HandleMaxBars = 20,
+    decimal HandleMaxDepthPct = 12m,
+    decimal MaxHandleVolumeRatio = 0.85m,
+    decimal DoubleBottomMaxDepthPct = 33m,
+    decimal DoubleBottomLowsTolerancePct = 3m,
+    int? MaxHeavyRedPauseBars = 0,
+    decimal HeavyRedVolumeRatio = 1.5m,
+    decimal MaxPivotExtensionPct = 5.0m,
+    decimal MaxStopPct = 8.0m,
+    bool EnableFlatBase = true,
+    bool EnableCupWithHandle = true,
+    bool EnableDoubleBottom = true,
+    int DoubleBottomMaxBars = 100,
+    int DoubleBottomMinLowSpacingBars = 10,
+    decimal HeavyRedMinDropPct = 2.5m)
+{
+    public const string SetupType = "oneil_base_breakout";
+
+    /// <summary>
+    /// Completed daily bars one breakout decision needs, including the breakout bar: the longest enabled base search
+    /// plus the prior-uptrend lookback before it. The detector refuses with fewer, and the warm-up loads this many.
+    /// </summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public int RequiredHistoryBars => checked(
+        Math.Max(Math.Max(EnableCupWithHandle ? CupMaxBars : 0, EnableFlatBase ? FlatBaseMaxBars : 0),
+            EnableDoubleBottom ? DoubleBottomMaxBars : 0) +
+        PriorUptrendLookbackBars + 1);
+
+    /// <summary>Validates that all O'Neil base geometry, handle, extension, and stop caps are positive and ordered.</summary>
+    public void Validate()
+    {
+        if ((!EnableFlatBase && !EnableCupWithHandle && !EnableDoubleBottom) ||
+            PriorUptrendLookbackBars < 15 ||
+            MinPriorUptrendPct is < 0m or > 200m ||
+            FlatBaseMinBars < 10 || FlatBaseMaxBars < FlatBaseMinBars ||
+            FlatBaseMaxDepthPct is <= 0m or > 25m ||
+            CupMinBars < 20 || CupMaxBars < CupMinBars || CupMaxBars > 325 ||
+            SaucerMinDepthPct <= 0m || CupMinDepthPct < SaucerMinDepthPct || CupMaxDepthPct <= CupMinDepthPct || CupMaxDepthPct > 60m ||
+            HandleMinBars < 3 || HandleMaxBars < HandleMinBars || HandleMaxBars >= CupMinBars ||
+            HandleMaxDepthPct is <= 0m or > 25m ||
+            MaxHandleVolumeRatio is <= 0m or > 2m ||
+            DoubleBottomMaxDepthPct is <= 10m or > 60m || DoubleBottomMaxDepthPct <= CupMinDepthPct ||
+            DoubleBottomLowsTolerancePct is < 0m or > 10m ||
+            DoubleBottomMaxBars < CupMinBars || DoubleBottomMaxBars > 325 ||
+            DoubleBottomMinLowSpacingBars is < 5 or > 100 ||
+            MaxHeavyRedPauseBars is < 0 ||
+            HeavyRedVolumeRatio is <= 0m or > 5m ||
+            HeavyRedMinDropPct is <= 0m or > 20m ||
+            MaxPivotExtensionPct is <= 0m or > 20m ||
+            MaxStopPct is <= 0m or > 8m)
+        {
+            throw new InvalidOperationException("Invalid entry_rules.oneil_base parameters.");
+        }
     }
 }
 
@@ -528,7 +715,20 @@ public sealed record ExitRules(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitOnAdverseNewsReversal = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? AdverseNewsExitSentimentThreshold = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? AdverseNewsExitLookbackHours = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AdverseNewsReversalMode = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AdverseNewsReversalMode = null,
+    // Institutional 10-week (50-SMA) floor exit (PDF Figure 6): exits when Close < SMA(50) on volume >= Sma50ExitMinVolumeVs50DayAverage
+    // times the mean volume of the prior 50 sessions,
+    // or on 2 consecutive closes below SMA(50) when RequireConfirmedSma50Exit is true. Omitted when false/null to preserve existing hashes.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool ExitOnCloseBelowSma50 = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireConfirmedSma50Exit = false,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? Sma50ExitMinVolumeVs50DayAverage = null,
+    // Stale-trade no-progress exit: closes laggards after StaleTradeMaxHoldBars only if unrealized profit at close is < StaleTradeMinProfitR,
+    // allowing true trend leaders to compound beyond 30+ bars. Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? StaleTradeMaxHoldBars = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? StaleTradeMinProfitR = null,
+    // Breakeven / profit-protect ratchet: moves stop to entry + BreakevenOffsetR * 1R once peak unrealized profit reaches BreakevenActivationR.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? BreakevenActivationR = null,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? BreakevenOffsetR = null)
 {
     /// <summary>Published rules such as Connors RSI-2 place no protective stop; long-only research backtests size by position notional instead.</summary>
     public const string NoStop = "none";
@@ -641,6 +841,65 @@ public sealed record ExitRules(
         {
             throw new InvalidOperationException(
                 $"exit_rules.adverse_news_reversal_mode must be '{PriceBelowEntryOrPriorLowMode}' or '{PriceBelowVwapAndEntryMode}'; got '{AdverseNewsReversalMode}'.");
+        }
+    }
+
+    /// <summary>
+    /// Validates optional institutional 50-SMA floor, stale-trade no-progress, and breakeven ratchet exit parameters.
+    /// Throws <see cref="InvalidOperationException"/> when dependent thresholds are missing or out of range.
+    /// </summary>
+    public void ValidateWinnerHoldExits(bool allowsShortEntries)
+    {
+        // The 50-day-average floor exit is evaluated on long positions only; any strategy that can enter short would
+        // silently ignore it on those trades, so it is refused there.
+        if (allowsShortEntries && ExitOnCloseBelowSma50)
+        {
+            throw new InvalidOperationException(
+                "exit_rules.exit_on_close_below_sma50 applies to long positions only and is not allowed on a strategy that can enter short.");
+        }
+
+        if (!ExitOnCloseBelowSma50 && (RequireConfirmedSma50Exit || Sma50ExitMinVolumeVs50DayAverage is not null))
+        {
+            throw new InvalidOperationException(
+                "require_confirmed_sma50_exit and sma50_exit_min_volume_vs_50_day_average require exit_rules.exit_on_close_below_sma50: true.");
+        }
+
+        if (Sma50ExitMinVolumeVs50DayAverage is <= 0m or > 10m)
+        {
+            throw new InvalidOperationException("exit_rules.sma50_exit_min_volume_vs_50_day_average must be in (0, 10].");
+        }
+
+        if ((StaleTradeMaxHoldBars is null) != (StaleTradeMinProfitR is null))
+        {
+            throw new InvalidOperationException(
+                "exit_rules.stale_trade_max_hold_bars and exit_rules.stale_trade_min_profit_r must be configured together.");
+        }
+
+        if (StaleTradeMaxHoldBars is < 1 or > 500)
+        {
+            throw new InvalidOperationException("exit_rules.stale_trade_max_hold_bars must be between 1 and 500.");
+        }
+
+        if (StaleTradeMinProfitR is < -5m or > 20m)
+        {
+            throw new InvalidOperationException("exit_rules.stale_trade_min_profit_r must be between -5.0 and 20.0.");
+        }
+
+        if (BreakevenOffsetR is not null && BreakevenActivationR is null)
+        {
+            throw new InvalidOperationException("exit_rules.breakeven_offset_r requires exit_rules.breakeven_activation_r.");
+        }
+
+        if (BreakevenActivationR is <= 0m or > 20m)
+        {
+            throw new InvalidOperationException("exit_rules.breakeven_activation_r must be in (0, 20].");
+        }
+
+        if (BreakevenOffsetR is < 0m or >= 5m ||
+            (BreakevenActivationR is { } actR && (BreakevenOffsetR ?? 0.05m) >= actR))
+        {
+            throw new InvalidOperationException(
+                "exit_rules.breakeven_offset_r (or its default 0.05R) must be >= 0 and strictly less than breakeven_activation_r.");
         }
     }
 }

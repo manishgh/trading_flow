@@ -2182,7 +2182,7 @@ public sealed partial class BacktestRunner(
                     break;
                 }
 
-                if (GetBacktestOpeningGapRejection(run, strategy, canonicalOrderPlan, executionBars, barsByTimeframe, plannedEntryIndex) is { } openingGapRejection)
+                if (GetBacktestOpeningGapRejection(run, strategy, canonicalOrderPlan, signal.SetupPivotPrice, executionBars, barsByTimeframe, plannedEntryIndex) is { } openingGapRejection)
                 {
                     lastReason = openingGapRejection;
                     break;
