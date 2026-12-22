@@ -22,7 +22,7 @@ Start with the [Documentation Index](docs/README.md), [Code Map](docs/code-map.m
 | Layer | Projects |
 |---|---|
 | **Core Engine & Domain** | `TradingFlow.Domain`, `TradingFlow.Contracts`, `TradingFlow.Engine`, `TradingFlow.Application` |
-| **Execution & Simulation** | `TradingFlow.Backtesting`, `TradingFlow.PaperExperiment` |
+| **Execution & Simulation** | `TradingFlow.Backtesting` |
 | **Data & Providers** | `TradingFlow.Data`, `TradingFlow.Alpaca`, `TradingFlow.Finviz`, `TradingFlow.Earnings` |
 | **Research Governance** | `TradingFlow.Research`, `TradingFlow.Research.Orchestration`, `TradingFlow.Research.Workflows` |
 | **Apps & Sidecars** | `TradingFlow.Web` (ASP.NET Core Razor UI + `/api/v1`), `TradingFlow.Cli`, `TradingFlow.Mobile` (Android MAUI), `sidecars/finbert-sentiment` (Python FastAPI) |

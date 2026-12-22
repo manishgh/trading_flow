@@ -7,7 +7,7 @@ Generated run artifacts and local databases are not documentation.
 
 - [Operating Boundaries](operating-boundaries.md) — binding product, market, provider, historical-data, later-listing, research, execution, and promotion limits.
 - [Code Map](code-map.md) — navigable map of all solution projects, namespaces, config/data roots, CLI commands, Web surfaces, and test-pinned assets.
-- [Architecture](architecture.md) — current system design across Engine, Backtesting, Paper/Live, Data, Web, Mobile, PaperExperiment, and the FinBERT sentiment sidecar.
+- [Architecture](architecture.md) — current system design across Engine, Backtesting, Paper/Live, Data, Web, Mobile, and the FinBERT sentiment sidecar.
 - [Configuration](configuration.md) — run config, strategy YAML, catalog lifecycle, provider settings, and mode configuration reference.
 - [User Guide](user-guide.md) — local setup, running backtests, and paper-trading workflow guide.
 - [UI Operator Runbook](ui-operator-runbook.md) — Web and Android navigation, review/confirmation safety boundaries, and operator controls.

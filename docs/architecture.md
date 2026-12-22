@@ -55,7 +55,6 @@ flowchart LR
 | `TradingFlow.Web` | ASP.NET Core Razor Pages UI + `/api/v1` endpoints + SSE streams. Resolves config/credentials and calls application/engine services; does not compute indicators. |
 | `TradingFlow.Cli` | Command-line entry point for backtests, data collection, and research workflows. |
 | `TradingFlow.Research` / `.Orchestration` / `.Workflows` | Compiler-isolated research studies, trial registration, partition enforcement, immutable evidence publication, and promotion decisions. |
-| `TradingFlow.PaperExperiment` | Isolated paper-experiment runner pinned to Alpaca's paper REST endpoint via `AlpacaEndpointResolver`. |
 | `TradingFlow.Mobile` | .NET MAUI Android client targeting `TradingFlow.Web` APIs. |
 | `TradingFlow.Etoro` | Dormant reference-only adapter excluded from production solution composition. |
 | `sidecars/finbert-sentiment` | Optional Python FastAPI FinBERT sidecar (`POST /analyze`, pinned Hugging Face commit via `FINBERT_MODEL_REVISION`); falls back to VADER if unavailable. |
