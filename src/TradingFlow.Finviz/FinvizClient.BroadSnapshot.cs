@@ -18,10 +18,14 @@ public sealed partial class FinvizClient
     /// <summary>
     /// Verified Finviz Elite custom-column query (v=152) pulling all liquid US common stocks (stocks only, Price > $5,
     /// Avg Volume > 300K) with Market Cap, Price, Avg Volume, Rel Volume, ATR, Weekly/Monthly Volatility, SMA20/50/200 %,
-    /// 52W High/Low %, and Quarter/Half-Year/Year performance in one single HTTP export.
+    /// 52W High/Low %, Quarter/Half-Year/Year performance, Industry and the current fundamentals (EPS growth this year,
+    /// EPS and Sales growth quarter over quarter, Institutional Ownership, Return on Equity) in one single HTTP export.
+    /// Column IDs were checked against a live export on 21 December 2026 (4 Industry, 17 EPS Growth This Year,
+    /// 22 EPS Q/Q, 23 Sales Q/Q, 28 Institutional Ownership, 33 Return on Equity). The fundamentals are today's values
+    /// and must never be used as historical evidence.
     /// </summary>
     public const string DefaultBroadLiquidQuery =
-        "v=152&f=ind_stocksonly,sh_price_o5,sh_avgvol_o300&c=1,2,3,6,44,45,46,49,50,51,52,53,54,57,58,63,64,65,67";
+        "v=152&f=ind_stocksonly,sh_price_o5,sh_avgvol_o300&c=1,2,3,4,6,17,22,23,28,33,44,45,46,49,50,51,52,53,54,57,58,63,64,65,67";
 
     /// <summary>
     /// Fetches and archives one broad Finviz Elite custom-column CSV snapshot of liquid US stocks.
@@ -167,6 +171,12 @@ public sealed partial class FinvizClient
         var perfQIdx = RequiredColumn("performancequarter", "perfquarter");
         var perfHIdx = RequiredColumn("performancehalfyear", "perfhalfy", "perfhalf");
         var perfYIdx = RequiredColumn("performanceyear", "perfyear");
+        var industryIdx = RequiredColumn("industry");
+        var epsThisYearIdx = RequiredColumn("epsgrowththisyear", "epsthisy");
+        var epsQoQIdx = RequiredColumn("epsgrowthquarteroverquarter", "epsqq");
+        var salesQoQIdx = RequiredColumn("salesgrowthquarteroverquarter", "salesqq");
+        var instOwnIdx = RequiredColumn("institutionalownership", "instown");
+        var roeIdx = RequiredColumn("returnonequity", "roe");
 
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var rowNumberIdx = Array.IndexOf(header, "no");
@@ -211,7 +221,13 @@ public sealed partial class FinvizClient
                 Low52WPct: Dec(lo52Idx),
                 PerfQuarterPct: Dec(perfQIdx),
                 PerfHalfYearPct: Dec(perfHIdx),
-                PerfYearPct: Dec(perfYIdx)));
+                PerfYearPct: Dec(perfYIdx),
+                Industry: Text(industryIdx),
+                EpsThisYearPct: Dec(epsThisYearIdx),
+                EpsQoQPct: Dec(epsQoQIdx),
+                SalesQoQPct: Dec(salesQoQIdx),
+                InstitutionalOwnershipPct: Dec(instOwnIdx),
+                RoePct: Dec(roeIdx)));
         }
 
         return rows;

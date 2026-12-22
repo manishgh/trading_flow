@@ -101,18 +101,41 @@ public sealed record StrategyScreeningCatalog(
 
 public sealed record BreadthBaseConfig(decimal MinPrice = 5m, decimal MinAverageDollarVolume = 20_000_000m);
 
+/// <summary>Values of <see cref="StrategyScreeningProfile.Purpose"/>; an omitted purpose means a strategy universe.</summary>
+public static class ScreeningProfilePurpose
+{
+    /// <summary>Screened and verified for display only; never supplies stocks to any strategy.</summary>
+    public const string Watchlist = "watchlist";
+}
+
+/// <summary>
+/// One nightly screen. A strategy profile (purpose omitted) supplies the universe of its bound strategies;
+/// a watchlist profile has no bindings and is shown to the operator only.
+/// </summary>
 public sealed record StrategyScreeningProfile(
     string ProfileId,
     IReadOnlyList<string> Strategies,
     FinvizPreFilterRules FinvizPreFilter,
-    AlpacaAuthoritativeScreenRules AlpacaScreen)
+    AlpacaAuthoritativeScreenRules AlpacaScreen,
+    // Omitted from the rule fingerprint when absent so existing strategy profiles keep their recorded hashes.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Purpose = null)
 {
-    /// <summary>Validates profile identity, strategy bindings, pre-filter bounds, and Alpaca rules.</summary>
+    /// <summary>True for display-only profiles that must never feed strategy admission.</summary>
+    [JsonIgnore]
+    public bool IsWatchlist => Purpose == ScreeningProfilePurpose.Watchlist;
+
+    /// <summary>Validates profile identity, purpose-dependent strategy bindings, pre-filter bounds, and Alpaca rules.</summary>
     public void Validate()
     {
         if (String.IsNullOrWhiteSpace(ProfileId))
             throw new InvalidOperationException("Screening profile requires profileId.");
-        if (Strategies is null || Strategies.Count == 0)
+        if (Purpose is not (null or ScreeningProfilePurpose.Watchlist))
+            throw new InvalidOperationException($"Screening profile '{ProfileId}' purpose must be omitted (strategy universe) or 'watchlist'.");
+        if (Strategies is null)
+            throw new InvalidOperationException($"Screening profile '{ProfileId}' must declare strategies (an empty list for a watchlist).");
+        if (IsWatchlist && Strategies.Count > 0)
+            throw new InvalidOperationException($"Watchlist profile '{ProfileId}' cannot bind strategies; it is display-only.");
+        if (!IsWatchlist && Strategies.Count == 0)
             throw new InvalidOperationException($"Screening profile '{ProfileId}' must map at least one strategy.");
         FinvizPreFilter.Validate(ProfileId);
         AlpacaScreen.Validate(ProfileId);
@@ -129,7 +152,13 @@ public sealed record StrategyScreeningProfile(
     }
 }
 
-/// <summary>Strictly-looser Finviz pre-filter bounds applied to the single broad Finviz snapshot.</summary>
+/// <summary>
+/// Strictly-looser Finviz pre-filter bounds applied to the single broad Finviz snapshot.
+/// The fundamental minimums (percent units, as Finviz exports them) and industry leadership use today's Finviz values
+/// for live nightly screening only. A stock whose required fundamental or industry is blank is dropped, because it
+/// cannot show the required growth; the profile itself is not withheld.
+/// New fields are omitted from the rule fingerprint when unset so existing profiles keep their recorded hashes.
+/// </summary>
 public sealed record FinvizPreFilterRules(
     decimal MinPrice = 5m,
     decimal? MinMarketCapMillions = null,
@@ -140,18 +169,35 @@ public sealed record FinvizPreFilterRules(
     decimal? MaxDistanceBelow52WHighPct = null,
     decimal? MaxWeeklyVolatilityPct = null,
     decimal? MinRsProxyPercentile = null,
-    int MaxCandidates = 300)
+    int MaxCandidates = 300,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? MinEpsQoQPct = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? MinEpsThisYearPct = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? MinSalesQoQPct = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? MinRoePct = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] decimal? MinInstitutionalOwnershipPct = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IndustryLeadershipRule? IndustryLeadership = null)
 {
-    /// <summary>Validates pre-filter thresholds and prevents conflicting SMA50 flags.</summary>
+    /// <summary>Validates pre-filter thresholds, ownership and leadership bounds, and prevents conflicting SMA50 flags.</summary>
     public void Validate(string profileId)
     {
         if (MinPrice < 0m || MaxCandidates < 1 || (RequireAboveSma50 && RequireBelowSma50) ||
             MinRsProxyPercentile is < 0m or > 100m ||
             MaxDistanceBelow52WHighPct is <= 0m or > 100m ||
-            MaxWeeklyVolatilityPct is <= 0m)
+            MaxWeeklyVolatilityPct is <= 0m ||
+            MinInstitutionalOwnershipPct is < 0m or > 100m ||
+            IndustryLeadership is { MinStocksNearHigh: < 1 } ||
+            IndustryLeadership is { MaxDistanceBelow52WHighPct: <= 0m or > 100m })
             throw new InvalidOperationException($"Invalid finvizPreFilter rules in profile '{profileId}'.");
     }
 }
+
+/// <summary>
+/// Industry group leadership (O'Neil "L"): a stock passes only when at least <paramref name="MinStocksNearHigh"/>
+/// stocks in its Finviz industry trade above their 50-day average and within <paramref name="MaxDistanceBelow52WHighPct"/>
+/// percent of their 52-week high. Peers count only when they meet the breadth liquidity floor; the screened stock
+/// always counts itself when it is near its high, even if it trades below that floor.
+/// </summary>
+public sealed record IndustryLeadershipRule(int MinStocksNearHigh, decimal MaxDistanceBelow52WHighPct);
 
 /// <summary>Exact authoritative Alpaca-bar screening rules matching Phase 1 backtest DailyScreenRules.</summary>
 public sealed record AlpacaAuthoritativeScreenRules(
@@ -203,7 +249,13 @@ public sealed record BroadSnapshotCandidate(
     decimal? Sma200Pct,
     decimal? High52WPct,
     decimal? Low52WPct,
-    decimal? RsProxyScore);
+    decimal? RsProxyScore,
+    string? Industry = null,
+    decimal? EpsThisYearPct = null,
+    decimal? EpsQoQPct = null,
+    decimal? SalesQoQPct = null,
+    decimal? InstitutionalOwnershipPct = null,
+    decimal? RoePct = null);
 
 /// <summary>One ranked candidate emitted by either Finviz pre-filter or Alpaca authoritative verification.</summary>
 public sealed record RankedScreenCandidate(string Ticker, int Rank, decimal Score);
@@ -273,8 +325,10 @@ public static class AfterCloseScreenEvaluator
     }
 
     /// <summary>
-    /// Applies a strategy's strictly-looser Finviz pre-filter against the single broad Finviz snapshot.
-    /// Broad-market RS percentile cutoffs are computed over ALL liquid rows meeting <paramref name="breadthBase"/>.
+    /// Applies a profile's strictly-looser Finviz pre-filter against the single broad Finviz snapshot:
+    /// price/trend bounds, then fundamental minimums, then industry leadership.
+    /// Broad-market RS percentile cutoffs and industry leader counts are computed over ALL liquid rows meeting
+    /// <paramref name="breadthBase"/>.
     /// </summary>
     public static IReadOnlyList<RankedScreenCandidate> ApplyFinvizPreFilter(
         IReadOnlyList<BroadSnapshotCandidate> allRows,
@@ -291,19 +345,16 @@ public static class AfterCloseScreenEvaluator
             }
         }
 
+        var leadersByIndustry = rules.IndustryLeadership is { } leadership
+            ? CountIndustryLeaders(allRows, breadthBase, leadership.MaxDistanceBelow52WHighPct)
+            : null;
         var useRsRank = rules.MinRsProxyPercentile is not null;
         var matches = new List<(string Ticker, decimal Score)>();
         foreach (var row in allRows)
         {
-            if (row.Price is not { } price || price < rules.MinPrice) continue;
-            if (rules.MinMarketCapMillions is { } minCap && (row.MarketCapMillions is null || row.MarketCapMillions < minCap)) continue;
-            if (rules.MinAverageDollarVolume is { } minAdv && (row.AverageDollarVolume is null || row.AverageDollarVolume < minAdv)) continue;
-            if (rules.RequireAboveSma200 && row.Sma200Pct is not > 0m) continue;
-            if (rules.RequireAboveSma50 && row.Sma50Pct is not > 0m) continue;
-            if (rules.RequireBelowSma50 && row.Sma50Pct is not < 0m) continue;
-            if (rules.MaxDistanceBelow52WHighPct is { } maxDist && (row.High52WPct is null || row.High52WPct < -maxDist)) continue;
-            if (rules.MaxWeeklyVolatilityPct is { } maxVol && (row.VolatilityWeekPct is null || row.VolatilityWeekPct > maxVol)) continue;
-            if (rsFloor is not null && (row.RsProxyScore is null || row.RsProxyScore.Value < rsFloor.Value)) continue;
+            if (!PassesPriceAndTrendBounds(row, rules, rsFloor)) continue;
+            if (!PassesFundamentals(row, rules)) continue;
+            if (rules.IndustryLeadership is { } rule && !IsInLeadingIndustry(row, leadersByIndustry!, rule, breadthBase)) continue;
 
             var score = useRsRank
                 ? (row.RsProxyScore ?? decimal.MinValue)
@@ -318,6 +369,73 @@ public static class AfterCloseScreenEvaluator
             .Select((item, i) => new RankedScreenCandidate(item.Ticker, i + 1, Math.Round(item.Score, 4)))
             .ToArray();
     }
+
+    // Checks the original price, liquidity, moving-average, 52-week-high, volatility and RS bounds; missing values fail.
+    private static bool PassesPriceAndTrendBounds(BroadSnapshotCandidate row, FinvizPreFilterRules rules, decimal? rsFloor)
+    {
+        if (row.Price is not { } price || price < rules.MinPrice) return false;
+        if (rules.MinMarketCapMillions is { } minCap && (row.MarketCapMillions is null || row.MarketCapMillions < minCap)) return false;
+        if (rules.MinAverageDollarVolume is { } minAdv && (row.AverageDollarVolume is null || row.AverageDollarVolume < minAdv)) return false;
+        if (rules.RequireAboveSma200 && row.Sma200Pct is not > 0m) return false;
+        if (rules.RequireAboveSma50 && row.Sma50Pct is not > 0m) return false;
+        if (rules.RequireBelowSma50 && row.Sma50Pct is not < 0m) return false;
+        if (rules.MaxDistanceBelow52WHighPct is { } maxDist && (row.High52WPct is null || row.High52WPct < -maxDist)) return false;
+        if (rules.MaxWeeklyVolatilityPct is { } maxVol && (row.VolatilityWeekPct is null || row.VolatilityWeekPct > maxVol)) return false;
+        return rsFloor is null || row.RsProxyScore is { } rs && rs >= rsFloor.Value;
+    }
+
+    // True when every configured fundamental minimum is met; a blank required value fails that stock only.
+    private static bool PassesFundamentals(BroadSnapshotCandidate row, FinvizPreFilterRules rules) =>
+        AtLeast(row.EpsQoQPct, rules.MinEpsQoQPct) &&
+        AtLeast(row.EpsThisYearPct, rules.MinEpsThisYearPct) &&
+        AtLeast(row.SalesQoQPct, rules.MinSalesQoQPct) &&
+        AtLeast(row.RoePct, rules.MinRoePct) &&
+        AtLeast(row.InstitutionalOwnershipPct, rules.MinInstitutionalOwnershipPct);
+
+    // An unset minimum always passes; a set minimum needs a present value at or above it.
+    private static bool AtLeast(decimal? value, decimal? minimum) =>
+        minimum is not { } floor || value is { } observed && observed >= floor;
+
+    // A stock with a blank industry cannot show group leadership. The stock adds itself to the peer count when it is
+    // near its high but was not counted as a peer because it trades below the breadth liquidity floor.
+    private static bool IsInLeadingIndustry(BroadSnapshotCandidate row, IReadOnlyDictionary<string, int> leadersByIndustry,
+        IndustryLeadershipRule rule, BreadthBaseConfig breadthBase)
+    {
+        if (row.Industry is not { } industry) return false;
+        var count = leadersByIndustry.GetValueOrDefault(industry);
+        if (IsNearHighLeader(row, rule.MaxDistanceBelow52WHighPct) && !MeetsBreadthBase(row, breadthBase)) count++;
+        return count >= rule.MinStocksNearHigh;
+    }
+
+    /// <summary>
+    /// Counts, per Finviz industry, the liquid stocks (meeting <paramref name="breadthBase"/>) that trade above their
+    /// 50-day average and within <paramref name="maxDistanceBelow52WHighPct"/> percent of their 52-week high.
+    /// Rows with a blank industry, average or 52-week value are not counted.
+    /// </summary>
+    public static IReadOnlyDictionary<string, int> CountIndustryLeaders(
+        IReadOnlyList<BroadSnapshotCandidate> allRows,
+        BreadthBaseConfig breadthBase,
+        decimal maxDistanceBelow52WHighPct)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in allRows)
+        {
+            if (row.Industry is not { } industry || !MeetsBreadthBase(row, breadthBase) ||
+                !IsNearHighLeader(row, maxDistanceBelow52WHighPct))
+                continue;
+            counts[industry] = counts.GetValueOrDefault(industry) + 1;
+        }
+        return counts;
+    }
+
+    // Same liquidity floor as the breadth and RS reference population.
+    private static bool MeetsBreadthBase(BroadSnapshotCandidate row, BreadthBaseConfig breadthBase) =>
+        row.Price is { } price && price >= breadthBase.MinPrice &&
+        row.AverageDollarVolume is { } adv && adv >= breadthBase.MinAverageDollarVolume;
+
+    // Above the 50-day average and within the given percent of the 52-week high; blank values do not qualify.
+    private static bool IsNearHighLeader(BroadSnapshotCandidate row, decimal maxDistanceBelow52WHighPct) =>
+        row.Sma50Pct is > 0m && row.High52WPct is { } fromHigh && fromHigh >= -maxDistanceBelow52WHighPct;
 
     /// <summary>
     /// Verifies pre-filtered candidates authoritatively on completed T-1 Alpaca SIP daily bars using the exact shared

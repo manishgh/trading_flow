@@ -251,8 +251,10 @@
             var snap = Model.LatestAfterCloseScreen;
             var currentReview = Model.AfterCloseScreenReview;
             var isReviewed = currentReview?.Screen?.RunId == snap.RunId;
-            var verifiedProfiles = isReviewed ? snap.Profiles.Count(profile => currentReview!.GetProfileRefusal(profile) is null) : 0;
-            var screenState = verifiedProfiles > 0 ? verifiedProfiles == snap.Profiles.Count ? "verified" : "verified profiles and refusals"
+            // Strategy profiles decide the screen state; display-only watchlists are reported per row.
+            var statusProfiles = snap.StatusProfiles();
+            var verifiedProfiles = isReviewed ? statusProfiles.Count(profile => currentReview!.GetProfileRefusal(profile) is null) : 0;
+            var screenState = verifiedProfiles > 0 ? verifiedProfiles == statusProfiles.Count ? "verified" : "verified profiles and refusals"
                 : snap.Status == "failed" ? "failed" : "unverified for the reviewed session";
             var snapBadgeCss = verifiedProfiles > 0 ? "completed" : "failed";
             var targetDate = snap.TargetSessionDate == default ? "unknown" : snap.TargetSessionDate.ToString("yyyy-MM-dd");
@@ -304,7 +306,19 @@
                                 <tr>
                                     <td>
                                         <strong>@p.ProfileId</strong>
-                                        <div class="muted" style="font-size:0.8em;">@String.Join(", ", p.Strategies)</div>
+                                        @if (p.IsWatchlist)
+                                        {
+                                            @* Watchlist profiles have no strategy bindings and never supply trades. *@
+                                            <div class="muted" style="font-size:0.8em;" data-screen-watchlist>Watchlist only · never supplies trades</div>
+                                            @if (profileIsVerified && p.VerifiedMembers.Count > 0)
+                                            {
+                                                <div style="font-size:0.8em;" data-screen-watchlist-members>@String.Join(", ", p.VerifiedMembers.OrderBy(member => member.Rank).Select(member => member.Ticker))</div>
+                                            }
+                                        }
+                                        else
+                                        {
+                                            <div class="muted" style="font-size:0.8em;">@String.Join(", ", p.Strategies)</div>
+                                        }
                                         @if (!String.IsNullOrWhiteSpace(profileReason))
                                         {
                                             <div class="muted" style="font-size:0.8em;color:var(--danger, #b42318);">@profileReason</div>

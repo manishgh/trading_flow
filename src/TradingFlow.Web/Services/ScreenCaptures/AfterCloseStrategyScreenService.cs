@@ -184,8 +184,8 @@ public sealed partial class AfterCloseStrategyScreenService(
                 finviz.RequestedAtUtc!.Value.ToUniversalTime(), finviz.ReceivedAtUtc.ToUniversalTime(),
                 EvidenceCanonicalJson.ComputeSha256(query), "alpaca_historical_bars_v2", "sip", "raw", market.Pages);
             var failures = profiles.Where(profile => !profile.IsUsable).Select(profile => profile.ProfileId).ToArray();
-            var status = failures.Length == 0 ? "succeeded" : failures.Length == profiles.Length ? "failed" : "partial";
             var reason = failures.Length == 0 ? null : $"Required evidence was unavailable for {String.Join(", ", failures)}.";
+            var status = ScreenStatus(profiles);
             var snapshot = new SealedAfterCloseScreen(runId, bounds.Target.Date, startedAt, status, reason,
                 finviz.RawReference, finviz.PayloadSha256, finviz.Rows.Count, breadth, profiles,
                 bounds.Source.Date, completedAt, evidence);
@@ -229,7 +229,8 @@ public sealed partial class AfterCloseStrategyScreenService(
 
         return snapshot.Rows.Select(row => new BroadSnapshotCandidate(row.Ticker, row.MarketCapMillions,
             row.Price, row.AverageDollarVolume, row.VolatilityWeekPct, row.Sma50Pct, row.Sma200Pct,
-            row.High52WPct, row.Low52WPct, row.RsProxyScore)).ToArray();
+            row.High52WPct, row.Low52WPct, row.RsProxyScore, row.Industry, row.EpsThisYearPct, row.EpsQoQPct,
+            row.SalesQoQPct, row.InstitutionalOwnershipPct, row.RoePct)).ToArray();
     }
 
     // Publish breadth only if every liquid observation has the fields its denominator and classifications require.
@@ -257,7 +258,7 @@ public sealed partial class AfterCloseStrategyScreenService(
             var shortlist = issue is null
                 ? AfterCloseScreenEvaluator.ApplyFinvizPreFilter(candidates, catalog.BreadthBase, profile.FinvizPreFilter)
                 : [];
-            var retryable = issue is not null && binding.Rejection is null &&
+            var retryable = issue is not null && binding.Rejection is null && !profile.IsWatchlist &&
                 profile.FinvizPreFilter.MinRsProxyPercentile is null && profile.AlpacaScreen.MinBroadPercentile is null;
             return new ProfileInput(profile, binding.Identities, shortlist, issue, retryable);
         }).ToArray();
@@ -287,7 +288,8 @@ public sealed partial class AfterCloseStrategyScreenService(
         return unknown is null ? null : $"Finviz is missing a required pre-filter field for {unknown.Ticker}; this profile's selection coverage is unverified.";
     }
 
-    // A missing value matters only if available Finviz values have not already ruled out this stock.
+    // A missing value matters only if available Finviz values have not already ruled out this stock. Blank fundamentals
+    // and industries are deliberately absent here: they drop that one stock in the pre-filter instead of the profile.
     private static bool HasRequiredFinvizValueMissing(BroadSnapshotCandidate row, FinvizPreFilterRules rules)
     {
         if (row.Price < rules.MinPrice || rules.MinMarketCapMillions is { } cap && row.MarketCapMillions < cap ||
@@ -335,7 +337,7 @@ public sealed partial class AfterCloseStrategyScreenService(
         if (issue is not null)
             return new ProfileScreenOutcome(profile.ProfileId, profile.Strategies, input.Candidates.Count, 0,
                 [], "failed", issue, profileHash, input.Identities,
-                RetryableFailure: input.Rejection is null || input.RetryableFailure);
+                RetryableFailure: !profile.IsWatchlist && (input.Rejection is null || input.RetryableFailure));
 
         if (excludedShortHistory.Count > 0)
             logger.LogInformation("After-close profile {ProfileId} excluded {ExcludedCount} of {ShortlistCount} shortlisted symbols with fewer than {RequiredSessions} raw SIP sessions: {ExcludedSymbols}",
@@ -347,20 +349,31 @@ public sealed partial class AfterCloseStrategyScreenService(
             MembershipHash: ProfileScreenOutcome.ComputeMembershipHash(verified));
     }
 
-    // Keeps a successful same-catalog profile visible if a later transient retry cannot reproduce it.
+    // Keeps a successful same-catalog strategy profile visible if a later transient retry cannot reproduce it.
+    // Display-only watchlists are ignored so one cannot block saving a recovered strategy universe.
     private static bool WouldLoseProfiles(SealedAfterCloseScreen? previous, IReadOnlyDictionary<string, string>? previousRefusals,
         SealedAfterCloseScreen replacement) =>
-        previous is { IsUsable: true } && previous.Profiles.Any(profile => profile.IsUsable &&
+        previous is { IsUsable: true } && previous.Profiles.Any(profile => profile.IsUsable && !profile.IsWatchlist &&
             previousRefusals?.ContainsKey(profile.ProfileId) != true &&
             replacement.Profiles.All(candidate => candidate.ProfileId != profile.ProfileId || !candidate.IsUsable));
 
-    // Reuses a settled result with current rule hashes, including profiles conclusively withheld because no exact rank was proved.
+    // Reuses a settled result with current rule hashes, including profiles conclusively withheld because no exact rank was
+    // proved and failed display-only watchlists, which are never retried on their own.
     private static bool CanReuseAttempt(SealedAfterCloseScreen previous, StrategyScreeningCatalog catalog,
         IReadOnlyDictionary<string, string>? refusals) => previous.Profiles.Count == catalog.Profiles.Count &&
         catalog.Profiles.All(current => previous.Profiles.Any(profile => profile.ProfileId == current.ProfileId &&
             current.ComputeProfileHash() == profile.ProfileHash && !profile.RetryableFailure &&
             (profile.IsUsable ? refusals?.ContainsKey(profile.ProfileId) != true
-                : current.FinvizPreFilter.MinRsProxyPercentile is not null || current.AlpacaScreen.MinBroadPercentile is not null)));
+                : current.IsWatchlist ||
+                  current.FinvizPreFilter.MinRsProxyPercentile is not null || current.AlpacaScreen.MinBroadPercentile is not null)));
+
+    // Strategy profiles alone decide whether the screen succeeded, partly succeeded or failed (see StatusProfiles).
+    private static string ScreenStatus(IReadOnlyList<ProfileScreenOutcome> profiles)
+    {
+        var decisive = SealedAfterCloseScreen.StatusProfilesOf(profiles);
+        var failed = decisive.Count(profile => !profile.IsUsable);
+        return failed == 0 ? "succeeded" : failed == decisive.Count ? "failed" : "partial";
+    }
 
     // Captures provider-backed pagination and validates the observed suffix against the exchange calendar.
     private async Task<AlpacaScreenInput> LoadAlpacaInputsAsync(IReadOnlyList<string> tickers, PreparationSession sourceSession,

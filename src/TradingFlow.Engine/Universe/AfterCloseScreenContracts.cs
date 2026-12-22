@@ -25,6 +25,9 @@ public sealed record ProfileScreenOutcome(
     /// <summary>True when all inputs were valid and verified, and zero stocks qualified for this profile.</summary>
     public bool IsVerifiedEmpty => IsUsable && AlpacaVerifiedCount == 0;
 
+    /// <summary>True for a display-only watchlist outcome, which has no strategy bindings and never supplies trades.</summary>
+    public bool IsWatchlist => Strategies.Count == 0;
+
     // Hashes canonical ticker, rank and score so SQLite decimal representation does not affect membership proof.
     public static string ComputeMembershipHash(IReadOnlyList<RankedScreenCandidate> members) =>
         EvidenceCanonicalJson.ComputeSha256(members.OrderBy(member => member.Rank).Select(member => new
@@ -119,9 +122,20 @@ public sealed record SealedAfterCloseScreen(
         return true;
     }
 
-    /// <summary>Returns the deduplicated sorted union of all Alpaca-verified tickers across usable profiles only.</summary>
+    /// <summary>
+    /// Returns the profiles that decide this screen's status: the strategy profiles, or every profile when a catalog
+    /// has no strategy profile. Display-only watchlists can then neither make a working strategy screen look partial
+    /// nor make a screen whose strategy profiles all failed look usable.
+    /// </summary>
+    public IReadOnlyList<ProfileScreenOutcome> StatusProfiles() => StatusProfilesOf(Profiles);
+
+    /// <summary>Selects the status-deciding profiles from a capture's outcomes; see <see cref="StatusProfiles"/>.</summary>
+    public static IReadOnlyList<ProfileScreenOutcome> StatusProfilesOf(IReadOnlyList<ProfileScreenOutcome> profiles) =>
+        profiles.Any(profile => !profile.IsWatchlist) ? profiles.Where(profile => !profile.IsWatchlist).ToArray() : profiles;
+
+    /// <summary>Returns the deduplicated sorted union of Alpaca-verified tickers across usable strategy profiles only.</summary>
     public IReadOnlyList<string> AllVerifiedTickers() =>
-        (IsUsable ? Profiles : []).Where(p => p.IsUsable)
+        (IsUsable ? Profiles : []).Where(p => p.IsUsable && !p.IsWatchlist)
             .SelectMany(p => p.VerifiedMembers.Select(m => m.Ticker))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(t => t, StringComparer.Ordinal)
@@ -164,8 +178,9 @@ public sealed record SealedAfterCloseScreen(
         var successfulPages = evidence.AlpacaPages.Count(page => page.HttpStatus == 200);
         foreach (var profile in Profiles)
         {
+            // Watchlist profiles legitimately store an empty binding list; the current-catalog review checks the purpose.
             if (String.IsNullOrWhiteSpace(profile.ProfileId) || !profileIds.Add(profile.ProfileId) ||
-                profile.Strategies is not { Count: > 0 } ||
+                profile.Strategies is null ||
                 profile.Strategies.Any(binding => !StrategyScreeningCatalog.TryParseBinding(binding, out _, out _) || !bindings.Add(binding)) ||
                 !IsSha256(profile.ProfileHash))
                 return "The stored screen contains a duplicate profile, ambiguous or unversioned strategy binding, or missing profile hash.";

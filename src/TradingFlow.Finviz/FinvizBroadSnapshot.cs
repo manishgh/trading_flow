@@ -24,7 +24,13 @@ public sealed record FinvizBroadSnapshotRow(
     decimal? Low52WPct = null,
     decimal? PerfQuarterPct = null,
     decimal? PerfHalfYearPct = null,
-    decimal? PerfYearPct = null)
+    decimal? PerfYearPct = null,
+    string? Industry = null,
+    decimal? EpsThisYearPct = null,
+    decimal? EpsQoQPct = null,
+    decimal? SalesQoQPct = null,
+    decimal? InstitutionalOwnershipPct = null,
+    decimal? RoePct = null)
 {
     /// <summary>Estimated 20-day average daily dollar volume (Price * AverageVolumeShares).</summary>
     public decimal? AverageDollarVolume =>

@@ -22,9 +22,9 @@ public sealed class AfterCloseStrategyScreenTests
     public void ParseBroadSnapshotCsv_ParsesVerifiedV152Columns_NormalizesAvgVolumeThousands_AndRejectsHtml()
     {
         const string csv = """
-            "Ticker","Company","Sector","Market Cap","Performance (Quarter)","Performance (Half Year)","Performance (Year)","Average True Range","Volatility (Week)","Volatility (Month)","20-Day Simple Moving Average","50-Day Simple Moving Average","200-Day Simple Moving Average","52-Week High","52-Week Low","Average Volume","Relative Volume","Price","Volume"
-            "AAPL","Apple Inc","Technology",4921323.22,1.67%,16.32%,21.80%,7.35,1.99%,1.93%,-3.34%,-2.12%,9.61%,-6.15%,39.12%,42565.00,0.97,338.65,41329068
-            "TINY","Tiny Corp","Health Care",-, -5.00%, -, -,0.20,8.50%,7.10%,-1.00%,-4.00%,-12.00%,-40.00%,10.00%,500.00,1.20,10.00,400000
+            "Ticker","Company","Sector","Market Cap","Performance (Quarter)","Performance (Half Year)","Performance (Year)","Average True Range","Volatility (Week)","Volatility (Month)","20-Day Simple Moving Average","50-Day Simple Moving Average","200-Day Simple Moving Average","52-Week High","52-Week Low","Average Volume","Relative Volume","Price","Volume","Industry","EPS Growth This Year","EPS Growth Quarter Over Quarter","Sales Growth Quarter Over Quarter","Institutional Ownership","Return on Equity"
+            "AAPL","Apple Inc","Technology",4921323.22,1.67%,16.32%,21.80%,7.35,1.99%,1.93%,-3.34%,-2.12%,9.61%,-6.15%,39.12%,42565.00,0.97,338.65,41329068,"Consumer Electronics",10.50%,12.00%,8.00%,63.10%,150.20%
+            "TINY","Tiny Corp","Health Care",-, -5.00%, -, -,0.20,8.50%,7.10%,-1.00%,-4.00%,-12.00%,-40.00%,10.00%,500.00,1.20,10.00,400000,"Biotechnology",-,-,-140.00%,5.00%,-
             """;
 
         var rows = FinvizClient.ParseBroadSnapshotCsv(csv);
@@ -41,11 +41,21 @@ public sealed class AfterCloseStrategyScreenTests
         Assert.Equal(-6.15m, aapl.High52WPct);
         Assert.Equal(39.12m, aapl.Low52WPct);
         Assert.NotNull(aapl.RsProxyScore);
+        Assert.Equal("Consumer Electronics", aapl.Industry);
+        Assert.Equal(10.50m, aapl.EpsThisYearPct);
+        Assert.Equal(12.00m, aapl.EpsQoQPct);
+        Assert.Equal(8.00m, aapl.SalesQoQPct);
+        Assert.Equal(63.10m, aapl.InstitutionalOwnershipPct);
+        Assert.Equal(150.20m, aapl.RoePct);
 
         var tiny = rows[1];
         Assert.Null(tiny.MarketCapMillions);
         Assert.Equal(500_000m, tiny.AverageVolumeShares);
         Assert.Null(tiny.RsProxyScore);
+        Assert.Null(tiny.EpsThisYearPct); // A Finviz dash stays blank and is never read as zero growth.
+        Assert.Null(tiny.EpsQoQPct);
+        Assert.Equal(-140.00m, tiny.SalesQoQPct);
+        Assert.Null(tiny.RoePct);
 
         Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv("<!DOCTYPE html><html></html>"));
     }
@@ -55,9 +65,10 @@ public sealed class AfterCloseStrategyScreenTests
     {
         var repoRoot = TestRepository.FindRoot();
         var catalog = StrategyScreeningCatalog.Load(Path.Combine(repoRoot, "configs", "paper", "strategy-screening-profiles.json"));
-        Assert.Equal(4, catalog.Profiles.Count);
-        Assert.All(catalog.Profiles, p => Assert.True(p.FinvizPreFilter.MinMarketCapMillions >= 10_000m,
-            $"Profile '{p.ProfileId}' must enforce $10B+ minimum market cap."));
+        Assert.Equal(8, catalog.Profiles.Count);
+        Assert.Equal(4, catalog.Profiles.Count(p => p.IsWatchlist));
+        Assert.All(catalog.Profiles.Where(p => !p.IsWatchlist), p => Assert.True(p.FinvizPreFilter.MinMarketCapMillions >= 10_000m,
+            $"Strategy profile '{p.ProfileId}' must enforce $10B+ minimum market cap."));
 
         var targetSession = new DateOnly(2026, 12, 14);
         var broadRows = new[]
@@ -140,8 +151,13 @@ public sealed class AfterCloseStrategyScreenTests
     // A reduced, malformed, truncated or duplicated Finviz export must never be treated as a smaller valid selection.
     public void ParseBroadSnapshotCsv_RejectsStructuralCoverageFailures()
     {
-        const string header = "Ticker,Company,Sector,Market Cap,Performance (Quarter),Performance (Half Year),Performance (Year),Average True Range,Volatility (Week),Volatility (Month),20-Day Simple Moving Average,50-Day Simple Moving Average,200-Day Simple Moving Average,52-Week High,52-Week Low,Average Volume,Relative Volume,Price,Volume";
-        const string row = "AAPL,Apple,Tech,50000,20%,30%,40%,1,2%,2%,1%,2%,3%,-1%,4%,3000,0.9,150,3000000";
+        const string header = "Ticker,Company,Sector,Market Cap,Performance (Quarter),Performance (Half Year),Performance (Year),Average True Range,Volatility (Week),Volatility (Month),20-Day Simple Moving Average,50-Day Simple Moving Average,200-Day Simple Moving Average,52-Week High,52-Week Low,Average Volume,Relative Volume,Price,Volume,Industry,EPS Growth This Year,EPS Growth Quarter Over Quarter,Sales Growth Quarter Over Quarter,Institutional Ownership,Return on Equity";
+        const string row = "AAPL,Apple,Tech,50000,20%,30%,40%,1,2%,2%,1%,2%,3%,-1%,4%,3000,0.9,150,3000000,Consumer Electronics,10%,12%,8%,60%,150%";
+        Assert.NotEmpty(FinvizClient.ParseBroadSnapshotCsv(header + "\n" + row));
+        // A query that drops a fundamental column must fail the export instead of reading every value as blank.
+        Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(
+            header.Replace(",Return on Equity", "") + "\n" + row[..row.LastIndexOf(',')]));
+        Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(header + "\n" + row.Replace(",12%,", ",twelve,")));
         Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv("Ticker,Price\nAAPL,10"));
         Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(header + "\nAAPL,Apple"));
         Assert.Throws<InvalidDataException>(() => FinvizClient.ParseBroadSnapshotCsv(header + "\nAAPL,\"Apple"));
@@ -312,7 +328,7 @@ public sealed class AfterCloseStrategyScreenTests
         using var incomplete = CreateScreenService(new InMemoryAfterCloseStore(), clock,
             finviz: (query, _) => Task.FromResult(Finviz(query, clock, "AAPL", "MSFT")));
         var partial = await incomplete.RunAfterCloseAsync();
-        Assert.Equal("failed", partial.Status);
+        AssertEveryShortlistedProfileWithheld(partial);
         Assert.Contains(partial.Profiles, profile => profile.FailureReason?.Contains("no raw daily bars for MSFT", StringComparison.Ordinal) == true);
 
         using var shortHistory = CreateScreenService(new InMemoryAfterCloseStore(), clock,
@@ -391,6 +407,106 @@ public sealed class AfterCloseStrategyScreenTests
         Assert.NotNull((await complete.LoadAsync(CaptureStart, false)).RefusalReason);
     }
 
+    [Fact]
+    // Watchlist profiles are screened, sealed and re-verified like strategy profiles, yet no strategy lookup reaches their members.
+    public async Task Capture_SealsWatchlistProfiles_WithoutExposingMembersToStrategies()
+    {
+        var clock = new FakeTimeProvider(CaptureStart);
+        using var service = CreateScreenService(new InMemoryAfterCloseStore(), clock, finviz: (query, _) =>
+        {
+            var snapshot = Finviz(query, clock, "AAPL");
+            return Task.FromResult(snapshot with
+            {
+                Rows = snapshot.Rows.Select(row => row with
+                {
+                    Industry = "Consumer Electronics", EpsQoQPct = 30m, EpsThisYearPct = 30m, SalesQoQPct = 30m
+                }).ToArray()
+            });
+        });
+
+        var result = await service.RunAfterCloseAsync();
+        Assert.Null(result.GetEvidenceRejection());
+        var pure = result.Profiles.Single(profile => profile.ProfileId == "minervini-stage2-pure");
+        var growth = result.Profiles.Single(profile => profile.ProfileId == "minervini-stage2-growth");
+        var builder = result.Profiles.Single(profile => profile.ProfileId == "oneil-watchlist-builder");
+        var ready = result.Profiles.Single(profile => profile.ProfileId == "oneil-ready-breakout");
+        Assert.All(new[] { pure, growth, builder, ready }, profile =>
+        {
+            Assert.True(profile.IsUsable);
+            Assert.Empty(profile.Strategies);
+            Assert.Empty(profile.StrategyIdentities!);
+        });
+        Assert.Equal(["AAPL"], pure.VerifiedMembers.Select(member => member.Ticker).ToArray());
+        Assert.Equal(["AAPL"], growth.VerifiedMembers.Select(member => member.Ticker).ToArray());
+        Assert.True(builder.IsVerifiedEmpty);   // Blank ROE and institutional ownership drop AAPL only, not the profile.
+        Assert.True(ready.IsVerifiedEmpty);     // One stock alone cannot show a three-stock industry group.
+
+        var review = await service.LoadAsync(CaptureStart, true);
+        Assert.Null(review.RefusalReason);
+        Assert.Null(review.GetProfileRefusal(pure));
+        Assert.Equal("partial", result.Status); // Decided by strategy profiles: only highbeta's RS withholding is partial.
+        Assert.DoesNotContain(result.AllVerifiedTickers(), ticker => ticker != "AAPL");
+        // Every configured strategy binding resolves to its own strategy profile, never to a watchlist.
+        foreach (var owner in result.Profiles.Where(profile => !profile.IsWatchlist))
+            foreach (var binding in owner.Strategies)
+            {
+                Assert.True(StrategyScreeningCatalog.TryParseBinding(binding, out var id, out var version));
+                Assert.True(result.TryGetProfileForStrategy(id, version, out var found));
+                Assert.Same(owner, found);
+            }
+    }
+
+    [Fact]
+    // A failing watchlist must neither block saving a recovered strategy universe nor schedule all-night recaptures.
+    public async Task Capture_WatchlistFailureNeitherBlocksStrategyRecoveryNorRetries()
+    {
+        var clock = new FakeTimeProvider(CaptureStart);
+        var store = new InMemoryAfterCloseStore();
+        var finvizRequests = 0;
+        var attempt = 0;
+        using var service = CreateScreenService(store, clock,
+            finviz: (query, _) =>
+            {
+                finvizRequests++;
+                // BIG and VOLA sit below their 50-day average, so only strategy profiles take them; VOLA's 8% weekly
+                // volatility also keeps it out of stable-largecap-reversion. SMALL is a $500M stage-2 stock: Link D only.
+                var big = new FinvizBroadSnapshotRow("BIG", MarketCapMillions: 50_000m, Price: 160m, AverageVolumeShares: 3_000_000m,
+                    VolatilityWeekPct: 2m, Sma50Pct: -2m, Sma200Pct: 10m, High52WPct: -8m, Low52WPct: 35m);
+                var vola = big with { Ticker = "VOLA", VolatilityWeekPct = 8m };
+                var small = new FinvizBroadSnapshotRow("SMALL", MarketCapMillions: 500m, Price: 60m, AverageVolumeShares: 1_000_000m,
+                    VolatilityWeekPct: 3m, Sma50Pct: 5m, Sma200Pct: 20m, High52WPct: -4m, Low52WPct: 60m);
+                return Task.FromResult(Finviz(query, clock, "AAPL") with { Rows = [big, vola, small] });
+            },
+            alpaca: (_, source, _, _) =>
+            {
+                // First attempt: VOLA has no bars, so the squeeze profiles fail (retryable) while stable-largecap-reversion
+                // and Link D verify. Second attempt: VOLA recovers but SMALL has no bars, so only Link D fails.
+                string[] present = ++attempt == 1 ? ["BIG", "SMALL"] : ["BIG", "VOLA"];
+                return Task.FromResult(new AfterCloseStrategyScreenService.AlpacaScreenInput(
+                    present.ToDictionary(ticker => ticker, ticker => (IReadOnlyList<OhlcvBar>)SessionBars(ticker, source, 260), StringComparer.Ordinal),
+                    [new AfterCloseProviderPage("raw-archive:sip-fixture", Hash('b'), clock.GetUtcNow(), clock.GetUtcNow(), 200)],
+                    new Dictionary<string, string>(StringComparer.Ordinal)));
+            });
+
+        var first = await service.RunAfterCloseAsync();
+        Assert.True(first.IsUsable);
+        Assert.True(first.Profiles.Single(profile => profile.ProfileId == "stable-largecap-reversion").IsUsable);
+        Assert.True(first.Profiles.Single(profile => profile.ProfileId == "minervini-stage2-pure").IsUsable);
+        Assert.False(first.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsUsable);
+
+        clock.SetUtcNow(CaptureStart.AddMinutes(10));
+        var recovered = await service.RunAfterCloseAsync();
+        var pure = recovered.Profiles.Single(profile => profile.ProfileId == "minervini-stage2-pure");
+        Assert.False(pure.IsUsable);
+        Assert.False(pure.RetryableFailure);
+        Assert.True(recovered.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsUsable);
+        Assert.Equal(recovered.RunId, (await store.LoadLatestAsync())!.RunId);
+
+        clock.SetUtcNow(CaptureStart.AddMinutes(21));
+        Assert.Equal(recovered.RunId, (await service.RunAfterCloseAsync()).RunId);
+        Assert.Equal(2, finvizRequests);
+    }
+
     [Theory]
     [InlineData("adjusted")]
     [InlineData("stale")]
@@ -418,7 +534,7 @@ public sealed class AfterCloseStrategyScreenTests
                 return Task.FromResult(Sip(clock, bars));
             });
         var result = await service.RunAfterCloseAsync();
-        Assert.Equal("failed", result.Status);
+        AssertEveryShortlistedProfileWithheld(result);
         Assert.False(result.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsUsable);
     }
 
@@ -574,6 +690,18 @@ public sealed class AfterCloseStrategyScreenTests
                 return new OhlcvBar(ticker, Utc(date, 18), "1d", close, close * 1.015m, close * 0.985m,
                     close, 3_000_000m, "sip", "raw");
             }).ToArray();
+
+    // Profiles that shortlisted a defective symbol must be withheld and the screen fails, because strategy profiles alone
+    // decide its status. Only watchlists whose Finviz pre-filter selected nobody (the fixture row has no fundamentals)
+    // may stay usable, and then empty.
+    private static void AssertEveryShortlistedProfileWithheld(SealedAfterCloseScreen result)
+    {
+        Assert.Equal("failed", result.Status);
+        Assert.False(result.IsUsable);
+        Assert.Contains(result.Profiles, profile => profile.FinvizPreFilterCount > 0);
+        Assert.All(result.Profiles.Where(profile => profile.FinvizPreFilterCount > 0), profile => Assert.False(profile.IsUsable));
+        Assert.All(result.Profiles.Where(profile => profile.IsUsable), profile => Assert.True(profile.IsVerifiedEmpty));
+    }
 
     // A stable fake digest is sufficient for in-memory provider fixtures and exact-identity mismatch tests.
     private static string Hash(char digit) => new(digit, 64);
