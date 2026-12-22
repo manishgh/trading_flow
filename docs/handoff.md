@@ -4,12 +4,13 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; their history is in git.
 
-**Last updated:** 22 December 2026, 01:05 Europe/Berlin.
+**Last updated:** 22 December 2026, late morning Europe/Berlin.
 
 ## Current state
 
-- Branch `main`. Committed on 22 December 2026, not pushed: the 19 December catalog cleanup, the Minervini/O'Neil engine work
-  with paper stop movement, and the Finviz watchlists. Each commit was exported and built on its own.
+- Branch `main`, pushed to GitHub on 22 December 2026 at the user's request (up to the unused-code cleanup, `a4b78d0`).
+- **Minervini 2.0.0 is registered for research only in the working tree, not committed:** the strategy file, its catalog
+  entry and four updated test files. The two independent reviews are not done. Results are below.
 - **The local site is not running.** `C:\project\tradingflow-site` (`http://127.0.0.1:10088`) shut down on 20 December at
   22:00 Berlin time and still holds the 19 December build. Starting it also starts CohortPaper, which is enabled with
   dry run off and can place paper orders at the next open. Neither the installed build nor the commits can restore
@@ -307,14 +308,45 @@ Kept, possible later removals (each needs the user's decision):
 - Promotion evaluators used only by their own tests: about 1,490 lines. Advice: keep, promotion will need them.
 - `src/TradingFlow.Etoro`: 1,372 lines no project uses, documented as kept for a future broker.
 
+## Minervini 2.0.0 on 2026 stored data (22 December 2026)
+
+Settings were fixed before the run. Window 2 January to 30 October 2026, stored daily prices only (no download), 875 stocks
+from the daily Stage-2 / relative-strength screen, $100,000, 0.5% risk per trade. Version 1.0.0 ran on the same input.
+Config files and logs: `V:/trading_flow/data/research/minervini-v2-2026`. Results: `V:/tf/r/research-starts/`
+`cli-backtest-bb634206...` (2.0.0) and `cli-backtest-876955ab...` (1.0.0).
+
+Monthly return on month-opening equity, marked to market / realised. Months not listed had no position and are 0.00%.
+
+| Month | 2.0.0 | 2.0.0 closed trades | 1.0.0 | 1.0.0 closed trades |
+|---|---|---|---|---|
+| Jan | +0.37 / 0.00 | 0 | +1.91 / +1.94 | 2 won |
+| Feb | +0.77 / 0.00 | 0 | +0.04 / +0.01 | 1 won, 1 lost |
+| Mar | -0.50 / +0.62 | 1 won | 0.00 / 0.00 | 0 |
+| Apr | +0.66 / 0.00 | 0 | 0.00 / 0.00 | 0 |
+| May | -0.30 / +0.36 | 1 won | 0.00 / 0.00 | 0 |
+| Sep | 0.00 / 0.00 | 0 | -0.01 / 0.00 | 0 |
+| Oct | 0.00 / 0.00 | 0 | +0.22 / +0.21 | 1 won, 1 lost |
+
+- **Too few trades to judge:** 2.0.0 made 2 trades (CAT, ADI) and 1.0.0 made 6. Neither result supports promotion.
+- All 8 trades were recalculated from the stored prices: signal-day volume and close position, next-open entries with 5 bps
+  slippage, stops and the 2.0.0 exits agree with the engine.
+- 2.0.0 gave back large gains: CAT reached 6.75 times its risk and closed at 2.72; ADI reached 2.75 and closed at 0.69.
+- Stored earnings dates start on 16 June 2026, so the earnings rules did nothing before then, including for both 2.0.0 trades.
+- Command-line backtests need `TRADINGFLOW_DATA_ROOT=V:\trading_flow\data` and
+  `TRADINGFLOW_RESEARCH_REVIEWS_PATH=C:\project\tradingflow-site\research-reviews-local.json` (the user's 7 December standing
+  approval for research runs). Without them the start is refused. One run takes about 45 minutes.
+- Tests after registering 2.0.0: 257 selected tests; 255 passed, and the 2 that pinned the old strategy count pass after the
+  update. The full suite was not rerun.
+
 ## Next actions, in order
 
-1. Done 22 December: the approved commit split. Ask before any push.
-2. Install the reviewed build into `C:\project\tradingflow-site` after 16:15 New York time, after checking
-   account exposure and queued work, and confirm the site serves it. Ask before any push.
-3. Draft the `technical.minervini-vcp@2.0.0` and `technical.oneil-canslim@1.0.0` parameter files for user
-   approval. Then run the four-period backtests (2020, 2022, 2023, May–Oct 2026) with the holdout sealed,
-   reported monthly and per strategy.
+
+1. Run Minervini 2.0.0 with unchanged settings on 2020, 2022 and 2023 (user decision). Do not tune it on the 2026 trades.
+2. Two independent reviews of the 2.0.0 change, then commit it; or remove it and record the result if it fails.
+3. Install the reviewed build into `C:\project\tradingflow-site` after 16:15 New York time, after checking
+   account exposure and queued work. Do not start the site without the user's decision.
+4. Draft the `technical.oneil-canslim@1.0.0` parameter file for user approval, then backtest it on the same periods with the
+   holdout sealed, reported monthly and per strategy.
 
 ## Open issues that need their own task
 
