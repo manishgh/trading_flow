@@ -475,7 +475,7 @@ builder.Services.AddSingleton<TradingFlow.Web.Services.Wishlists.StockPulseRecei
 
 builder.Services.AddSingleton<TradingFlow.Engine.Execution.IBrokerClient>(serviceProvider =>
 {
-    var credentials = serviceProvider.GetRequiredService<TradingFlow.Web.Services.AlpacaCredentialProvider>();
+    var credentials = serviceProvider.GetRequiredService<AlpacaCredentialProvider>();
     var rawArchiveWriter = serviceProvider.GetRequiredService<TradingFlow.Engine.Storage.IRawArchiveWriter>();
     var alpacaOptions = TradingFlow.Alpaca.AlpacaOptions.Create(TradingFlow.Engine.Configuration.ProductionProfile.Paper) with
     {

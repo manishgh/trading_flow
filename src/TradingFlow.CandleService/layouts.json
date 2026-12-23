@@ -1,0 +1,44 @@
+{
+  "tradingflow-evidence": {
+    "symbol": "symbol: today's and older names of the same company can both hold the same history (FB and META), so \"all\" counts it twice",
+    "security_id": "security_id: belongs to the symbol; an older name of the same company has another one",
+    "start": "bar_start_utc_us: whole microseconds since 1970, UTC",
+    "end": "bar_end_utc_us: the same; for daily candles the next New York midnight, not the exchange close",
+    "prices": "open_price_units, high_price_units, low_price_units, close_price_units, vwap_price_units: whole numbers; divide by 1,000,000",
+    "volume": "volume",
+    "trade_count": "trade_count",
+    "received": "received_at_utc_us",
+    "available": "Not stored: add the dataset's known_after_seconds to the end of the candle; for daily candles to the real exchange close, not to bar_end_utc_us"
+  },
+  "market-predictor": {
+    "symbol": "ticker",
+    "start": "bar_start_utc: UTC, microseconds",
+    "end": "bar_end_utc in minute files; daily files have none",
+    "prices": "open, high, low, close: decimal numbers, adjusted for splits and dividends by Alpaca",
+    "volume": "volume",
+    "received": "ingested_at_utc in minute files; daily files have none",
+    "available": "available_at_utc is an older estimate and hours late on half days. Use the dataset's known_after_seconds after the end of the candle; for daily candles after the real exchange close"
+  },
+  "tradingflow-live-cache": {
+    "symbol": "ticker",
+    "start": "timestamp: ISO time, UTC",
+    "end": "Not stored: add the candle length",
+    "prices": "open, high, low, close: adjusted when downloaded later, as traded when received live, although every line says adjusted",
+    "volume": "volume",
+    "received": "knownAtUtc, empty when unknown",
+    "available": "Not stored: the later of knownAtUtc and the end of the candle plus the dataset's known_after_seconds; without knownAtUtc only the second",
+    "format": "One JSON object per line"
+  },
+  "candle-service": {
+    "symbol": "symbol: today's and older names of the same company can both hold the same history, so \"all\" counts it twice",
+    "security_id": "security_id: belongs to the symbol; an older name of the same company has another one",
+    "start": "start_utc_us: whole microseconds since 1970, UTC",
+    "end": "end_utc_us: the same; the real exchange close, also on half days",
+    "prices": "open, high, low, close, average_price: dollars, as traded",
+    "volume": "volume",
+    "trade_count": "trade_count",
+    "received": "received_utc_us: the same; when this computer downloaded the candle",
+    "available": "Not stored: add the dataset's known_after_seconds to end_utc_us",
+    "arrival": "arrival: history means downloaded afterwards"
+  }
+}

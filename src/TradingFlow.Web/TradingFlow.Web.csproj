@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="TradingFlow.Tests" />
+    <Using Include="TradingFlow.Alpaca.AlpacaCredentialProvider" Alias="AlpacaCredentialProvider" />
     <Compile Include="..\..\tools\research\ResearchWorkerGuard\WindowsResearchJobLimits.cs" Link="Services\WindowsResearchJobLimits.cs" />
   </ItemGroup>
   <ItemGroup>

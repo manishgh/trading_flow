@@ -350,7 +350,7 @@ public sealed class AlpacaNewsProvider : ICatalystEvidenceProvider
     }
 
     /// <summary>Accepts only provider-identified, timestamped headlines; malformed rows make strict coverage incomplete without fabricating events.</summary>
-    private NewsArticle? ParseArticle(string requestedTicker, JsonElement item, out string? invalidReason)
+    internal static NewsArticle? ParseArticle(string? requestedTicker, JsonElement item, out string? invalidReason)
     {
         invalidReason = null;
         if (item.ValueKind != JsonValueKind.Object)
@@ -385,7 +385,7 @@ public sealed class AlpacaNewsProvider : ICatalystEvidenceProvider
         }
 
         return new NewsArticle(
-            ProviderName,
+            "alpaca",
             id,
             headline,
             createdAt.Value,
@@ -422,11 +422,13 @@ public sealed class AlpacaNewsProvider : ICatalystEvidenceProvider
         return value.TryGetDateTimeOffset(out var parsed) ? parsed.ToUniversalTime() : null;
     }
 
-    private static IReadOnlyList<string> GetSymbols(JsonElement item, string requestedTicker)
+    // Falls back to the requested ticker; a request without one leaves an untagged story untagged.
+    private static IReadOnlyList<string> GetSymbols(JsonElement item, string? requestedTicker)
     {
+        string[] fallback = requestedTicker is null ? [] : [requestedTicker.ToUpperInvariant()];
         if (!item.TryGetProperty("symbols", out var symbolsElement) || symbolsElement.ValueKind != JsonValueKind.Array)
         {
-            return new[] { requestedTicker.ToUpperInvariant() };
+            return fallback;
         }
 
         var symbols = new List<string>();
@@ -438,6 +440,6 @@ public sealed class AlpacaNewsProvider : ICatalystEvidenceProvider
             }
         }
 
-        return symbols.Count == 0 ? new[] { requestedTicker.ToUpperInvariant() } : symbols;
+        return symbols.Count == 0 ? fallback : symbols;
     }
 }

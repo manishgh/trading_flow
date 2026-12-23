@@ -3,6 +3,7 @@
     <Project Path="src/TradingFlow.Alpaca/TradingFlow.Alpaca.csproj" />
     <Project Path="src/TradingFlow.Application/TradingFlow.Application.csproj" />
     <Project Path="src/TradingFlow.Backtesting/TradingFlow.Backtesting.csproj" />
+    <Project Path="src/TradingFlow.CandleService/TradingFlow.CandleService.csproj" />
     <Project Path="src/TradingFlow.Cli/TradingFlow.Cli.csproj" />
     <Project Path="src/TradingFlow.Contracts/TradingFlow.Contracts.csproj" />
     <Project Path="src/TradingFlow.Data/TradingFlow.Data.csproj" />
@@ -10,6 +11,7 @@
     <Project Path="src/TradingFlow.Earnings/TradingFlow.Earnings.csproj" />
     <Project Path="src/TradingFlow.Engine/TradingFlow.Engine.csproj" />
     <Project Path="src/TradingFlow.Finviz/TradingFlow.Finviz.csproj" />
+    <Project Path="src/TradingFlow.NewsService/TradingFlow.NewsService.csproj" />
     <Project Path="src/TradingFlow.Research.Orchestration/TradingFlow.Research.Orchestration.csproj" />
     <Project Path="src/TradingFlow.Research.Workflows/TradingFlow.Research.Workflows.csproj" />
     <Project Path="src/TradingFlow.Research/TradingFlow.Research.csproj" />

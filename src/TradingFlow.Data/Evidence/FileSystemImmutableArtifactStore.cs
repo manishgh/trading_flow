@@ -765,7 +765,8 @@ public sealed class FileSystemImmutableArtifactStore :
             rootPath,
             objectNamespace.Value.Replace('/', Path.DirectorySeparatorChar)));
 
-    private string GetContentPath(EvidenceArtifactReference artifact) =>
+    /// <summary>Where an artifact's bytes are on disk, for a reader that opens the file itself.</summary>
+    public string GetContentPath(EvidenceArtifactReference artifact) =>
         Path.Combine(GetObjectDirectory(artifact), ContentFileName);
 
     private string GetMetadataPath(EvidenceArtifactReference artifact) =>

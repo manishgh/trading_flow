@@ -25,7 +25,7 @@ public class AlpacaNewsStreamService : BackgroundService
     private readonly TimeSpan _reconnectDelay = TimeSpan.FromSeconds(10);
 
     public AlpacaNewsStreamService(
-        TradingFlow.Web.Services.AlpacaCredentialProvider credentials,
+        AlpacaCredentialProvider credentials,
         INewsFeedRepository repository,
         IEarningsRepository earnings,
         NewsSentimentAnalyzer sentimentAnalyzer,

@@ -26,7 +26,43 @@ unverified results as done. Dated handoff and review notes are not kept; their h
 - The 2024–2025 holdout stays sealed. Monthly baselines for the five active swing strategies are in
   [research/active-swing-baseline.md](research/active-swing-baseline.md).
 
+## News and candle services (approved 23 December 2026)
+
+Two separate always-running programs that collect once and feed both TradingFlow and Market Predictor. The user approved both
+designs on 23 December: [news service](news-service-design.md) (port 10090) first, then the
+[candle service](candle-service-design.md) (port 10091).
+
+**News step 1, collecting beside the site, is installed and running since 23 December 00:04 UTC.**
+
+- Code `src/TradingFlow.NewsService`, 32 focused tests in `NewsServiceTests.cs`; data `V:\trading_flow\data\news-service\news.db`;
+  status `http://127.0.0.1:10090/v1/health`. The site reads nothing from it yet and is unchanged, apart from the shared Alpaca
+  key reader, which moved to `TradingFlow.Alpaca`; the running site still uses the earlier build.
+- Installed by `C:\project\tradingflow-site\update-news-service.ps1` as the Windows task `TradingFlowNewsService` (at sign-in,
+  checked every 2 minutes). After its process was ended on purpose it was running again within 5 seconds.
+- First run: 3,683 articles and filings from six sources, no gaps, 106 MB of memory, no key in the logs.
+- For 20 to 22 December it had all 347 Alpaca articles the site had, plus 1,714 more. Finviz offers only its current list, so
+  371 older Finviz items exist only on the site.
+- **Still open:** the two-trading-day comparison with the site. New York is closed on 25 December and closes early on the 24th.
+- The SEC contact `SEC_USER_AGENT` is set for this Windows user. Review findings are in the design document.
+
+**Candle step 1, listing the existing files, is installed since 23 December 00:50 UTC.**
+
+- Code `src/TradingFlow.CandleService`, 24 focused tests; own data in `V:\trading_flow\data\candle-service`; status
+  `http://127.0.0.1:10091/v1/health`. It downloads nothing, and neither app reads from it yet.
+- Programs ask over the Windows pipe `tradingflow-candles` (user's choice instead of a web connection). The news service gets the
+  same kind of connection in its step 2.
+- Installed by `C:\project\tradingflow-site\update-candle-service.ps1` as the Windows task `TradingFlowCandleService`.
+- The random sample from 2018 to 2026 (200 stocks, 600 stock-months) matched the files; sealed months are refused.
+- Most of Market Predictor's one-minute and five-minute files mix in sealed days and are not given out. Details and review
+  findings: "Step 1 as built" in the design document.
+- **Next:** candle step 2, collecting the stocks of both apps beside them. The user decides when.
+- One paper-trading test fails (`RunCycle_BlocksBuyWithoutParityAndRequiresCurrentProspectiveExitEvidence`, case "current"). It covers
+  the paper-trading stop and reconciliation changes committed separately, not these services.
+
 ## Nightly Finviz lists (22 December 2026)
+
+**First real read, 22 December 22:30 Berlin:** all nine lists saved on the first attempt, 656 rows (Minervini 77 and 48, O'Neil
+25 and 17, Bollinger 54 and 18, the others 410, 5 and 2). Two minutes later prices were ready for 522 of 530 stocks.
 
 **Approved by the user on 22 December:** one snapshot at 10:30 PM and none before the open; desk, news and paper runs read
 only that list; then load Alpaca prices for every listed stock and show which are ready; add four Minervini and O'Neil

@@ -25,6 +25,8 @@ This map links every solution project, major module, CLI command, Web surface, a
 | **Mobile** | `src/TradingFlow.Mobile` | .NET MAUI Android client targeting `TradingFlow.Web` `/api/v1` endpoints. | `README.md`, `AppShell.xaml` |
 | **Tests** | `src/TradingFlow.Tests` | xUnit unit, parity, durability, governance, and Razor workspace tests. | `StrategyArtifactCatalogTests.cs`, `BacktestSimulationCharacterizationTests.cs`, `ExecutionGuardsAndNewsReversalTests.cs`, `WorkspacePagesTests.cs` |
 | **Etoro** *(Dormant)* | `src/TradingFlow.Etoro` | Reference-only adapter excluded from active production composition (`DORMANT.md`). | `TradingFlow.Etoro.csproj`, `DORMANT.md` |
+| **News service** | `src/TradingFlow.NewsService` | Separate always-running collector of news and SEC filings (`http://127.0.0.1:10090/v1/health`); information only, no broker access. | `NewsCollector.cs`, `ArticleStore.cs` |
+| **Candle service** | `src/TradingFlow.CandleService` | Separate always-running program that tells TradingFlow and Market Predictor where stored candles are, over the Windows pipe `tradingflow-candles`; refuses sealed periods. Health: `http://127.0.0.1:10091/v1/health`. | `CandleFiles.cs`, `FileInventory.cs`, `CandlePipe.cs` |
 | **FinBERT Sidecar** | `sidecars/finbert-sentiment` | Optional Python/FastAPI service (`http://127.0.0.1:8088`, pinned `ProsusAI/finbert` commit) with VADER fallback. | `app.py`, `README.md` |
 
 ---

@@ -1,7 +1,8 @@
 using Microsoft.Extensions.Configuration;
 
-namespace TradingFlow.Web.Services;
+namespace TradingFlow.Alpaca;
 
+/// <summary>Supplies the host's Alpaca credentials to the site and the news service from the same settings.</summary>
 public sealed class AlpacaCredentialProvider
 {
     private readonly IConfiguration configuration;

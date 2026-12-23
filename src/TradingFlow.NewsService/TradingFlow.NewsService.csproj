@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+  </PropertyGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="TradingFlow.Tests" />
+    <ProjectReference Include="..\TradingFlow.Alpaca\TradingFlow.Alpaca.csproj" />
+    <ProjectReference Include="..\TradingFlow.Domain\TradingFlow.Domain.csproj" />
+    <ProjectReference Include="..\TradingFlow.Finviz\TradingFlow.Finviz.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="SQLitePCLRaw.bundle_e_sqlite3" Version="2.1.14" />
+  </ItemGroup>
+</Project>
