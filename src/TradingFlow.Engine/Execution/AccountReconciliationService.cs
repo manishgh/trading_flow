@@ -50,6 +50,7 @@ public sealed record AccountReconciliationResult(
     bool RequiresAcknowledgement,
     int ProtectionRepairFailureCount = 0)
 {
+    public Guid? OutstandingReconciliationId { get; init; }
     public bool BrokerProtectionReady => ProtectionRepairFailureCount == 0;
 }
 
@@ -233,9 +234,7 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
                     diffHash,
                     hasDifferences),
                 cancellationToken);
-            var requiresAcknowledgement = recorded.RequiresAcknowledgement;
-
-            if (requiresAcknowledgement)
+            if (recorded.RequiresAcknowledgement)
             {
                 status = "reconcile_mismatch";
                 outstandingId = recorded.ReconciliationId;
@@ -360,12 +359,16 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
             admission.Clear(StartupBlockSource);
             Volatile.Write(ref differenceCount, differences.Count);
 
+            // A clean broker read does not acknowledge the outstanding durable mismatch.
             return new AccountReconciliationResult(
                 recorded.ReconciliationId,
                 status,
                 differences,
-                requiresAcknowledgement,
-                failedRepairs.Length);
+                outstandingId.HasValue,
+                failedRepairs.Length)
+            {
+                OutstandingReconciliationId = outstandingId
+            };
         }
         finally
         {

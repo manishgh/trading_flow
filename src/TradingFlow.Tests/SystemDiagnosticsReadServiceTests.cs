@@ -618,6 +618,14 @@ public sealed class SystemDiagnosticsReadServiceTests
         public Task<CohortOrderSnapshot?> FindOrderByClientIdAsync(string clientOrderId, CancellationToken ct) =>
             Task.FromResult<CohortOrderSnapshot?>(null);
 
+        // The diagnostics fixture has no recorded broker orders.
+        public Task<CohortOrderSnapshot?> FindOrderByIdAsync(string brokerOrderId, CancellationToken ct) =>
+            Task.FromResult<CohortOrderSnapshot?>(null);
+
+        // Any protective submission from the read-only diagnostics page is a test failure.
+        public Task<CohortOrderSnapshot> SubmitStopOrderAsync(CohortStopOrderRequest request, CancellationToken ct) =>
+            throw new InvalidOperationException("Read-only diagnostics must never submit a stop.");
+
         public Task<CohortQuoteSnapshot> GetLatestQuoteAsync(string symbol, CancellationToken ct)
         {
             var mid = symbol switch
@@ -663,6 +671,14 @@ public sealed class SystemDiagnosticsReadServiceTests
 
         public Task<CohortOrderSnapshot?> FindOrderByClientIdAsync(string clientOrderId, CancellationToken ct) =>
             Task.FromResult(existingByClientId.GetValueOrDefault(clientOrderId));
+
+        // Lookup uses the exact broker identity of the seeded order.
+        public Task<CohortOrderSnapshot?> FindOrderByIdAsync(string brokerOrderId, CancellationToken ct) =>
+            Task.FromResult(existingByClientId.Values.SingleOrDefault(order => order.OrderId == brokerOrderId));
+
+        // No filled holdings exist in this submission fixture.
+        public Task<CohortOrderSnapshot> SubmitStopOrderAsync(CohortStopOrderRequest request, CancellationToken ct) =>
+            throw new InvalidOperationException("An empty portfolio cannot require a protective stop.");
 
         public Task<CohortQuoteSnapshot> GetLatestQuoteAsync(string symbol, CancellationToken ct) =>
             Task.FromResult(new CohortQuoteSnapshot(symbol, 99.95m, 100.05m, nowUtc));

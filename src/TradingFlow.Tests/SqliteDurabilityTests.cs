@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -4213,7 +4214,13 @@ public sealed class SqliteDurabilityTests
             TimeInForce = "gtc",
             LimitPrice = null,
             StopPrice = 98m,
-            RequestJson = "{\"positionGenerationIdentity\":\"ledger:1:entry-1\"}",
+            RequestJson = JsonSerializer.Serialize(new
+            {
+                quantity = 10m,
+                stopPrice = 98m,
+                PositionGenerationIdentity = "ledger:1:entry-1",
+                ProtectionRevision = 0
+            }),
             DispatchExpiresAtUtc = null,
             PortfolioRisk = null
         };
@@ -4224,12 +4231,30 @@ public sealed class SqliteDurabilityTests
         }
 
         var created = await repository.ReserveAsync(originalRun, reservation);
-        var replay = await repository.ReserveAsync(restartedRun, reservation);
+        var persistedIntent = (await repository.GetByIntentIdAsync(reservation.IntentId))!;
+        var replayRequest = reservation with
+        {
+            RequestJson = JsonSerializer.Serialize(new
+            {
+                quantity = persistedIntent.RequestedQuantity,
+                stopPrice = persistedIntent.StopPrice,
+                PositionGenerationIdentity = "ledger:1:entry-1",
+                ProtectionRevision = 0
+            })
+        };
+        Assert.NotEqual(reservation.RequestJson, replayRequest.RequestJson);
+
+        var replay = await repository.ReserveAsync(restartedRun, replayRequest);
 
         Assert.True(created.Created);
         Assert.False(replay.Created);
         Assert.Equal(created.Intent.IntentId, replay.Intent.IntentId);
         Assert.Equal(originalRun.RunId, replay.Intent.RunId);
+        Assert.Equal(reservation.RequestJson, replay.Intent.RequestJson);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => repository.ReserveAsync(restartedRun, replayRequest with
+        {
+            RequestJson = replayRequest.RequestJson.Replace("ledger:1:entry-1", "ledger:2:entry-2", StringComparison.Ordinal)
+        }));
         await using var verification = new TradingFlowDbContext(options);
         Assert.Single(await verification.OrderIntents.AsNoTracking().ToArrayAsync());
         Assert.Single(await verification.ProductionRuns.AsNoTracking().ToArrayAsync());

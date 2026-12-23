@@ -17,12 +17,12 @@ unverified results as done. Dated handoff and review notes are not kept; their h
   `C:\project\tradingflow-site\start-news-read-only.ps1`). News, desk, the nightly Finviz read and the price loading are on;
   CohortPaper and all order buttons are off. The user asked to stop Alpaca orders and is closing the 17 paper positions
   by hand. Do not turn trading on (`start-site.ps1`) until the user says so.
-- **The installed build** is this commit without the uncommitted paper-trading files listed below.
+- **The installed build** is commit `c9623df`, without the paper-trading changes committed on 23 December.
   The previous build is in `bin-old`; the 17 December one is in `bin-before-finviz-nightly-20261217`.
 - **Paper account, read-only check at 19:50 Berlin:** 17 long positions, open stops only for ABNB and BDX.
-- **Still uncommitted, waiting for the user:** CohortPaper; the three protection-check changes below; and an earlier
-  agent's changes to `AccountReconciliationService`, `PaperJobRecoveryService`, `SqliteOrderIntentRepository` and their
-  tests, for which no review or approval was found.
+- **Committed on 23 December at the user's request, but not reviewed and not installed:** CohortPaper; the three
+  protection-check changes below; and an earlier agent's changes to `AccountReconciliationService`,
+  `PaperJobRecoveryService`, `SqliteOrderIntentRepository` and their tests. Review them before trading is turned on.
 - The 2024–2025 holdout stays sealed. Monthly baselines for the five active swing strategies are in
   [research/active-swing-baseline.md](research/active-swing-baseline.md).
 
@@ -144,7 +144,7 @@ orders: the user places one small bracket buy in the Alpaca paper dashboard and,
 stop price twice. We then only read `GET /v2/orders?status=open&nested=true` and the parent order, and keep the
 JSON.
 
-### Changes left uncommitted for the user to decide
+### Unreviewed protection-check changes (committed 23 December)
 
 `ProtectiveOrderInvariantService.cs` holds three changes from an earlier agent, not from Step 1:
 
@@ -155,7 +155,7 @@ JSON.
 3. **Missing stop at Alpaca:** a new error when a stop recorded locally as accepted is missing at Alpaca.
 
 Change 1 matters for moved stops. Without it, when Alpaca lists a stop that TradingFlow cannot prove it owns, the
-protection check places a second sell stop beside it, and both could execute. The strict test for this is held back with
+protection check places a second sell stop beside it, and both could execute. The strict test for this is committed with
 the change (`MovedEntryStop_...` and `BrokerStopWithoutParentFields_...`).
 
 ## Finviz Links A–D nightly screening
@@ -213,8 +213,8 @@ Set aside by the user's narrowing to Minervini/O'Neil.
 
 - **`MarketPredictorHttpClientTests.GoldenFixture_MatchesPublishedHashAndLocalProducerCopy`:** the producer's copy of the file
   is missing from `C:\project\market-predictor`.
-- **`CohortPaperExecutionEngineTests.RunCycle_BlocksBuyWithoutParity...`:** current evidence, parity_blocked; uncommitted
-  paper-trading code.
+- **`CohortPaperExecutionEngineTests.RunCycle_BlocksBuyWithoutParity...`:** current evidence, parity_blocked; paper-trading
+  code committed on 23 December.
 
 ## Checkpoint B review (21 December 2026): both reviews failed
 
@@ -488,7 +488,7 @@ FINRA sale fees. No recorded bid-ask quotes are used, and no price impact is cha
 
 1. After 22:30 Berlin on 22 December, check the first nightly Finviz read and the price counts on the desk.
 2. Ask the user which Minervini and O'Neil versions to keep. Run 1.1.0 and 1.2.0 on the 2026 prices only when the user asks.
-3. Ask the user what to do with the uncommitted paper-trading changes.
+3. Have the paper-trading changes committed on 23 December reviewed, and fix their failing test, before installing them.
 
 ## Open issues that need their own task
 

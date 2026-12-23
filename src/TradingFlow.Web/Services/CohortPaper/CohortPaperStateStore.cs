@@ -103,7 +103,8 @@ public sealed class CohortPaperStateStore
     {
         var prefix = BuildSleeveOrderPrefix(cohort);
         var cleanSym = new string(symbol.ToUpperInvariant().Where(c => Char.IsLetterOrDigit(c) || c == '.').ToArray());
-        var sideChar = side.Equals("buy", StringComparison.OrdinalIgnoreCase) ? "B" : "S";
+        var sideChar = side.Equals("buy", StringComparison.OrdinalIgnoreCase) ? "B" :
+            side.Equals("stop", StringComparison.OrdinalIgnoreCase) ? "P" : "S";
         var id = String.Format(
             CultureInfo.InvariantCulture,
             "{0}{1:yyyyMMdd}-{2}-{3}{4}",

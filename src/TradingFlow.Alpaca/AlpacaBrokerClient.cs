@@ -639,7 +639,7 @@ public sealed partial class AlpacaBrokerClient :
             foreach (var element in doc.RootElement.EnumerateArray())
             {
                 var parent = ParseOrder(element, "open-order query");
-                if (IsOpenStatus(parent.Status))
+                if (IsOpenOrderStatus(parent.Status))
                 {
                     orders.Add(parent);
                 }
@@ -649,7 +649,7 @@ public sealed partial class AlpacaBrokerClient :
                     foreach (var leg in legs.EnumerateArray())
                     {
                         var child = ParseOrder(leg, "open-order leg query", parent.ClientOrderId, parent.OrderId);
-                        if (IsOpenStatus(child.Status))
+                        if (IsOpenOrderStatus(child.Status))
                         {
                             orders.Add(child);
                         }
@@ -802,7 +802,7 @@ public sealed partial class AlpacaBrokerClient :
     }
 
     /// <summary>Retains pending and held broker orders so account capacity and protection readers can inspect their actual executability.</summary>
-    private static bool IsOpenStatus(string status) => status.Trim().ToLowerInvariant() switch
+    public static bool IsOpenOrderStatus(string status) => status.Trim().ToLowerInvariant() switch
     {
         "accepted" or "pending_new" or "accepted_for_bidding" or "new" or "partially_filled" or
             "pending_cancel" or "pending_replace" or "held" or "done_for_day" or "stopped" or "suspended" or "calculated" => true,

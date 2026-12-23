@@ -164,14 +164,13 @@ public sealed class ProtectiveOrderInvariantService(
                 positionGenerationIdentity,
                 openOrders,
                 cancellationToken);
-            // An uncertain native stop may still execute. Never add a competing backstop
-            // merely because its parent proof is incomplete or the stop is being replaced.
+            // An unverified stop can still execute and compete with a backstop, even
+            // when the broker omits its parent or group fields.
             if (openOrders.Any(order => IsPotentialClosingStop(position, order) &&
-                    !String.IsNullOrWhiteSpace(order.ParentClientOrderId) &&
                     !effectiveOrders.Any(owned => owned.OrderId == order.OrderId)))
             {
                 repairs.Add(new ProtectiveOrderRepair(symbol, false,
-                    "Native linked stop ownership or executable coverage is unresolved; group preserved for review."));
+                    "Existing broker stop ownership or executable coverage is unresolved; order preserved for review."));
                 continue;
             }
             var coverage = ProtectiveCoverage(position, effectiveOrders);
@@ -415,7 +414,7 @@ public sealed class ProtectiveOrderInvariantService(
         NormalizeSymbol(order.Ticker) == NormalizeSymbol(position.Ticker) &&
         order.Side.Equals(OppositeOrderSide(position), StringComparison.OrdinalIgnoreCase) &&
         order.OrderType.Trim().ToLowerInvariant() is "stop" or "stop_limit" or "trailing_stop" &&
-        order.Status.Trim().ToLowerInvariant() is not ("held" or "filled" or "canceled" or "expired" or "rejected");
+        order.Status.Trim().ToLowerInvariant() is not ("held" or "filled" or "canceled" or "expired" or "rejected" or "replaced");
 
 
 
@@ -492,6 +491,7 @@ public sealed class ProtectiveOrderInvariantService(
             .Where(order => IsProtectiveFor(position, order))
             .Sum(RemainingQuantity);
 
+    // Reuse uncertain submissions and advance past verified prior owners without treating a cached acknowledgement as coverage.
     private async Task<ProtectionOwner> ResolveProtectionOwnerAsync(
         IBrokerClient broker,
         BrokerPosition expectedPosition,
@@ -556,6 +556,11 @@ public sealed class ProtectiveOrderInvariantService(
                 IsRestingStop(order));
             if (!OrderStateMachine.IsTerminal(state.State) && !visibleAtBroker)
             {
+                if (state.State is OrderState.Acked or OrderState.PartiallyFilled)
+                {
+                    throw new InvalidOperationException(
+                        $"Protective order {intent.ClientOrderId} is acknowledged locally but missing from the broker's open stops; verify its current status before restoring coverage.");
+                }
                 return new ProtectionOwner(intentId, revision, intent);
             }
         }

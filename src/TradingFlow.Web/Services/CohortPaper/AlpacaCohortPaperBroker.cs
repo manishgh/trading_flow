@@ -78,18 +78,27 @@ public sealed class AlpacaCohortPaperBroker : ICohortPaperBroker, IDisposable
             UnrealizedPl: Num(p, "unrealized_pl"))).ToArray();
     }
 
+    // Keep parent identity for orders that Alpaca includes as nested legs in the open-order snapshot.
     public async Task<IReadOnlyList<CohortOrderSnapshot>> GetOpenOrdersAsync(CancellationToken ct)
     {
         var e = (await SendAsync(HttpMethod.Get, "/v2/orders?status=open&limit=500&nested=true", null, false, ct))!.Value;
-        if (e.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Open orders payload is not an array.");
-        if (e.GetArrayLength() >= 500) throw new InvalidDataException("Open orders page reached 500 cap; manual reconciliation required.");
-        return e.EnumerateArray().Select(ParseOrder).ToArray();
+        return ParseOpenOrders(e);
     }
 
+    // Query the full order by its exact client identity, including completed conditional legs.
     public async Task<CohortOrderSnapshot?> FindOrderByClientIdAsync(string clientOrderId, CancellationToken ct)
     {
-        var path = $"/v2/orders:by_client_order_id?client_order_id={Uri.EscapeDataString(clientOrderId)}";
+        var path = $"/v2/orders:by_client_order_id?client_order_id={Uri.EscapeDataString(clientOrderId)}&nested=true";
         var e = await SendAsync(HttpMethod.Get, path, null, allowNotFound: true, ct);
+        return e.HasValue ? ParseOrder(e.Value) : null;
+    }
+
+    // Read the original broker order, including its terminal status, before reusing its shares.
+    public async Task<CohortOrderSnapshot?> FindOrderByIdAsync(string brokerOrderId, CancellationToken ct)
+    {
+        if (!Guid.TryParse(brokerOrderId, out _))
+            throw new InvalidDataException("A valid broker order UUID is required to look up an order.");
+        var e = await SendAsync(HttpMethod.Get, $"/v2/orders/{Uri.EscapeDataString(brokerOrderId)}?nested=true", null, true, ct);
         return e.HasValue ? ParseOrder(e.Value) : null;
     }
 
@@ -144,6 +153,27 @@ public sealed class AlpacaCohortPaperBroker : ICohortPaperBroker, IDisposable
         return ParseOrder(e!.Value);
     }
 
+    // Standalone overnight protection is always a whole-share regular-session GTC sell stop.
+    public async Task<CohortOrderSnapshot> SubmitStopOrderAsync(CohortStopOrderRequest request, CancellationToken ct)
+    {
+        if (request.WholeQuantity <= 0 || request.StopPrice <= 0m)
+            throw new InvalidDataException("Positive whole-share quantity and stop price are required.");
+        var payload = new Dictionary<string, object>
+        {
+            ["symbol"] = AlpacaSymbolMapper.ToProviderSymbol(request.Symbol),
+            ["side"] = "sell",
+            ["type"] = "stop",
+            ["time_in_force"] = "gtc",
+            ["extended_hours"] = false,
+            ["qty"] = request.WholeQuantity.ToString(CultureInfo.InvariantCulture),
+            ["stop_price"] = request.StopPrice.ToString("0.00", CultureInfo.InvariantCulture),
+            ["client_order_id"] = request.ClientOrderId,
+            ["order_class"] = "simple"
+        };
+        var e = await SendAsync(HttpMethod.Post, "/v2/orders", JsonSerializer.Serialize(payload), false, ct);
+        return ParseOrder(e!.Value);
+    }
+
     public async Task CancelOrderAsync(string brokerOrderId, CancellationToken ct)
     {
         if (!Guid.TryParse(brokerOrderId, out _))
@@ -151,6 +181,7 @@ public sealed class AlpacaCohortPaperBroker : ICohortPaperBroker, IDisposable
         await SendAsync(HttpMethod.Delete, $"/v2/orders/{Uri.EscapeDataString(brokerOrderId)}", null, true, ct);
     }
 
+    // Keep HTTP response codes distinguishable from connection failures with unknown POST outcomes.
     private async Task<JsonElement?> SendAsync(HttpMethod method, string path, string? body, bool allowNotFound, CancellationToken ct)
     {
         if (!credentials.IsConfigured)
@@ -170,13 +201,36 @@ public sealed class AlpacaCohortPaperBroker : ICohortPaperBroker, IDisposable
         if (allowNotFound && resp.StatusCode == HttpStatusCode.NotFound) return null;
         var raw = await resp.Content.ReadAsStringAsync(ct);
         if (!resp.IsSuccessStatusCode)
-            throw new HttpRequestException($"Alpaca paper {method} {path} failed with HTTP {(int)resp.StatusCode}: {Truncate(raw, 240)}");
+            throw new HttpRequestException($"Alpaca paper {method} {path} failed with HTTP {(int)resp.StatusCode}: {Truncate(raw, 240)}", null, resp.StatusCode);
         if (String.IsNullOrWhiteSpace(raw)) return null;
         using var doc = JsonDocument.Parse(raw);
         return doc.RootElement.Clone();
     }
 
-    private static CohortOrderSnapshot ParseOrder(JsonElement e) => new(
+    // Keep active and pending orders, including nested legs beneath a completed entry.
+    internal static IReadOnlyList<CohortOrderSnapshot> ParseOpenOrders(JsonElement response)
+    {
+        if (response.ValueKind != JsonValueKind.Array) throw new InvalidDataException("Open orders payload is not an array.");
+        if (response.GetArrayLength() >= 500) throw new InvalidDataException("Open orders page reached 500 cap; manual reconciliation required.");
+        return response.EnumerateArray().SelectMany(ParseOpenOrderGroup)
+            .Where(order => AlpacaBrokerClient.IsOpenOrderStatus(order.Status)).ToArray();
+    }
+
+    // Preserve the broker's exact parent identities when a response contains nested children.
+    private static IEnumerable<CohortOrderSnapshot> ParseOpenOrderGroup(JsonElement item)
+    {
+        var parent = ParseOrder(item);
+        yield return parent;
+        foreach (var leg in parent.Legs)
+        {
+            yield return leg;
+        }
+    }
+
+    // Describes one broker order, including standalone orders that explicitly identify a parent or replacement.
+    private static CohortOrderSnapshot ParseOrder(JsonElement e)
+    {
+        var order = new CohortOrderSnapshot(
         OrderId: Text(e, "id"),
         ClientOrderId: OptText(e, "client_order_id") ?? String.Empty,
         Symbol: AlpacaSymbolMapper.ToCanonicalSymbol(Text(e, "symbol")),
@@ -188,7 +242,24 @@ public sealed class AlpacaCohortPaperBroker : ICohortPaperBroker, IDisposable
         FilledQuantity: OptNum(e, "filled_qty") ?? 0m,
         FilledAveragePrice: OptNum(e, "filled_avg_price"),
         LimitPrice: OptNum(e, "limit_price"),
-        StopPrice: OptNum(e, "stop_price"));
+        StopPrice: OptNum(e, "stop_price"))
+        {
+            ParentOrderId = OptText(e, "parent_order_id"),
+            ParentClientOrderId = OptText(e, "parent_client_order_id"),
+            ReplacedByOrderId = OptText(e, "replaced_by"),
+            TimeInForce = OptText(e, "time_in_force")
+        };
+        if (!e.TryGetProperty("legs", out var legs) || legs.ValueKind != JsonValueKind.Array)
+            return order;
+        return order with
+        {
+            Legs = legs.EnumerateArray().Select(leg => ParseOrder(leg) with
+            {
+                ParentOrderId = order.OrderId,
+                ParentClientOrderId = order.ClientOrderId
+            }).ToArray()
+        };
+    }
 
     private static DateTimeOffset ParseNyClockUtc(DateOnly date, string hhmm)
     {

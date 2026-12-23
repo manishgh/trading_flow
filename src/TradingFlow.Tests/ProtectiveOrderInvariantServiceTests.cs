@@ -84,6 +84,37 @@ public sealed class ProtectiveOrderInvariantServiceTests
         Assert.Equal(submitted[0].SessionDate, submitted[1].SessionDate);
     }
 
+    // A cached broker acknowledgement cannot prove present stop coverage or authorize a competing submission.
+    [Theory]
+    [InlineData(OrderState.Acked)]
+    [InlineData(OrderState.PartiallyFilled)]
+    public async Task AcknowledgedOwnerMissingFromOpenOrders_BlocksRepairUntilVerified(OrderState state)
+    {
+        const string clientOrderId = "BACKSTOP-S-MSFT-20260721-001-11111111";
+        const string generation = "ledger:1:entry-client-id";
+        var now = new DateTimeOffset(2026, 7, 21, 15, 0, 0, TimeSpan.Zero);
+        var ownerId = ProtectiveOrderIntentIdFactory.Create("paper-account", "MSFT", "sell", generation, 0);
+        var position = new BrokerPosition("MSFT", "long", 10m, 100m, 101m, 10m);
+        var intents = new Mock<IOrderIntentRepository>();
+        intents.Setup(repository => repository.GetByIntentIdAsync(ownerId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OwnedProtectiveIntent(clientOrderId, 10m, generation, now));
+        var orderEvents = new Mock<IOrderEventRepository>();
+        orderEvents.Setup(repository => repository.GetCurrentAsync(clientOrderId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(ActiveSnapshot(clientOrderId, "broker-stop-1", now) with { State = state });
+        var positions = new Mock<IPositionLedgerRepository>();
+        positions.Setup(repository => repository.GetCurrentAsync("paper-account", "MSFT", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Snapshot("MSFT", 10m, "entry-client-id", 100m, "buy", now));
+        var submissions = new Mock<IOrderSubmissionService>(MockBehavior.Strict);
+        var service = CreateService(intents.Object, positions.Object, submissions.Object, new EmptyMarketDataProvider(),
+            now, orderEvents.Object);
+
+        var repair = Assert.Single(await service.EnsureAsync(Mock.Of<IBrokerClient>(), "paper-account", [position], []));
+
+        Assert.False(repair.Succeeded);
+        Assert.Contains("missing from the broker's open stops", repair.Detail, StringComparison.Ordinal);
+        submissions.VerifyNoOtherCalls();
+    }
+
     [Fact]
     public async Task TerminalProtectiveOwner_CreatesDeterministicReplacementRevision()
     {
@@ -437,7 +468,7 @@ public sealed class ProtectiveOrderInvariantServiceTests
     }
 
     [Fact]
-    public async Task AmbiguousSubmission_WithChangedPriceAndCoverage_ReusesOriginalProtectionOwner()
+    public async Task AmbiguousSubmission_WithChangedPrice_ReusesOriginalProtectionOwner()
     {
         var now = new DateTimeOffset(2026, 7, 21, 15, 0, 0, TimeSpan.Zero);
         var bars = Enumerable.Range(0, 80)
@@ -515,7 +546,7 @@ public sealed class ProtectiveOrderInvariantServiceTests
             Mock.Of<IBrokerClient>(),
             "paper-account",
             [new BrokerPosition("MSFT", "long", 10m, 100m, 99m, -10m)],
-            [BrokerOrder("MSFT", "sell", "stop", 4m, 95m)]));
+            []));
 
         Assert.False(first.Succeeded);
         Assert.False(second.Succeeded);
@@ -609,12 +640,18 @@ public sealed class ProtectiveOrderInvariantServiceTests
 
         Assert.Equal(expected, await fixture.Service.HasVerifiedCoverageAsync(
             fixture.Broker.Object, "paper-account", fixture.Position, [moved]));
+        var repairs = await fixture.Service.EnsureAsync(
+            fixture.Broker.Object, "paper-account", [fixture.Position], [moved]);
         if (expected)
         {
-            Assert.Empty(await fixture.Service.EnsureAsync(
-                fixture.Broker.Object, "paper-account", [fixture.Position], [moved]));
-            fixture.Submissions.VerifyNoOtherCalls();
+            Assert.Empty(repairs);
         }
+        else
+        {
+            Assert.False(Assert.Single(repairs).Succeeded);
+        }
+
+        fixture.Submissions.VerifyNoOtherCalls();
     }
 
     // Release depends on the current account, same generation, and one executable closing leg.
@@ -755,6 +792,27 @@ public sealed class ProtectiveOrderInvariantServiceTests
         fixture.Submissions.VerifyNoOtherCalls();
     }
 
+    [Theory]
+    [InlineData("oto", "long")]
+    [InlineData("bracket", "short")]
+    public async Task BrokerStopWithoutParentFields_IsNotVerifiedAndPreventsCompetingBackstop(string orderClass, string side)
+    {
+        var fixture = new NativeProtectionFixture(side, orderClass, OrderIntentKind.StrategyEntry);
+        ActiveBrokerOrder[] openOrders =
+        [
+            fixture.Stop with { ParentClientOrderId = null, ParentOrderId = null, GroupId = null, GroupRole = null }
+        ];
+
+        var repair = Assert.Single(await fixture.Service.EnsureAsync(
+            fixture.Broker.Object, "paper-account", [fixture.Position], openOrders));
+
+        Assert.False(repair.Succeeded);
+        Assert.Contains("ownership or executable coverage is unresolved", repair.Detail, StringComparison.Ordinal);
+        Assert.False(await fixture.Service.HasVerifiedCoverageAsync(
+            fixture.Broker.Object, "paper-account", fixture.Position, openOrders));
+        fixture.Submissions.VerifyNoOtherCalls();
+    }
+
     // Standalone backstops remain valid when the lifecycle matches their current broker ID.
     [Fact]
     public async Task OwnedStopCoveringFullPosition_DoesNotSubmitAnotherOrder()
@@ -882,8 +940,11 @@ public sealed class ProtectiveOrderInvariantServiceTests
         submissions.VerifyAll();
     }
 
-    [Fact]
-    public async Task UnownedPartialStopCoverage_IsNotAcceptedAsProtected()
+    // Both partial and full unowned stops could execute alongside a newly submitted backstop.
+    [Theory]
+    [InlineData(4)]
+    [InlineData(10)]
+    public async Task UnownedExecutableStop_BlocksCompetingBackstop(int stopQuantity)
     {
         var now = DateTimeOffset.UtcNow;
         var positions = new Mock<IPositionLedgerRepository>();
@@ -892,23 +953,19 @@ public sealed class ProtectiveOrderInvariantServiceTests
         var intents = new Mock<IOrderIntentRepository>();
         intents.Setup(repository => repository.GetByClientOrderIdAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new OrderIntentRecord { AccountId = "paper-account", StopPrice = 98m });
-        var submissions = new Mock<IOrderSubmissionService>();
-        submissions.Setup(service => service.SubmitProtectiveStopAsync(
-                It.IsAny<ProtectiveStopSubmission>(), It.IsAny<IBrokerClient>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new OrderSubmissionResult("stop-2", "BACKSTOP-S-MSFT-20260721-001-12345678", Guid.NewGuid(), now));
+        var submissions = new Mock<IOrderSubmissionService>(MockBehavior.Strict);
         var service = CreateService(intents.Object, positions.Object, submissions.Object, new EmptyMarketDataProvider(), now);
 
         var repairs = await service.EnsureAsync(
             Mock.Of<IBrokerClient>(),
             "paper-account",
             [new BrokerPosition("MSFT", "long", 10m, 100m, 101m, 10m)],
-            [BrokerOrder("MSFT", "sell", "stop", 4m, 98m)]);
+            [BrokerOrder("MSFT", "sell", "stop", stopQuantity, 98m)]);
 
-        Assert.True(Assert.Single(repairs).Succeeded);
-        submissions.Verify(service => service.SubmitProtectiveStopAsync(
-            It.Is<ProtectiveStopSubmission>(submission => submission.Quantity == 10m),
-            It.IsAny<IBrokerClient>(),
-            It.IsAny<CancellationToken>()), Times.Once);
+        var repair = Assert.Single(repairs);
+        Assert.False(repair.Succeeded);
+        Assert.Contains("ownership or executable coverage is unresolved", repair.Detail, StringComparison.Ordinal);
+        submissions.VerifyNoOtherCalls();
     }
 
     [Fact]

@@ -61,8 +61,11 @@ public sealed class PaperJobRecoveryServiceTests
         Assert.Equal(new[] { "dispatch-ready", "order-sync", "account-reconcile" }, events);
     }
 
-    [Fact]
-    public async Task RecoverAsync_RejectsReconciliationWithFailedProtectionRepair()
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, 1)]
+    [InlineData(true, 1)]
+    public async Task RecoverAsync_ReportsEveryReasonReconciliationBlocksRecovery(bool requiresAcknowledgement, int failedRepairs)
     {
         var health = new Mock<IOrderDispatchRecoveryHealth>();
         health.Setup(value => value.WaitUntilReadyAsync(
@@ -73,6 +76,7 @@ public sealed class PaperJobRecoveryServiceTests
                 It.IsAny<IAccountScopedBrokerOrderReader>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         var reconciliationId = Guid.NewGuid();
+        var outstandingId = Guid.NewGuid();
         var reconciliation = new Mock<IAccountReconciliationService>();
         reconciliation.Setup(value => value.ReconcileAsync(
                 It.IsAny<IBrokerClient>(),
@@ -80,10 +84,13 @@ public sealed class PaperJobRecoveryServiceTests
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AccountReconciliationResult(
                 reconciliationId,
-                "clean",
+                requiresAcknowledgement ? "acknowledgement_required" : "clean",
                 [],
-                RequiresAcknowledgement: false,
-                ProtectionRepairFailureCount: 1));
+                requiresAcknowledgement,
+                failedRepairs)
+            {
+                OutstandingReconciliationId = requiresAcknowledgement ? outstandingId : null
+            });
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
@@ -112,7 +119,9 @@ public sealed class PaperJobRecoveryServiceTests
             },
             CancellationToken.None));
 
-        Assert.Contains(reconciliationId.ToString("N"), error.Message, StringComparison.Ordinal);
-        Assert.Contains("could not restore protection", error.Message, StringComparison.Ordinal);
+        var blockingId = requiresAcknowledgement ? outstandingId : reconciliationId;
+        Assert.Contains(blockingId.ToString("N"), error.Message, StringComparison.Ordinal);
+        Assert.Equal(requiresAcknowledgement, error.Message.Contains("requires operator acknowledgement", StringComparison.Ordinal));
+        Assert.Equal(failedRepairs != 0, error.Message.Contains("could not restore protection", StringComparison.Ordinal));
     }
 }

@@ -4,11 +4,11 @@ namespace TradingFlow.Web.Services.CohortPaper;
 
 /// <summary>
 /// Pure, deterministic, fail-closed cohort paper execution engine.
-/// Monitors Market Predictor 24/7, executes ONLY during US regular market hours starting
+/// Monitors Market Predictor and owned broker protection 24/7, opens/closes positions only during US regular market hours starting
 /// OpeningBufferMinutes (15m -> 09:45 NY) after the bell, uses whole-share collared Day Limit
 /// orders with attached OTO protective stops, and isolates each sleeve's capital &amp; symbols.
 /// </summary>
-public sealed class CohortPaperExecutionEngine(
+public sealed partial class CohortPaperExecutionEngine(
     CohortPaperOptions options,
     ICohortPaperBroker broker,
     ICohortSignalSource signals,
@@ -16,6 +16,7 @@ public sealed class CohortPaperExecutionEngine(
     TimeProvider timeProvider,
     ILogger<CohortPaperExecutionEngine> logger)
 {
+    private readonly SemaphoreSlim cycleGate = new(1, 1);
     private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
     private static readonly HashSet<string> HardExitActions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -33,7 +34,22 @@ public sealed class CohortPaperExecutionEngine(
         "PARK_SPY_STRESS"
     };
 
+    // Manual and hosted polls must never hand off the same protective stop concurrently.
     public async Task<CohortPaperStatus> RunCycleAsync(CancellationToken ct)
+    {
+        await cycleGate.WaitAsync(ct);
+        try
+        {
+            return await RunExclusiveCycleAsync(ct);
+        }
+        finally
+        {
+            cycleGate.Release();
+        }
+    }
+
+    // Read the bound account and reconcile protection before evaluating sleeve signals.
+    private async Task<CohortPaperStatus> RunExclusiveCycleAsync(CancellationToken ct)
     {
         var nowUtc = timeProvider.GetUtcNow();
         if (!options.Enabled)
@@ -60,9 +76,8 @@ public sealed class CohortPaperExecutionEngine(
         var openOrders = await broker.GetOpenOrdersAsync(ct);
         var posBySymbol = positions.ToDictionary(p => p.Symbol, StringComparer.OrdinalIgnoreCase);
         var state = stateStore.Load();
-
-        // Reconcile sleeve lot ledger against live broker positions and pending sleeve orders first.
-        ReconcileAllSleeves(state, posBySymbol, openOrders, nyToday);
+        var (unverifiedProtection, uncertainSymbols) = await ReconcileAndProtectAsync(
+            state, posBySymbol, openOrders, nyToday, nowUtc, ct);
 
         var sleeveStatuses = new List<CohortSleeveStatus>();
         var availableBuyingPower = account.BuyingPower;
@@ -86,6 +101,8 @@ public sealed class CohortPaperExecutionEngine(
                 nowUtc,
                 canSubmitOrders && !options.DryRun,
                 availableBuyingPower,
+                unverifiedProtection,
+                uncertainSymbols,
                 ct);
             sleeveStatuses.Add(status);
             var newlyPlannedUsd = status.Actions
@@ -100,6 +117,12 @@ public sealed class CohortPaperExecutionEngine(
         var summary = options.DryRun
             ? $"Dry-run ({windowName}): {sleeveStatuses.Count} sleeves evaluated, ${totalDeployed:N0} deployed."
             : $"Live Paper ({windowName}): {sleeveStatuses.Count} sleeves evaluated, ${totalDeployed:N0} deployed.";
+        if (unverifiedProtection.Count > 0)
+        {
+            var detail = String.Join(" ", unverifiedProtection);
+            logger.LogWarning("CohortPaper broker share/protection reconciliation: {Detail}", detail);
+            summary += $" New buys blocked. {detail}";
+        }
         return new CohortPaperStatus(
             Enabled: options.Enabled,
             DryRun: options.DryRun,
@@ -131,6 +154,7 @@ public sealed class CohortPaperExecutionEngine(
         return ("regular_execution_window", true);
     }
 
+    // Evaluate exits first, then apply the same evidence gates to stock and defensive buys.
     private async Task<CohortSleeveStatus> ProcessSleeveAsync(
         CohortSleeveConfig cfg,
         CohortSleeveState sleeveState,
@@ -141,6 +165,8 @@ public sealed class CohortPaperExecutionEngine(
         DateTimeOffset nowUtc,
         bool executeWrites,
         decimal availableBuyingPower,
+        List<string> unverifiedProtection,
+        IReadOnlySet<string> uncertainSymbols,
         CancellationToken ct)
     {
         var shortlist = await signals.GetLatestShadowAsync(cfg.Cohort, Math.Max(cfg.MaxPositions + 10, 25), ct);
@@ -155,6 +181,15 @@ public sealed class CohortPaperExecutionEngine(
         sleeveState.LastDecisionDate = shortlist.DecisionDate;
         sleeveState.LastIntendedEntryDate = shortlist.IntendedEntryDate;
 
+        if (shortlist.MacroRegime?.RetrospectiveReplay == true ||
+            !String.Equals(shortlist.ObservationMode, "prospective_shadow_only", StringComparison.Ordinal) ||
+            !DateOnly.TryParseExact(shortlist.IntendedEntryDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var intendedEntry) ||
+            intendedEntry != sessionDate)
+        {
+            return BuildStatus(cfg, sleeveState, posBySymbol, "entry_session_blocked", false, [],
+                $"Cohort orders require a prospective snapshot for {sessionDate:yyyy-MM-dd}. Received {shortlist.ObservationMode ?? "no mode"} for {shortlist.IntendedEntryDate ?? "no session"} (retrospective_replay={shortlist.MacroRegime?.RetrospectiveReplay?.ToString() ?? "null"}).", bundleParity);
+        }
+
         var heldStockLots = sleeveState.Lots.Where(l => !l.IsDefensiveAsset).ToList();
         var heldDefLot = sleeveState.Lots.FirstOrDefault(l => l.IsDefensiveAsset);
 
@@ -166,31 +201,73 @@ public sealed class CohortPaperExecutionEngine(
             ? await signals.MonitorAsync(cfg.Cohort, monitorPositions, [], ct)
             : null;
 
-        var macroStress = IsMacroStressActive(cfg.Cohort, shortlist, monitor);
+        var currentMonitor = monitor is { IsLive: true } &&
+            monitor.Cohort.Equals(cfg.Cohort, StringComparison.OrdinalIgnoreCase) &&
+            monitor.MacroRegime?.RetrospectiveReplay != true &&
+            monitor.SessionDate == shortlist.DecisionDate && monitor.IntendedEntryDate == shortlist.IntendedEntryDate &&
+            monitor.SnapshotManifestSha256 == shortlist.SnapshotManifestSha256 ? monitor : null;
+        var macroStress = IsMacroStressActive(cfg.Cohort, shortlist, currentMonitor);
         var actions = new List<CohortPlannedAction>();
 
         // 1) EXITS FIRST: Evaluate held stock lots
-        var monitorBySym = (monitor?.Items ?? [])
+        var monitorBySym = (currentMonitor?.Items ?? [])
             .ToDictionary(i => i.Ticker, StringComparer.OrdinalIgnoreCase);
 
         foreach (var lot in heldStockLots)
         {
             var exitReason = DetermineExitReason(cfg, lot, macroStress, monitorBySym.GetValueOrDefault(lot.Symbol));
-            if (exitReason is null) continue;
+            if (exitReason is null)
+            {
+                AbandonPendingExitHandoffs(allState, sleeveState, lot, sessionDate);
+                continue;
+            }
+            if (uncertainSymbols.Contains(lot.Symbol) ||
+                !posBySymbol.TryGetValue(lot.Symbol, out var heldPosition) || heldPosition.Quantity != lot.Quantity)
+            {
+                actions.Add(new CohortPlannedAction("sell", lot.Symbol, lot.Quantity, null, null,
+                    $"{exitReason} (broker shares do not match the held lot)", "skipped"));
+                continue;
+            }
 
             var action = await ExecuteOrPlanSellAsync(
-                cfg, sleeveState, lot, exitReason, sessionDate, nowUtc, openOrders, executeWrites, ct);
+                cfg, sleeveState, allState, lot, exitReason, sessionDate, nowUtc, openOrders, executeWrites, ct);
             actions.Add(action);
+            if (action.Status is "submitted" or "pending" or "uncertain")
+            {
+                unverifiedProtection.Add($"{lot.Symbol}: verify the broker exit before buying again.");
+            }
         }
 
         // 2) DEFENSIVE ASSET ROTATION: If stress cleared, exit defensive SPY before buying stocks
         if (!macroStress && heldDefLot is not null)
         {
+            if (uncertainSymbols.Contains(heldDefLot.Symbol) ||
+                !posBySymbol.TryGetValue(heldDefLot.Symbol, out var defensivePosition) || defensivePosition.Quantity < heldDefLot.Quantity)
+            {
+                return BuildStatus(cfg, sleeveState, posBySymbol, "defensive_exit_pending", false, actions,
+                    $"Awaiting broker confirmation of the held {cfg.DefensiveAsset} shares before exiting.", bundleParity);
+            }
             var action = await ExecuteOrPlanSellAsync(
-                cfg, sleeveState, heldDefLot, "macro_stress_cleared_exit_defensive", sessionDate, nowUtc, openOrders, executeWrites, ct);
+                cfg, sleeveState, allState, heldDefLot, "macro_stress_cleared_exit_defensive", sessionDate, nowUtc, openOrders, executeWrites, ct);
             actions.Add(action);
+            if (action.Status is "submitted" or "pending" or "uncertain")
+                unverifiedProtection.Add($"{heldDefLot.Symbol}: verify the broker exit before buying again.");
             return BuildStatus(cfg, sleeveState, posBySymbol, "rotating_from_defensive", false, actions,
                 $"Macro stress cleared; exiting defensive {cfg.DefensiveAsset} before re-entering stocks.", bundleParity);
+        }
+
+        if (options.RequireBundleScorerParity && bundleParity != true)
+        {
+            return BuildStatus(cfg, sleeveState, posBySymbol, "parity_blocked", macroStress, actions,
+                $"Blocked new entries for {cfg.Cohort}: snapshot {shortlist.DecisionDate} did not confirm bundle_scorer_parity=true (observed={bundleParity?.ToString() ?? "null"}).",
+                bundleParity);
+        }
+
+        if (unverifiedProtection.Count > 0)
+        {
+            return BuildStatus(cfg, sleeveState, posBySymbol, "protection_blocked", macroStress, actions,
+                $"New buys blocked until the open stock lots have verified broker stop coverage. {String.Join(" ", unverifiedProtection)}",
+                bundleParity);
         }
 
         // 3) MACRO STRESS PARK: If stress active and no stock lots remain, park sleeve budget in SPY
@@ -204,14 +281,6 @@ public sealed class CohortPaperExecutionEngine(
             }
             return BuildStatus(cfg, sleeveState, posBySymbol, "macro_stress_defensive", true, actions,
                 $"Macro shield active on {cfg.Cohort}; holding/parking in {cfg.DefensiveAsset}.", bundleParity);
-        }
-
-        // 3b) FAIL-CLOSED BUNDLE PARITY GATE: Never open new ML positions unless Market Predictor confirms real estimator parity.
-        if (options.RequireBundleScorerParity && bundleParity != true)
-        {
-            return BuildStatus(cfg, sleeveState, posBySymbol, "parity_blocked", false, actions,
-                $"Blocked new entries for {cfg.Cohort}: snapshot {shortlist.DecisionDate} did not confirm bundle_scorer_parity=true (observed={bundleParity?.ToString() ?? "null"}).",
-                bundleParity);
         }
 
         // 4) ENTRIES: Fill open stock slots up to cfg.MaxPositions from verified BUY shortlist
@@ -234,7 +303,7 @@ public sealed class CohortPaperExecutionEngine(
 
                 var targetUsd = Math.Min(perNameCap, remainingBudget);
                 var buyAction = await ExecuteOrPlanStockBuyAsync(
-                    cfg, sleeveState, cand, targetUsd, sessionDate, nowUtc, executeWrites, ct);
+                    cfg, sleeveState, allState, cand, targetUsd, sessionDate, nowUtc, executeWrites, ct);
                 actions.Add(buyAction);
                 if (buyAction.Status is "submitted" or "planned" && buyAction.LimitPrice.HasValue)
                 {
@@ -358,6 +427,7 @@ public sealed class CohortPaperExecutionEngine(
     private async Task<CohortPlannedAction> ExecuteOrPlanStockBuyAsync(
         CohortSleeveConfig cfg,
         CohortSleeveState sleeveState,
+        CohortPaperStateDocument allState,
         CohortShadowCandidate cand,
         decimal targetUsd,
         DateOnly sessionDate,
@@ -404,16 +474,17 @@ public sealed class CohortPaperExecutionEngine(
         if (existing is not null)
             return new CohortPlannedAction("buy", cand.Ticker, qty, limitPrice, stopPrice, $"idempotent_exists ({existing.Status})", "existing");
 
-        var submitted = await broker.SubmitLimitOrderAsync(
-            new CohortOrderRequest(clientOrderId, cand.Ticker, "buy", qty, limitPrice, stopPrice), ct);
-        sleeveState.Orders.Add(new CohortSubmittedOrderRecord(
-            clientOrderId, submitted.OrderId, cand.Ticker, "buy", qty, limitPrice, stopPrice, "cohort_entry_0945_limit", sessionDate, nowUtc));
-        sleeveState.Lots.Add(new CohortHeldLot(cand.Ticker, qty, sessionDate, limitPrice, stopPrice, clientOrderId, IsDefensiveAsset: false));
+        var submitted = await SubmitTrackedEntryAsync(allState, sleeveState,
+            new CohortHeldLot(cand.Ticker, qty, sessionDate, limitPrice, stopPrice, clientOrderId, IsDefensiveAsset: false),
+            "cohort_entry_0945_limit", nowUtc, ct);
+        if (submitted is null)
+            return new CohortPlannedAction("buy", cand.Ticker, qty, limitPrice, stopPrice, "broker_rejected_entry", "rejected");
         logger.LogInformation("CohortPaper {Cohort} BUY {Qty} {Symbol} @ limit {Limit} (OTO stop {Stop}, id={OrderId})",
             cfg.Cohort, qty, cand.Ticker, limitPrice, stopPrice, submitted.OrderId);
         return new CohortPlannedAction("buy", cand.Ticker, qty, limitPrice, stopPrice, "submitted_oto_limit", "submitted");
     }
 
+    // Park only the reconciled sleeve allocation in its defensive ETF.
     private async Task<CohortPlannedAction?> ExecuteOrPlanDefensiveParkAsync(
         CohortSleeveConfig cfg,
         CohortSleeveState sleeveState,
@@ -427,6 +498,10 @@ public sealed class CohortPaperExecutionEngine(
         CancellationToken ct)
     {
         var sym = cfg.DefensiveAsset;
+        if (posBySymbol.TryGetValue(sym, out var existingPosition) &&
+            existingPosition.Quantity != allState.Sleeves.Values.SelectMany(s => s.Lots)
+                .Where(l => l.IsDefensiveAsset && SameSymbol(l.Symbol, sym)).Sum(l => l.Quantity))
+            return new CohortPlannedAction("buy", sym, 0, null, null, "defensive_position_ownership_unresolved", "skipped");
         var sleevePrefix = CohortPaperStateStore.BuildSleeveOrderPrefix(cfg.Cohort);
         // Allow co-owned defensive ETF across sleeves, but block if THIS sleeve or a non-cohort order is in flight.
         if (openOrders.Any(o => o.Symbol.Equals(sym, StringComparison.OrdinalIgnoreCase) &&
@@ -452,107 +527,12 @@ public sealed class CohortPaperExecutionEngine(
         if (existing is not null)
             return new CohortPlannedAction("buy", sym, qty, limitPrice, null, $"idempotent_exists ({existing.Status})", "existing");
 
-        var submitted = await broker.SubmitLimitOrderAsync(
-            new CohortOrderRequest(clientOrderId, sym, "buy", qty, limitPrice, AttachedStopLossPrice: null), ct);
-        sleeveState.Orders.Add(new CohortSubmittedOrderRecord(
-            clientOrderId, submitted.OrderId, sym, "buy", qty, limitPrice, null, "macro_stress_defensive_park", sessionDate, nowUtc));
-        sleeveState.Lots.Add(new CohortHeldLot(sym, qty, sessionDate, limitPrice, null, clientOrderId, IsDefensiveAsset: true));
+        var submitted = await SubmitTrackedEntryAsync(allState, sleeveState,
+            new CohortHeldLot(sym, qty, sessionDate, limitPrice, null, clientOrderId, IsDefensiveAsset: true),
+            "macro_stress_defensive_park", nowUtc, ct);
+        if (submitted is null)
+            return new CohortPlannedAction("buy", sym, qty, limitPrice, null, "broker_rejected_entry", "rejected");
         return new CohortPlannedAction("buy", sym, qty, limitPrice, null, "submitted_defensive_park", "submitted");
-    }
-
-    private async Task<CohortPlannedAction> ExecuteOrPlanSellAsync(
-        CohortSleeveConfig cfg,
-        CohortSleeveState sleeveState,
-        CohortHeldLot lot,
-        string reason,
-        DateOnly sessionDate,
-        DateTimeOffset nowUtc,
-        IReadOnlyList<CohortOrderSnapshot> openOrders,
-        bool executeWrites,
-        CancellationToken ct)
-    {
-        var quote = await broker.GetLatestQuoteAsync(lot.Symbol, ct);
-        var quoteError = ValidateQuote(quote, nowUtc, options);
-        if (quoteError is not null)
-            return new CohortPlannedAction("sell", lot.Symbol, lot.Quantity, null, null, $"{reason} ({quoteError})", "skipped");
-
-        var limitPrice = RoundDownCent(quote.BidPrice!.Value * (1m - options.SellLimitCollarPct));
-        var clientOrderId = CohortPaperStateStore.BuildClientOrderId(cfg.Cohort, sessionDate, lot.Symbol, "sell");
-        if (!executeWrites)
-            return new CohortPlannedAction("sell", lot.Symbol, lot.Quantity, limitPrice, null, reason, "planned");
-
-        var existing = await broker.FindOrderByClientIdAsync(clientOrderId, ct);
-        if (existing is not null)
-            return new CohortPlannedAction("sell", lot.Symbol, lot.Quantity, limitPrice, null, $"{reason} (idempotent:{existing.Status})", "existing");
-
-        // Cancel open protective stop orders on this symbol first so shares are freed for the limit sell.
-        // For co-owned defensive ETFs (SPY/SGOV), cancel ONLY this sleeve's own open sell orders.
-        var sleevePrefix = CohortPaperStateStore.BuildSleeveOrderPrefix(cfg.Cohort);
-        foreach (var open in openOrders.Where(o =>
-            o.Symbol.Equals(lot.Symbol, StringComparison.OrdinalIgnoreCase) &&
-            o.Side.Equals("sell", StringComparison.OrdinalIgnoreCase) &&
-            (!lot.IsDefensiveAsset || (o.ClientOrderId ?? String.Empty).StartsWith(sleevePrefix, StringComparison.OrdinalIgnoreCase))))
-        {
-            await broker.CancelOrderAsync(open.OrderId, ct);
-        }
-
-        var submitted = await broker.SubmitLimitOrderAsync(
-            new CohortOrderRequest(clientOrderId, lot.Symbol, "sell", lot.Quantity, limitPrice, AttachedStopLossPrice: null), ct);
-        sleeveState.Orders.Add(new CohortSubmittedOrderRecord(
-            clientOrderId, submitted.OrderId, lot.Symbol, "sell", lot.Quantity, limitPrice, null, reason, sessionDate, nowUtc));
-        sleeveState.Lots.RemoveAll(l =>
-            l.Symbol.Equals(lot.Symbol, StringComparison.OrdinalIgnoreCase) &&
-            l.IsDefensiveAsset == lot.IsDefensiveAsset);
-        logger.LogInformation("CohortPaper {Cohort} SELL {Qty} {Symbol} @ limit {Limit} (reason={Reason}, id={OrderId})",
-            cfg.Cohort, lot.Quantity, lot.Symbol, limitPrice, reason, submitted.OrderId);
-        return new CohortPlannedAction("sell", lot.Symbol, lot.Quantity, limitPrice, null, reason, "submitted");
-    }
-
-    private static void ReconcileAllSleeves(
-        CohortPaperStateDocument state,
-        IReadOnlyDictionary<string, CohortPositionSnapshot> posBySymbol,
-        IReadOnlyList<CohortOrderSnapshot> openOrders,
-        DateOnly sessionDate)
-    {
-        var openBuyClientIds = new HashSet<string>(
-            openOrders.Where(o => o.Side.Equals("buy", StringComparison.OrdinalIgnoreCase) && !String.IsNullOrWhiteSpace(o.ClientOrderId))
-                .Select(o => o.ClientOrderId),
-            StringComparer.OrdinalIgnoreCase);
-
-        // Track remaining broker shares per symbol so multi-sleeve defensive ETFs (SPY/SGOV) never over-allocate.
-        var remainingBrokerQty = posBySymbol.ToDictionary(
-            kv => kv.Key,
-            kv => Math.Max(0, (int)Math.Floor(kv.Value.Quantity)),
-            StringComparer.OrdinalIgnoreCase);
-
-        foreach (var sleeve in state.Sleeves.Values.OrderBy(s => s.Cohort, StringComparer.OrdinalIgnoreCase))
-        {
-            var reconciled = new List<CohortHeldLot>();
-            foreach (var lot in sleeve.Lots)
-            {
-                var hasPendingBuy = !String.IsNullOrWhiteSpace(lot.EntryClientOrderId) && openBuyClientIds.Contains(lot.EntryClientOrderId);
-                var availQty = remainingBrokerQty.GetValueOrDefault(lot.Symbol, 0);
-                if (availQty <= 0)
-                {
-                    // Preserve lot while today's entry limit buy is still working on Alpaca; otherwise it was stopped out or expired.
-                    if (hasPendingBuy && lot.EntryDate == sessionDate)
-                    {
-                        reconciled.Add(lot);
-                    }
-                    continue;
-                }
-                var actualQty = Math.Min(lot.Quantity, availQty);
-                if (actualQty > 0)
-                {
-                    remainingBrokerQty[lot.Symbol] = availQty - actualQty;
-                    var avgEntry = posBySymbol.TryGetValue(lot.Symbol, out var bp) && bp.AverageEntryPrice > 0m
-                        ? bp.AverageEntryPrice
-                        : lot.EntryPrice;
-                    reconciled.Add(lot with { Quantity = actualQty, EntryPrice = avgEntry });
-                }
-            }
-            sleeve.Lots = reconciled;
-        }
     }
 
     private static string? ValidateQuote(CohortQuoteSnapshot quote, DateTimeOffset nowUtc, CohortPaperOptions opts)

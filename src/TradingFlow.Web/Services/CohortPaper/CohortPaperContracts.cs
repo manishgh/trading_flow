@@ -39,7 +39,14 @@ public sealed record CohortOrderSnapshot(
     decimal FilledQuantity,
     decimal? FilledAveragePrice,
     decimal? LimitPrice,
-    decimal? StopPrice);
+    decimal? StopPrice)
+{
+    public string? ParentOrderId { get; init; }
+    public string? ParentClientOrderId { get; init; }
+    public string? ReplacedByOrderId { get; init; }
+    public string? TimeInForce { get; init; }
+    public IReadOnlyList<CohortOrderSnapshot> Legs { get; init; } = [];
+}
 
 public sealed record CohortQuoteSnapshot(
     string Symbol,
@@ -64,6 +71,9 @@ public sealed record CohortOrderRequest(
     decimal LimitPrice,
     decimal? AttachedStopLossPrice);
 
+public sealed record CohortStopOrderRequest(
+    string ClientOrderId, string Symbol, int WholeQuantity, decimal StopPrice);
+
 /// <summary>Hard-locked Alpaca Paper-only broker interface for cohort sleeve execution.</summary>
 public interface ICohortPaperBroker
 {
@@ -73,8 +83,10 @@ public interface ICohortPaperBroker
     Task<IReadOnlyList<CohortPositionSnapshot>> GetPositionsAsync(CancellationToken ct);
     Task<IReadOnlyList<CohortOrderSnapshot>> GetOpenOrdersAsync(CancellationToken ct);
     Task<CohortOrderSnapshot?> FindOrderByClientIdAsync(string clientOrderId, CancellationToken ct);
+    Task<CohortOrderSnapshot?> FindOrderByIdAsync(string brokerOrderId, CancellationToken ct);
     Task<CohortQuoteSnapshot> GetLatestQuoteAsync(string symbol, CancellationToken ct);
     Task<CohortOrderSnapshot> SubmitLimitOrderAsync(CohortOrderRequest request, CancellationToken ct);
+    Task<CohortOrderSnapshot> SubmitStopOrderAsync(CohortStopOrderRequest request, CancellationToken ct);
     Task CancelOrderAsync(string brokerOrderId, CancellationToken ct);
 }
 
@@ -109,7 +121,15 @@ public sealed record CohortHeldLot(
     decimal EntryPrice,
     decimal? StopLossPrice,
     string? EntryClientOrderId,
-    bool IsDefensiveAsset);
+    bool IsDefensiveAsset)
+{
+    // Newly submitted entry orders are reconciled by their individual fills, even for pooled SPY.
+    public bool TrackEntryFills { get; init; }
+    // Legacy lots enter fill-based reconciliation only when an explicit exit begins.
+    public int? LegacyExitBaselineQuantity { get; init; }
+    public string? LegacyHandoffStopId { get; init; }
+    public decimal LegacyHandoffStopFilledBefore { get; init; }
+}
 
 public sealed record CohortSubmittedOrderRecord(
     string ClientOrderId,
@@ -121,7 +141,17 @@ public sealed record CohortSubmittedOrderRecord(
     decimal? StopLossPrice,
     string Reason,
     DateOnly SessionDate,
-    DateTimeOffset SubmittedAtUtc);
+    DateTimeOffset SubmittedAtUtc)
+{
+    public string? LotEntryClientOrderId { get; init; }
+    public bool IsProtectiveStop { get; init; }
+    public string? HandoffStopBrokerOrderId { get; init; }
+    // Persist intent before touching the broker. An attempted POST with no broker confirmation is ambiguous.
+    public bool SubmissionAttempted { get; init; } = true;
+    public bool BrokerRejectedSubmission { get; init; }
+    // Marks an unsubmitted exit handoff as abandoned when the exit signal cleared before POST.
+    public bool HandoffAbandoned { get; init; }
+}
 
 public sealed class CohortSleeveState
 {

@@ -1743,6 +1743,7 @@ public sealed partial class SqliteOrderIntentRepository : IOrderIntentRepository
         }
     }
 
+    // Keep retries bound to the existing owner and order terms across reconciliation runs.
     private static void EnsureSameProtectiveIntent(
         OrderIntentRecord existing,
         OrderIntentReservation requested)
@@ -1761,10 +1762,40 @@ public sealed partial class SqliteOrderIntentRepository : IOrderIntentRepository
             existing.StopPrice != requested.StopPrice ||
             existing.PositionGenerationEventId != requested.PositionGenerationEventId ||
             existing.SessionDate != requested.SessionDate ||
-            !existing.RequestJson.Equals(requested.RequestJson, StringComparison.Ordinal))
+            !HasSameProtectiveRequest(existing.RequestJson, requested.RequestJson))
         {
             throw new InvalidOperationException(
                 $"Protective intent {requested.IntentId:N} was retried for different position coverage.");
+        }
+    }
+
+    // SQLite can reload a decimal with a different scale (10 as 10.0). Compare only the
+    // two serialized decimal fields numerically and keep every other request field exact.
+    private static bool HasSameProtectiveRequest(string persistedJson, string requestedJson)
+    {
+        if (String.Equals(persistedJson, requestedJson, StringComparison.Ordinal))
+            return true;
+
+        try
+        {
+            using var persisted = JsonDocument.Parse(persistedJson);
+            using var requested = JsonDocument.Parse(requestedJson);
+            if (persisted.RootElement.ValueKind != JsonValueKind.Object || requested.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+
+            var originalFields = persisted.RootElement.EnumerateObject().ToArray();
+            var retryFields = requested.RootElement.EnumerateObject().ToArray();
+            return originalFields.Length == retryFields.Length && originalFields.Zip(retryFields).All(fields =>
+                fields.First.NameEquals(fields.Second.Name) &&
+                (fields.First.Value.GetRawText() == fields.Second.Value.GetRawText() ||
+                 (fields.First.Name is "quantity" or "stopPrice" &&
+                  fields.First.Value.ValueKind == JsonValueKind.Number &&
+                  fields.Second.Value.ValueKind == JsonValueKind.Number &&
+                  JsonElement.DeepEquals(fields.First.Value, fields.Second.Value))));
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

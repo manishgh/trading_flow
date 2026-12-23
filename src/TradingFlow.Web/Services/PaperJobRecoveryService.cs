@@ -22,6 +22,7 @@ public sealed class PaperJobRecoveryService(
     IAccountReconciliationService accountReconciliation,
     PaperJobServiceOptions options) : IPaperJobRecoveryService
 {
+    // Continue only after a fresh reconciliation verifies protection and leaves nothing to acknowledge.
     public async Task RecoverAsync(PersistedJob job, CancellationToken cancellationToken)
     {
         await dispatchRecoveryHealth.WaitUntilReadyAsync(
@@ -39,8 +40,12 @@ public sealed class PaperJobRecoveryService(
                 cancellationToken);
             if (reconciliation.RequiresAcknowledgement)
             {
+                var outstanding = reconciliation.OutstandingReconciliationId ?? reconciliation.ReconciliationId;
+                var protectionFailure = reconciliation.BrokerProtectionReady
+                    ? String.Empty
+                    : $" Reconciliation also could not restore protection for {reconciliation.ProtectionRepairFailureCount} position(s).";
                 throw new InvalidOperationException(
-                    $"Broker reconciliation {reconciliation.ReconciliationId:N} requires operator acknowledgement.");
+                    $"Broker reconciliation {outstanding:N} requires operator acknowledgement.{protectionFailure}");
             }
 
             if (!reconciliation.BrokerProtectionReady)

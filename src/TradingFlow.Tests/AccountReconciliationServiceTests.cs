@@ -104,6 +104,32 @@ public sealed class AccountReconciliationServiceTests
     }
 
     [Fact]
+    public async Task FreshCleanSnapshot_ReportsOutstandingMismatchUntilExplicitAcknowledgement()
+    {
+        var fixture = new Fixture();
+        fixture.Broker.Positions = [new BrokerPosition("MSFT", "long", 10m, 100m, 101m, 10m)];
+        var mismatch = await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
+        fixture.Broker.Positions = [];
+
+        var cleanSnapshot = await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
+
+        Assert.NotEqual(mismatch.ReconciliationId, cleanSnapshot.ReconciliationId);
+        Assert.Equal(mismatch.ReconciliationId, cleanSnapshot.OutstandingReconciliationId);
+        Assert.Equal("acknowledgement_required", cleanSnapshot.Status);
+        Assert.Empty(cleanSnapshot.Differences);
+        Assert.True(cleanSnapshot.RequiresAcknowledgement);
+        Assert.False(fixture.Admission.GetSnapshot().EntriesAllowed);
+
+        await fixture.Service.AcknowledgeAsync(mismatch.ReconciliationId, "operator", "Verified the account is flat.");
+        var acknowledged = await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
+
+        Assert.False(acknowledged.RequiresAcknowledgement);
+        Assert.Null(acknowledged.OutstandingReconciliationId);
+        Assert.Equal("clean", acknowledged.Status);
+        Assert.True(fixture.Admission.GetSnapshot().EntriesAllowed);
+    }
+
+    [Fact]
     public async Task AcknowledgeNonOutstandingReconciliation_FailsWithoutClearingBlock()
     {
         var fixture = new Fixture();

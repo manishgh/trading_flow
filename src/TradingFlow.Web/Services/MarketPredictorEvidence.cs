@@ -217,7 +217,8 @@ public sealed record CohortMacroRegime(
     [property: JsonPropertyName("finra_dtc_veto_count")] int? FinraDtcVetoCount = null,
     [property: JsonPropertyName("active_exclusions_count")] int? ActiveExclusionsCount = null,
     [property: JsonPropertyName("bars_audit")] CohortBarsAudit? BarsAudit = null,
-    [property: JsonPropertyName("news_audit")] CohortNewsAudit? NewsAudit = null);
+    [property: JsonPropertyName("news_audit")] CohortNewsAudit? NewsAudit = null,
+    [property: JsonPropertyName("retrospective_replay")] bool? RetrospectiveReplay = null);
 
 /// <summary>One ranked candidate from a verified pre-entry shadow snapshot (research only, never an order).</summary>
 public sealed record CohortShadowCandidate(
