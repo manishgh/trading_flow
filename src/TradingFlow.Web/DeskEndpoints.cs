@@ -42,6 +42,7 @@ public static class DeskEndpoints
         });
         group.MapGet("/stream", StreamAsync);
         app.MapGroup("/api/v1/desk").RequireAuthorization().MapStockStrategyEndpoints();
+        app.MapStockPredictionEndpoints();
         // Display quotes for the visible stocks travel on their own socket, so a slow snapshot cannot delay them.
         app.MapHub<DeskQuoteHub>(DeskQuoteHub.Path, options =>
         {

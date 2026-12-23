@@ -222,6 +222,12 @@ values in `src/TradingFlow.Web/appsettings.local.json` (never committed):
 - Every answer must say `research_only: true` and `actionable: false`. HTTP 401/403/409/503,
   a timeout, malformed JSON, a post-entry recording clock or a missing SHA-256 snapshot
   identity is shown as unavailable with that reason, never as an empty or clean result.
+- `GET /api/stock-predictions?tickers=NVDA,BRK.B` (up to 100) serves the display-only predictions on Desk, Earnings
+  and Stock groups from `/v1/research/predictions`. Answers are kept in memory for five minutes and a failure for 30
+  seconds. The site uses at most 30 of the 60 requests a minute that Market Predictor allows. A visitor who is not
+  signed in gets the earnings text only. No order, ticket or paper code reads these predictions.
+- Market Predictor's API starts at sign-in through its own Windows task `MarketPredictorApiServer`, which its script
+  `scripts\install_api_server_task.ps1` installs.
 - The Desk lists `mp:sp500`, `mp:midcap_liquid` and `mp:catalyst_earnings` first. They
   are research lists: strategy checks and paper universes still use wishlists and Finviz
   (`docs/operating-boundaries.md`). Generic built-in Finviz presets are hidden unless

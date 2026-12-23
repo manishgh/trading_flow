@@ -114,6 +114,10 @@
           <p id="watch-order-help" class="watch-fine" hidden></p>
           <p id="watch-exit-help" class="watch-fine" hidden></p>
         </div>
+        <div class="watch-detail-block" id="watch-predictions-block" hidden>
+          <h3>Predictions · display only</h3>
+          <div id="watch-predictions"></div>
+        </div>
         <div class="watch-detail-block" id="watch-holding-block" hidden>
           <h3>Holding</h3>
           <dl class="watch-metrics"><dt>Shares</dt><dd id="watch-quantity">—</dd><dt>Average entry</dt><dd id="watch-entry">—</dd><dt>Market value</dt><dd id="watch-value">—</dd><dt>Unrealized P&amp;L</dt><dd id="watch-pl">—</dd></dl>
@@ -141,6 +145,7 @@
 @section Scripts {
     <script src="~/js/order-popup.js" asp-append-version="true"></script>
     <partial name="_StockChartScripts" />
+    <script src="~/js/stock-predictions.js" asp-append-version="true"></script>
     <script src="~/js/desk-format.js" asp-append-version="true"></script>
     <script src="~/js/desk-quote-stream.js" asp-append-version="true"></script>
     <script src="~/js/desk-market-view.js" asp-append-version="true"></script>

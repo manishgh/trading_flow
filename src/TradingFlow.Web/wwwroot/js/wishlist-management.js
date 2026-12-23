@@ -46,6 +46,30 @@ document.querySelectorAll("[data-confirm]").forEach(button => {
     sync();
 })();
 
+// Fills the Predictions column. When Market Predictor cannot answer, one line below the table says why.
+(() => {
+    const cells = [...document.querySelectorAll("[data-prediction-ticker]")];
+    const status = document.querySelector("[data-prediction-status]");
+    if (!cells.length) return;
+    const tickers = cells.map(cell => cell.dataset.predictionTicker);
+    // Writes every cell from what is known now; a stock without an answer gets a dash.
+    const show = () => {
+        cells.forEach(cell => {
+            const stock = window.TradingFlowPredictions.get(cell.dataset.predictionTicker);
+            window.TradingFlowPredictions.renderBadges(cell, stock);
+            if (!stock?.badges.length) cell.textContent = "—";
+            cell.title = stock && !stock.badges.length ? stock.lines.map(line => line.title + ": " + line.headline).join(" · ") : "";
+        });
+        const problem = window.TradingFlowPredictions.problem();
+        status.hidden = !problem;
+        status.textContent = problem ? "Predictions unavailable: " + problem : "";
+    };
+    window.addEventListener("tradingflow:predictions-changed", show);
+    const refresh = () => window.TradingFlowPredictions.load(tickers);
+    void refresh().then(show);
+    window.setInterval(refresh, 60000);
+})();
+
 // Names and notes save when the field is left, through the one shared edit form and without reloading the page.
 (() => {
     const form = document.getElementById("editMembershipForm");

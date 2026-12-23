@@ -13,11 +13,12 @@ unverified results as done. Dated handoff and review notes are not kept; their h
 - **Registered for research only:** Minervini 1.0.0, 1.1.0 and 1.2.0 and O'Neil 1.0.0, 1.1.0 and 1.2.0. The user decides which to
   keep. Minervini 2.0.0 is removed. The strategy versions, the PaperExperiment removal and the package updates had no
   independent review; only the nightly Finviz lists did.
-- **The local site runs with trading off** (`http://127.0.0.1:10088`, started 22 December 19:56 Berlin through
+- **The local site runs with trading off** (`http://127.0.0.1:10088`, last started 23 December 02:22 Berlin through
   `C:\project\tradingflow-site\start-news-read-only.ps1`). News, desk, the nightly Finviz read and the price loading are on;
   CohortPaper and all order buttons are off. The user asked to stop Alpaca orders and is closing the 17 paper positions
   by hand. Do not turn trading on (`start-site.ps1`) until the user says so.
-- **The installed build** is commit `c9623df`, without the paper-trading changes committed on 23 December.
+- **The installed build** is commit `c9623df` plus the prediction display below, without the paper-trading changes
+  committed on 23 December. The build it replaced is in `bin-before-predictions-20261223`.
   The previous build is in `bin-old`; the 17 December one is in `bin-before-finviz-nightly-20261217`.
 - **Paper account, read-only check at 19:50 Berlin:** 17 long positions, open stops only for ABNB and BDX.
 - **Committed on 23 December at the user's request, but not reviewed and not installed:** CohortPaper; the three
@@ -25,6 +26,31 @@ unverified results as done. Dated handoff and review notes are not kept; their h
   `PaperJobRecoveryService`, `SqliteOrderIntentRepository` and their tests. Review them before trading is turned on.
 - The 2024–2025 holdout stays sealed. Monthly baselines for the five active swing strategies are in
   [research/active-swing-baseline.md](research/active-swing-baseline.md).
+
+## Market Predictor's predictions on Desk, Earnings and Stock groups (installed 23 December 2026)
+
+**Approved by the user on 23 December ("Build it"):** show the four predictions per stock as information only.
+
+- **Shown:** the expected move on earnings cards, short labels per stock on Desk and Stock groups, and all four predictions in
+  Desk → Why & News. The [user guide](user-guide.md) explains the labels; [code-map.md](code-map.md) lists the files.
+- **Boundary:** no order, ticket or paper code reads them. Answers not marked research-only are refused.
+- **Committed on 23 December at the user's request.** Files: the four `*StockPrediction*.cs` files in `src/TradingFlow.Web`, `stock-predictions.js`, small changes
+  in `DeskEndpoints.cs`, three pages, two style sheets and three scripts, plus `StockPredictionTests.cs` and
+  `stock-predictions.spec.js`.
+- **Also fixed:** on windows narrower than 1,440 pixels in the light theme, the Desk rows lay on top of each other.
+- **Checks on the installed code:** 22 new tests and 6 new browser tests passed. Of 399 affected tests one failed:
+  `GoldenFixture_MatchesPublishedHashAndLocalProducerCopy`, because Market Predictor removed its sample file
+  `tests/fixtures/contracts/swing_prediction_response.json`. Of 83 existing browser tests 45 failed; the same 45 fail without
+  this change. The full test suite was not run.
+- **Reviews:** two independent reviewers, plan and code. Their findings are fixed, including those of a second look, except
+  one kept on purpose: a site without a Market Predictor address shows no message. The fixes after the second look have tests
+  but were not reviewed again.
+- **Seen on the live site:** the public Earnings page. Desk and Stock groups were looked at on a test copy with real
+  predictions, because the live pages need a sign-in.
+- **Market Predictor's API** now starts at sign-in (task `MarketPredictorApiServer`, `127.0.0.1:8000`). S&P 500 labels appear after
+  its run of 23 December, 22:45.
+- **Before trading is turned on:** CohortPaper is enabled with dry run off. With the API always running it can act on the
+  mid-cap list again. Decide about that first.
 
 ## News and candle services (approved 23 December 2026)
 

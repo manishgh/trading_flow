@@ -271,6 +271,7 @@
                 history.replaceState({...history.state,deskObserved:true,deskOperator:operator},'',consumed);
             }
             render();observeCurrentStrategy(version);
+            void window.TradingFlowPredictions.load(snapshot.rows.map(x=>x.membership.symbol));
             if(returned&&!restore)restoreDeskScroll(returned,version);
             if(openPendingSide){openOrder(openPendingSide);}
         });
@@ -287,6 +288,7 @@
         el('list-link').hidden=!link;if(link)el('list-link').href=link;else el('list-link').removeAttribute('href');
         el('list-status').hidden=!saved&&!prices&&!link;
     }
+    window.addEventListener('tradingflow:predictions-changed',render);
     function patchRow(row){const node=rowNodes.get(row.membership.symbol);if(node){updateStockRow(node,row);ageStockRow(node,row);}}
     // Keep API errors and durable progress explicit; all decision calculations stay on the server.
     async function assessmentApi(path, body) {
@@ -456,7 +458,7 @@
     function createStockRow(symbol){
         const row=document.createElement('tr');
         row.dataset.symbol=symbol;
-        row.innerHTML=`<td class="watch-col-stock"><button type="button" class="watch-symbol-button"></button><span class="watch-guardrails" aria-label="Market Predictor guardrails"></span></td>
+        row.innerHTML=`<td class="watch-col-stock"><button type="button" class="watch-symbol-button"></button><span class="watch-guardrails" aria-label="Market Predictor guardrails"></span><span class="watch-predictions" aria-label="Market Predictor predictions, display only"></span></td>
             <td class="watch-col-price watch-row-price"><strong></strong> <span class="watch-day-change"></span></td>
             <td class="watch-col-trend watch-row-trend"></td>
             <td class="watch-col-strategy watch-row-strategy"><strong></strong><small></small></td>
@@ -526,6 +528,7 @@
         renderDailyCells(node,row);
         renderTrendCell(node,row);
         renderGuardrailBadges(node,row);
+        window.TradingFlowPredictions.renderBadges(node.querySelector('.watch-predictions'),window.TradingFlowPredictions.get(symbol));
     }
     // Shows Market Predictor's server-written guardrail badges (action, landmines, DTC, ATR%) for one row.
     // Labels, tones and explanations come from the server; nothing here decides or blocks an order.
@@ -663,6 +666,8 @@
         text('rvol',Number.isFinite(relativeVolume)&&relativeVolume>=0?number(relativeVolume):'—');
         // The Why / why not block appears only once a strategy is selected; without one it would only ask for a choice.
         el('strategy-block').hidden=!selectedStrategyChoice();text('observation',observationLabel(row));renderStrategyChecks(row);
+        window.TradingFlowPredictions.renderLines(el('predictions'),row.membership.symbol);
+        el('predictions-block').hidden=!el('predictions').childElementCount;
         const techBlock=el('technicals-block');if(techBlock)techBlock.title=techDetail;
         showSessionVolume(row);
     }

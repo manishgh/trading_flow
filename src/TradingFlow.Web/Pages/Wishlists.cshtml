@@ -155,6 +155,7 @@
                                         <th scope="col" class="select-column"><input type="checkbox" data-bulk-toggle-all aria-label="Select all stocks" /></th>
                                         <th scope="col">Symbol</th>
                                         <th scope="col">Name</th>
+                                        <th scope="col" title="Market Predictor's nightly research predictions. Display only, not an order signal.">Predictions</th>
                                         <th scope="col">Notes</th>
                                     </tr>
                                 </thead>
@@ -165,12 +166,14 @@
                                             <td class="select-column"><input type="checkbox" name="Tickers" value="@item.Ticker" data-bulk-item aria-label="Select @item.Ticker" /></td>
                                             <td><a asp-page="/Chart" asp-route-symbol="@item.Ticker" stock-chart-symbol="@item.Ticker" asp-route-env="@(Request.Query["env"].ToString())" aria-label="Open chart for @item.Ticker"><strong>@item.Ticker</strong></a></td>
                                             <td><input class="wl-cell-input" data-inline-name value="@item.DisplayName" placeholder="—" aria-label="@item.Ticker name" /></td>
+                                            <td data-prediction-ticker="@item.Ticker">…</td>
                                             <td><input class="wl-cell-input" data-inline-notes value="@item.Notes" placeholder="—" aria-label="@item.Ticker notes" /></td>
                                         </tr>
                                     }
                                 </tbody>
                             </table>
                         </div>
+                        <p class="muted wl-note" data-prediction-status role="status" hidden></p>
                         <p class="muted wl-note" data-inline-status role="status">Click a name or note to edit it; it saves when you leave the field.</p>
                     </form>
 
@@ -247,5 +250,6 @@
 <partial name="_GroupActions" />
 
 @section Scripts {
+    <script src="~/js/stock-predictions.js" asp-append-version="true"></script>
     <script type="module" src="~/js/wishlist-management.js" asp-append-version="true"></script>
 }

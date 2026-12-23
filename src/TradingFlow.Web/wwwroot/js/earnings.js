@@ -304,9 +304,10 @@
     const eventCache = new Map();
     function eventCard(item) {
         const signature = JSON.stringify(item), old = eventCache.get(item.id);
-        if (old?.signature === signature) return old.card;
+        if (old?.signature === signature) { showExpectedMove(old.card, item); return old.card; }
         const card = renderEvent(item);
         if (old) [...card.querySelectorAll('details')].forEach((detail,index) => { detail.open = old.card.querySelectorAll('details')[index]?.open || false; });
+        showExpectedMove(card, item);
         eventCache.set(item.id, { signature, card });
         return card;
     }
@@ -424,6 +425,35 @@
         card.append(renderProvenance(item));
         card.append(renderActions(item));
         return card;
+    }
+
+    // Puts the expected move below the card's context line. Only this line changes when a prediction arrives, so
+    // open details and keyboard focus on the card stay.
+    function showExpectedMove(card, item) {
+        const next = renderExpectedMove(item), shown = card.querySelector(":scope > .earnings-expected");
+        if (shown?.textContent === next?.textContent && shown?.title === next?.title) return;
+        shown?.remove();
+        if (next) card.querySelector(":scope > .earnings-context").after(next);
+    }
+
+    // Market Predictor's expected size of the move. The numbers belong to one report, so a card for another date
+    // says so; a card whose result is already out shows nothing unless the numbers were for that same report.
+    function renderExpectedMove(item) {
+        const expected = window.TradingFlowPredictions.get(item.ticker)?.earnings;
+        const problem = window.TradingFlowPredictions.problem();
+        const resultOut = item.isReported || Boolean(firstResultSign(item));
+        if (!expected) return problem && !resultOut ? text("p", `Expected move unavailable: ${problem}`, "earnings-context earnings-expected") : null;
+        const sameReport = expected.reportDate !== null && expected.reportDate === exchangeDate(item.scheduledAtUtc);
+        if (resultOut && !sameReport) return null;
+        let summary = expected.summary;
+        if (expected.status === "predicted" && !sameReport)
+            summary += expected.reportDate
+                ? ` · made for a report on ${expected.reportDateLabel}, not this card's date`
+                : " · the prediction data has no report date yet";
+        const block = text("p", summary, "earnings-context earnings-expected");
+        block.title = expected.detail;
+        if (expected.status !== "predicted") block.append(` · ${expected.detail}`);
+        return block;
     }
 
     // The earliest sign the result was out, as the server's shared watch-window rule decided it (the provider
@@ -693,6 +723,7 @@
         const visible = new Set(filtered.map(item => item.id));
         for (const id of eventCache.keys()) if (!visible.has(id)) eventCache.delete(id);
         renderNews(latestPayload.news || [], filtered);
+        void window.TradingFlowPredictions.load(filtered.map(item => item.ticker));
         countLabel.textContent = filtered.length || latestPayload.status?.windowCovered
             ? `${filtered.length} of ${latestPayload.totalMatching ?? all.length} matching stored events${latestPayload.truncated ? " · first 2000 shown" : ""}`
             : 'Current event count unconfirmed';
@@ -975,6 +1006,7 @@
     sectorInput?.addEventListener('change', () => loadCalendar(false));
     let searchTimer = null;
     searchInput?.addEventListener('input', () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => loadCalendar(false), 300); });
+    window.addEventListener('tradingflow:predictions-changed', render);
     loadCalendar();
     window.setInterval(tick, 1000);
     window.setInterval(() => loadCalendar(false, { background: true }), 10000);

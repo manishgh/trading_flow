@@ -47,6 +47,16 @@ When Market Predictor is configured (`MarketPredictor:BaseUrl` in `appsettings.l
    - **`VETO_HIGH_DTC`** (`> 10` FINRA days-to-cover, long landmine) and **`VETO_SHORT_SQUEEZE_DTC`** (`> 15` days-to-cover, short squeeze risk).
 4. **Check the Order Ticket Gap Guard:** Opening a long **Order Ticket** calls `/api/v1/orders/guardrail` to compare the live Alpaca midpoint against Market Predictor's reference close (`ref_close_usd`) and gap bounds (`max_unfavorable_gap_pct` / `max_chase_gap_pct`), plus any landmines, `SELL_MACRO_PANIC`, or `PARK_SPY_STRESS` warnings. Missing live quotes or guardrail inputs return **unavailable** (never **clear**). This panel is strictly advisory: it never alters ticket prices, blocks reviews, or submits orders. See [Configuration](configuration.md#market-predictor-research-cohorts-and-desk-sources).
 
+## Read the predictions of Market Predictor
+
+Market Predictor makes four predictions per stock once a night. They are for information only: no order, ticket or paper run reads them.
+
+- **Earnings:** each card that still waits for its result shows the expected move, the likely range, the average past move and the last reports. Up or down is a coin toss. If the prediction was made for another report date, the card says so.
+- **Stock groups** and the **Desk** list: short labels per stock. `Mid-cap 12/480` is the rank among the mid-caps, `S&P 1/174` the rank among the strong S&P 500 companies, `S&P weak` a company that is not among them, and `Earnings 5 Jan ±6.9%` the expected move. Point at a label for the full text. A label from an older night carries its date and has no color.
+- **Desk → Why & News:** all four predictions of the selected stock, each with a sentence on how far to trust it. The general outlook has no label, because its rank is close to a coin toss.
+
+If Market Predictor is stopped or does not cover a stock, the page says so and works as before.
+
 ## Inspect a stock and its chart
 
 1. On **Desk**, choose a **Stock group**, then use **Find a stock** or select the ticker in the table. Choose a **Strategy** to inspect its checks when one is available. Use **Refresh strategy checks** if offered. **All**, **Signals**, **Held**, and **Rejected** narrow the table. Check the quote time and the displayed reason before interpreting a signal or rejection.

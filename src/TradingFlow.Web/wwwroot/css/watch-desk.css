@@ -139,3 +139,15 @@
 .watch-macro-posture{border-left:3px solid var(--watch-line);padding:8px 14px;margin-bottom:12px!important;font-size:12px;line-height:1.5;color:var(--watch-muted)}
 .watch-macro-posture[data-tone="good"]{border-left-color:var(--color-gain,#24785a)}
 .watch-macro-posture[data-tone="bad"]{border-left-color:var(--color-loss,#ba4938);background:color-mix(in srgb,var(--color-loss,#ba4938) 6%,transparent);color:var(--color-text,#17231e)}
+/* Market Predictor's prediction badges run along the foot of the whole row, because the stock column is too narrow for
+   them. The space below the cells is forced because each theme sets its own cell padding. */
+.watch-table tbody tr:has(.prediction-badge){position:relative}
+.watch-table tbody tr:has(.prediction-badge) td{padding-bottom:22px!important}
+.watch-table .watch-predictions{position:absolute;left:8px;bottom:4px;max-width:calc(100% - 16px);flex-wrap:nowrap;overflow:hidden}
+@media (max-width:1439px){
+  /* The light theme fixes rows and cells at 38px, which would lay these two-line rows over each other. */
+  .watch-table tbody tr{height:auto!important}
+  .watch-table tbody td{height:auto!important;line-height:20px!important}
+  .watch-table tbody tr:has(.prediction-badge) td{padding-bottom:0!important}
+  .workspace-app .watch-desk .watch-table tbody tr:has(.prediction-badge){padding-bottom:22px}
+}

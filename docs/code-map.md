@@ -50,6 +50,7 @@ This map links every solution project, major module, CLI command, Web surface, a
 - **Authenticated Operator Pages:** `/Desk` (watch & candidate desk), `/Wishlists` (stock groups & Finviz presets), `/Orders` & `/OrderTicket` (positions, protection & reviewed orders), `/Paper` & `/PaperJob` (paper runs), `/Backtests` (Strategy Lab), `/Audit` (decision tree audit), `/Operations` (system health & Finviz capture), `/AccountLossReview` (admin risk-reset review), `/Chart`, `/Users`.
 - **Public Read-Only Pages:** `/Login`, `/Earnings`, `/News`.
 - **APIs & Health:** `/health`, `/health/trading-readiness`, `/api/v1/*` (desk, orders, `/api/v1/orders/guardrail`, backtests, paper, earnings, news, mobile automation).
+- **Display-only predictions:** `/api/stock-predictions` (`StockPredictionEndpoints.cs`) → `Services/MarketPredictorHttpClient.StockPredictions.cs` (reads and keeps) and `Services/StockPredictionPresenter.cs` (all wording) → `wwwroot/js/stock-predictions.js` on Desk, Earnings and Stock groups. No order code reads them.
 
 ---
 
