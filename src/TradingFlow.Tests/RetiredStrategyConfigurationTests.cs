@@ -16,6 +16,19 @@ public sealed class RetiredStrategyConfigurationTests
         "exit_rules.exit_on_entry_factor_at_or_below",
         "exit_rules.entry_factor_exit_schedule",
         "exit_rules.exit_when_off_list",
+        "entry_rules.min_gap_up_atr",
+        "entry_rules.opening_range_minutes",
+        "entry_rules.min_opening_relative_volume",
+        "entry_rules.require_daily_close_above_opening_range_high",
+        "entry_rules.require_daily_close_above_session_vwap",
+        "entry_rules.allowed_catalyst_categories",
+        "entry_rules.min_gap_down_atr",
+        "entry_rules.require_opening_stays_at_or_below_vwap",
+        "entry_rules.require_daily_close_below_opening_range_low",
+        "entry_rules.require_daily_close_below_session_vwap",
+        "entry_rules.veto_short_news_sentiment_at_or_above",
+        "entry_rules.use_previous_session_close_news_window",
+        "entry_rules.veto_contradictory_guidance",
         "entry_rules.opening_range_break_buffer",
         "entry_rules.vwap_hold_bars",
         "entry_rules.max_entries_per_ticker_per_day",
@@ -90,27 +103,6 @@ public sealed class RetiredStrategyConfigurationTests
                 new SimpleYamlReader().ReadStrategy(path));
             Assert.Contains("Unsupported strategy YAML key(s)", error.Message, StringComparison.Ordinal);
             Assert.Contains(key, error.Message, StringComparison.Ordinal);
-        });
-    }
-
-    // entry_rules.opening_range_minutes is reserved strictly for daily news_orb_swing / news_orb_breakdown strategies.
-    [Fact]
-    public void ReadStrategy_RejectsOpeningRangeMinutesOutsideDailyNewsOrb()
-    {
-        var nonOrbDaily = CanonicalContent().Replace("entry_rules:\n", "entry_rules:\n  opening_range_minutes: 30\n", StringComparison.Ordinal);
-        WithTemporaryStrategy(nonOrbDaily, path =>
-        {
-            var error = Assert.Throws<InvalidOperationException>(() => new SimpleYamlReader().ReadStrategy(path));
-            Assert.Contains("news_orb_swing", error.Message, StringComparison.Ordinal);
-        });
-
-        var intraday = CanonicalContent()
-            .Replace("timeframe: 1d\n", "timeframe: 5m\n", StringComparison.Ordinal)
-            .Replace("entry_rules:\n", "entry_rules:\n  opening_range_minutes: 30\n", StringComparison.Ordinal);
-        WithTemporaryStrategy(intraday, path =>
-        {
-            var error = Assert.Throws<InvalidOperationException>(() => new SimpleYamlReader().ReadStrategy(path));
-            Assert.Contains("timeframe: 1d", error.Message, StringComparison.Ordinal);
         });
     }
 

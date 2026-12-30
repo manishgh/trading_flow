@@ -85,8 +85,6 @@ public sealed record StrategyDecisionRequest(
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HistoricalNewsPresenceContext? HistoricalNewsPresence = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] StrategySelectionMode? SelectionMode = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IntradayBreakoutContext? PreviousSessionContext = null,
-    // Authoritative exchange session schedules (honoring early closes such as 13:00 NY) for daily sub-session rules.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableDictionary<DateOnly, MarketSessionSchedule>? SessionSchedules = null,
     // Point-in-time upcoming earnings proximity resolved before kernel evaluation; omitted when null to preserve existing hashes.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] StrategyEarningsContext? EarningsContext = null)
 {

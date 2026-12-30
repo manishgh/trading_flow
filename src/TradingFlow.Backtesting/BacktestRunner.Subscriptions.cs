@@ -54,7 +54,6 @@ public sealed partial class BacktestRunner
                 }
             }
         }
-        // Daily bar-only opening-range confirmation reads candles. A five-minute indicator consumer still sees every close.
         var outputs = await PrepareProjectionGroupsAsync(run, market, settings, token, progress);
         var outputsByTicker = outputs.ToLookup(output => output.Key.Ticker, StringComparer.OrdinalIgnoreCase);
         var projections = new List<PreparedStrategySnapshots>();

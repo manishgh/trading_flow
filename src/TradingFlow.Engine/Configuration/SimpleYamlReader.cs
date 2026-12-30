@@ -182,24 +182,11 @@ public sealed class SimpleYamlReader
                 MaxPullbackRelativeVolume: OptionalDecimal(map, "entry_rules.max_pullback_relative_volume"),
                 RequirePullbackLowAboveSma50: OptionalBool(map, "entry_rules.require_pullback_low_above_sma50", false),
                 RequireCombinedBollingerAndRsi2Stretch: OptionalBool(map, "entry_rules.require_combined_bollinger_and_rsi2_stretch", false),
-                MinGapUpAtr: OptionalDecimal(map, "entry_rules.min_gap_up_atr"),
-                OpeningRangeMinutes: OptionalInt(map, "entry_rules.opening_range_minutes", 0),
-                MinOpeningRelativeVolume: OptionalDecimal(map, "entry_rules.min_opening_relative_volume"),
-                RequireDailyCloseAboveOpeningRangeHigh: OptionalBool(map, "entry_rules.require_daily_close_above_opening_range_high", false),
-                RequireDailyCloseAboveSessionVwap: OptionalBool(map, "entry_rules.require_daily_close_above_session_vwap", false),
                 CatalystReceiptDelayMinutes: OptionalNullableInt(map, "entry_rules.catalyst_receipt_delay_minutes"),
-                AllowedCatalystCategories: OptionalNullableString(map, "entry_rules.allowed_catalyst_categories"),
                 RecentLowLookbackBars: OptionalInt(map, "entry_rules.recent_low_lookback_bars", 0),
-                MinGapDownAtr: OptionalDecimal(map, "entry_rules.min_gap_down_atr"),
-                RequireOpeningStayedAtOrBelowVwap: OptionalBool(map, "entry_rules.require_opening_stays_at_or_below_vwap", false),
-                RequireDailyCloseBelowOpeningRangeLow: OptionalBool(map, "entry_rules.require_daily_close_below_opening_range_low", false),
-                RequireDailyCloseBelowSessionVwap: OptionalBool(map, "entry_rules.require_daily_close_below_session_vwap", false),
-                VetoShortNewsSentimentAtOrAbove: OptionalDecimal(map, "entry_rules.veto_short_news_sentiment_at_or_above"),
                 RequirePriceBelowSma50ForShort: OptionalBool(map, "entry_rules.require_price_below_sma50_for_short", false),
                 Sma50FallingLookbackBars: OptionalInt(map, "entry_rules.sma50_falling_lookback_bars", 0),
                 AverageRangeMethod: OptionalNullableString(map, "entry_rules.average_range_method"),
-                UsePreviousSessionCloseNewsWindow: OptionalBool(map, "entry_rules.use_previous_session_close_news_window", false),
-                VetoContradictoryGuidance: OptionalBool(map, "entry_rules.veto_contradictory_guidance", false),
                 ExcludeDaysBeforeEarnings: OptionalNullableInt(map, "entry_rules.exclude_days_before_earnings"),
                 VcpContraction: ReadVcpContraction(map),
                 OneilBase: ReadOneilBase(map),
@@ -331,7 +318,6 @@ public sealed class SimpleYamlReader
         strategy.EntryRules.DailyShape?.Validate(strategy);
         strategy.Execution.NextDayStopOrder?.Validate(strategy);
         ValidateSetupThresholds(strategy.EntryRules);
-        ValidateDailyOpeningRangeAndTierOneCatalyst(strategy);
         ValidateShortCoverExit(strategy);
         map.ThrowIfUnknownKeys(path);
         return strategy;
@@ -972,15 +958,16 @@ public sealed class SimpleYamlReader
                 "This strategy sets a threshold of a removed setup (VCP, anchored-VWAP bounce or swing reclaim); no rule enforces it.");
         if (rules.EnableShort && rules.OpeningRangeBreakout is null &&
             rules.ShortSetupType.ToLowerInvariant() is not (
-                "momentum" or "bollinger_squeeze_breakdown" or
-                "news_orb_breakdown"))
+                "momentum" or "bollinger_squeeze_breakdown"))
             throw new InvalidOperationException(
-                "enable_short on a daily strategy supports short_setup_type momentum, bollinger_squeeze_breakdown, or news_orb_breakdown.");
+                "enable_short on a daily strategy supports short_setup_type momentum or bollinger_squeeze_breakdown.");
     }
 
     // Refuses a setup whose own settings are incomplete or contradict each other; it would otherwise silently never fire.
     private static void ValidateSetupThresholds(EntryRules rules)
     {
+        if (rules.CatalystReceiptDelayMinutes is < 0)
+            throw new InvalidOperationException("entry_rules.catalyst_receipt_delay_minutes must be nonnegative when specified.");
         ValidateBollingerSqueeze(rules);
         ValidateSma50AndLiquidityFilters(rules);
         ValidateEma21PullbackReclaim(rules);
@@ -1185,121 +1172,6 @@ public sealed class SimpleYamlReader
         {
             throw new InvalidOperationException(
                 "exit_rules.volatility_unit: mtr14 requires initial_stop_mode: atr or enable_atr_trailing_stop: true.");
-        }
-    }
-
-    // Validates ATR-normalized gap, daily sub-session 5-minute opening-range confirmation, and Tier-1 catalyst fields
-    // so partial, negative, non-5m-aligned, or unsupported category configurations fail closed at load time.
-    private static void ValidateDailyOpeningRangeAndTierOneCatalyst(StrategyDefinition strategy)
-    {
-        var rules = strategy.EntryRules;
-        if (rules.MinGapUpAtr is <= 0m)
-        {
-            throw new InvalidOperationException("entry_rules.min_gap_up_atr must be positive when specified.");
-        }
-
-        if (rules.MinGapDownAtr is <= 0m)
-        {
-            throw new InvalidOperationException("entry_rules.min_gap_down_atr must be positive when specified.");
-        }
-
-        if (rules.OpeningRangeMinutes < 0 || (rules.OpeningRangeMinutes > 0 && rules.OpeningRangeMinutes % 5 != 0))
-        {
-            throw new InvalidOperationException(
-                "entry_rules.opening_range_minutes must be 0 or a positive multiple of 5 minutes.");
-        }
-
-        if (rules.MinOpeningRelativeVolume is <= 0m)
-        {
-            throw new InvalidOperationException(
-                "entry_rules.min_opening_relative_volume must be positive when specified.");
-        }
-
-        var usesDailyOpeningConfirmation =
-            rules.OpeningRangeMinutes > 0 ||
-            rules.MinOpeningRelativeVolume is not null ||
-            rules.RequireDailyCloseAboveOpeningRangeHigh ||
-            rules.RequireDailyCloseAboveSessionVwap ||
-            rules.RequireOpeningStayedAtOrBelowVwap ||
-            rules.RequireDailyCloseBelowOpeningRangeLow ||
-            rules.RequireDailyCloseBelowSessionVwap;
-        var isNewsOrbSwing = rules.SetupType.Equals("news_orb_swing", StringComparison.OrdinalIgnoreCase);
-        var isNewsOrbBreakdown = rules.EnableShort && rules.ShortSetupType.Equals("news_orb_breakdown", StringComparison.OrdinalIgnoreCase);
-
-        if (usesDailyOpeningConfirmation)
-        {
-            if (!strategy.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    "Daily sub-session opening-range confirmation requires timeframe: 1d.");
-            }
-
-            if (rules.OpeningRangeMinutes <= 0)
-            {
-                throw new InvalidOperationException(
-                    "Opening-range confirmation flags require entry_rules.opening_range_minutes > 0.");
-            }
-
-            if (!isNewsOrbSwing && !isNewsOrbBreakdown)
-            {
-                throw new InvalidOperationException(
-                    "Daily sub-session opening-range confirmation (entry_rules.opening_range_minutes) requires setup_type: news_orb_swing or short_setup_type: news_orb_breakdown.");
-            }
-        }
-
-        if ((isNewsOrbSwing || isNewsOrbBreakdown) && rules.OpeningRangeMinutes <= 0)
-        {
-            throw new InvalidOperationException(
-                "news_orb_swing and news_orb_breakdown require entry_rules.opening_range_minutes > 0 (e.g. 30).");
-        }
-
-        if (rules.CatalystReceiptDelayMinutes is < 0)
-        {
-            throw new InvalidOperationException(
-                "entry_rules.catalyst_receipt_delay_minutes must be nonnegative when specified.");
-        }
-
-        if (rules.AllowedCatalystCategories is { } allowedCategories)
-        {
-            _ = TradingFlow.Engine.Catalysts.TierOneCatalystEvaluator.ParseAllowedCategories(allowedCategories);
-        }
-
-        if (rules.VetoShortNewsSentimentAtOrAbove is { } shortVetoThreshold)
-        {
-            if (shortVetoThreshold is < -1m or > 1m)
-            {
-                throw new InvalidOperationException(
-                    "entry_rules.veto_short_news_sentiment_at_or_above must be between -1 and 1 inclusive.");
-            }
-
-            if (!rules.EnableShort || string.IsNullOrWhiteSpace(rules.AllowedCatalystCategories))
-            {
-                throw new InvalidOperationException(
-                    "entry_rules.veto_short_news_sentiment_at_or_above requires entry_rules.enable_short: true and entry_rules.allowed_catalyst_categories.");
-            }
-        }
-
-        if (rules.UsePreviousSessionCloseNewsWindow &&
-            (!strategy.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase) ||
-             string.IsNullOrWhiteSpace(rules.AllowedCatalystCategories)))
-        {
-            throw new InvalidOperationException(
-                "entry_rules.use_previous_session_close_news_window requires timeframe: 1d and entry_rules.allowed_catalyst_categories.");
-        }
-
-        if (rules.VetoContradictoryGuidance)
-        {
-            if (string.IsNullOrWhiteSpace(rules.AllowedCatalystCategories))
-            {
-                throw new InvalidOperationException(
-                    "entry_rules.veto_contradictory_guidance requires entry_rules.allowed_catalyst_categories.");
-            }
-
-            if (strategy.Direction.Trim().ToLowerInvariant() is not ("long" or "short"))
-            {
-                throw new InvalidOperationException(
-                    "entry_rules.veto_contradictory_guidance requires a directional strategy (direction: long or direction: short).");
-            }
         }
     }
 

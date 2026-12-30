@@ -1090,24 +1090,8 @@ public sealed class RunConfigWriter
             yaml.AppendLine("  require_pullback_low_above_sma50: true");
         if (strategy.EntryRules.RequireCombinedBollingerAndRsi2Stretch)
             yaml.AppendLine("  require_combined_bollinger_and_rsi2_stretch: true");
-        if (strategy.EntryRules.MinGapUpAtr is { } minGapUpAtr)
-            yaml.AppendLine($"  min_gap_up_atr: {minGapUpAtr.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.OpeningRangeMinutes != 0)
-            yaml.AppendLine($"  opening_range_minutes: {strategy.EntryRules.OpeningRangeMinutes.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.MinOpeningRelativeVolume is { } minOpeningRelativeVolume)
-            yaml.AppendLine($"  min_opening_relative_volume: {minOpeningRelativeVolume.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.RequireDailyCloseAboveOpeningRangeHigh)
-            yaml.AppendLine("  require_daily_close_above_opening_range_high: true");
-        if (strategy.EntryRules.RequireDailyCloseAboveSessionVwap)
-            yaml.AppendLine("  require_daily_close_above_session_vwap: true");
         if (strategy.EntryRules.CatalystReceiptDelayMinutes is { } catalystReceiptDelayMinutes)
             yaml.AppendLine($"  catalyst_receipt_delay_minutes: {catalystReceiptDelayMinutes.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.AllowedCatalystCategories is { } allowedCatalystCategories)
-            yaml.AppendLine($"  allowed_catalyst_categories: {allowedCatalystCategories}");
-        if (strategy.EntryRules.UsePreviousSessionCloseNewsWindow)
-            yaml.AppendLine("  use_previous_session_close_news_window: true");
-        if (strategy.EntryRules.VetoContradictoryGuidance)
-            yaml.AppendLine("  veto_contradictory_guidance: true");
         if (strategy.EntryRules.ExcludeDaysBeforeEarnings is { } excludeDaysBeforeEarnings)
             yaml.AppendLine($"  exclude_days_before_earnings: {excludeDaysBeforeEarnings.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.EntryRules.VcpContraction is { } vcpContraction)
@@ -1171,16 +1155,6 @@ public sealed class RunConfigWriter
         }
         if (strategy.EntryRules.RecentLowLookbackBars != 0)
             yaml.AppendLine($"  recent_low_lookback_bars: {strategy.EntryRules.RecentLowLookbackBars.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.MinGapDownAtr is { } minGapDownAtr)
-            yaml.AppendLine($"  min_gap_down_atr: {minGapDownAtr.ToString(CultureInfo.InvariantCulture)}");
-        if (strategy.EntryRules.RequireOpeningStayedAtOrBelowVwap)
-            yaml.AppendLine("  require_opening_stays_at_or_below_vwap: true");
-        if (strategy.EntryRules.RequireDailyCloseBelowOpeningRangeLow)
-            yaml.AppendLine("  require_daily_close_below_opening_range_low: true");
-        if (strategy.EntryRules.RequireDailyCloseBelowSessionVwap)
-            yaml.AppendLine("  require_daily_close_below_session_vwap: true");
-        if (strategy.EntryRules.VetoShortNewsSentimentAtOrAbove is { } vetoShortNewsSentimentAtOrAbove)
-            yaml.AppendLine($"  veto_short_news_sentiment_at_or_above: {vetoShortNewsSentimentAtOrAbove.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.EntryRules.RequirePriceBelowSma50ForShort)
             yaml.AppendLine("  require_price_below_sma50_for_short: true");
         if (strategy.EntryRules.Sma50FallingLookbackBars != 0)

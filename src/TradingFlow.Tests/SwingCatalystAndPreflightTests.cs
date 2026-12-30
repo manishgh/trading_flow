@@ -27,8 +27,8 @@ public sealed class SwingCatalystAndPreflightTests
 
     /// <summary>
     /// Verifies StrategyDecisionKernel honors a strategy's frozen historical receipt-delay contract (+5m) in
-    /// Backtest mode while preserving the actual observed HTTP firstReceivedAtUtc in audit JSON, blocks when
-    /// observed receipt is in the future under Paper/Live mode, and fails closed when required 5m bars are absent.
+    /// Backtest mode while preserving the actual observed HTTP firstReceivedAtUtc in audit JSON, and blocks when
+    /// observed receipt is in the future under Paper/Live mode.
     /// </summary>
     [Fact]
     public void StrategyDecisionKernel_HistoricalReceiptDelayContract_TriggersInBacktestAndPreservesObservedReceiptAndBlocksLive()
@@ -51,61 +51,24 @@ public sealed class SwingCatalystAndPreflightTests
 
         var dailyBars = new List<OhlcvBar>(21);
         var dailySnaps = new List<IndicatorSnapshot>(21);
-        var fiveMinBars = new List<OhlcvBar>();
-        var fiveMinSnaps = new List<IndicatorSnapshot>();
-        var schedules = new Dictionary<DateOnly, MarketSessionSchedule>();
 
-        for (var i = 0; i < 20; i++)
+        for (var i = 0; i < 21; i++)
         {
-            var date = tradingDates[i];
-            schedules[date] = new MarketSessionSchedule(date, true, new TimeOnly(9, 30), new TimeOnly(16, 0));
-            var dBar = DailyBar(date, ny, 100m, 105m, 100m, 100m, 300_000m) with { DataFeed = "sip", AdjustmentPolicy = "raw" };
-            dailyBars.Add(dBar);
-            dailySnaps.Add(Snapshot(dBar.Timestamp, 100m, atr: 2.0m) with
+            var signalDay = i == 20;
+            var bar = (signalDay
+                ? DailyBar(tradingDates[i], ny, 102m, 108m, 101.5m, 107m, 500_000m)
+                : DailyBar(tradingDates[i], ny, 100m, 105m, 100m, 100m, 300_000m)) with { DataFeed = "sip", AdjustmentPolicy = "raw" };
+            dailyBars.Add(bar);
+            dailySnaps.Add(Snapshot(bar.Timestamp, bar.Close, atr: signalDay ? 2.5m : 2.0m) with
             {
-                DataFeed = "sip",
-                AdjustmentPolicy = "raw",
-                MarketEvidenceReliability = "verified_same_feed"
-            });
-            foreach (var b5 in BuildOpeningSixBars(date, ny, 100m, 102m, 99m, 101m, 20_000m))
-            {
-                var tagged = b5 with { DataFeed = "sip", AdjustmentPolicy = "raw" };
-                fiveMinBars.Add(tagged);
-                fiveMinSnaps.Add(Snapshot(tagged.Timestamp, tagged.Close, atr: 0.5m) with
-                {
-                    Timeframe = "5m",
-                    DataFeed = "sip",
-                    AdjustmentPolicy = "raw",
-                    MarketEvidenceReliability = "verified_same_feed"
-                });
-            }
-        }
-
-        var signalDate = tradingDates[20];
-        schedules[signalDate] = new MarketSessionSchedule(signalDate, true, new TimeOnly(9, 30), new TimeOnly(16, 0));
-        var signalDaily = DailyBar(signalDate, ny, 102m, 108m, 101.5m, 107m, 500_000m) with { DataFeed = "sip", AdjustmentPolicy = "raw" };
-        dailyBars.Add(signalDaily);
-        dailySnaps.Add(Snapshot(signalDaily.Timestamp, 107m, atr: 2.5m) with
-        {
-            DataFeed = "sip",
-            AdjustmentPolicy = "raw",
-            MarketEvidenceReliability = "verified_same_feed"
-        });
-        var dayFiveMin = BuildOpeningSixBars(signalDate, ny, 102m, 105m, 101.5m, 104m, 50_000m)
-            .Append(FiveMinuteBar(ToUtc(signalDate, new TimeOnly(15, 0), ny), 104m, 107m, 103.5m, 106.5m, 200_000m));
-        foreach (var b5 in dayFiveMin)
-        {
-            var tagged = b5 with { DataFeed = "sip", AdjustmentPolicy = "raw" };
-            fiveMinBars.Add(tagged);
-            fiveMinSnaps.Add(Snapshot(tagged.Timestamp, tagged.Close, atr: 0.5m) with
-            {
-                Timeframe = "5m",
                 DataFeed = "sip",
                 AdjustmentPolicy = "raw",
                 MarketEvidenceReliability = "verified_same_feed"
             });
         }
 
+        var signalDate = tradingDates[20];
+        var signalDaily = dailyBars[20];
         var publishedUtc = ToUtc(signalDate, new TimeOnly(8, 0), ny);
         var novReceivedUtc = new DateTimeOffset(2026, 11, 19, 15, 0, 0, TimeSpan.Zero);
         var historicalEarnings = new CatalystEvent(
@@ -124,8 +87,8 @@ public sealed class SwingCatalystAndPreflightTests
             ClassificationVersion: "finbert-v1");
 
         var decisionTimeUtc = signalDaily.Timestamp.AddDays(1);
-        var barsByTf = new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = dailyBars, ["5m"] = fiveMinBars };
-        var snapsByTf = new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = dailySnaps, ["5m"] = fiveMinSnaps };
+        var barsByTf = new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = dailyBars };
+        var snapsByTf = new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = dailySnaps };
         var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(runtimeBacktest.Identity.StrategyId, "1d", signalDaily.Timestamp);
         var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery("ACME", setupKey, decisionTimeUtc, decisionTimeUtc.AddDays(1)) with
         {
@@ -140,12 +103,11 @@ public sealed class SwingCatalystAndPreflightTests
         var backtestRequest = StrategyDecisionRequestAssembler.Create(
             runtimeBacktest, "ACME", barsByTf, snapsByTf, [historicalEarnings], decisionTimeUtc,
             discovery, eligible, eligible, StrategyCandidateState.DataWarming, 0, setupKey,
-            decisionTimeUtc, decisionTimeUtc.AddDays(1), 21, runId, sessionSchedules: schedules);
+            decisionTimeUtc, decisionTimeUtc.AddDays(1), 21, runId);
         var backtestDecision = kernel.Evaluate(backtestRequest);
 
         Assert.True(backtestDecision.IsTriggered, $"Expected triggered decision; got state={backtestDecision.State}, reason={backtestDecision.NoEntryReason}");
         Assert.Equal("long", backtestDecision.Direction);
-        Assert.Equal("earnings", backtestDecision.Signal!.MatchedCatalystCategory);
         using (var doc = JsonDocument.Parse(backtestDecision.CanonicalDecisionJson))
         {
             var catalystNode = doc.RootElement.GetProperty("semantic").GetProperty("catalysts")[0];
@@ -157,39 +119,15 @@ public sealed class SwingCatalystAndPreflightTests
         var liveRequest = StrategyDecisionRequestAssembler.Create(
             runtimeLive, "ACME", barsByTf, snapsByTf, [historicalEarnings], decisionTimeUtc,
             discovery, eligible, eligible, StrategyCandidateState.DataWarming, 0, setupKey,
-            decisionTimeUtc, decisionTimeUtc.AddDays(1), 21, runId, sessionSchedules: schedules);
+            decisionTimeUtc, decisionTimeUtc.AddDays(1), 21, runId);
         var liveDecision = kernel.Evaluate(liveRequest);
         Assert.False(liveDecision.IsTriggered);
-        Assert.Equal("tier1_catalyst_missing", liveDecision.NoEntryReason);
-
-        // Missing or empty 5m bars for a 5m-dependent daily strategy fail closed via DataWarming.
-        var emptyFiveMinRequest = StrategyDecisionRequestAssembler.Create(
-            runtimeBacktest, "ACME",
-            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = dailyBars, ["5m"] = Array.Empty<OhlcvBar>() },
-            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = dailySnaps, ["5m"] = Array.Empty<IndicatorSnapshot>() },
-            [historicalEarnings], decisionTimeUtc, discovery, eligible, eligible,
-            StrategyCandidateState.DataWarming, 0, setupKey, decisionTimeUtc, decisionTimeUtc.AddDays(1), 21, runId, sessionSchedules: schedules);
-        var emptyFiveMinDecision = kernel.Evaluate(emptyFiveMinRequest);
-        Assert.False(emptyFiveMinDecision.IsTriggered);
-        Assert.Equal(StrategyCandidateState.DataWarming, emptyFiveMinDecision.State);
-        Assert.Equal("market_state_not_warm", emptyFiveMinDecision.NoEntryReason);
-
-        var absentFiveMinRequest = StrategyDecisionRequestAssembler.Create(
-            runtimeBacktest, "ACME",
-            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = dailyBars },
-            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = dailySnaps },
-            [historicalEarnings], decisionTimeUtc, discovery, eligible, eligible,
-            StrategyCandidateState.DataWarming, 0, setupKey, decisionTimeUtc, decisionTimeUtc.AddDays(1), 21, runId, sessionSchedules: schedules);
-        var absentFiveMinDecision = kernel.Evaluate(absentFiveMinRequest);
-        Assert.False(absentFiveMinDecision.IsTriggered);
-        Assert.Equal(StrategyCandidateState.DataWarming, absentFiveMinDecision.State);
-        Assert.Equal("market_state_not_warm", absentFiveMinDecision.NoEntryReason);
+        Assert.StartsWith("positive_news_required", liveDecision.NoEntryReason, StringComparison.Ordinal);
     }
 
     /// <summary>
     /// Verifies ResearchScreenSources binds 5m datasets collected for eligible.csv, WorkflowRunConfiguration and
-    /// PreparedMarketDataService refuse missing 5m datasets upfront for DailyRthFiveMinuteV1 and 5m-dependent daily
-    /// strategies, and BasicStrategyEvaluator fails closed on missing Tier-1 catalyst labels.
+    /// PreparedMarketDataService refuse missing 5m datasets upfront for DailyRthFiveMinuteV1.
     /// </summary>
     [Fact]
     public async Task ResearchScreenSources_BindsEligibleFiveMinuteDatasetsAndPreFlightGuardsRefuseMissing5m()
@@ -222,14 +160,12 @@ public sealed class SwingCatalystAndPreflightTests
         var reader = new SimpleYamlReader();
         var bollingerPath = Path.Combine(Root, "configs", "backtest", "strategies", "bollinger-squeeze-breakout.bt-v1.2-3r.yaml");
         var ema21 = reader.ReadStrategy(Path.Combine(Root, "configs", "backtest", "strategies", "ema21-trend-pullback.bt-v3.1.yaml"));
-        var fiveMinuteDailyStrategy = BuildReceiptDelayCatalystDefinition(ema21);
 
-        // WorkflowRunConfiguration pre-flight guard refuses missing 5m datasets for DailyRthFiveMinuteV1 or 5m-dependent daily setups.
+        // WorkflowRunConfiguration pre-flight guard refuses missing 5m datasets for DailyRthFiveMinuteV1.
         Assert.Throws<InvalidOperationException>(() =>
-            WorkflowRunConfiguration.RequireFiveMinuteBarsForDailyStrategies(withoutFive, [fiveMinuteDailyStrategy], null));
-        Assert.Throws<InvalidOperationException>(() =>
-            WorkflowRunConfiguration.RequireFiveMinuteBarsForDailyStrategies(withoutFive, [], ExecutionReplayPolicy.DailyRthFiveMinuteV1));
-        WorkflowRunConfiguration.RequireFiveMinuteBarsForDailyStrategies(withFive, [fiveMinuteDailyStrategy], ExecutionReplayPolicy.DailyRthFiveMinuteV1);
+            WorkflowRunConfiguration.RequireFiveMinuteBarsForReplay(withoutFive, ExecutionReplayPolicy.DailyRthFiveMinuteV1));
+        WorkflowRunConfiguration.RequireFiveMinuteBarsForReplay(withoutFive, null);
+        WorkflowRunConfiguration.RequireFiveMinuteBarsForReplay(withFive, ExecutionReplayPolicy.DailyRthFiveMinuteV1);
 
         // PreparedMarketDataService pre-flight guard refuses evidence_catalog runs with DailyRthFiveMinuteV1 and no 5m datasets.
         var baseProfile = reader.ReadBacktestRun(Path.Combine(Root, "configs", "backtest", "swing-backtest-profile.yaml"));
@@ -261,35 +197,13 @@ public sealed class SwingCatalystAndPreflightTests
         var preparedError = Assert.Throws<InvalidOperationException>(() => preparedService.ValidateRequest(
             new PreparedMarketDataRequest(
                 1, "test-no-5m", new DateTimeOffset(2026, 7, 1, 0, 0, 0, TimeSpan.Zero),
-                [new PreparedMarketDataBook("book-1", runWithout5m, [fiveMinuteDailyStrategy])])));
+                [new PreparedMarketDataBook("book-1", runWithout5m, [ema21])])));
         Assert.Contains("five_minute_datasets", preparedError.Message, StringComparison.Ordinal);
-
-        // BasicStrategyEvaluator fails closed even if a signal omits both MatchedCatalystCategory and RejectionDetail.
-        var momentumWithTier1 = fiveMinuteDailyStrategy with
-        {
-            EntryRules = fiveMinuteDailyStrategy.EntryRules with
-            {
-                SetupType = "momentum",
-                OpeningRangeMinutes = 0,
-                MinOpeningRelativeVolume = null,
-                RequireDailyCloseAboveOpeningRangeHigh = false,
-                RequireDailyCloseAboveSessionVwap = false,
-                MinGapUpAtr = null,
-                MinAverageRangePct = null,
-                MinAverageDollarVolume = null
-            }
-        };
-        var blankSignal = new TradeSignal(
-            "ACME", new DateTimeOffset(2026, 6, 21, 4, 0, 0, TimeSpan.Zero), "1d",
-            107m, 500_000m, 55m, 2m,
-            true, false, false, false, false, false, false, false,
-            true, true, true, null, true, true, true);
-        Assert.Equal("tier1_catalyst_missing", new BasicStrategyEvaluator().GetLongEntryRejection(momentumWithTier1, blankSignal, 1.0m));
     }
 
     /// <summary>
     /// Verifies ResolveCatalystLoadStart clamps 400-day candle warmup dataStart to windowStart - 96h for standard
-    /// news lookbacks, honors larger configured lookbacks (+24h slack) and previous-session-close windows, and safely
+    /// news lookbacks, honors larger configured lookbacks (+24h slack), and safely
     /// handles boundary/extreme inputs without underflow or overflow.
     /// </summary>
     [Fact]
@@ -302,15 +216,15 @@ public sealed class SwingCatalystAndPreflightTests
         };
         var ema21 = reader.ReadStrategy(Path.Combine(Root, "configs/backtest/strategies/ema21-trend-pullback.bt-v3.1.yaml"));
         var rubberBand = reader.ReadStrategy(Path.Combine(Root, "configs/backtest/strategies/rubber-band-reclaim.bt-v2.yaml"));
-        var tier1News = BuildReceiptDelayCatalystDefinition(ema21);
+        var requiredNews = BuildReceiptDelayCatalystDefinition(ema21);
 
         var windowStart = new DateTimeOffset(2026, 5, 1, 4, 0, 0, TimeSpan.Zero);
         var dataStart = windowStart.AddDays(-400);
 
-        // 18h Tier-1 news (+5m delay) and 48h fresh-news veto both clamp to the 96h floor (72h attachment + 24h slack).
-        Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(baseRun, [tier1News], dataStart, windowStart));
+        // 18h required news (+5m delay) and 48h fresh-news veto both clamp to the 96h floor (72h attachment + 24h slack).
+        Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(baseRun, [requiredNews], dataStart, windowStart));
         Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(baseRun, [rubberBand], dataStart, windowStart));
-        Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(baseRun, [tier1News, rubberBand], dataStart, windowStart));
+        Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(baseRun, [requiredNews, rubberBand], dataStart, windowStart));
 
         // Unused MaxNewsAgeHours (when UsesMaxNewsAge == false) must not widen the load window past VetoFreshNewsHours / 96h floor.
         var unusedMaxNewsAge = rubberBand with
@@ -325,52 +239,37 @@ public sealed class SwingCatalystAndPreflightTests
         Assert.Equal(windowStart.AddHours(-144), BacktestRunner.ResolveCatalystLoadStart(baseRun, [longFreshVeto], dataStart, windowStart));
 
         // Larger active MaxNewsAgeHours (plus 24h slack and receipt delay) extends the load window.
-        var longPositiveNews = tier1News with
+        var longPositiveNews = requiredNews with
         {
-            EntryRules = tier1News.EntryRules with { RequirePositiveNews = true, MaxNewsAgeHours = 96m, CatalystReceiptDelayMinutes = 30 }
+            EntryRules = requiredNews.EntryRules with { RequirePositiveNews = true, MaxNewsAgeHours = 96m, CatalystReceiptDelayMinutes = 30 }
         };
         Assert.Equal(windowStart.AddHours(-120.5), BacktestRunner.ResolveCatalystLoadStart(baseRun, [longPositiveNews], dataStart, windowStart));
 
         // Larger MaxCatalystConfirmationBars ((bars * 96h) + 24h slack) extends the load window.
-        var singleBarCatalyst = tier1News with { EntryRules = tier1News.EntryRules with { MaxCatalystConfirmationBars = 1 } };
+        var singleBarCatalyst = requiredNews with { EntryRules = requiredNews.EntryRules with { MaxCatalystConfirmationBars = 1 } };
         Assert.Equal(windowStart.AddHours(-120), BacktestRunner.ResolveCatalystLoadStart(baseRun, [singleBarCatalyst], dataStart, windowStart));
-        var multiBarCatalyst = tier1News with { EntryRules = tier1News.EntryRules with { MaxCatalystConfirmationBars = 3 } };
+        var multiBarCatalyst = requiredNews with { EntryRules = requiredNews.EntryRules with { MaxCatalystConfirmationBars = 3 } };
         Assert.Equal(windowStart.AddHours(-312), BacktestRunner.ResolveCatalystLoadStart(baseRun, [multiBarCatalyst], dataStart, windowStart));
 
         // Larger run.News.VetoTtlMinutes extends the load window (+24h slack).
         var longVetoTtlRun = baseRun with { News = baseRun.News with { VetoTtlMinutes = 6000 } };
-        Assert.Equal(windowStart.AddHours(-124), BacktestRunner.ResolveCatalystLoadStart(longVetoTtlRun, [tier1News], dataStart, windowStart));
+        Assert.Equal(windowStart.AddHours(-124), BacktestRunner.ResolveCatalystLoadStart(longVetoTtlRun, [requiredNews], dataStart, windowStart));
 
         // Never returns earlier than dataStart even when dataStart is within 96h of windowStart.
         var shortWarmupStart = windowStart.AddHours(-24);
-        Assert.Equal(shortWarmupStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [tier1News], shortWarmupStart, windowStart));
+        Assert.Equal(shortWarmupStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [requiredNews], shortWarmupStart, windowStart));
 
         // Boundary and extreme inputs return safely without throwing.
         Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(baseRun, [], dataStart, windowStart));
         var negativeVetoTtlRun = baseRun with { News = baseRun.News with { VetoTtlMinutes = -60 } };
-        Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(negativeVetoTtlRun, [tier1News], dataStart, windowStart));
+        Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(negativeVetoTtlRun, [requiredNews], dataStart, windowStart));
         var hugeVetoTtlRun = baseRun with { News = baseRun.News with { VetoTtlMinutes = int.MaxValue } };
-        Assert.Equal(dataStart, BacktestRunner.ResolveCatalystLoadStart(hugeVetoTtlRun, [tier1News], dataStart, windowStart));
-        var hugeConfirmBars = tier1News with { EntryRules = tier1News.EntryRules with { MaxCatalystConfirmationBars = int.MaxValue } };
+        Assert.Equal(dataStart, BacktestRunner.ResolveCatalystLoadStart(hugeVetoTtlRun, [requiredNews], dataStart, windowStart));
+        var hugeConfirmBars = requiredNews with { EntryRules = requiredNews.EntryRules with { MaxCatalystConfirmationBars = int.MaxValue } };
         Assert.Equal(dataStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [hugeConfirmBars], dataStart, windowStart));
-        Assert.Equal(windowStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [tier1News], windowStart, windowStart));
+        Assert.Equal(windowStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [requiredNews], windowStart, windowStart));
         var invertedDataStart = windowStart.AddDays(5);
-        Assert.Equal(invertedDataStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [tier1News], invertedDataStart, windowStart));
-
-        // Previous-session-close news window uses shared 120h lookback + delay in backtests and 144h + delay on Desk.
-        var prevSessionCloseLong = tier1News with
-        {
-            EntryRules = tier1News.EntryRules with { UsePreviousSessionCloseNewsWindow = true }
-        };
-        var expectedBacktestLookbackHours = StrategySubscriptionPlan.PreviousSessionCloseLookbackHours + (5d / 60d);
-        var expectedDeskLookbackHours =
-            (decimal)(StrategySubscriptionPlan.PreviousSessionCloseLookbackHours +
-                      StrategySubscriptionPlan.PreviousSessionCloseIntradayCutoffSlackHours) + (5m / 60m);
-        var prevSessionLoadStart = BacktestRunner.ResolveCatalystLoadStart(baseRun, [prevSessionCloseLong], dataStart, windowStart);
-        Assert.Equal(windowStart.AddHours(-expectedBacktestLookbackHours), prevSessionLoadStart);
-        Assert.True(prevSessionLoadStart >= new DateTimeOffset(2026, 4, 26, 0, 0, 0, TimeSpan.Zero));
-        Assert.Equal(TimeSpan.FromHours(expectedBacktestLookbackHours), StrategySubscriptionPlan.ResolveFeatureSet(prevSessionCloseLong).MaxCatalystLookback);
-        Assert.Equal(expectedDeskLookbackHours, StrategyCapabilityInspector.RequiredNewsLookbackHours(prevSessionCloseLong));
+        Assert.Equal(invertedDataStart, BacktestRunner.ResolveCatalystLoadStart(baseRun, [requiredNews], invertedDataStart, windowStart));
     }
 
     /// <summary>
@@ -528,14 +427,14 @@ public sealed class SwingCatalystAndPreflightTests
         }
     }
 
-    // Derives an in-memory Tier-1 catalyst + 30m opening-range daily definition preserving ema21@3.1.0's +5m receipt delay.
+    // Derives an in-memory daily definition that requires good news of the last 18 hours, preserving ema21@3.1.0's +5m receipt delay.
     private static StrategyDefinition BuildReceiptDelayCatalystDefinition(StrategyDefinition ema21V31) => ema21V31 with
     {
         Regime = null,
         Research = null,
         EntryRules = ema21V31.EntryRules with
         {
-            SetupType = "news_orb_swing",
+            SetupType = "momentum",
             MinVolumeSpike = 0m,
             VolumeConfirmationMode = "none",
             MinEntryRsi = 0m,
@@ -558,13 +457,7 @@ public sealed class SwingCatalystAndPreflightTests
             RequirePositiveNews = true,
             MinNewsSentiment = 0.20m,
             MaxNewsAgeHours = 18m,
-            AllowedCatalystCategories = "earnings",
-            CatalystReceiptDelayMinutes = 5,
-            OpeningRangeMinutes = 30,
-            MinOpeningRelativeVolume = 1.5m,
-            RequireDailyCloseAboveOpeningRangeHigh = true,
-            RequireDailyCloseAboveSessionVwap = true,
-            MinGapUpAtr = 0.5m
+            CatalystReceiptDelayMinutes = 5
         }
     };
 
@@ -656,30 +549,6 @@ public sealed class SwingCatalystAndPreflightTests
             return Task.FromResult<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>>(slice);
         }
     }
-
-    // Builds the six consecutive 5-minute opening bars (09:30..09:55 NY) for a session date.
-    private static OhlcvBar[] BuildOpeningSixBars(
-        DateOnly date,
-        TimeZoneInfo ny,
-        decimal open,
-        decimal high,
-        decimal low,
-        decimal close,
-        decimal perBarVolume) =>
-        Enumerable.Range(0, 6)
-            .Select(slot => FiveMinuteBar(ToUtc(date, new TimeOnly(9, 30).AddMinutes(slot * 5), ny), open, high, low, close, perBarVolume))
-            .ToArray();
-
-    // Builds a single 5-minute OHLCV bar with optional KnownAtUtc receipt timestamp.
-    private static OhlcvBar FiveMinuteBar(
-        DateTimeOffset timestampUtc,
-        decimal open,
-        decimal high,
-        decimal low,
-        decimal close,
-        decimal volume,
-        DateTimeOffset? knownAtUtc = null) => new(
-        "ACME", timestampUtc, "5m", open, high, low, close, volume, KnownAtUtc: knownAtUtc);
 
     // Builds a single completed daily OHLCV bar anchored at midnight NY for the given session date.
     private static OhlcvBar DailyBar(

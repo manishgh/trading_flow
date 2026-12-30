@@ -24,7 +24,6 @@ public static class StrategyDecisionRequestAssembler
 {
     // Retain at least 45 calendar days (~30+ trading sessions) of auxiliary 5m bars so daily News ORB baselines
     // survive extended-hours feeds (~192 bars/session), holidays, and skipped incomplete opening sessions.
-    private const int DailyAuxiliaryFiveMinuteLookbackDays = 45;
     private static readonly ConditionalWeakTable<CatalystEvent, MemoizedCatalystSnapshot> CatalystSnapshotMemo = new();
     private static long catalystHashComputations;
 
@@ -52,7 +51,6 @@ public static class StrategyDecisionRequestAssembler
         DrawdownDecisionContext? drawdownContext = null,
         HistoricalNewsPresenceContext? historicalNewsPresence = null,
         IntradayBreakoutContext? previousSessionContext = null,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null,
         IReadOnlyDictionary<string, int>? totalCompletedBarsByTimeframe = null,
         int? maxBarsPerTimeframe = null,
         TimeSpan? maxCatalystLookback = null,
@@ -88,9 +86,6 @@ public static class StrategyDecisionRequestAssembler
         if (runtimeStrategy.Definition.EntryRules.MinAverageRangePct is not null ||
             runtimeStrategy.Definition.EntryRules.MinAverageDollarVolume is not null)
             requiredWarmupBars = Math.Max(requiredWarmupBars, 20);
-        // Daily opening-range volume baseline needs 20 prior sessions plus the signal session (matching LongestIndicatorLookback).
-        if (runtimeStrategy.Definition.EntryRules.OpeningRangeMinutes > 0)
-            requiredWarmupBars = Math.Max(requiredWarmupBars, 21);
         // ORB needs its three completed five-minute range bars; its twenty-session volume qualification remains in the shared evaluator.
         if (runtimeStrategy.Definition.EntryRules.OpeningRangeBreakout is not null)
             requiredWarmupBars = Math.Max(requiredWarmupBars, 3);
@@ -110,37 +105,8 @@ public static class StrategyDecisionRequestAssembler
 
         foreach (var timeframe in requiredTimeframes)
         {
-            // Auxiliary 5m bars on a daily strategy supply sub-session opening-range confirmation without allocating
-            // 5m IndicatorSnapshots; when absent on early backtest days, treat as empty so counts["5m"] = 0 fails closed.
-            var isDailyAuxiliaryFiveMinute =
-                runtimeStrategy.Definition.EntryRules.OpeningRangeMinutes > 0 &&
-                runtimeStrategy.Definition.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase) &&
-                timeframe.Equals("5m", StringComparison.OrdinalIgnoreCase);
             var hasBars = barsByTimeframe.TryGetValue(timeframe, out var sourceBars);
             var duration = TimeframeParser.Parse(timeframe);
-            if (isDailyAuxiliaryFiveMinute)
-            {
-                // When bounded slicing is enabled, anchor at min(latestDailyBar.Timestamp, asOfUtc) - 45 calendar days so
-                // delayed daily KnownAtUtc, extended-hours bars (~192/day), and skipped incomplete sessions do not truncate baselines.
-                DateTimeOffset? auxiliaryMinTimestampUtc = null;
-                if (maxBarsPerTimeframe is not null)
-                {
-                    var dailyAnchorUtc = barsByTimeframe.TryGetValue("1d", out var dailyBars) && dailyBars.Count > 0
-                        ? ResolveLatestCompletedTimestampOrDefault(dailyBars, TimeSpan.FromDays(1), asOfUtc)
-                        : asOfUtc;
-                    auxiliaryMinTimestampUtc = (dailyAnchorUtc < asOfUtc ? dailyAnchorUtc : asOfUtc)
-                        .AddDays(-DailyAuxiliaryFiveMinuteLookbackDays);
-                }
-                var (completedFiveMinuteBars, slicedCount) = hasBars
-                    ? SliceCompletedBarsFastOrFallback(sourceBars!, duration, asOfUtc, auxiliaryMinTimestampUtc)
-                    : (ImmutableArray<OhlcvBar>.Empty, 0);
-                bars[timeframe] = completedFiveMinuteBars;
-                snapshots[timeframe] = ImmutableArray<IndicatorSnapshot>.Empty;
-                counts[timeframe] = ResolveTotalCompletedCount(timeframe, slicedCount, totalCompletedBarsByTimeframe);
-                warmups[timeframe] = Math.Max(2, runtimeStrategy.Definition.EntryRules.OpeningRangeMinutes / 5);
-                continue;
-            }
-
             var hasSnapshots = snapshotsByTimeframe.TryGetValue(timeframe, out var sourceSnapshots);
             if (!hasBars || !hasSnapshots)
             {
@@ -220,10 +186,6 @@ public static class StrategyDecisionRequestAssembler
             historicalNewsPresence,
             runtimeStrategy.SelectionMode,
             previousSessionContext,
-            SessionSchedules: (runtimeStrategy.Definition.EntryRules.OpeningRangeMinutes > 0 ||
-                runtimeStrategy.Definition.EntryRules.UsePreviousSessionCloseNewsWindow) && sessionSchedules is not null
-                ? sessionSchedules.ToImmutableDictionary()
-                : null,
             EarningsContext: earningsContext);
     }
 
@@ -247,164 +209,6 @@ public static class StrategyDecisionRequestAssembler
         }
 
         return declaredTotal;
-    }
-
-    // Fast path for already-ordered bar-only auxiliary series (e.g. 5m bars on daily ORB strategies without 5m snapshots),
-    // falling back to full causal LINQ filtering and sorting when bars are unordered or contain delayed KnownAtUtc receipts.
-    private static (ImmutableArray<OhlcvBar> Bars, int TotalCompletedCount) SliceCompletedBarsFastOrFallback(
-        IReadOnlyList<OhlcvBar> sourceBars,
-        TimeSpan duration,
-        DateTimeOffset asOfUtc,
-        DateTimeOffset? minTimestampUtc)
-    {
-        if (TrySliceCompletedBarsPrefixFast(sourceBars, duration, asOfUtc, minTimestampUtc, out var fastBars, out var totalCount))
-        {
-            return (fastBars, totalCount);
-        }
-
-        var full = sourceBars
-            .Where(bar => bar.Timestamp.Add(duration) <= asOfUtc &&
-                (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOfUtc))
-            .OrderBy(bar => bar.Timestamp)
-            .ToArray();
-        return (TakeFromTimestamp(full, minTimestampUtc), full.Length);
-    }
-
-    // Binary-searches the completed prefix in O(log N), verifies monotonic timestamps and causal KnownAtUtc receipts across
-    // the entire completed prefix, and copies only bars at or after minTimestampUtc while reporting the full completed count.
-    private static bool TrySliceCompletedBarsPrefixFast(
-        IReadOnlyList<OhlcvBar> sourceBars,
-        TimeSpan duration,
-        DateTimeOffset asOfUtc,
-        DateTimeOffset? minTimestampUtc,
-        out ImmutableArray<OhlcvBar> completedBars,
-        out int totalCompletedCount)
-    {
-        completedBars = default;
-        totalCompletedCount = 0;
-        var count = sourceBars.Count;
-        if (count == 0)
-        {
-            completedBars = ImmutableArray<OhlcvBar>.Empty;
-            return true;
-        }
-
-        var lo = 0;
-        var hi = count - 1;
-        var prefixLength = 0;
-        while (lo <= hi)
-        {
-            var mid = lo + ((hi - lo) >> 1);
-            if (sourceBars[mid].Timestamp.Add(duration) <= asOfUtc)
-            {
-                prefixLength = mid + 1;
-                lo = mid + 1;
-            }
-            else
-            {
-                hi = mid - 1;
-            }
-        }
-
-        var suffixPrev = prefixLength > 0 ? sourceBars[prefixLength - 1].Timestamp : DateTimeOffset.MinValue;
-        // Canonical disk series already guarantee strict source ordering; do not reread their future suffix per decision.
-        for (var i = prefixLength; sourceBars is not IWindowedCandleSeries && i < count; i++)
-        {
-            var barTs = sourceBars[i].Timestamp;
-            if (barTs <= suffixPrev || barTs.Add(duration) <= asOfUtc)
-            {
-                return false;
-            }
-
-            suffixPrev = barTs;
-        }
-
-        if (prefixLength == 0)
-        {
-            completedBars = ImmutableArray<OhlcvBar>.Empty;
-            return true;
-        }
-
-        var startIndex = 0;
-        if (minTimestampUtc is { } minTs)
-        {
-            var tLo = 0;
-            var tHi = prefixLength - 1;
-            startIndex = prefixLength;
-            while (tLo <= tHi)
-            {
-                var mid = tLo + ((tHi - tLo) >> 1);
-                if (sourceBars[mid].Timestamp >= minTs)
-                {
-                    startIndex = mid;
-                    tHi = mid - 1;
-                }
-                else
-                {
-                    tLo = mid + 1;
-                }
-            }
-        }
-
-        // Canonical disk-backed availability series precompute the monotonic running max of max(barEnd, KnownAtUtc) in O(1);
-        // when AvailabilityClocks[startIndex - 1] <= asOfUtc, every bar in [0..startIndex-1] is strictly ordered and causal.
-        var previousTimestamp = DateTimeOffset.MinValue;
-        var prefixProvenCausal = startIndex > 0 &&
-            sourceBars is IWindowedCandleSeries &&
-            sourceBars is ICandleAvailabilitySeries availability &&
-            availability.AvailabilityClocks[startIndex - 1] <= asOfUtc;
-        if (!prefixProvenCausal)
-        {
-            for (var i = 0; i < startIndex; i++)
-            {
-                var bar = sourceBars[i];
-                if (bar.Timestamp <= previousTimestamp ||
-                    bar.Timestamp.Add(duration) > asOfUtc ||
-                    (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
-                {
-                    return false;
-                }
-
-                previousTimestamp = bar.Timestamp;
-            }
-        }
-        else
-        {
-            previousTimestamp = sourceBars[startIndex - 1].Timestamp;
-        }
-
-        var sliceLength = prefixLength - startIndex;
-        var barBuilder = ImmutableArray.CreateBuilder<OhlcvBar>(sliceLength);
-        for (var i = startIndex; i < prefixLength; i++)
-        {
-            var bar = sourceBars[i];
-            if (bar.Timestamp <= previousTimestamp ||
-                bar.Timestamp.Add(duration) > asOfUtc ||
-                (bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc))
-            {
-                return false;
-            }
-
-            barBuilder.Add(bar);
-            previousTimestamp = bar.Timestamp;
-        }
-
-        completedBars = barBuilder.MoveToImmutable();
-        totalCompletedCount = prefixLength;
-        return true;
-    }
-
-    // Copies bars at or after minTimestampUtc from an already-ordered array for the fallback path.
-    private static ImmutableArray<OhlcvBar> TakeFromTimestamp(OhlcvBar[] bars, DateTimeOffset? minTimestampUtc)
-    {
-        if (bars.Length == 0) return ImmutableArray<OhlcvBar>.Empty;
-        if (minTimestampUtc is not { } minTs) return [.. bars];
-        var start = 0;
-        while (start < bars.Length && bars[start].Timestamp < minTs) start++;
-        if (start >= bars.Length) return ImmutableArray<OhlcvBar>.Empty;
-        var builder = ImmutableArray.CreateBuilder<OhlcvBar>(bars.Length - start);
-        for (var i = start; i < bars.Length; i++) builder.Add(bars[i]);
-        return builder.MoveToImmutable();
     }
 
     // Fast path for already-ordered, timestamp-aligned bar/snapshot series (avoiding O(M log M) LINQ sorting and
@@ -788,24 +592,6 @@ public static class StrategyDecisionRequestAssembler
         return executionSnapshots[localIndex];
     }
 
-    // Finds the latest completed bar timestamp at or before asOfUtc to anchor auxiliary lookback windows without future leakage.
-    private static DateTimeOffset ResolveLatestCompletedTimestampOrDefault(
-        IReadOnlyList<OhlcvBar> bars,
-        TimeSpan duration,
-        DateTimeOffset asOfUtc)
-    {
-        for (var i = bars.Count - 1; i >= 0; i--)
-        {
-            var bar = bars[i];
-            if (bar.Timestamp.Add(duration) <= asOfUtc && (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOfUtc))
-            {
-                return bar.Timestamp.ToUniversalTime();
-            }
-        }
-
-        return asOfUtc;
-    }
-
     public static Guid CreateDeterministicId(object value)
     {
         var hash = SHA256.HashData(EvidenceCanonicalJson.SerializeToUtf8Bytes(value));
@@ -1049,32 +835,8 @@ public static class StrategyDecisionRequestAssembler
         public StrategyCatalystSnapshot? Snapshot { get; } = snapshot;
     }
 
-    /// <summary>Returns exactly the setup, execution, enabled confluence, and daily sub-session confirmation timeframes consumed by the shared decision kernel.</summary>
+    /// <summary>Returns exactly the setup, execution and enabled confluence timeframes consumed by the shared decision kernel.</summary>
     public static string[] ResolveRequiredTimeframes(StrategyDefinition strategy)
-    {
-        var timeframes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            strategy.Timeframe,
-            strategy.Execution.Timeframe
-        };
-        if (strategy.Confluence.Enabled)
-        {
-            timeframes.Add(strategy.Confluence.Timeframe);
-        }
-
-        if (strategy.EntryRules.OpeningRangeMinutes > 0)
-        {
-            timeframes.Add("5m");
-        }
-
-        return timeframes.OrderBy(TimeframeParser.Parse).ToArray();
-    }
-
-    /// <summary>
-    /// Returns only the timeframes whose <see cref="IndicatorSnapshot"/> series are required by <paramref name="strategy"/>
-    /// (setup, execution, and enabled confluence), excluding bar-only auxiliary timeframes such as daily 5-minute ORB bars.
-    /// </summary>
-    public static string[] ResolveIndicatorTimeframes(StrategyDefinition strategy)
     {
         var timeframes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {

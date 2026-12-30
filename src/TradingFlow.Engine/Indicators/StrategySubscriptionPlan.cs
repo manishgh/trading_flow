@@ -54,19 +54,6 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
 {
     private const string DefaultDerivedIndicatorProfileVersion = "1.0.0";
 
-    /// <summary>
-    /// Shared catalyst lookback hours for <c>use_previous_session_close_news_window</c>: 96h covering a 3-day holiday
-    /// weekend plus 24h daily-bar alignment slack (= 120h). Wall-clock-anchored Desk callers add
-    /// <see cref="PreviousSessionCloseIntradayCutoffSlackHours"/> on top.
-    /// </summary>
-    public const double PreviousSessionCloseLookbackHours = 120d;
-
-    /// <summary>
-    /// Additional 24h intraday cutoff slack for wall-clock-anchored callers (e.g., Desk evidence loading evaluating
-    /// Wednesday afternoon after a Friday 13:00 early close and 3-day holiday weekend).
-    /// </summary>
-    public const double PreviousSessionCloseIntradayCutoffSlackHours = 24d;
-
     // Resolve each strategy without using a family name; execution mode decides when the resulting subscriptions are consumed.
     public static StrategySubscriptionPlan Create(IReadOnlyCollection<StrategyDefinition> strategies,
         int indicatorWarmupBars = 260, MarketEvidenceOperationalRules? operationalRules = null,
@@ -255,7 +242,6 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         var samples = strategy.Dependencies?.RelativeVolumeMinimumValidSamples ?? MarketEvidenceProfile.DefaultMinimumValidSamples;
         var timeframes = new List<string> { strategy.Timeframe, strategy.Execution.Timeframe };
         if (strategy.Confluence.Enabled) timeframes.Add(strategy.Confluence.Timeframe);
-        if (strategy.EntryRules.OpeningRangeMinutes > 0) timeframes.Add("5m");
         if (strategy.EntryRules.RequirePriceAboveEma5_65m) timeframes.Add("65m");
         if (strategy.EntryRules.OpeningRangeBreakout is { ExitAtSessionClose: true } || strategy.EntryRules.RequirePriceAboveSma50Daily || strategy.EntryRules.RequirePriceAboveSma200Daily ||
             strategy.Regime is { IsActive: true }) timeframes.Add("1d");
@@ -491,25 +477,12 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
     {
         var rules = strategy.EntryRules;
         var hours = 0d;
-        var delayHours = Math.Max(0, rules.CatalystReceiptDelayMinutes ?? 0) / 60d;
-        if (rules.AllowedCatalystCategories is not null)
-        {
-            // Cover openingRangeEndUtc - MaxNewsAgeHours relative to daily bar end plus conservative receipt delay.
-            hours = Math.Max(hours, (double)rules.MaxNewsAgeHours + 24d + delayHours);
-        }
-        if (rules.UsePreviousSessionCloseNewsWindow)
-        {
-            // Cover weekend and 3-day holiday spans (up to 96h) plus 24h daily-bar slack (= 120h) and receipt delay so
-            // Friday AMC releases are always retained on Monday or post-holiday Tuesday windows.
-            hours = Math.Max(hours, PreviousSessionCloseLookbackHours + delayHours);
-        }
         if (rules.VetoFreshNewsHours is { } vetoFreshHours)
         {
             // Preserve the configured fresh-news veto window, HistoricalCatalystView's 3-day attachment window, plus 24h daily-bar slack.
             hours = Math.Max(hours, Math.Max((double)vetoFreshHours, 72d) + 24d);
         }
-        if (rules.RequirePositiveNews || rules.VetoNewsSentimentBelow is not null ||
-            rules.VetoShortNewsSentimentAtOrAbove is not null || rules.MaxCatalystConfirmationBars is not null)
+        if (rules.RequirePositiveNews || rules.VetoNewsSentimentBelow is not null || rules.MaxCatalystConfirmationBars is not null)
         {
             hours = Math.Max(hours, Math.Max((double)rules.MaxNewsAgeHours, 72d) + 24d);
         }

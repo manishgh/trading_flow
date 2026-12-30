@@ -176,7 +176,7 @@ public sealed class TechnicalExecutionEngine
     }
 
     // Scans catalysts strictly inside (entryTimestampUtc, decisionUtc] within the configured lookback window for adverse FinBERT sentiment.
-    // Enforces TierOneCatalystEvaluator.EffectiveAvailableAtUtc (including UpdatedAt and ReceivedAt/DecisionAvailableAt) so live/paper
+    // Enforces CatalystAvailability.EffectiveAvailableAtUtc (including UpdatedAt and ReceivedAt/DecisionAvailableAt) so live/paper
     // never leaks unreceived/unrevised stories while historical backtests honor their explicit frozen receipt-delay assumption.
     private static bool HasFreshPostEntryAdverseCatalyst(
         ExitRules exitRules,
@@ -209,7 +209,7 @@ public sealed class TechnicalExecutionEngine
                 continue;
             }
 
-            var availableUtc = TradingFlow.Engine.Catalysts.TierOneCatalystEvaluator.EffectiveAvailableAtUtc(
+            var availableUtc = TradingFlow.Engine.Catalysts.CatalystAvailability.EffectiveAvailableAtUtc(
                 catalyst,
                 receiptDelayMinutes,
                 ignoreObservedReceiptForHistoricalResearch);

@@ -62,7 +62,6 @@ public static class StrategyWarmupRequirements
             rules.PullbackLookbackBars > 0 ? checked(21 + rules.PullbackLookbackBars) : 0,
             rules.BollingerSqueezeLookbackBars > 0 ? checked(rules.BollingerSqueezeLookbackBars + 20) : 0,
             rules.EnableLowerBollingerStretch ? checked(20 + Math.Max(0, rules.ReversionStretchLookbackBars)) : 0,
-            rules.OpeningRangeMinutes > 0 ? 21 : 0,
             rules.VcpContraction is { } vcp ? checked(Math.Max(vcp.BaseLookbackBars, 50) + 1) : 0,
             rules.OneilBase is { } oneil ? oneil.RequiredHistoryBars : 0,
             strategy.Confluence.Enabled ? strategy.Confluence.EmaPeriod : 0,

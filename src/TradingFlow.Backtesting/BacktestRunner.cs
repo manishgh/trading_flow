@@ -629,7 +629,7 @@ public sealed partial class BacktestRunner(
         var totalTickerCount = run.Tickers.Count;
         var requiredTimeframes = ResolveRequiredTimeframes(strategies);
         var indicatorTimeframes = strategies
-            .SelectMany(StrategyDecisionRequestAssembler.ResolveIndicatorTimeframes)
+            .SelectMany(StrategyDecisionRequestAssembler.ResolveRequiredTimeframes)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(TimeframeParser.Parse)
             .ToArray();
@@ -1288,7 +1288,7 @@ public sealed partial class BacktestRunner(
              run.News.ProviderName.Equals("none", StringComparison.OrdinalIgnoreCase)))
         {
             throw new InvalidOperationException(
-                "A selected strategy declares strict news or catalyst rules (for example allowed_catalyst_categories, " +
+                "A selected strategy declares strict news or catalyst rules (for example " +
                 "veto_fresh_news_hours, require_positive_news, or exit_on_adverse_news_reversal), which require news.enabled: true and a configured news.provider.name.");
         }
 
@@ -1504,12 +1504,6 @@ public sealed partial class BacktestRunner(
             if (HistoricalNewsPresenceEvaluation.UsesMaxNewsAge(rules) && rules.MaxNewsAgeHours > 0m)
             {
                 lookbackHours = Math.Max(lookbackHours, (double)rules.MaxNewsAgeHours + DailyBarSlackHours + delayHours);
-            }
-
-            if (rules.UsePreviousSessionCloseNewsWindow)
-            {
-                // Include shared 120h lookback (96h 3-day holiday + 24h daily-bar slack) plus receipt delay so Friday AMC news is loaded on Monday/Tuesday windowStart.
-                lookbackHours = Math.Max(lookbackHours, StrategySubscriptionPlan.PreviousSessionCloseLookbackHours + delayHours);
             }
 
             if (rules.VetoFreshNewsHours is > 0m)
@@ -2047,7 +2041,6 @@ public sealed partial class BacktestRunner(
                         snapshot.Ticker, decisionTime, barsByTimeframe, "backtest", cancellationToken),
                     strategy.EntryRules.HistoricalNewsDiagnostic is not null && _historicalNewsProvider is not null
                         ? await _historicalNewsProvider.ResolveAsync(snapshot.Ticker, decisionTime, cancellationToken) : null,
-                    sessionSchedules: candidateSessionSchedules,
                     maxBarsPerTimeframe: maxBarsPerTimeframe,
                     earningsContext: earningsContext);
                 var persistedDecision = await candidateDecisions.EvaluateAsync(

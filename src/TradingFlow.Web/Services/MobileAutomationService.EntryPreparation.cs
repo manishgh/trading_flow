@@ -262,17 +262,6 @@ public sealed partial class MobileAutomationService
             regimeDecision.Vix is not { } vixReading
                 ? JsonSerializer.Serialize(new { eligible = regimeOn, strategy.Regime, regimeRejection })
                 : JsonSerializer.Serialize(new { eligible = regimeOn, strategy.Regime, regimeRejection, vix = vixReading, regimeDecision.RiskScale }));
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null;
-        if ((strategy.EntryRules.OpeningRangeMinutes > 0 || strategy.EntryRules.UsePreviousSessionCloseNewsWindow) &&
-            provider is IMarketSessionScheduleProvider scheduleProvider)
-        {
-            var earliestBarDate = DateOnly.FromDateTime(state.AllBars.Min(bar => bar.Timestamp).AddDays(-20).UtcDateTime);
-            var decisionDate = DateOnly.FromDateTime(decisionAtUtc.UtcDateTime).AddDays(1);
-            sessionSchedules = await scheduleProvider.LoadMarketSessionSchedulesAsync(
-                earliestBarDate,
-                decisionDate,
-                cancellationToken);
-        }
         var earningsContext = await ReadEarningsAsync(strategy, ticker, latest.Timestamp, decisionAtUtc, earnings, provider as IMarketSessionScheduleProvider, logger, cancellationToken);
         var setupKey = $"{strategy.StrategyId}:{latest.Timestamp.ToUniversalTime():O}";
         var request = StrategyDecisionRequestAssembler.Create(
@@ -292,7 +281,6 @@ public sealed partial class MobileAutomationService
             candidateExpiresAtUtc,
             runConfig.Engine.IndicatorWarmupBars,
             runContext.RunId,
-            sessionSchedules: sessionSchedules,
             earningsContext: earningsContext);
         var persisted = await candidateDecisions.EvaluateAsync(
             CreateProductionRun(runContext),

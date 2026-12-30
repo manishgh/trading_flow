@@ -50,9 +50,7 @@ public static class HistoricalNewsPresenceEvaluation
     public static bool HasStrictNewsRequirements(EntryRules rules) =>
         UsesMaxNewsAge(rules) ||
         rules.DrawdownQualification?.UsesEventContext == true ||
-        rules.VetoFreshNewsHours is not null ||
-        rules.UsePreviousSessionCloseNewsWindow ||
-        rules.VetoContradictoryGuidance;
+        rules.VetoFreshNewsHours is not null;
 
     /// <summary>
     /// True when <paramref name="strategy"/> requires strict news/catalyst evidence for either entry rules
@@ -63,8 +61,7 @@ public static class HistoricalNewsPresenceEvaluation
         strategy.ExitRules.ExitOnAdverseNewsReversal;
 
     /// <summary>
-    /// True when <paramref name="rules"/> actively evaluates <see cref="EntryRules.MaxNewsAgeHours"/> (Tier-1 news,
-    /// positive/sentiment/move catalyst filters, receipt delay, or catalyst-based setup/anchor rules), as opposed to
+    /// True when <paramref name="rules"/> actively evaluates <see cref="EntryRules.MaxNewsAgeHours"/> (positive/sentiment/move catalyst filters, receipt delay, or catalyst-based setup/anchor rules), as opposed to
     /// leaving the field at its unused record default while only applying <see cref="EntryRules.VetoFreshNewsHours"/>
     /// or drawdown event context.
     /// </summary>
@@ -73,16 +70,12 @@ public static class HistoricalNewsPresenceEvaluation
         rules.MinNewsSentiment is not null ||
         rules.VetoNewsSentimentBelow is not null ||
         rules.MaxShortNewsSentiment is not null ||
-        rules.VetoShortNewsSentimentAtOrAbove is not null ||
         rules.MinCatalystPriceMovePct is not null ||
         rules.MaxCatalystPriceMovePct is not null ||
         rules.MinShortCatalystDropPct is not null ||
         rules.MaxCatalystConfirmationBars is not null ||
-        rules.AllowedCatalystCategories is not null ||
         rules.CatalystReceiptDelayMinutes is not null ||
         rules.SetupType.Equals("catalyst_drift", StringComparison.OrdinalIgnoreCase) ||
-        rules.SetupType.Equals("news_orb_swing", StringComparison.OrdinalIgnoreCase) ||
-        (rules.EnableShort && rules.ShortSetupType.Equals("news_orb_breakdown", StringComparison.OrdinalIgnoreCase)) ||
         rules.AnchoredVwapMode.Equals("catalyst", StringComparison.OrdinalIgnoreCase) ||
         rules.ShortAnchoredVwapMode.Equals("catalyst", StringComparison.OrdinalIgnoreCase) ||
         String.Equals(rules.AnchorType, "catalyst", StringComparison.OrdinalIgnoreCase);

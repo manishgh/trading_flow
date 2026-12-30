@@ -1216,8 +1216,6 @@ public sealed class Checkpoint1SystemGapsTests
         var evaluator = new BasicStrategyEvaluator();
         var baseShortStrategy = CreateShortStrategy(shortSetupType);
         var signalTime = new DateTimeOffset(2026, 2, 10, 21, 0, 0, TimeSpan.Zero);
-        var freshPositiveCatalyst = new CatalystEvent(
-            "TEST", signalTime.AddHours(-4), CatalystType.NewsReport, "Upbeat guidance", 0.65m);
         var stalePositiveCatalyst = new CatalystEvent(
             "TEST", signalTime.AddHours(-96), CatalystType.NewsReport, "Old upbeat guidance", 0.65m);
         var negativeCatalyst = new CatalystEvent(
@@ -1226,7 +1224,7 @@ public sealed class Checkpoint1SystemGapsTests
         var baseSignal = CreatePassingShortSignal(signalTime, catalyst: null, catalystAgeHours: null);
         Assert.Null(evaluator.GetShortEntryRejection(baseShortStrategy, baseSignal, 1.5m));
 
-        // 1. VetoFreshNewsHours rejects fresh catalyst regardless of sentiment.
+        // VetoFreshNewsHours rejects fresh catalyst regardless of sentiment.
         var freshVetoStrategy = baseShortStrategy with
         {
             EntryRules = baseShortStrategy.EntryRules with { VetoFreshNewsHours = 24m }
@@ -1239,33 +1237,6 @@ public sealed class Checkpoint1SystemGapsTests
         // Outside fresh window passes.
         var staleSignal = CreatePassingShortSignal(signalTime, stalePositiveCatalyst, catalystAgeHours: 96m);
         Assert.Null(evaluator.GetShortEntryRejection(freshVetoStrategy, staleSignal, 1.5m));
-
-        // 2. VetoShortNewsSentimentAtOrAbove rejects positive sentiment within MaxNewsAgeHours, allows negative or stale.
-        var sentimentVetoStrategy = baseShortStrategy with
-        {
-            EntryRules = baseShortStrategy.EntryRules with
-            {
-                VetoShortNewsSentimentAtOrAbove = 0.25m,
-                MaxNewsAgeHours = 48m
-            }
-        };
-        var posSignal = CreatePassingShortSignal(signalTime, freshPositiveCatalyst, catalystAgeHours: 4m);
-        var sentimentRejection = evaluator.GetShortEntryRejection(sentimentVetoStrategy, posSignal, 1.5m);
-        Assert.NotNull(sentimentRejection);
-        Assert.StartsWith("positive_news_sentiment_short_veto", sentimentRejection, StringComparison.Ordinal);
-        Assert.Null(evaluator.GetShortEntryRejection(sentimentVetoStrategy, freshNegSignal, 1.5m));
-        Assert.Null(evaluator.GetShortEntryRejection(sentimentVetoStrategy, staleSignal, 1.5m));
-
-        // 3. AllowedCatalystCategories rejects missing/disqualified Tier-1 catalyst, allows matched category.
-        var categoryStrategy = baseShortStrategy with
-        {
-            EntryRules = baseShortStrategy.EntryRules with { AllowedCatalystCategories = "earnings" }
-        };
-        Assert.Equal("tier1_catalyst_missing", evaluator.GetShortEntryRejection(categoryStrategy, baseSignal, 1.5m));
-        var rejectedCategorySignal = baseSignal with { CatalystCategoryRejectionDetail = "catalyst_category_not_allowed" };
-        Assert.Equal("catalyst_category_not_allowed", evaluator.GetShortEntryRejection(categoryStrategy, rejectedCategorySignal, 1.5m));
-        var matchedCategorySignal = baseSignal with { MatchedCatalystCategory = "earnings", CatalystCategoryRejectionDetail = null };
-        Assert.Null(evaluator.GetShortEntryRejection(categoryStrategy, matchedCategorySignal, 1.5m));
     }
 
     // -------------------------------------------------------------------------

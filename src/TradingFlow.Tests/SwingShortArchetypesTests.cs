@@ -478,11 +478,10 @@ public sealed class SwingShortArchetypesTests
     }
 
     [Fact]
-    public void ShortYamlValidation_RejectsShortOnlyFieldsOnLongStrategyAndOutOfRangeSentimentVeto()
+    public void ShortYamlValidation_RejectsShortOnlyFieldsOnLongStrategy()
     {
         var reader = new SimpleYamlReader();
         var longBase = ReadCatalogStrategy("configs/backtest/strategies/bollinger-squeeze-breakout.bt-v1.2-3r.yaml");
-        var shortBase = ReadCatalogStrategy("configs/backtest/strategies/bollinger-squeeze-breakdown.bt-v1.yaml");
         using var tmp = new TemporaryFolder();
 
         var borrowOnLongPath = Path.Combine(tmp.Path, "borrow-on-long.yaml");
@@ -494,16 +493,6 @@ public sealed class SwingShortArchetypesTests
         File.WriteAllText(rule201OnLongPath, RunConfigWriter.SerializeStrategyYaml(
             longBase with { Execution = longBase.Execution with { EnforceSecRule201 = true } }));
         Assert.Throws<InvalidOperationException>(() => reader.ReadStrategy(rule201OnLongPath));
-
-        var outOfRangeVetoPath = Path.Combine(tmp.Path, "veto-out-of-range.yaml");
-        File.WriteAllText(outOfRangeVetoPath, RunConfigWriter.SerializeStrategyYaml(
-            shortBase with { EntryRules = shortBase.EntryRules with { AllowedCatalystCategories = "earnings", VetoShortNewsSentimentAtOrAbove = 1.5m } }));
-        Assert.Throws<InvalidOperationException>(() => reader.ReadStrategy(outOfRangeVetoPath));
-
-        var vetoWithoutCategoriesPath = Path.Combine(tmp.Path, "veto-no-categories.yaml");
-        File.WriteAllText(vetoWithoutCategoriesPath, RunConfigWriter.SerializeStrategyYaml(
-            shortBase with { EntryRules = shortBase.EntryRules with { AllowedCatalystCategories = null, VetoShortNewsSentimentAtOrAbove = 0.15m } }));
-        Assert.Throws<InvalidOperationException>(() => reader.ReadStrategy(vetoWithoutCategoriesPath));
     }
 
     private static StrategyDefinition ReadCatalogStrategy(string relativePath) =>

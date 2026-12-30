@@ -415,36 +415,15 @@ public sealed record EntryRules(
     // Rubber-band reclaim: when true, mean_reversion_reclaim requires a prior stretch bar satisfying BOTH Close < BollingerLower
     // AND Rsi2 < MaxReversionRsi2 (instead of the default OR stretch logic).
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireCombinedBollingerAndRsi2Stretch = false,
-    // ATR-normalized opening gap threshold: (Open_D - Close_{D-1}) / ATR(14)_{D-1} >= MinGapUpAtr.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinGapUpAtr = null,
-    // Daily sub-session opening-range confirmation derived from completed regular-session 5-minute bars of session D
-    // (0 = disabled). Shared by long Swing ORB (news_orb_swing) and Checkpoint 8's short mirror (news_orb_breakdown).
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int OpeningRangeMinutes = 0,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinOpeningRelativeVolume = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireDailyCloseAboveOpeningRangeHigh = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireDailyCloseAboveSessionVwap = false,
-    // Frozen conservative historical news contract: receipt delay added to max(created, updated, observed) and
-    // comma-separated allowed Tier-1 catalyst categories (earnings, guidance, fda, contract, upgrade, downgrade).
+    // Assumed minutes between a story's publication or last change and its receipt, used when a backtest replays old news.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? CatalystReceiptDelayMinutes = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AllowedCatalystCategories = null,
     // Short mirror setup fields (Checkpoint 8 of the 19 Nov 2026 design). All default/null so existing hashes are unchanged.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int RecentLowLookbackBars = 0,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinGapDownAtr = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireOpeningStayedAtOrBelowVwap = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireDailyCloseBelowOpeningRangeLow = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequireDailyCloseBelowSessionVwap = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? VetoShortNewsSentimentAtOrAbove = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool RequirePriceBelowSma50ForShort = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int Sma50FallingLookbackBars = 0,
     // How ADR% is measured (AverageRangeMethods). Null is latest_close, the original formula; omitted when unset so every
     // existing strategy keeps its content hash. A new strategy version may choose per_day.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] string? AverageRangeMethod = null,
-    // Extends the Tier-1 daily news lookback start backward to the previous trading session's regular close (e.g., Friday
-    // close for Monday or Tuesday after a Monday holiday) when earlier than the fixed hour window. Omitted when false.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool UsePreviousSessionCloseNewsWindow = false,
-    // Vetoes Tier-1 news entries when any eligible catalyst in the window contains an asserted contradictory forward-guidance
-    // cue (negative guidance cue for longs; positive guidance cue for shorts), even when FinBERT scores neutral/aligned. Omitted when false.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool VetoContradictoryGuidance = false,
     // Pre-earnings entry blackout: blocks new long and short entries when a known upcoming earnings report is at or within
     // this many NY trading sessions (0 = same session, 1 = next session, etc.). Omitted when null to preserve existing hashes.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] int? ExcludeDaysBeforeEarnings = null,

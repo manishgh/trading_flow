@@ -12,20 +12,12 @@ namespace TradingFlow.Engine.Strategies;
 
 public sealed partial class SignalGenerator
 {
-
-    // Computes all technical, liquidity, sub-session opening-range, and Tier-1 catalyst features for bar D from
-    // completed history through index (never reading bars or news after asOfUtc / session close).
+    // Measures everything the entry rules read for the completed bar at index, from that bar and the ones before it only.
     public TradeSignal? CreateTradeSignal(
         StrategyDefinition strategy,
         IReadOnlyList<OhlcvBar> bars,
         IReadOnlyList<IndicatorSnapshot> snapshots,
-        int index,
-        DateTimeOffset? asOfUtc = null,
-        IReadOnlyList<OhlcvBar>? fiveMinuteBars = null,
-        IReadOnlyList<CatalystEvent>? availableCatalysts = null,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null,
-        bool ignoreObservedReceiptForHistoricalResearch = false,
-        bool fiveMinuteBarsSortedAscending = false)
+        int index)
     {
         var snapshot = snapshots[index];
         var previous = snapshots[index - 1];
@@ -133,84 +125,7 @@ public sealed partial class SignalGenerator
             useVolumePlusOne: true);
         var previousRegularClose = GetPreviousRegularCloseFast(strategy, bars, snapshots, index);
         decimal? gapUpPct = previousRegularClose is null ? null : ((bar.Open / previousRegularClose.Value) - 1m) * 100m;
-        decimal? gapUpAtr = strategy.EntryRules.MinGapUpAtr is not null
-            ? ComputeGapUpAtr(bars, snapshots, index)
-            : null;
-        decimal? gapDownAtr = strategy.EntryRules.MinGapDownAtr is not null
-            ? ComputeGapDownAtr(bars, snapshots, index)
-            : null;
-        var barEndUtc = bar.Timestamp.Add(TimeframeParser.Parse(strategy.Timeframe)).ToUniversalTime();
-        var signalEndTimeUtc = asOfUtc is { } cutoff && cutoff.ToUniversalTime() < barEndUtc
-            ? cutoff.ToUniversalTime()
-            : barEndUtc;
-        // For daily bars, cap catalyst and sub-session availability at day D's regular exchange close (e.g., 16:00 NY
-        // or 13:00 NY on early closes) so post-close news on day D cannot leak into day D, and anchor the lookback
-        // window for opening-range news strategies to openingRangeEndUtc - MaxNewsAgeHours (e.g., 10:00 NY - 18h = 16:00 NY_{D-1}).
-        DailySessionBounds? dailySessionBounds = TimeframeParser.IsDailyOrHigher(strategy.Timeframe) &&
-            (strategy.EntryRules.OpeningRangeMinutes > 0 || strategy.EntryRules.AllowedCatalystCategories is not null)
-            ? DailyOpeningRangeSummary.ResolveSessionBounds(
-                bar.Timestamp,
-                strategy.Session.ExchangeTimezone,
-                strategy.EntryRules.OpeningRangeMinutes,
-                sessionSchedules)
-            : null;
-        var dailyDecisionCutoffUtc = dailySessionBounds is { IsTradingDay: true } bounds && bounds.SessionCloseUtc < signalEndTimeUtc
-            ? bounds.SessionCloseUtc
-            : signalEndTimeUtc;
-        DailyOpeningRangeEvidence? openingRangeEvidence = strategy.EntryRules.OpeningRangeMinutes > 0
-            ? DailyOpeningRangeSummary.Compute(
-                bar,
-                fiveMinuteBars,
-                strategy.EntryRules.OpeningRangeMinutes,
-                strategy.Session.ExchangeTimezone,
-                dailyDecisionCutoffUtc,
-                sessionSchedules,
-                fiveMinuteBarsSortedAscending)
-            : null;
-        TierOneCatalystEvaluation? tierOneCatalyst = null;
-        if (strategy.EntryRules.AllowedCatalystCategories is { } allowedCatalystCategories)
-        {
-            var allowed = TierOneCatalystEvaluator.ParseAllowedCategories(allowedCatalystCategories);
-            var windowCatalysts = availableCatalysts
-                ?? (snapshot.Catalyst is not null ? [snapshot.Catalyst] : Array.Empty<CatalystEvent>());
-            if (!TryResolveCatalystWindowStartUtc(
-                strategy.EntryRules,
-                dailySessionBounds,
-                dailyDecisionCutoffUtc,
-                strategy.Session.ExchangeTimezone,
-                sessionSchedules,
-                out var catalystWindowStartUtc))
-            {
-                tierOneCatalyst = new TierOneCatalystEvaluation(
-                    false,
-                    null,
-                    null,
-                    null,
-                    "previous_session_schedule_unavailable");
-            }
-            else
-            {
-                var requireNegativeBias = UsesShortSetup(strategy, "news_orb_breakdown") ||
-                    strategy.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
-                tierOneCatalyst = TierOneCatalystEvaluator.Evaluate(
-                    snapshot.Ticker,
-                    windowCatalysts,
-                    dailyDecisionCutoffUtc,
-                    strategy.EntryRules.MaxNewsAgeHours,
-                    strategy.EntryRules.CatalystReceiptDelayMinutes ?? 0,
-                    allowed,
-                    vetoSentimentAtOrBelow: strategy.EntryRules.VetoNewsSentimentBelow,
-                    vetoSentimentAtOrAbove: strategy.EntryRules.VetoShortNewsSentimentAtOrAbove,
-                    windowStartUtc: catalystWindowStartUtc,
-                    ignoreObservedReceiptForHistoricalResearch: ignoreObservedReceiptForHistoricalResearch,
-                    requireNegativeBias: requireNegativeBias,
-                    vetoContradictoryGuidance: strategy.EntryRules.VetoContradictoryGuidance);
-            }
-        }
-
-        var effectiveCatalyst = tierOneCatalyst is not null ? tierOneCatalyst.SelectedCatalyst : snapshot.Catalyst;
-        var catalystContext = GetCatalystContext(effectiveCatalyst, bars, snapshots, index);
-        var effectiveCatalystAgeHours = tierOneCatalyst is not null ? tierOneCatalyst.SelectedAgeHours : catalystContext.AgeHours;
+        var catalystContext = GetCatalystContext(snapshot.Catalyst, bars, snapshots, index);
         var reversionContext = UsesLongSetup(strategy, "mean_reversion_reclaim")
             ? GetMeanReversionReclaimContext(strategy, bars, snapshots, index)
             : (IsReclaim: false, StretchLow: (decimal?)null);
@@ -263,8 +178,8 @@ public sealed partial class SignalGenerator
             VolumeLogSlope: volumeLogTrend?.Slope,
             VolumeLogR2: volumeLogTrend?.R2,
             CloseLocationValue: ComputeCloseLocationValue(bar),
-            Catalyst: effectiveCatalyst,
-            CatalystAgeHours: effectiveCatalystAgeHours,
+            Catalyst: snapshot.Catalyst,
+            CatalystAgeHours: catalystContext.AgeHours,
             CatalystPriceMovePct: catalystContext.PriceMovePct,
             SignalBarMidpoint: (bar.High + bar.Low) / 2m,
             BollingerPosition: bollingerContext.Position,
@@ -319,18 +234,7 @@ public sealed partial class SignalGenerator
             Ema21PullbackRejectionDetail: ema21PullbackContext.RejectionDetail,
             SetupStructuralStopPrice: ema21PullbackContext.PullbackLow ?? vcpContractionContext.ContractionLow ?? oneilBaseContext.StructuralStopLow,
             CurrentMtr14: strategy.ExitRules.UsesMtr14 ? snapshot.Mtr14 : null,
-            GapUpAtr: gapUpAtr,
-            OpeningRangeHigh: openingRangeEvidence?.OpeningRangeHigh,
-            OpeningRangeLow: openingRangeEvidence?.OpeningRangeLow,
-            OpeningVolume: openingRangeEvidence?.OpeningVolume,
-            OpeningRelativeVolume: openingRangeEvidence?.OpeningRelativeVolume,
-            SessionVwap: openingRangeEvidence?.SessionVwap,
-            OpeningStayedAtOrBelowVwap: openingRangeEvidence?.OpeningStayedAtOrBelowVwap,
-            OpeningRangeRejectionDetail: openingRangeEvidence?.UnavailableReason,
-            MatchedCatalystCategory: tierOneCatalyst?.MatchedCategory,
-            CatalystCategoryRejectionDetail: tierOneCatalyst?.RejectionReason,
             IsSecRule201Triggered: isSecRule201Triggered,
-            GapDownAtr: gapDownAtr,
             IsPriceBelowSma50: isPriceBelowSma50,
             IsSma50Falling: isSma50Falling,
             RelativeVolume: StrategyDecisionBrain.ResolveEntryRelativeVolume(strategy, snapshot),
@@ -343,38 +247,6 @@ public sealed partial class SignalGenerator
             SetupPivotExtensionPct: vcpContractionContext.PivotExtensionPct ?? oneilBaseContext.PivotExtensionPct,
             DailyShape: strategy.EntryRules.DailyShape is { } shape ? MeasureDailyShape(shape, bars, snapshot, index) : null);
     }
-
-    /// <summary>
-    /// Computes the ATR-normalized opening gap <c>(Open_D - Close_{D-1}) / ATR(14)_{D-1}</c> using strictly the prior
-    /// completed bar's close and ATR(14). Fails closed (returns null) when <paramref name="index"/> &lt; 1 or prior ATR &lt;= 0.
-    /// </summary>
-    public static decimal? ComputeGapUpAtr(
-        IReadOnlyList<OhlcvBar> bars,
-        IReadOnlyList<IndicatorSnapshot> snapshots,
-        int index)
-    {
-        if (index < 1 || index >= bars.Count || index >= snapshots.Count)
-        {
-            return null;
-        }
-
-        if (snapshots[index - 1].Atr is not { } priorAtr || priorAtr <= 0m)
-        {
-            return null;
-        }
-
-        return (bars[index].Open - bars[index - 1].Close) / priorAtr;
-    }
-
-    /// <summary>
-    /// Computes the ATR-normalized opening gap down <c>(Close_{D-1} - Open_D) / ATR(14)_{D-1}</c> using strictly the prior
-    /// completed bar's close and ATR(14). Fails closed (returns null) when <paramref name="index"/> &lt; 1 or prior ATR &lt;= 0.
-    /// </summary>
-    public static decimal? ComputeGapDownAtr(
-        IReadOnlyList<OhlcvBar> bars,
-        IReadOnlyList<IndicatorSnapshot> snapshots,
-        int index) =>
-        ComputeGapUpAtr(bars, snapshots, index) is { } gapUp ? -gapUp : null;
 
     /// <summary>
     /// Computes the strategy-owned ADR% and average dollar volume (mean(Close * Volume)) over the
@@ -547,60 +419,10 @@ public sealed partial class SignalGenerator
         return sum / period;
     }
 
-    // Resolves the earliest catalyst publication UTC timestamp for Tier-1 news evaluation:
-    // for opening-range daily setups, anchors to OpeningRangeEndUtc - MaxNewsAgeHours; for non-ORB daily setups,
-    // anchors to dailyDecisionCutoffUtc - MaxNewsAgeHours. When UsePreviousSessionCloseNewsWindow is enabled,
-    // requires trading-day bounds and an authoritative prior trading session close (returning false so callers fail
-    // closed instead of silently falling back to MaxNewsAgeHours), extending the window start backward to that prior
-    // session close whenever earlier (capturing Friday AMC earnings on Monday or post-holiday Tuesday without narrowing).
-    private static bool TryResolveCatalystWindowStartUtc(
-        EntryRules rules,
-        DailySessionBounds? dailySessionBounds,
-        DateTimeOffset dailyDecisionCutoffUtc,
-        string exchangeTimezone,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules,
-        out DateTimeOffset? windowStartUtc)
-    {
-        windowStartUtc = dailySessionBounds is { IsTradingDay: true } orbBounds && rules.OpeningRangeMinutes > 0
-            ? orbBounds.OpeningRangeEndUtc.AddHours(-(double)rules.MaxNewsAgeHours)
-            : null;
-
-        if (!rules.UsePreviousSessionCloseNewsWindow)
-        {
-            return true;
-        }
-
-        if (dailySessionBounds is not { IsTradingDay: true } bounds)
-        {
-            windowStartUtc = null;
-            return false;
-        }
-
-        var previousSessionCloseUtc = DailyOpeningRangeSummary.TryResolvePreviousSessionCloseUtc(
-            bounds.SessionDate,
-            exchangeTimezone,
-            sessionSchedules);
-        if (previousSessionCloseUtc is not { } priorCloseUtc)
-        {
-            windowStartUtc = null;
-            return false;
-        }
-
-        var baselineWindowStartUtc = windowStartUtc
-            ?? dailyDecisionCutoffUtc.AddHours(-(double)rules.MaxNewsAgeHours);
-        windowStartUtc = priorCloseUtc < baselineWindowStartUtc ? priorCloseUtc : baselineWindowStartUtc;
-        return true;
-    }
-
     private static bool UsesLongSetup(StrategyDefinition strategy, string setupType)
     {
         return strategy.EntryRules.SetupType.Equals(setupType, StringComparison.OrdinalIgnoreCase);
     }
-
-    /// <summary>Returns true when <paramref name="strategy"/> enables short entries with <paramref name="setupType"/>.</summary>
-    private static bool UsesShortSetup(StrategyDefinition strategy, string setupType) =>
-        strategy.EntryRules.EnableShort &&
-        strategy.EntryRules.ShortSetupType.Equals(setupType, StringComparison.OrdinalIgnoreCase);
 
     // Computes current-bar volume divided by the prior 50 completed bars' mean volume without LINQ allocations.
     private static decimal? ComputeBreakoutVolumeVs50DayAverage(IReadOnlyList<OhlcvBar> bars, int index)

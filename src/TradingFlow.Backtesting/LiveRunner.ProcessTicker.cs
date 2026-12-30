@@ -492,7 +492,6 @@ public sealed partial class LiveRunner
                     ticker, now, completedBarsByTimeframe.ToDictionary(pair => pair.Key,
                         pair => (IReadOnlyList<OhlcvBar>)pair.Value, StringComparer.OrdinalIgnoreCase), run.Mode,
                     cancellationToken),
-                sessionSchedules: schedules,
                 earningsContext: earningsContext);
             // Source membership may expire while loading regime or decision context.
             var evaluationTime = _timeProvider.GetUtcNow();

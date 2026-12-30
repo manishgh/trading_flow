@@ -600,10 +600,10 @@ public sealed class OfflineReplayTrack1BTests
         }
     }
 
-    // Daily News ORB auxiliary 5m slicing under extended-hours feeds (~192 bars/day across 25 sessions) retains
-    // >= 21 sessions so OpeningRelativeVolume matches full-history computation identically.
+    // A daily bar that only became known after the decision makes every later measurement unusable, so the request is
+    // refused, whether the whole series or only its last bars are asked for.
     [Fact]
-    public void NewsOrbExtendedHoursAuxiliary5m_RetainsTwentySessionBaselineUnderBoundedSlicing()
+    public void WindowedCandleSeries_DelayedReceiptBeforeTail_IsRefusedWithAndWithoutATail()
     {
         var repoRoot = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
@@ -611,122 +611,7 @@ public sealed class OfflineReplayTrack1BTests
         var artifact = catalog.GetSnapshot().ExecutableArtifacts
             .Single(item => item.Identity.StrategyId == "technical.bollinger-squeeze-breakout" &&
                             item.Identity.SemanticVersion == "1.2.0");
-        var aux5mStrategy = artifact.ResolvedStrategy with
-        {
-            EntryRules = artifact.ResolvedStrategy.EntryRules with
-            {
-                SetupType = "news_orb_swing",
-                BollingerSqueezeLookbackBars = 0,
-                MaxBollingerWidthPercentile = null,
-                RecentHighLookbackBars = 0,
-                MinVolumeSpike = 0m,
-                VolumeConfirmationMode = "none",
-                MinCloseLocationValue = null,
-                MinGapUpAtr = 0.75m,
-                OpeningRangeMinutes = 30,
-                MinOpeningRelativeVolume = 2.0m,
-                RequireDailyCloseAboveOpeningRangeHigh = true,
-                RequireDailyCloseAboveSessionVwap = true
-            }
-        };
-        var runtime = TestRepository.DiagnosticRuntime(artifact, aux5mStrategy, "1.2.0-aux5m-test");
-
-        var ny = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
-        var schedules = new Dictionary<DateOnly, MarketSessionSchedule>();
-        for (var d = new DateOnly(2026, 1, 1); d <= new DateOnly(2026, 4, 30); d = d.AddDays(1))
-        {
-            var open = d.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday);
-            schedules[d] = open
-                ? new MarketSessionSchedule(d, true, new TimeOnly(9, 30), new TimeOnly(16, 0))
-                : MarketSessionSchedule.Closed(d);
-        }
-
-        var tradingDays = schedules.Values.Where(s => s.IsTradingDay).OrderBy(s => s.TradeDate).Take(25).ToArray();
-        var dailyBars = new List<OhlcvBar>(25);
-        var fiveMinBars = new List<OhlcvBar>(25 * 192);
-        foreach (var day in tradingDays)
-        {
-            var dayLocal = day.TradeDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
-            var dayUtc = new DateTimeOffset(dayLocal, ny.GetUtcOffset(dayLocal)).ToUniversalTime();
-            dailyBars.Add(new OhlcvBar("AMZN", dayUtc, "1d", 100m, 105m, 99m, 104m, 2_000_000m,
-                "sip", "raw", KnownAtUtc: dayUtc.AddDays(1), CoverageVerifiedThroughUtc: dayUtc.AddDays(1)));
-
-            // 192 extended-hours 5m bars per session (04:00 - 20:00 NY) = 4,800 bars across 25 sessions.
-            var startLocal = day.TradeDate.ToDateTime(new TimeOnly(4, 0), DateTimeKind.Unspecified);
-            var startUtc = new DateTimeOffset(startLocal, ny.GetUtcOffset(startLocal)).ToUniversalTime();
-            for (var slot = 0; slot < 192; slot++)
-            {
-                var ts = startUtc.AddMinutes(slot * 5);
-                fiveMinBars.Add(new OhlcvBar("AMZN", ts, "5m", 100m, 103m, 99.5m, 102m, 10_000m,
-                    "sip", "raw", KnownAtUtc: ts.AddMinutes(5), CoverageVerifiedThroughUtc: startUtc.AddHours(16)));
-            }
-        }
-
-        var rawProfile = new MarketEvidenceProfile(
-            MarketEvidenceProfile.ProductionVersion, 20, 10, "America/New_York", schedules,
-            MarketEvidenceOperationalRules.Production with { RequiredAdjustmentPolicy = "raw" });
-        var dailySnaps = new IndicatorEngine(rawProfile).Compute(dailyBars);
-        var asOfUtc = dailyBars[^1].Timestamp.AddDays(1);
-        var runId = Guid.NewGuid();
-        var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(runtime.Identity.StrategyId, "1d", dailyBars[^1].Timestamp);
-        var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery("AMZN", setupKey, asOfUtc, asOfUtc.AddDays(1)) with { IsPersisted = true };
-        var eligible = new StrategyEligibilityEvidence(true, "ok", "ok", asOfUtc, "{}");
-
-        var fullReq = StrategyDecisionRequestAssembler.Create(
-            runtime, "AMZN",
-            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = dailyBars, ["5m"] = fiveMinBars },
-            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = dailySnaps },
-            Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
-            StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
-            requiredWarmupBars: 21, runId, sessionSchedules: schedules);
-        var boundedReq = StrategyDecisionRequestAssembler.Create(
-            runtime, "AMZN",
-            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = dailyBars, ["5m"] = fiveMinBars },
-            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = dailySnaps },
-            Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
-            StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
-            requiredWarmupBars: 21, runId, sessionSchedules: schedules, maxBarsPerTimeframe: 80);
-
-        Assert.Equal(fullReq.Candidate.MarketState.StateFingerprint, boundedReq.Candidate.MarketState.StateFingerprint);
-        Assert.Equal(fullReq.Candidate.MarketState.CompletedBarsByTimeframe["5m"], boundedReq.Candidate.MarketState.CompletedBarsByTimeframe["5m"]);
-        var kernel = new StrategyDecisionKernel();
-        var fullDecision = kernel.Evaluate(fullReq);
-        var boundedDecision = kernel.Evaluate(boundedReq);
-        Assert.True(boundedDecision.Signal?.OpeningRelativeVolume is not null,
-            $"state={boundedDecision.State} reason={boundedDecision.NoEntryReason} orDetail={boundedDecision.Signal?.OpeningRangeRejectionDetail}");
-        Assert.Equal(fullDecision.Signal!.OpeningRelativeVolume, boundedDecision.Signal!.OpeningRelativeVolume);
-    }
-
-    // IWindowedCandleSeries containing a late-receipt KnownAtUtc > asOfUtc bar before the bounded tail window must still
-    // exclude that bar from CompletedBarsByTimeframe identically to full-prefix assembly.
-    [Fact]
-    public void WindowedCandleSeries_DelayedReceiptBeforeTail_MatchesFullPrefixCount()
-    {
-        var repoRoot = TestRepository.FindRoot();
-        var reader = new SimpleYamlReader();
-        var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
-        var artifact = catalog.GetSnapshot().ExecutableArtifacts
-            .Single(item => item.Identity.StrategyId == "technical.bollinger-squeeze-breakout" &&
-                            item.Identity.SemanticVersion == "1.2.0");
-        var aux5mStrategy = artifact.ResolvedStrategy with
-        {
-            EntryRules = artifact.ResolvedStrategy.EntryRules with
-            {
-                SetupType = "news_orb_swing",
-                BollingerSqueezeLookbackBars = 0,
-                MaxBollingerWidthPercentile = null,
-                RecentHighLookbackBars = 0,
-                MinVolumeSpike = 0m,
-                VolumeConfirmationMode = "none",
-                MinCloseLocationValue = null,
-                MinGapUpAtr = 0.75m,
-                OpeningRangeMinutes = 30,
-                MinOpeningRelativeVolume = 2.0m,
-                RequireDailyCloseAboveOpeningRangeHigh = true,
-                RequireDailyCloseAboveSessionVwap = true
-            }
-        };
-        var runtime = TestRepository.DiagnosticRuntime(artifact, aux5mStrategy, "1.2.0-aux5m-test");
+        var runtime = TestRepository.DiagnosticRuntime(artifact, artifact.ResolvedStrategy, "1.2.0-windowed-test");
 
         var start = new DateTimeOffset(2026, 1, 2, 5, 0, 0, TimeSpan.Zero);
         var dailyBars = Enumerable.Range(0, 25).Select(i =>
@@ -741,40 +626,26 @@ public sealed class OfflineReplayTrack1BTests
             operationalRules: MarketEvidenceOperationalRules.Production with { RequiredAdjustmentPolicy = "raw" });
         var dailySnaps = new IndicatorEngine(rawProfile).Compute(dailyBars);
 
-        // Auxiliary 5m bars spanning 60 days so early bar index 0 falls before the 45-day tail cutoff and has KnownAtUtc > asOfUtc.
-        var earlyStart = asOfUtc.AddDays(-60);
-        var aux5m = new List<OhlcvBar>();
-        for (var i = 0; i < 60; i++)
-        {
-            var ts = earlyStart.AddDays(i);
-            var knownAt = i == 0 ? asOfUtc.AddHours(2) : ts.AddMinutes(5);
-            aux5m.Add(new OhlcvBar("TSLA", ts, "5m", 100m, 101m, 99m, 100m, 10_000m, "sip", "raw", KnownAtUtc: knownAt));
-        }
-
-        var windowed5m = new TestWindowedSeries(aux5m);
+        // The first daily bar only became known after the decision, so no slice may count it.
+        dailyBars[0] = dailyBars[0] with { KnownAtUtc = asOfUtc.AddHours(2) };
+        var lateSnaps = dailySnaps.Select((snap, i) => i == 0 ? snap with { AvailableAtUtc = asOfUtc.AddHours(2) } : snap).ToArray();
+        var windowedDaily = new TestWindowedSeries(dailyBars);
         var runId = Guid.NewGuid();
         var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(runtime.Identity.StrategyId, "1d", dailyBars[^1].Timestamp);
         var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery("TSLA", setupKey, asOfUtc, asOfUtc.AddDays(1));
         var eligible = new StrategyEligibilityEvidence(true, "ok", "ok", asOfUtc, "{}");
 
-        var fullReq = StrategyDecisionRequestAssembler.Create(
-            runtime, "TSLA",
-            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = dailyBars, ["5m"] = windowed5m },
-            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = dailySnaps },
-            Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
-            StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
-            requiredWarmupBars: 21, runId);
-        var boundedReq = StrategyDecisionRequestAssembler.Create(
-            runtime, "TSLA",
-            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = dailyBars, ["5m"] = windowed5m },
-            new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = dailySnaps },
-            Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
-            StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
-            requiredWarmupBars: 21, runId, maxBarsPerTimeframe: 20);
-
-        Assert.Equal(59, fullReq.Candidate.MarketState.CompletedBarsByTimeframe["5m"]);
-        Assert.Equal(59, boundedReq.Candidate.MarketState.CompletedBarsByTimeframe["5m"]);
-        Assert.Equal(fullReq.Candidate.MarketState.StateFingerprint, boundedReq.Candidate.MarketState.StateFingerprint);
+        foreach (var tail in new int?[] { null, 20 })
+        {
+            var error = Assert.Throws<InvalidOperationException>(() => StrategyDecisionRequestAssembler.Create(
+                runtime, "TSLA",
+                new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = windowedDaily },
+                new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = lateSnaps },
+                Array.Empty<CatalystEvent>(), asOfUtc, discovery, eligible, eligible,
+                StrategyCandidateState.Discovered, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
+                requiredWarmupBars: 21, runId, maxBarsPerTimeframe: tail));
+            Assert.Contains("point_in_time_indicator_snapshots_unavailable", error.Message, StringComparison.Ordinal);
+        }
     }
 
     // Exceeding the 512-item per-series snapshot cache in one pass must compute each article once without re-reading evicted misses.

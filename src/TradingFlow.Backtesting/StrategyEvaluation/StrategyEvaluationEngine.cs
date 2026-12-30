@@ -52,22 +52,13 @@ public sealed class StrategyEvaluationEngine
             provider,
             cancellationToken);
 
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null;
-        if ((strategy.EntryRules.OpeningRangeMinutes > 0 || strategy.EntryRules.UsePreviousSessionCloseNewsWindow) &&
-            provider is IMarketSessionScheduleProvider scheduleProvider)
-        {
-            sessionSchedules = await scheduleProvider.LoadMarketSessionSchedulesAsync(
-                DateOnly.FromDateTime(start.AddDays(-20).UtcDateTime),
-                DateOnly.FromDateTime(end.UtcDateTime).AddDays(1),
-                cancellationToken);
-        }
         var results = await Task.WhenAll(tickers
             .Select(ticker => EvaluateTickerAsync(
                 ticker,
                 runtimeStrategy,
                 marketState,
                 end.ToUniversalTime(),
-                runConfig, sessionSchedules)));
+                runConfig)));
 
         return new StrategyEvaluationResponse(
             runConfig.RunName,
@@ -86,8 +77,7 @@ public sealed class StrategyEvaluationEngine
         AuthorizedRuntimeStrategy runtimeStrategy,
         CandlePipelineResult marketState,
         DateTimeOffset asOfUtc,
-        BacktestRunConfig runConfig,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules)
+        BacktestRunConfig runConfig)
     {
         var strategy = runtimeStrategy.Definition;
         if (!marketState.TickerStates.TryGetValue(ticker, out var tickerState))
@@ -154,8 +144,7 @@ public sealed class StrategyEvaluationEngine
                 setupAvailableAt,
                 expiresAt,
                 runConfig.Engine.IndicatorWarmupBars,
-                simulationRun.RunId,
-                sessionSchedules: sessionSchedules);
+                simulationRun.RunId);
             var persisted = await candidateDecisions.EvaluateAsync(
                 simulationRun,
                 decisionRequest);

@@ -257,12 +257,6 @@ public sealed class BasicStrategyEvaluator
             return "sma50_not_falling";
         }
 
-        if (rules.MinGapDownAtr is { } minGapDownAtr &&
-            (signal.GapDownAtr is null || signal.GapDownAtr.Value < minGapDownAtr))
-        {
-            return $"gap_down_atr_below_minimum (Actual: {signal.GapDownAtr?.ToString("F2", invariant) ?? "n/a"}, Required: {minGapDownAtr.ToString("F2", invariant)})";
-        }
-
         if (rules.MaxShortCloseLocationValue is { } maxShortClv &&
             (signal.CloseLocationValue is null || signal.CloseLocationValue.Value > maxShortClv))
         {
@@ -273,7 +267,6 @@ public sealed class BasicStrategyEvaluator
         {
             "momentum" => true,
             "bollinger_squeeze_breakdown" => IsBollingerSqueezeBreakdown(strategy, signal),
-            "news_orb_breakdown" => IsNewsOrbBreakdown(strategy, signal),
             _ => throw new NotSupportedException($"Unsupported short_setup_type: {rules.ShortSetupType}.")
         };
         if (!setupTriggered)
@@ -281,7 +274,7 @@ public sealed class BasicStrategyEvaluator
             return DescribeShortSetupRejection(strategy, signal);
         }
 
-        var shortNewsRejection = GetShortNewsSentimentRejection(strategy, signal);
+        var shortNewsRejection = ResolveActiveCatalystOrRejection(rules, signal, out _);
         if (shortNewsRejection is not null)
         {
             return shortNewsRejection;
@@ -305,7 +298,6 @@ public sealed class BasicStrategyEvaluator
         strategy.EntryRules.ShortSetupType.ToLowerInvariant() switch
         {
             "bollinger_squeeze_breakdown" => DescribeShortSqueezeRejection(strategy, signal),
-            "news_orb_breakdown" => DescribeNewsOrbBreakdownRejection(strategy, signal),
             _ => $"setup_{strategy.EntryRules.ShortSetupType}_not_triggered"
         };
 
@@ -329,71 +321,6 @@ public sealed class BasicStrategyEvaluator
             $"CloseBelowRecentLow{lookback}: {signal.IsRecentLowBreakdown})";
     }
 
-    // Evaluates short Swing ORB on negative news: requires complete 5m bearish opening-range confirmation and
-    // a qualifying negative Tier-1 catalyst inside the receipt-delayed window with no positive sentiment veto.
-    private static bool IsNewsOrbBreakdown(StrategyDefinition strategy, TradeSignal signal) =>
-        GetShortOpeningRangeConfirmationRejection(strategy.EntryRules, signal) is null &&
-        (strategy.EntryRules.AllowedCatalystCategories is null ||
-         (signal.MatchedCatalystCategory is not null && signal.CatalystCategoryRejectionDetail is null));
-
-    // Formats the first failing condition for news_orb_breakdown (Tier-1 negative catalyst/veto or 5m opening-range confirmation).
-    private static string DescribeNewsOrbBreakdownRejection(StrategyDefinition strategy, TradeSignal signal)
-    {
-        if (strategy.EntryRules.AllowedCatalystCategories is not null &&
-            signal.CatalystCategoryRejectionDetail is { } catalystRejection)
-        {
-            return catalystRejection;
-        }
-
-        if (GetShortOpeningRangeConfirmationRejection(strategy.EntryRules, signal) is { } openingRejection)
-        {
-            return $"setup_news_orb_breakdown_not_triggered ({openingRejection})";
-        }
-
-        return "setup_news_orb_breakdown_not_triggered";
-    }
-
-    // Validates completed daily sub-session 5-minute opening-range rules for short ORB (RVOL, opening stays <= VWAP,
-    // daily close < opening low, daily close < session VWAP). Fails closed whenever any measurement is missing.
-    private static string? GetShortOpeningRangeConfirmationRejection(EntryRules rules, TradeSignal signal)
-    {
-        if (rules.OpeningRangeMinutes <= 0)
-        {
-            return null;
-        }
-
-        if (signal.OpeningRangeRejectionDetail is { } unavailable)
-        {
-            return unavailable;
-        }
-
-        var invariant = System.Globalization.CultureInfo.InvariantCulture;
-        if (rules.MinOpeningRelativeVolume is { } minOpeningRvol &&
-            (signal.OpeningRelativeVolume is null || signal.OpeningRelativeVolume.Value < minOpeningRvol))
-        {
-            return $"opening_relative_volume_below_minimum (Actual: {signal.OpeningRelativeVolume?.ToString("F2", invariant) ?? "n/a"}, Required: {minOpeningRvol.ToString("F2", invariant)})";
-        }
-
-        if (rules.RequireOpeningStayedAtOrBelowVwap && signal.OpeningStayedAtOrBelowVwap != true)
-        {
-            return "opening_range_reclaimed_session_vwap";
-        }
-
-        if (rules.RequireDailyCloseBelowOpeningRangeLow &&
-            (signal.OpeningRangeLow is null || signal.CurrentPrice >= signal.OpeningRangeLow.Value))
-        {
-            return $"daily_close_not_below_opening_range_low (Close: {signal.CurrentPrice.ToString("F2", invariant)}, OpeningLow: {signal.OpeningRangeLow?.ToString("F2", invariant) ?? "n/a"})";
-        }
-
-        if (rules.RequireDailyCloseBelowSessionVwap &&
-            (signal.SessionVwap is null || signal.CurrentPrice >= signal.SessionVwap.Value))
-        {
-            return $"daily_close_not_below_session_vwap (Close: {signal.CurrentPrice.ToString("F2", invariant)}, SessionVwap: {signal.SessionVwap?.ToString("F2", invariant) ?? "n/a"})";
-        }
-
-        return null;
-    }
-
     private static bool PassesSetupType(StrategyDefinition strategy, TradeSignal signal)
     {
         var setupType = strategy.EntryRules.SetupType;
@@ -403,7 +330,6 @@ public sealed class BasicStrategyEvaluator
             "mean_reversion_reclaim" => signal.IsMeanReversionReclaim,
             "bollinger_squeeze_breakout" => IsBollingerSqueezeBreakout(strategy, signal),
             "ema21_pullback_reclaim" => signal.IsEma21PullbackReclaim,
-            "news_orb_swing" => IsNewsOrbSwing(strategy, signal),
             VcpContractionRules.SetupType => signal.IsVcpContractionBreakout,
             OneilBaseBreakoutRules.SetupType => signal.IsOneilBaseBreakout,
             _ => throw new NotSupportedException($"Unsupported setup_type: {setupType}.")
@@ -417,7 +343,6 @@ public sealed class BasicStrategyEvaluator
         {
             "bollinger_squeeze_breakout" => DescribeSqueezeRejection(strategy, signal),
             "ema21_pullback_reclaim" => DescribeEma21PullbackRejection(strategy, signal),
-            "news_orb_swing" => DescribeNewsOrbSwingRejection(strategy, signal),
             VcpContractionRules.SetupType => DescribeVcpContractionRejection(signal),
             OneilBaseBreakoutRules.SetupType => DescribeOneilBaseRejection(signal),
             _ => $"setup_{strategy.EntryRules.SetupType}_not_triggered"
@@ -436,66 +361,6 @@ public sealed class BasicStrategyEvaluator
     {
         var detail = signal.VcpContractionRejectionDetail ?? "vcp_contraction_not_triggered";
         return $"setup_vcp_contraction_breakout_not_triggered (Reason: {detail})";
-    }
-
-    // Evaluates long Swing ORB on news: requires complete 5-minute opening-range confirmation and (when configured)
-    // a qualifying Tier-1 catalyst inside the receipt-delayed window with no sentiment veto.
-    private static bool IsNewsOrbSwing(StrategyDefinition strategy, TradeSignal signal) =>
-        GetOpeningRangeConfirmationRejection(strategy.EntryRules, signal) is null &&
-        (strategy.EntryRules.AllowedCatalystCategories is null ||
-         (signal.MatchedCatalystCategory is not null && signal.CatalystCategoryRejectionDetail is null));
-
-    // Formats the first failing condition for news_orb_swing (Tier-1 catalyst/veto or 5m opening-range confirmation).
-    private static string DescribeNewsOrbSwingRejection(StrategyDefinition strategy, TradeSignal signal)
-    {
-        if (strategy.EntryRules.AllowedCatalystCategories is not null &&
-            signal.CatalystCategoryRejectionDetail is { } catalystRejection)
-        {
-            return catalystRejection;
-        }
-
-        if (GetOpeningRangeConfirmationRejection(strategy.EntryRules, signal) is { } openingRejection)
-        {
-            return $"setup_news_orb_swing_not_triggered ({openingRejection})";
-        }
-
-        return "setup_news_orb_swing_not_triggered";
-    }
-
-    // Validates completed daily sub-session 5-minute opening-range rules (RVOL, close > opening high, close > VWAP).
-    // Fails closed whenever any required sub-session measurement is missing.
-    private static string? GetOpeningRangeConfirmationRejection(EntryRules rules, TradeSignal signal)
-    {
-        if (rules.OpeningRangeMinutes <= 0)
-        {
-            return null;
-        }
-
-        if (signal.OpeningRangeRejectionDetail is { } unavailable)
-        {
-            return unavailable;
-        }
-
-        var invariant = System.Globalization.CultureInfo.InvariantCulture;
-        if (rules.MinOpeningRelativeVolume is { } minOpeningRvol &&
-            (signal.OpeningRelativeVolume is null || signal.OpeningRelativeVolume.Value < minOpeningRvol))
-        {
-            return $"opening_relative_volume_below_minimum (Actual: {signal.OpeningRelativeVolume?.ToString("F2", invariant) ?? "n/a"}, Required: {minOpeningRvol.ToString("F2", invariant)})";
-        }
-
-        if (rules.RequireDailyCloseAboveOpeningRangeHigh &&
-            (signal.OpeningRangeHigh is null || signal.CurrentPrice <= signal.OpeningRangeHigh.Value))
-        {
-            return $"daily_close_not_above_opening_range_high (Close: {signal.CurrentPrice.ToString("F2", invariant)}, OpeningHigh: {signal.OpeningRangeHigh?.ToString("F2", invariant) ?? "n/a"})";
-        }
-
-        if (rules.RequireDailyCloseAboveSessionVwap &&
-            (signal.SessionVwap is null || signal.CurrentPrice <= signal.SessionVwap.Value))
-        {
-            return $"daily_close_not_above_session_vwap (Close: {signal.CurrentPrice.ToString("F2", invariant)}, SessionVwap: {signal.SessionVwap?.ToString("F2", invariant) ?? "n/a"})";
-        }
-
-        return null;
     }
 
     // Formats the EMA-21 pullback reclaim rejection with the concrete failing detail and configured thresholds
@@ -626,13 +491,6 @@ public sealed class BasicStrategyEvaluator
             return $"gap_up_below_minimum (Actual: {signal.GapUpPct?.ToString("F2") ?? "n/a"}, Required: {minGapUp:F2})";
         }
 
-        if (rules.MinGapUpAtr is { } minGapUpAtr &&
-            (signal.GapUpAtr is null || signal.GapUpAtr.Value < minGapUpAtr))
-        {
-            var invariant = System.Globalization.CultureInfo.InvariantCulture;
-            return $"gap_up_atr_below_minimum (Actual: {signal.GapUpAtr?.ToString("F2", invariant) ?? "n/a"}, Required: {minGapUpAtr.ToString("F2", invariant)})";
-        }
-
         if (rules.RequirePriceAboveEma5_65m && !signal.IsPriceAboveEma5)
         {
             return "price_not_above_ema5";
@@ -704,19 +562,13 @@ public sealed class BasicStrategyEvaluator
         return signal.Timeframe.EndsWith("d", StringComparison.OrdinalIgnoreCase);
     }
 
-    // Applies shared Tier-1 category presence, fresh-news veto, and MaxNewsAgeHours staleness resolution for both long and short entries.
+    // Applies the shared fresh-news veto and MaxNewsAgeHours staleness resolution for both long and short entries.
     private static string? ResolveActiveCatalystOrRejection(
         EntryRules rules,
         TradeSignal signal,
         out TradingFlow.Domain.Market.CatalystEvent? activeCatalyst)
     {
         activeCatalyst = null;
-        if (rules.AllowedCatalystCategories is not null &&
-            (signal.MatchedCatalystCategory is null || signal.CatalystCategoryRejectionDetail is not null))
-        {
-            return signal.CatalystCategoryRejectionDetail ?? "tier1_catalyst_missing";
-        }
-
         var catalyst = signal.Catalyst;
         var freshVeto = GetFreshNewsVetoRejection(rules, signal, catalyst);
         if (freshVeto is not null)
@@ -737,25 +589,6 @@ public sealed class BasicStrategyEvaluator
         return null;
     }
 
-    // Enforces Tier-1 catalyst requirement, fresh-news veto, and positive-sentiment veto symmetrically for all short setups.
-    private static string? GetShortNewsSentimentRejection(StrategyDefinition strategy, TradeSignal signal)
-    {
-        var preambleRejection = ResolveActiveCatalystOrRejection(strategy.EntryRules, signal, out var catalyst);
-        if (preambleRejection is not null)
-        {
-            return preambleRejection;
-        }
-
-        if (catalyst is not null &&
-            strategy.EntryRules.VetoShortNewsSentimentAtOrAbove is { } vetoThreshold &&
-            catalyst.SentimentScore >= vetoThreshold)
-        {
-            return $"positive_news_sentiment_short_veto (Actual: {catalyst.SentimentScore:F2}, VetoAtOrAbove: {vetoThreshold:F2}, Headline: {catalyst.Headline})";
-        }
-
-        return null;
-    }
-
     // Shared fresh-news veto (Chan 2003): any catalyst within VetoFreshNewsHours disqualifies the entry regardless of sentiment or MaxNewsAgeHours.
     private static string? GetFreshNewsVetoRejection(EntryRules rules, TradeSignal signal, TradingFlow.Domain.Market.CatalystEvent? catalyst)
     {
@@ -770,7 +603,7 @@ public sealed class BasicStrategyEvaluator
             : null;
     }
 
-    // Enforces Tier-1 catalyst requirement, fresh-news veto, negative-sentiment veto, and positive-catalyst rules for long entries.
+    // Enforces the fresh-news veto, negative-sentiment veto, and positive-catalyst rules for long entries.
     private static string? GetNewsSentimentRejection(StrategyDefinition strategy, TradeSignal signal)
     {
         var preambleRejection = ResolveActiveCatalystOrRejection(strategy.EntryRules, signal, out var catalyst);

@@ -198,7 +198,7 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
                 market.SnapshotsByTimeframe, stock.News, cutoff, source, universe, stock.Regime!, StrategyCandidateState.Discovered,
                 0, StrategyDecisionRequestAssembler.CreateSetupKey(strategy.Identity.StrategyId, strategy.Definition.Timeframe, latest.Timestamp),
                 source.ObservedAtUtc, source.ExpiresAtUtc, profile.Engine.IndicatorWarmupBars, run.RunId,
-                stock.DrawdownContext, sessionSchedules: batch.Calendar,
+                stock.DrawdownContext,
                 earningsContext: EarningsContextResolver.Resolve(strategy.Definition, member.Symbol, latest.Timestamp, cutoff, batch.Earnings, batch.Calendar, isLive: true));
             var evaluation = await decisions.EvaluateAsync(run, request, token);
             var response = await recorded.ReadAsync(run.RunId, ToReference(strategy), [member.Symbol], token);

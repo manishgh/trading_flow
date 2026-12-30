@@ -29,44 +29,20 @@ public sealed class Checkpoint10SafeguardsTests
     private static readonly TimeZoneInfo NewYorkZone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
 
     [Fact]
-    public async Task CandlePipeline_IndicatorTimeframes_OmitsFiveMinuteSnapshots_WhileNewsOrbSwingTriggersIdentically()
+    public async Task CandlePipeline_IndicatorTimeframes_OmitsFiveMinuteSnapshots_AndKeepsTheDailyMeasurements()
     {
         var root = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
-        var newsOrbArtifact = catalog.GetSnapshot().ExecutableArtifacts
+        var artifact = catalog.GetSnapshot().ExecutableArtifacts
             .Single(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.2.0");
-        var newsOrb = newsOrbArtifact.ResolvedStrategy with
-        {
-            Regime = null,
-            EntryRules = newsOrbArtifact.ResolvedStrategy.EntryRules with
-            {
-                SetupType = "news_orb_swing",
-                BollingerSqueezeLookbackBars = 0,
-                MaxBollingerWidthPercentile = null,
-                RecentHighLookbackBars = 0,
-                MinVolumeSpike = 0m,
-                VolumeConfirmationMode = "none",
-                MinCloseLocationValue = null,
-                MinGapUpAtr = 0.75m,
-                OpeningRangeMinutes = 30,
-                MinOpeningRelativeVolume = 2.0m,
-                RequireDailyCloseAboveOpeningRangeHigh = true,
-                RequireDailyCloseAboveSessionVwap = true,
-                AllowedCatalystCategories = "earnings,guidance,fda,contract,upgrade",
-                MaxNewsAgeHours = 18m,
-                VetoNewsSentimentBelow = -0.15m,
-                CatalystReceiptDelayMinutes = 5
-            }
-        };
+        var squeeze = artifact.ResolvedStrategy with { Regime = null };
+        Assert.Equal(["1d"], StrategyDecisionRequestAssembler.ResolveRequiredTimeframes(squeeze));
 
-        Assert.Equal(["5m", "1d"], StrategyDecisionRequestAssembler.ResolveRequiredTimeframes(newsOrb));
-        Assert.Equal(["1d"], StrategyDecisionRequestAssembler.ResolveIndicatorTimeframes(newsOrb));
-
-        var runtime = StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(newsOrb, catalog);
+        var runtime = StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(squeeze, catalog);
         var operationalRules = MarketEvidenceOperationalRules.ForExecutionTimingPolicy(runtime.AdmissionProfile.ExecutionTimingPolicy);
         var tradingDays = BuildWeekdays(new DateOnly(2026, 3, 2), 35);
-        var (rawDailyBars, rawFiveMinuteBars, schedules) = BuildNewsOrbFixtureBars("ORBX", tradingDays);
+        var (rawDailyBars, rawFiveMinuteBars, schedules) = BuildGapDayBars("ORBX", tradingDays);
         var dailyBars = rawDailyBars.Select(bar => bar with { AdjustmentPolicy = operationalRules.RequiredAdjustmentPolicy }).ToArray();
         var fiveMinuteBars = rawFiveMinuteBars.Select(bar => bar with { AdjustmentPolicy = operationalRules.RequiredAdjustmentPolicy }).ToArray();
         var signalDay = tradingDays[^1];
@@ -116,7 +92,7 @@ public sealed class Checkpoint10SafeguardsTests
 
         // The normal runner's subscription path must also keep 5m candles without spooling a five-minute indicator series.
         var profile = reader.ReadBacktestRun(Path.Combine(root, "configs", "backtest", "swing-backtest-profile.yaml"));
-        var run = BacktestExecutionProfileResolver.Resolve(profile, [newsOrb]) with
+        var run = BacktestExecutionProfileResolver.Resolve(profile, [squeeze]) with
         {
             Tickers = ["ORBX"], Intervals = ["5m", "1d"], DerivedTimeframes = new("5m"),
             TimeWindow = new("fixed", 35, SessionMidnightUtc(tradingDays[0]), asOfUtc, 0),
@@ -133,88 +109,13 @@ public sealed class Checkpoint10SafeguardsTests
             }
         };
         var subscribed = await new BacktestRunner(reader, catalog, marketDataProviderFactory: _ => provider)
-            .PrepareMarketAsync(run, [newsOrb], default);
+            .PrepareMarketAsync(run, [squeeze], default);
         var subscribedState = subscribed.MarketState.TickerStates["ORBX"];
         Assert.Equal(selectiveState.BarsByTimeframe["5m"], subscribedState.BarsByTimeframe["5m"]);
-        var expectedDailyFlags = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(newsOrb, "1d");
+        var expectedDailyFlags = StrategySubscriptionPlan.ResolveFeatureFlagsForTimeframe(squeeze, "1d");
         AssertSubscribedDailySnapshotsMatch(selectiveState.SnapshotsByTimeframe["1d"], subscribedState.SnapshotsByTimeframe["1d"], expectedDailyFlags);
         Assert.False(subscribedState.SnapshotsByTimeframe.ContainsKey("5m"));
         Assert.Equal(1, subscribed.MarketState.Metrics.IndicatorWorkItemCount);
-
-        // 3. Evaluate News ORB Swing through StrategyDecisionRequestAssembler + StrategyDecisionKernel on BOTH states.
-        var catalystTime = SessionLocalUtc(signalDay, new TimeOnly(8, 30));
-        var catalyst = new CatalystEvent(
-            Ticker: "ORBX",
-            Timestamp: catalystTime,
-            Type: CatalystType.EarningsRelease,
-            Headline: "ORBX beats quarterly earnings and raises full-year revenue guidance",
-            SentimentScore: 0.85m,
-            Provider: "alpaca",
-            ExternalId: "orbx-er-1",
-            Url: "https://example.test/orbx-earnings",
-            ReceivedAt: catalystTime.AddMinutes(1),
-            UpdatedAt: catalystTime,
-            AvailabilityEvidence: "test_fixture",
-            DecisionAvailableAt: catalystTime.AddMinutes(1),
-            DecisionAvailabilityEvidence: "test_fixture",
-            ClassificationVersion: "finbert-v1");
-
-        var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(runtime.Identity.StrategyId, "1d", dailyBars[^1].Timestamp);
-        var discovery = StrategyDecisionRequestAssembler.CreateBacktestDiscovery("ORBX", setupKey, asOfUtc, asOfUtc.AddDays(1)) with
-        {
-            IsPersisted = true,
-            IsActive = true
-        };
-        var eligible = new StrategyEligibilityEvidence(true, "test", "ok", asOfUtc, "{}");
-        var runId = Guid.NewGuid();
-        var kernel = new StrategyDecisionKernel();
-
-        var fullRequest = StrategyDecisionRequestAssembler.Create(
-            runtime, "ORBX", fullState.BarsByTimeframe, fullState.SnapshotsByTimeframe, [catalyst], asOfUtc,
-            discovery, eligible, eligible, StrategyCandidateState.DataWarming, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
-            requiredWarmupBars: 21, runId, sessionSchedules: schedules);
-        var selectiveRequest = StrategyDecisionRequestAssembler.Create(
-            runtime, "ORBX", selectiveState.BarsByTimeframe, selectiveState.SnapshotsByTimeframe, [catalyst], asOfUtc,
-            discovery, eligible, eligible, StrategyCandidateState.DataWarming, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
-            requiredWarmupBars: 21, runId, sessionSchedules: schedules);
-
-        var fullDecision = kernel.Evaluate(fullRequest);
-        var selectiveDecision = kernel.Evaluate(selectiveRequest);
-
-        Assert.True(fullDecision.IsTriggered, $"Expected full decision triggered; state={fullDecision.State}, reason={fullDecision.NoEntryReason}");
-        Assert.True(selectiveDecision.IsTriggered, $"Expected selective decision triggered; state={selectiveDecision.State}, reason={selectiveDecision.NoEntryReason}");
-        Assert.Equal(fullDecision.Direction, selectiveDecision.Direction);
-        Assert.Equal(fullDecision.OrderPlan, selectiveDecision.OrderPlan);
-        Assert.Equal(fullDecision.Signal!.OpeningRangeHigh, selectiveDecision.Signal!.OpeningRangeHigh);
-        Assert.Equal(fullDecision.Signal.OpeningRangeLow, selectiveDecision.Signal.OpeningRangeLow);
-        Assert.Equal(fullDecision.Signal.OpeningRelativeVolume, selectiveDecision.Signal.OpeningRelativeVolume);
-        Assert.Equal(fullDecision.Signal.SessionVwap, selectiveDecision.Signal.SessionVwap);
-        var subscribedRequest = StrategyDecisionRequestAssembler.Create(
-            runtime, "ORBX", subscribedState.BarsByTimeframe, subscribedState.SnapshotsByTimeframe, [catalyst], asOfUtc,
-            discovery, eligible, eligible, StrategyCandidateState.DataWarming, 0, setupKey, asOfUtc, asOfUtc.AddDays(1),
-            requiredWarmupBars: 21, runId, sessionSchedules: schedules);
-        var subscribedDecision = kernel.Evaluate(subscribedRequest);
-        Assert.True(subscribedDecision.IsTriggered, $"Expected subscribed decision triggered; state={subscribedDecision.State}, reason={subscribedDecision.NoEntryReason}");
-        Assert.Equal(selectiveDecision.Direction, subscribedDecision.Direction);
-        Assert.Equal(selectiveDecision.OrderPlan, subscribedDecision.OrderPlan);
-        Assert.Equal(selectiveDecision.Signal!.CurrentAtr, subscribedDecision.Signal!.CurrentAtr);
-        Assert.Equal(selectiveDecision.Signal.OpeningRangeHigh, subscribedDecision.Signal.OpeningRangeHigh);
-        Assert.Equal(selectiveDecision.Signal.OpeningRangeLow, subscribedDecision.Signal.OpeningRangeLow);
-        Assert.Equal(selectiveDecision.Signal.OpeningRelativeVolume, subscribedDecision.Signal.OpeningRelativeVolume);
-        Assert.Equal(selectiveDecision.Signal.SessionVwap, subscribedDecision.Signal.SessionVwap);
-        Assert.Equal(selectiveDecision.SemanticDecisionSha256, subscribedDecision.SemanticDecisionSha256);
-        // Semantic decision and market audit sections match byte-for-byte; only unsubscribed diagnostic fields on TradeSignal
-        // (such as CurrentRsi when min/max RSI is 0..100) differ inside non-semantic audit rule payloads.
-        using (var expectedAudit = JsonDocument.Parse(selectiveDecision.CanonicalDecisionJson))
-        using (var actualAudit = JsonDocument.Parse(subscribedDecision.CanonicalDecisionJson))
-        {
-            Assert.Equal(
-                expectedAudit.RootElement.GetProperty("semantic").GetRawText(),
-                actualAudit.RootElement.GetProperty("semantic").GetRawText());
-            Assert.Equal(
-                expectedAudit.RootElement.GetProperty("market").GetRawText(),
-                actualAudit.RootElement.GetProperty("market").GetRawText());
-        }
     }
 
     // Verifies that subscribed daily snapshots match full-indicator snapshots on every metadata and subscribed indicator
@@ -586,7 +487,7 @@ public sealed class Checkpoint10SafeguardsTests
     }
 
     private static (OhlcvBar[] Daily, OhlcvBar[] FiveMinute, Dictionary<DateOnly, MarketSessionSchedule> Schedules)
-        BuildNewsOrbFixtureBars(string ticker, DateOnly[] tradingDays)
+        BuildGapDayBars(string ticker, DateOnly[] tradingDays)
     {
         var daily = new List<OhlcvBar>(tradingDays.Length);
         var fiveMin = new List<OhlcvBar>(tradingDays.Length * 78);
@@ -612,12 +513,10 @@ public sealed class Checkpoint10SafeguardsTests
                 }
                 else if (slot < 6)
                 {
-                    // First 30m opening range [104.5 .. 108.0] with 3x opening volume (30,000/bar vs 10,000 baseline).
                     fiveMin.Add(new OhlcvBar(ticker, start, "5m", 105m, 108m, 104.5m, 107.5m, 30_000m, "sip", "raw"));
                 }
                 else
                 {
-                    // Afternoon ramp closes above ORH (108.0) and above session VWAP (~108.5).
                     fiveMin.Add(new OhlcvBar(ticker, start, "5m", 109m, 112m, 108.5m, 111m, 15_000m, "sip", "raw"));
                 }
             }

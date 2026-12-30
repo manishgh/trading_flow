@@ -254,23 +254,11 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
         var pointInTimeSnapshots = AttachPointInTimeCatalysts(
             request,
             asOfUtc);
-        var fiveMinuteBars = request.BarsByTimeframe.TryGetValue("5m", out var completedFiveMinute)
-            ? (IReadOnlyList<OhlcvBar>)completedFiveMinute
-            : null;
-        var availableCatalystEvents = AvailableCatalysts(request, asOfUtc)
-            .Select(item => item.Event)
-            .ToArray();
         var signal = signalGenerator.CreateTradeSignal(
             request.Strategy,
             setupBars,
             pointInTimeSnapshots[request.Strategy.Timeframe],
-            setupSnapshots.Length - 1,
-            request.AsOfUtc,
-            fiveMinuteBars,
-            availableCatalystEvents,
-            request.SessionSchedules,
-            UsesHistoricalReceiptDelayContract(request),
-            fiveMinuteBarsSortedAscending: true);
+            setupSnapshots.Length - 1);
         if (signal is null)
         {
             AddRule(rules, "qualification", "setup_signal_not_available", false, "signal_generator", new
@@ -584,21 +572,6 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
                 request.Candidate.MarketState);
         }
 
-        if (request.Strategy.EntryRules.OpeningRangeMinutes > 0 && !requiredTimeframes.Contains("5m"))
-        {
-            if (!request.BarsByTimeframe.TryGetValue("5m", out var fiveMinuteBars))
-            {
-                throw new InvalidOperationException("Required daily sub-session timeframe 5m is unavailable.");
-            }
-
-            ValidateCompletedBarSeries(
-                request.Candidate.Identity.Symbol,
-                "5m",
-                fiveMinuteBars,
-                request.AsOfUtc,
-                request.Candidate.MarketState);
-        }
-
         if (request.Strategy.EntryRules.DrawdownQualification is { } drawdownRules)
         {
             drawdownRules.Validate();
@@ -726,37 +699,6 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
                 !String.Equals(snapshot.DataFeed, marketEvidence.Feed, StringComparison.OrdinalIgnoreCase) ||
                 !String.Equals(snapshot.AdjustmentPolicy, marketEvidence.AdjustmentPolicy, StringComparison.OrdinalIgnoreCase) ||
                 !String.Equals(snapshot.MarketEvidenceReliability, marketEvidence.Reliability, StringComparison.OrdinalIgnoreCase))
-            {
-                throw new InvalidOperationException(
-                    $"{symbol} {timeframe} market evidence is misaligned, incomplete, future-known, or has mixed provenance at index {index}.");
-            }
-
-            previous = bar.Timestamp;
-        }
-    }
-
-    // Validates an auxiliary completed bar series (such as 5m sub-session confirmation on a 1d strategy) for symbol,
-    // timeframe, strictly increasing timestamps, causal completion, receipt time, and matching provenance. Allows
-    // 0 or 1 completed bars so later-eligible stocks on early backtest days fail closed cleanly via market_state_not_warm.
-    private static void ValidateCompletedBarSeries(
-        string symbol,
-        string timeframe,
-        ImmutableArray<OhlcvBar> bars,
-        DateTimeOffset asOfUtc,
-        StrategyMarketStateEvidence marketEvidence)
-    {
-        var duration = TimeframeParser.Parse(timeframe);
-        DateTimeOffset? previous = null;
-        for (var index = 0; index < bars.Length; index++)
-        {
-            var bar = bars[index];
-            if (!bar.Ticker.Equals(symbol, StringComparison.OrdinalIgnoreCase) ||
-                !bar.Timeframe.Equals(timeframe, StringComparison.OrdinalIgnoreCase) ||
-                previous is { } prior && bar.Timestamp <= prior ||
-                bar.Timestamp.Add(duration) > asOfUtc ||
-                bar.KnownAtUtc is { } knownAt && knownAt > asOfUtc ||
-                !bar.DataFeed.Equals(marketEvidence.Feed, StringComparison.OrdinalIgnoreCase) ||
-                !bar.AdjustmentPolicy.Equals(marketEvidence.AdjustmentPolicy, StringComparison.OrdinalIgnoreCase))
             {
                 throw new InvalidOperationException(
                     $"{symbol} {timeframe} market evidence is misaligned, incomplete, future-known, or has mixed provenance at index {index}.");
