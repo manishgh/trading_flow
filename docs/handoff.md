@@ -4,13 +4,13 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; the longer history of this file is in git.
 
-**Last updated:** 30 December 2026, 20:05 Europe/Berlin.
+**Last updated:** 30 December 2026, 20:00 Europe/Berlin.
 
 ## Current state
 
-- **Branch `main`.** Everything is committed. The push to GitHub is ordered by the user as the last step.
+- **Branch `main`.** Everything is committed and pushed to GitHub (30 December, user order).
 - **Site** `http://127.0.0.1:10088`, **news service** `10090`, **candle service** `10091`. Site installed on 30 December at 19:50 Berlin with the removal of the strategies (copy from before: `bin-before-strategy-removal-20261230`); news service at 18:32 and candle service at 18:22 the same day.
-  Both services run on code from before the removal; nothing in them changed.
+  Both services run on code from before the removal; their own code did not change.
 - **Paper trading is on, real-money trading is off** (user, 23 December).
 - **Automatic orders:** only Market Predictor's picks are bought automatically on paper, as a test. TradingFlow's own strategies give signals on the Desk and place no orders. Do not start a paper run of one.
 - **Alpaca is always right.** What it no longer holds, the user has closed; no step waits for a confirmation of that.
@@ -99,7 +99,7 @@ Results of the runs of 2026, and the rule for choosing between the Minervini and
 
 ## Next actions, in order
 
-1. Clean up temporary folders and old program copies, then push to GitHub (user order).
+1. Old program copies in `C:/project/tradingflow-site` (`*-before-*`, `*-old`): delete all but the newest of each program only after the user agrees. In `.tmp`, `run-2026` and `audit-2026` stay for the owed backtests; the older folders there belong to earlier sessions and hold database copies and run inputs.
 2. After 22:30 Berlin: check that all evening lists are saved, among them the new ones for O'Neil, rubber band, 21-EMA and parabolic short 1.1.0, and that both services follow their stocks.
 3. When the user allows backtests again: the owed runs above, one at a time with `worker_count: 1`, then the monthly tables.
 4. Codex: moves Market Predictor to the read-only addresses and counts three clean nights; the count is at zero.
