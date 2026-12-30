@@ -52,7 +52,7 @@ model that finds the affected stocks by itself is not part of this proposal.
 
 ## Which strategies
 
-**Swing 1: Bollinger squeeze, one entry for both directions.** Long 1.2.0 while the market rises, short 1.0.0 while it falls. It has the most tested periods.
+**Swing 1: Bollinger squeeze, one entry for both directions.** Long 1.2.0 while the market rises, short 1.1.0 while it falls (since 30 December 2026; before that 1.0.0). The long and the short 1.0.0 have the most tested periods; short 1.1.0 is not backtested.
 
 | Version | Tested period | Months with a gain / with a loss (marked to market) | Best and worst month |
 |---|---|---|---|

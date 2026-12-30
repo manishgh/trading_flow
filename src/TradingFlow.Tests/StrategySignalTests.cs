@@ -64,7 +64,7 @@ public sealed class StrategySignalTests : IDisposable
         }
 
         Assert.All(agreed.Values, count => Assert.True(count.Missing > 0));
-        foreach (var (key, bars) in new[] { ("technical.bollinger-squeeze-breakout@1.2.0", series[^4]), ("technical.bollinger-squeeze-breakdown@1.0.0", series[^1]) })
+        foreach (var (key, bars) in new[] { ("technical.bollinger-squeeze-breakout@1.2.0", series[^4]), ("technical.bollinger-squeeze-breakdown@1.1.0", series[^1]) })
         {
             var strategy = Runtime(key).Definition;
             var days = Days(bars);
@@ -82,14 +82,14 @@ public sealed class StrategySignalTests : IDisposable
     public void EveryStrategyOfTheDeskSettings_IsInTheCatalogue_AndNeedsOnlyDailyCandles()
     {
         var names = DeskGroupList.Load(Path.Combine(Root, DeskGroupList.RelativePath)).Groups.SelectMany(group => group.Screens).Select(screen => screen.Strategy).OfType<string>().Distinct().ToArray();
-        Assert.Equal(["technical.bollinger-squeeze-breakout@1.2.0", "technical.bollinger-squeeze-breakdown@1.0.0", "technical.minervini-vcp@1.0.0", "technical.calm-breakout@1.0.0", "technical.parabolic-short@1.0.0"], names);
+        Assert.Equal(["technical.bollinger-squeeze-breakout@1.2.0", "technical.bollinger-squeeze-breakdown@1.1.0", "technical.minervini-vcp@1.0.0", "technical.calm-breakout@1.0.0", "technical.parabolic-short@1.0.0"], names);
         var profile = Profile();
         Assert.All(names, name => Assert.Equal(["1d"], RunConfigWriter.ResolveDownloadTimeframes(profile, [Runtime(name).Definition])));
     }
 
     [Theory]
     [InlineData("technical.bollinger-squeeze-breakout@1.2.0", false)]
-    [InlineData("technical.bollinger-squeeze-breakdown@1.0.0", true)]
+    [InlineData("technical.bollinger-squeeze-breakdown@1.1.0", true)]
     public void ADay_IsASignal_OnlyWhenAllRulesAndTheMarketAgree(string strategy, bool isShort)
     {
         var (runtime, market) = (Runtime(strategy), Batch(Runtime(strategy), Squeeze(isShort), isShort));
@@ -115,11 +115,13 @@ public sealed class StrategySignalTests : IDisposable
         Assert.StartsWith("Market:", off.Rules.Single(rule => !rule.Passed).Rule);
     }
 
-    [Fact]
-    public void AStockThatReportsSoon_OrWhoseDatesCannotBeRead_IsNoSignal()
+    [Theory]
+    [InlineData("technical.bollinger-squeeze-breakout@1.2.0", false)]
+    [InlineData("technical.bollinger-squeeze-breakdown@1.1.0", true)]
+    public void AStockThatReportsSoon_OrWhoseDatesCannotBeRead_IsNoSignal(string strategy, bool isShort)
     {
-        var runtime = Runtime("technical.bollinger-squeeze-breakout@1.2.0");
-        var batch = Batch(runtime, Squeeze(false), false);
+        var runtime = Runtime(strategy);
+        var batch = Batch(runtime, Squeeze(isShort), isShort);
         var soon = Mock.Of<IEarningsScheduleLookup>(lookup => lookup.IsCompleteThrough(It.IsAny<DateOnly>()) == true && lookup.GetKnownUpcomingEarnings("ABC", It.IsAny<DateTimeOffset>(), It.IsAny<DateOnly>(), It.IsAny<DateOnly>())
             == new[] { new EarningsScheduleEntry("ABC", Trading(LastDay, 2), EarningsReleaseWindow.Unknown, DateTimeOffset.UnixEpoch) });
         // Dates that cannot be read are asked again; a report that is near is an answer.
@@ -161,7 +163,7 @@ public sealed class StrategySignalTests : IDisposable
     [Fact]
     public void ALoanOfShares_IsARuleOfItsOwn_AndIsNotAskedForPastDays()
     {
-        var runtime = Runtime("technical.bollinger-squeeze-breakdown@1.0.0");
+        var runtime = Runtime("technical.bollinger-squeeze-breakdown@1.1.0");
         var batch = Batch(runtime, Squeeze(true), true);
         batch = batch with { Stocks = batch.Stocks.ToDictionary(pair => pair.Key, pair => pair.Value with { Eligibility = pair.Value.Eligibility! with { EasyToBorrow = false } }) };
         var check = StrategyDayChecker.Check(runtime, Profile(), "ABC", batch, StrategySignalBook.FinalAt(LastDay), isLive: true);
@@ -173,7 +175,7 @@ public sealed class StrategySignalTests : IDisposable
     [Fact]
     public void AStockNeedsAsManyDaysAsInABacktest()
     {
-        foreach (var key in new[] { "technical.bollinger-squeeze-breakout@1.2.0", "technical.bollinger-squeeze-breakdown@1.0.0", "technical.minervini-vcp@1.0.0", "technical.calm-breakout@1.0.0" })
+        foreach (var key in new[] { "technical.bollinger-squeeze-breakout@1.2.0", "technical.bollinger-squeeze-breakdown@1.1.0", "technical.minervini-vcp@1.0.0", "technical.calm-breakout@1.0.0" })
         {
             var runtime = Runtime(key);
             var days = StrategyDayChecker.WarmupDays(runtime.Definition, Profile());

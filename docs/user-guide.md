@@ -88,7 +88,7 @@ Press **Before the open** on the Desk, or choose it under **Sort**. It works for
 - **Group "Swing 3 · Calm breakout and parabolic short"** works with a stop order for the next trading day, one cent beyond the signal day's highest or lowest price. The text of the signal names the order, the stop, the targets and what to do when nothing was filled. The averages move every day, so look the targets up again each evening. Earnings dates are not checked. GLD, SLV and USO are checked together with the lists. These two setups have never been backtested.
 - **Research, Signal record** keeps every signal as it was saved before the open, and later the prices after 1, 5 and 21 trading days and whether the stop or the target came first. Each strategy version and month stands alone.
 - The check runs at about 06:05 Berlin. Until then the desk shows the results of the day before, and after an update of the site nothing until the check has run again.
-- These are rules, not advice, and they place no orders. Minervini 1.0.0 has little evidence so far. The short strategy is shown only; whether shares can be borrowed is asked of Alpaca at the check.
+- These are rules, not advice, and they place no orders. Minervini 1.0.0 has little evidence so far. The short strategy is shown only; whether shares can be borrowed is asked of Alpaca at the check. The Bollinger short (1.1.0) gives no signal when earnings are due within 5 trading days or while the price is above its 50-day average; skip the trade when the stock opens more than half of the stop distance lower or more than about a third of it higher.
 
 ## See what the automatic paper buyer does
 

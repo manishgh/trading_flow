@@ -69,6 +69,19 @@
       }
     },
     {
+      "sourcePath": "configs/backtest/strategies/bollinger-squeeze-breakdown.bt-v1-1.yaml",
+      "strategyId": "technical.bollinger-squeeze-breakdown",
+      "semanticVersion": "1.1.0",
+      "lifecycle": "research",
+      "enabled": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 30 December 2026: 1.0.0 plus no entry within 5 trading days of earnings, exit before earnings, price below the 50-day average, opening-gap limits and the stop on the entry day. Used for the desk's signals. Not backtested yet.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 260
+      }
+    },
+    {
       "sourcePath": "configs/backtest/strategies/rubber-band-reclaim.bt-v2.yaml",
       "strategyId": "technical.rubber-band-reclaim",
       "semanticVersion": "2.0.0",

@@ -126,6 +126,11 @@ The user asked to verify `strategy-configuration-audit.md`. No strategy, setting
   same entry rules, so they mark the same stocks.
 - **Parabolic short 1.0.0, cautious run:** 29 of 48 won, average gain 0.81R, average loss 0.95R; 54% wins were needed. Borrowing cost is not included.
 
+**Bollinger short 1.1.0 (user approval 30 December, settings only):** 1.0.0 plus no entry within 5 trading days of earnings, sale before earnings, price below the 50-day average, opening-gap limits 0.50R and 0.35R, stop on the entry day. The Desk list
+"Swing 1" uses it; 1.0.0 stays for comparison and in its paper settings. File `bollinger-squeeze-breakdown.bt-v1-1.yaml`. **Not backtested.** We know earnings dates only since they were first stored on 6 October 2026, so a backtest cannot show the effect of the earnings rule before that; its run settings must also name `earnings_calendar_path`, otherwise a backtest skips the rule with a warning only.
+Tests: all 373 affected tests passed (one old count was corrected first). Reviews: two independent ones, no fault in the rules or the code; they corrected the date above and two documents. Known limit: the gap limits and the sale before earnings are in the user guide, not in the text of a signal.
+Proposed changes for calm breakout and parabolic short: end of [parabolic-short-and-calm-breakout-plan.md](parabolic-short-and-calm-breakout-plan.md); they wait for the user's approval.
+
 **Computer restart at 13:55 on 30 December:** the three backtests in progress were lost and started again from the beginning (`.tmp/run-2026/run3.sh`, then the Minervini comparison). The site stopped itself at 13:57, because its database stayed locked for about half a
 minute while all programs started; it was started again at 13:59. Cause of the lock not found.
 

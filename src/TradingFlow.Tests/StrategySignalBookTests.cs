@@ -64,7 +64,7 @@ public sealed partial class DeskGroupListTests
 
         await night.NewBook().RunOnceAsync(default);
         Assert.Single(await night.SignalsAsync());
-        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.0.0  checked", Long + "  checked", "technical.minervini-vcp@1.0.0  checked"], await night.NotesAsync());
+        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.1.0  checked", Long + "  checked", "technical.minervini-vcp@1.0.0  checked"], await night.NotesAsync());
     }
 
     [Fact]
@@ -81,7 +81,7 @@ public sealed partial class DeskGroupListTests
         night.Desk.Clock.Now = DateTimeOffset.Parse("2026-12-29T16:30:00Z");
         await night.Book.RunOnceAsync(default);
         await night.Book.RunOnceAsync(default);
-        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.0.0  not_checked", Long + "  not_checked", Long + " AAA too_late", Long + " BBB no_data", "technical.minervini-vcp@1.0.0  not_checked"], (await night.NotesAsync()).Where(note => !note.Contains("calm") && !note.Contains("parabolic")));
+        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.1.0  not_checked", Long + "  not_checked", Long + " AAA too_late", Long + " BBB no_data", "technical.minervini-vcp@1.0.0  not_checked"], (await night.NotesAsync()).Where(note => !note.Contains("calm") && !note.Contains("parabolic")));
         Assert.Equal([Long + " AAA,BBB", Long + " BBB"], night.Asked);
     }
 

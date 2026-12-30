@@ -18,6 +18,7 @@ public sealed class KeptStrategyIdentityTests
     [Theory]
     [InlineData("technical.bollinger-squeeze-breakout", "1.2.0", "d4a3d0e13f1eb0fb40432495c6da95eab217b9e928ee81803e7c5a5b2d63b8ea")]
     [InlineData("technical.bollinger-squeeze-breakdown", "1.0.0", "2f72d5dff08f71c823c887999cb763f70dfee95eddde13885ca59c8977a205e5")]
+    [InlineData("technical.bollinger-squeeze-breakdown", "1.1.0", "018659a9aa1444337e41356b39037a4f6e3550952d4bc6549d4f9961b7bfd4b7")]
     [InlineData("technical.rubber-band-reclaim", "2.0.0", "b43a0d0f01de6ec3c1b8f6d1bfbdccb0b7f206462b238ed3ac9bb5d6e0f0a5df")]
     [InlineData("technical.ema21-trend-pullback", "3.1.0", "d69853290d13cf0d7b1a4bd2456e88af83e2746d43a088eb4442051b29a18de5")]
     [InlineData("technical.minervini-vcp", "1.0.0", "895f2d20fa04da13628277b165f15473a5e2c60a7cd5a5072a35cd60b1deb9db")]
@@ -25,7 +26,7 @@ public sealed class KeptStrategyIdentityTests
     {
         var artifact = Assert.Single(CreateCatalog().GetSnapshot().ExecutableArtifacts,
             item => item.Identity.StrategyId == id && item.Identity.SemanticVersion == version);
-        Assert.Equal(expectedHash, artifact.Identity.ContentSha256);
+        Assert.True(expectedHash == artifact.Identity.ContentSha256, $"{id}@{version} now has the content hash {artifact.Identity.ContentSha256}.");
     }
 
     // Content hashes recorded in the retirement ledger (7 Nov) and for the published versions (8 Nov); any change needs a new semantic version.

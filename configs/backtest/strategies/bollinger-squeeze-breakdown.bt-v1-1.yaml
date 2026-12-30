@@ -1,0 +1,92 @@
+# Bollinger squeeze breakdown 1.1.0, swing, short (user approval 30 December 2026). The rules of 1.0.0 plus protection:
+# - no short when earnings are due within 5 trading days, and buy back before the close ahead of earnings;
+# - the stock itself must close below its 50-day average;
+# - no entry when the opening price has moved more than 0.50 of the risked distance in favour or 0.35 against the trade;
+# - the stop counts on the day of the entry too.
+# The limits are those of the long version 1.2.0. Written before any backtest of 1.1.0. 1.0.0 stays for comparison and for its paper settings.
+strategy_id: research.bollinger-squeeze-breakdown.bt-v1-1
+strategy_name: RESEARCH Bollinger Squeeze Breakdown V1.1 (V1 plus earnings protection, price below the 50-day average, opening-gap limits, entry-day stop)
+source: bollinger_2001_bollinger_on_bollinger_bands_the_squeeze_short_mirror_v1_1
+version: 2
+timeframe: 1d
+direction: short
+entry_rules:
+  setup_type: momentum
+  enable_short: true
+  short_setup_type: bollinger_squeeze_breakdown
+  bollinger_squeeze_lookback_bars: 60
+  max_bollinger_width_percentile: 0.15
+  recent_low_lookback_bars: 10
+  min_volume_spike: 1.5
+  volume_confirmation_mode: hard_gate
+  max_short_close_location_value: 0.25
+  min_average_range_pct: 2.5
+  min_average_dollar_volume: 20000000
+  min_entry_rsi: 0.0
+  max_entry_rsi: 100.0
+  trend_filter: none
+  macd_filter: none
+  require_price_above_bb_middle: false
+  require_macd_histogram_positive: false
+  require_price_above_vwap: false
+  require_price_above_ema20: false
+  require_price_above_ema50: false
+  require_ema20_above_ema50: false
+  require_price_above_sma200: false
+  require_price_below_vwap_for_short: false
+  require_macd_bearish_for_short: false
+  require_price_below_sma50_for_short: true
+  portfolio_rank_mode: none
+  exclude_days_before_earnings: 5
+  max_vwap_extension_atr:
+  require_positive_news: false
+regime:
+  benchmark: SPY
+  rule: price_below_falling_sma
+  sma_period: 50
+  sma_falling_lookback_bars: 20
+  nasdaq_listing_benchmark: QQQ
+  vix_series: VIXCLS
+  vix_no_new_shorts_below: 18
+  vix_short_full_risk_above: 22
+  vix_reduced_risk_scale: 0.5
+confluence:
+  enabled: false
+  timeframe: 1d
+  ema_period: 200
+  macd_filter: none
+exit_rules:
+  stop_atr_multiple: 1.0
+  target_r_multiple: 2.5
+  max_hold_hours: 10000.0
+  max_hold_bars: 10
+  exit_on_rsi2_above:
+  exit_on_close_above_sma5: false
+  enable_atr_trailing_stop: false
+  trailing_stop_atr_multiple: 2.0
+  trailing_activation_r: 1.0
+  exit_before_earnings_close: true
+  check_protective_stops_on_fill_day: true
+  exit_on_close_below_ema20: false
+  exit_on_close_below_vwap: false
+  exit_on_macd_histogram_negative: false
+  min_hold_bars_before_technical_exit: 1
+  initial_stop_mode: atr
+  profit_target_mode: r_multiple
+  allow_same_bar_stop_target: false
+execution:
+  timeframe: 1d
+  slippage_bps: 5.0
+  opening_gap_policy: keep_and_exit_next_open
+  max_chase_open_gap_r: 0.50
+  max_adverse_open_gap_r: 0.35
+  short_borrow_apr_pct: 1.0
+  enforce_sec_rule_201: true
+session:
+  exchange_timezone: America/New_York
+  quiet_minutes_after_open: 0
+  close_buffer_minutes: 30
+  friday_close_buffer_minutes: 30
+research:
+  horizon: swing
+  warmup_sessions: 260

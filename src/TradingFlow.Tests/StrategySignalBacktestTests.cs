@@ -18,6 +18,7 @@ public sealed class StrategySignalBacktestTests
     [Theory]
     [InlineData("technical.bollinger-squeeze-breakout@1.2.0", false)]
     [InlineData("technical.bollinger-squeeze-breakdown@1.0.0", true)]
+    [InlineData("technical.bollinger-squeeze-breakdown@1.1.0", true)]
     [InlineData("technical.minervini-vcp@1.0.0", false)]
     [InlineData("technical.calm-breakout@1.0.0", false)]
     [InlineData("technical.parabolic-short@1.0.0", true)]

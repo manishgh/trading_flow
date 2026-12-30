@@ -27,6 +27,7 @@ public sealed class ConfigCatalogServiceTests
             new[]
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
+                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.minervini-vcp@1.0.0",

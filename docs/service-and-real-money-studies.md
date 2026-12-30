@@ -56,7 +56,7 @@ the way back: stop the service's connection, confirm that the lease is free, cha
 | Candidate | What is there | What is missing |
 |---|---|---|
 | Market Predictor, mid-cap | nightly picks bought on paper as a test | clean results on new days after costs. From May 2024 to July 2026 its worst loss was 28%, SPY's 19% |
-| Bollinger long 1.2.0, short 1.0.0 | backtests; signals on the desk | results on days nobody has looked at; the short side also needs real borrow costs |
+| Bollinger long 1.2.0, short 1.0.0 | backtests; signals on the desk (the short since 30 December as 1.1.0, not backtested) | results on days nobody has looked at; the short side also needs real borrow costs |
 | Minervini 1.0.0 | few trades in the tests | enough trades to say anything |
 | Opening range 1.2.0 on QQQ and TQQQ | one test year | proof on other periods; real prices in the first minutes |
 

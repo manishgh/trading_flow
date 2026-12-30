@@ -18,6 +18,7 @@ public sealed class StrategyArtifactCatalogTests
             {
                 // Focused swing catalog (pruned 19 December 2026) plus the Minervini and O'Neil exit tests (22 December 2026).
                 "technical.bollinger-squeeze-breakdown@1.0.0",
+                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
                 // Evening signals only (30 December 2026); disabled for everything else, as the parabolic short below.
                 "technical.calm-breakout@1.0.0",
@@ -68,6 +69,7 @@ public sealed class StrategyArtifactCatalogTests
             new[]
             {
                 "technical.bollinger-squeeze-breakdown@1.0.0",
+                "technical.bollinger-squeeze-breakdown@1.1.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.minervini-vcp@1.0.0",

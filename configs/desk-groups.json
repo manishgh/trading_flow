@@ -13,7 +13,7 @@
       "description": "Large companies near their 20-day high (long) or 20-day low (short), saved from Finviz each evening.",
       "screens": [
         { "name": "Bollinger - near 20-day high (long)", "tag": "long", "strategy": "technical.bollinger-squeeze-breakout@1.2.0" },
-        { "name": "Bollinger - near 20-day low (short)", "tag": "short", "strategy": "technical.bollinger-squeeze-breakdown@1.0.0" }
+        { "name": "Bollinger - near 20-day low (short)", "tag": "short", "strategy": "technical.bollinger-squeeze-breakdown@1.1.0" }
       ]
     },
     {
