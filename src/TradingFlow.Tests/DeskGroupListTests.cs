@@ -160,6 +160,24 @@ public sealed partial class DeskGroupListTests
         Assert.DoesNotContain((await desk.Order.ArrangeAsync(list, view, addHeld: true, default)).AllSymbols, symbol => symbol == "ABNB");
     }
 
+    // CROX, 30 December 2026 before the open: the middle of 134.69 and 169.01 was 7.7% above the close, although the last trade was near it.
+    [Fact]
+    public async Task ALargeMove_ComesFromTheLastTrade_WhenBidAndAskAreFarApart()
+    {
+        await using var desk = await Desk.CreateAsync();
+        desk.Yesterday.UnionWith(["CROX", "FTNT", "XMTR"]);
+        desk.Quotes["CROX"] = (9m, 13m);
+        desk.Trades["CROX"] = 10.01m;
+        desk.Quotes["FTNT"] = (10.40m, 10.42m);
+        desk.Trades["FTNT"] = 30m;
+        desk.Quotes["XMTR"] = (5m, 20m);
+        var list = DeskSources.Window(new("saved:1", "Test", "", ""), [new("XMTR", null, []), new("CROX", null, []), new("FTNT", null, [])], 3, null, null, 0, "");
+
+        // Without a last trade XMTR's move is not known, so it comes last.
+        var sorted = await desk.Order.ArrangeAsync(list, new DeskListView(Guid.NewGuid(), "change", 0, ""), addHeld: true, default);
+        Assert.Equal(["FTNT", "CROX", "XMTR"], sorted.AllSymbols);
+    }
+
     [Fact]
     public async Task AFailedReadLeavesTheListAsItIs_AndIsSortedOnceItWorks()
     {
@@ -241,6 +259,11 @@ public sealed partial class DeskGroupListTests
 
         public Dictionary<string, decimal> Volumes { get; } = [];
 
+        public Dictionary<string, (decimal Bid, decimal Ask)> Quotes { get; } = [];
+
+        /// <summary>The price of each stock's last trade.</summary>
+        public Dictionary<string, decimal> Trades { get; } = [];
+
         public FakeMarketPredictor Predictor { get; } = new();
 
         /// <summary>Ranked picks, or null when Market Predictor has no S&P 500 result that night.</summary>
@@ -305,14 +328,20 @@ public sealed partial class DeskGroupListTests
 
         public HttpClient CreateClient(string name) => new(this, disposeHandler: false) { BaseAddress = new("https://data.alpaca.markets") };
 
-        // Alpaca's snapshot with today's volume of each asked stock.
+        // Alpaca's snapshot with today's volume and the last trade of each asked stock, or its newest quotes.
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             if (QuotesTimeOut) throw new TaskCanceledException("Alpaca did not answer in time.");
             if (QuotesRefused) return Task.FromResult(new HttpResponseMessage(HttpStatusCode.InternalServerError) { Content = new StringContent("") });
             var asked = Uri.UnescapeDataString(request.RequestUri!.Query.TrimStart('?').Split('&').Single(part => part.StartsWith("symbols="))[8..]).Split(',');
+            if (request.RequestUri.AbsolutePath.EndsWith("quotes/latest", StringComparison.Ordinal))
+            {
+                var quotes = new JsonObject(asked.Where(Quotes.ContainsKey).Select(symbol => KeyValuePair.Create(symbol, (JsonNode?)new JsonObject { ["bp"] = Quotes[symbol].Bid, ["ap"] = Quotes[symbol].Ask, ["t"] = Clock.Now })));
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(new JsonObject { ["quotes"] = quotes }.ToJsonString()) });
+            }
+
             var body = new JsonObject(asked.Select(symbol => KeyValuePair.Create(symbol, (JsonNode?)new JsonObject
-                { ["dailyBar"] = new JsonObject { ["t"] = Yesterday.Contains(symbol) ? "2026-12-28T05:00:00Z" : "2026-12-29T05:00:00Z", ["c"] = 10, ["v"] = Volumes.GetValueOrDefault(symbol) } })));
+                { ["latestTrade"] = Trades.TryGetValue(symbol, out var trade) ? new JsonObject { ["p"] = trade, ["t"] = Clock.Now } : null, ["dailyBar"] = new JsonObject { ["t"] = Yesterday.Contains(symbol) ? "2026-12-28T05:00:00Z" : "2026-12-29T05:00:00Z", ["c"] = 10, ["v"] = Volumes.GetValueOrDefault(symbol) } })));
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body.ToJsonString()) });
         }
 

@@ -17,7 +17,7 @@ public sealed record DeskNewsSentiment(int Positive, int Negative, int Neutral, 
 public sealed record DeskRow(DeskMembership Membership, AlpacaLatestQuote? Quote, string QuoteFreshness,
     IndicatorSnapshot? Technical, DeskHolding? Holding, bool HoldingsKnown, IReadOnlyList<DeskArticle> News, DailyObservationResult Observation, AlpacaPreviousClose? PreviousClose = null,
     StockStrategyAssessment? StrategyAssessment = null, DeskNewsSentiment? NewsSentiment = null, AlpacaSessionVolume? SessionVolume = null,
-    TickerGuardrail? Guardrail = null, decimal? VolumeAgainstNormal = null, MorningRow? Morning = null, IReadOnlyList<SignalView>? Signals = null);
+    TickerGuardrail? Guardrail = null, decimal? VolumeAgainstNormal = null, MorningRow? Morning = null, IReadOnlyList<SignalView>? Signals = null, AlpacaLastTrade? LastTrade = null);
 /// <param name="Prices">How many stocks in the whole selected list have their daily prices loaded.</param>
 /// <param name="AutomaticBuyer">Last check of the automatic paper buyer; null when it is switched off.</param>
 /// <param name="Morning">The line above the view before the open; null in every other view.</param>
@@ -67,7 +67,7 @@ public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReade
                 NewsSentiment: sentiments[member.Symbol], SessionVolume: display?.SessionVolume,
                 Guardrail: guardrailView.ByTicker.GetValueOrDefault(member.Symbol),
                 VolumeAgainstNormal: DeskStockOrder.VolumeAgainstNormal(today, technical),
-                Signals: signals?.Find(member.Symbol).Select(listed => SignalPresenter.Present(listed, quote?.MidPrice)).ToArray()));
+                Signals: signals?.Find(member.Symbol).Select(listed => SignalPresenter.Present(listed, DeskPrice.Of(quote, display?.LastTrade).Price)).ToArray(), LastTrade: display?.LastTrade));
         }
         return new(selection, rows, await accountTask, newsResult.Items.Where(article => article.PublishedAtUtc <= readAt).Take(40).ToArray(), newsResult.Detail,
             (await sessionTask)?.Session.ToString() ?? "Unknown", readAt, "SIP", guardrailView.Posture,

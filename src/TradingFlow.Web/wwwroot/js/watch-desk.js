@@ -12,7 +12,7 @@
     let stream, generation = 0, snapshot, selected, newsForAll = true, catalog = [], newsSignature = '', connected = false;
     const rowNodes = new Map();
     // Display helpers in their own files; each reads the Desk's current state through the functions given here.
-    const { money, number, when } = window.TradingFlowDeskFormat;
+    const { money, number, when, shortTime } = window.TradingFlowDeskFormat;
     // Prices on the narrow Sell and Buy buttons: no currency sign, four decimals below one dollar.
     const tradePrice = { format: value => value.toLocaleString(undefined, { minimumFractionDigits: value < 1 ? 4 : 2, maximumFractionDigits: value < 1 ? 4 : 2 }) };
     const text = (id, value) => { const node = el(id); if (node) node.textContent = value; };
@@ -20,12 +20,12 @@
         getGeneration: () => generation, getSnapshot: () => snapshot, getSelected: () => selected,
         patchRow: row => patchRow(row), renderFocus: () => renderFocus(), updateHealth: () => updateHealth()
     });
-    const { dailyTechnical, dailyTechnicalDetail, renderDailyCells, renderTrendCell, showMorningView, renderMorningCells, formatRowDayChange, renderChangeHeader } =
+    const { shownPrice, usesLastTrade, priceIsOld, dailyTechnical, dailyTechnicalDetail, renderDailyCells, renderTrendCell, showMorningView, renderMorningCells, formatRowDayChange, renderChangeHeader } =
         window.createDeskMarketView({ el, getSnapshot: () => snapshot, isConnected: () => connected });
     const { renderStudyPills, renderAtrPill, renderVolatilityPill, toggleDeskHighlight,
         updateFocusInfoTooltip, syncChart, syncChartLiveQuote, clearChartTradePlan, syncChartTradePlan, disposeChart } = window.createDeskChartPanel({
         el, getSelectedRow: () => snapshot?.rows.find(x => x.membership.symbol === selected) || null,
-        selectedStrategyChoice: () => selectedStrategyChoice(), spreadDetail: row => spreadDetail(row)
+        selectedStrategyChoice: () => selectedStrategyChoice(), spreadDetail: row => spreadDetail(row), shownPrice, usesLastTrade
     });
     const returnKey = 'tradingflow.desk.return';
     const allLists = 'show-all-lists';
@@ -475,13 +475,13 @@
         if(!rows.length){el('empty').querySelector('strong').textContent=snapshot.selection.error?'Screen unavailable':filter?'No matching stocks':'No stocks in this view';el('empty').querySelector('p').textContent=snapshot.selection.error?'The failed screen is not being shown as a successful empty result.':filter?'Try a different symbol or clear the search.':'Add stocks to a stock group or select a screener to discover stocks.';}
         renderChangeHeader();renderFocus();renderNews();ageRows();updateHealth();
     }
-    // Builds one stock row: symbol, current midpoint with its change, daily indicators, strategy status, RVOL/ATR, Sell and Buy.
+    // Builds one stock row: symbol, current price with its change, daily indicators, strategy status, RVOL/ATR, Sell and Buy.
     // The same Sell and Buy stay in the chart header for the selected stock; news is in the right column.
     function createStockRow(symbol){
         const row=document.createElement('tr');
         row.dataset.symbol=symbol;
         row.innerHTML=`<td class="watch-col-stock"><button type="button" class="watch-symbol-button"></button><span class="watch-guardrails" aria-label="Market Predictor guardrails"></span><span class="watch-row-foot"><span class="watch-list-tags" aria-label="Lists"></span><span class="watch-signals" aria-label="Strategy signals"></span><span class="watch-bad-news" aria-label="Bad news, display only"></span><span class="watch-predictions" aria-label="Market Predictor predictions, display only"></span></span></td>
-            <td class="watch-col-price watch-row-price"><strong></strong> <span class="watch-day-change"></span></td>
+            <td class="watch-col-price watch-row-price"><strong></strong> <span class="watch-day-change"></span><small class="watch-price-kind" hidden></small></td>
             <td class="watch-col-trend watch-row-trend"></td>
             <td class="watch-col-strategy watch-row-strategy"><strong></strong><small></small></td>
             <td class="watch-col-rvol num watch-rvol"><strong></strong><small></small></td>
@@ -542,7 +542,8 @@
         tags.hidden=!tagText;
         node.dataset.selected=String(symbol===selected);
         stock.setAttribute('aria-pressed',String(symbol===selected));
-        node.querySelector('.watch-row-price strong').textContent=money(row.quote?.midPrice);
+        node.querySelector('.watch-row-price strong').textContent=money(shownPrice(row));
+        const kind=node.querySelector('.watch-price-kind');kind.hidden=!usesLastTrade(row);kind.textContent=lastTradeLabel(row);
         const dayChange=formatRowDayChange(row), dayNode=node.querySelector('.watch-day-change');
         if(dayNode){dayNode.textContent=dayChange.text;dayNode.title=dayChange.title;tone(dayNode,dayChange.value);}
         const outcome=signalOutcome(row);
@@ -613,8 +614,11 @@
         return {text:'✕ Gate',tone:'bad'};
     }
     function signalReason(row){const a=row.strategyAssessment;if(!a)return 'Choose a strategy at the top';const failed=a.checks?.find(c=>!c.passed);return failed?humanizeCheck(failed).label:a.detail||'';}
-    // The shown price is the bid/ask midpoint; it can stay unchanged while trades print, so bid, ask and time stay visible.
-    function spreadDetail(row){const bid=row.quote?.bidPrice,ask=row.quote?.askPrice;return 'Bid/ask midpoint, not last trade · bid '+money(bid)+' · ask '+money(ask)+(ask>0&&bid>0?' · spread '+number((ask-bid)/((ask+bid)/2)*100)+'%':'')+' · '+(row.quote?.feed==='overnight'?'overnight feed':'SIP')+' · '+quoteAge(row);}
+    // The mark under a price that is not the middle of bid and ask, with its New York time, because such a trade can be old.
+    function lastTradeLabel(row){return row.lastTrade?'last trade '+shortTime(row.lastTrade.tradedAtUtc):'no last trade';}
+    // Names the shown price: the bid/ask midpoint, which can stay unchanged while trades print, or the last trade when those two are far apart.
+    function priceKind(row){return usesLastTrade(row)?'Last trade '+(row.lastTrade?money(row.lastTrade.price)+' at '+when(row.lastTrade.tradedAtUtc):'not known')+', because bid and ask are more than 1% apart':'Bid/ask midpoint, not last trade';}
+    function spreadDetail(row){const bid=row.quote?.bidPrice,ask=row.quote?.askPrice;return priceKind(row)+' · bid '+money(bid)+' · ask '+money(ask)+(ask>0&&bid>0?' · spread '+number((ask-bid)/((ask+bid)/2)*100)+'%':'')+' · '+(row.quote?.feed==='overnight'?'overnight feed':'SIP')+' · '+quoteAge(row);}
     // Keep the page connection, the quote socket, Alpaca's subscription replies and quote age as separate facts.
     function updateHealth(){
         if(!snapshot||!connected)return;
@@ -662,13 +666,13 @@
         if(!row){text('symbol','Choose a stock');text('name','Select a row to see its price, holding and news.');text('mid','—');text('prev-close','');updateFocusInfoTooltip(null);return;}
         text('symbol',row.membership.symbol);text('name',row.membership.name||row.membership.wishlists.map(x=>x.name).join(' · ')||'Finviz discovery');
         const dayChange=formatRowDayChange(row);
-        text('mid',money(row.quote?.midPrice));
-        text('prev-close',dayChange.text==='—'?'':dayChange.text);
+        text('mid',money(shownPrice(row)));
+        text('prev-close',[dayChange.text==='—'?'':dayChange.text,usesLastTrade(row)?lastTradeLabel(row):''].filter(Boolean).join(' · '));
         if(el('prev-close')){
             el('prev-close').title=dayChange.title;
             tone(el('prev-close'),dayChange.value);
         }
-        text('quote-detail','Bid/ask midpoint · '+quoteAge(row)+' · bid '+money(row.quote?.bidPrice)+' · ask '+money(row.quote?.askPrice));
+        text('quote-detail',priceKind(row)+' · quote '+quoteAge(row)+' · bid '+money(row.quote?.bidPrice)+' · ask '+money(row.quote?.askPrice));
         el('quote-detail').title='Provider time '+when(row.quote?.timestamp)+(row.quote?.receivedAtUtc?' · received '+when(row.quote.receivedAtUtc):'')+' · '+(row.quote?.feed==='overnight'?'overnight feed':'SIP');
         updateFocusInfoTooltip(row);
         const buyReason=orderRestrictionHint(row,'buy'),sellReason=orderRestrictionHint(row,'sell');
@@ -766,14 +770,14 @@
         if(!articles.length){const p=document.createElement('p');p.className='watch-fine';p.textContent=unavailable?'Stored news could not be read. Retry when the connection recovers.':'No matched stories in the stored 72-hour window. This does not establish complete news coverage.';el('news-list').append(p);return;}
         for(const article of articles) el('news-list').append(window.TradingFlowNews.create(article,{allowGroup:false}));
     }
-    // A closed market can have old quotes; mark a price stale when its quote is over two minutes old or the stream is down.
+    // A closed market can have old prices; mark a price stale when it is over two minutes old or the stream is down.
     function ageStockRow(node,row){
         const price=node.querySelector('.watch-row-price');
         price.title=spreadDetail(row)+' · provider time '+when(row.quote?.timestamp);
         const streaming=isStreaming(row);
         const stale=(!connected&&!streaming)||Date.now()-Date.parse(row.quote?.timestamp)>120000;
-        price.classList.toggle('watch-stale',stale);
-        // The bid and ask on the buttons come from the same quote, so they age with it; their tooltip names the age.
+        price.classList.toggle('watch-stale',usesLastTrade(row)?!connected||priceIsOld(row):stale);
+        // The bid and ask on the buttons age with their quote; their tooltip names the age.
         updateTradeButtons(node,row,stale);
     }
     // Age observations without rebuilding rows or resetting the chart and focus.

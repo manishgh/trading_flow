@@ -98,9 +98,9 @@ public sealed class DeskStockOrder(IDeskAccountReader account, AlpacaQuoteServic
                 if (sort == BeforeOpen)
                 {
                     var list = await morning.ReadAsync(symbols, ct);
-                    var prices = signals is null ? null : await quotes.GetNewestQuotesAsync(symbols, ct);
+                    var prices = signals is null ? null : await ReadPricesAsync(symbols, await quotes.GetDisplaySnapshotsAsync(symbols, "sip", clock.GetUtcNow(), ct), ct);
                     return Known(list.Stocks.Select(stock => (stock.Key, signals is null ? stock.Value.Place
-                        : SignalPresenter.Place(stock.Value.Place, signals.Find(stock.Key), prices!.GetValueOrDefault(stock.Key)?.MidPrice))), list.IsEnough);
+                        : SignalPresenter.Place(stock.Value.Place, signals.Find(stock.Key), prices!.GetValueOrDefault(stock.Key).Price))), list.IsEnough);
                 }
 
                 var values = sort switch
@@ -142,10 +142,18 @@ public sealed class DeskStockOrder(IDeskAccountReader account, AlpacaQuoteServic
     // The size of the move since the previous close, up or down alike, from the same prices the rows show.
     private async Task<IEnumerable<(string Symbol, decimal? Value)>> ReadMovesAsync(string[] symbols, CancellationToken ct)
     {
-        var prices = await quotes.GetNewestQuotesAsync(symbols, ct);
         var snapshots = await quotes.GetDisplaySnapshotsAsync(symbols, "sip", clock.GetUtcNow(), ct);
-        return symbols.Select(symbol => (symbol, snapshots.GetValueOrDefault(symbol)?.PreviousClose is { Close: > 0m } close && prices.GetValueOrDefault(symbol)?.MidPrice is { } price
+        var prices = await ReadPricesAsync(symbols, snapshots, ct);
+        return symbols.Select(symbol => (symbol, snapshots.GetValueOrDefault(symbol)?.PreviousClose is { Close: > 0m } close && prices.GetValueOrDefault(symbol).Price is { } price
             ? Math.Abs(price / close.Close - 1m) : (decimal?)null));
+    }
+
+    // The prices as the rows show them.
+    private async Task<IReadOnlyDictionary<string, DeskPrice>> ReadPricesAsync(string[] symbols, IReadOnlyDictionary<string, AlpacaDisplaySnapshot> snapshots, CancellationToken ct)
+    {
+        var newest = await quotes.GetNewestQuotesAsync(symbols, ct);
+        return symbols.Distinct(StringComparer.OrdinalIgnoreCase).ToDictionary(symbol => symbol,
+            symbol => DeskPrice.Of(newest.GetValueOrDefault(symbol), snapshots.GetValueOrDefault(symbol)?.LastTrade), StringComparer.OrdinalIgnoreCase);
     }
 
     // When each stock's newest stored news appeared.

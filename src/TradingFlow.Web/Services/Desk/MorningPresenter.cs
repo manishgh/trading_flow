@@ -19,7 +19,7 @@ public sealed record MorningRow(string Volume, string VolumeDetail, string NoNew
 public sealed record MorningStatus(string Label, string Tone, string Detail);
 
 /// <summary>A stock's price now against its last close, as a fraction; null when one of the two is unknown.</summary>
-public sealed record MorningPrice(decimal? Now, decimal? Move);
+public sealed record MorningPrice(decimal? Now, decimal? Move, DateTimeOffset? LastTradeAt = null);
 
 /// <summary>
 /// Turns volume, news and prices before the open into the words of the desk. It describes what happened and never says what to do; no order
@@ -43,10 +43,15 @@ public static class MorningPresenter
     private static readonly TimeZoneInfo Berlin = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
 
     /// <summary>
-    /// The price now against a close. A quote from before that close says nothing about the time since then and counts as unknown.
+    /// The price now against a close. A price from before that close says nothing about the time since then and counts as unknown;
+    /// a last trade from before it is known, but there is no move yet.
     /// </summary>
-    public static MorningPrice Compare(AlpacaLatestQuote? quote, (decimal Price, DateTimeOffset At)? close) =>
-        quote is { MidPrice: > 0m and var now, Timestamp: { } time } && close is { Price: > 0m } last && time > last.At ? new(now, now / last.Price - 1m) : new(null, null);
+    public static MorningPrice Compare(DeskPrice price, (decimal Price, DateTimeOffset At)? close)
+    {
+        if (price is not { Price: > 0m and var now, At: { } time } || close is not { Price: > 0m } last) return new(null, null);
+        var tradedAt = price.IsLastTrade ? time : (DateTimeOffset?)null;
+        return time > last.At ? new(now, now / last.Price - 1m, tradedAt) : new(price.IsLastTrade ? now : null, null, tradedAt);
+    }
 
     /// <summary>Whether at least one minute of the day that opens then was read. Without one the volume is unknown, not zero.</summary>
     public static bool IsReadToday(StockBeforeOpen? early, DateTimeOffset opensAt) => early is not null && early.ReadUntilUtc > opensAt - EarlySession;
@@ -69,7 +74,7 @@ public static class MorningPresenter
     public static MorningFund PresentFund(SectorFund fund, MorningPrice price, StockHeadline? headline, bool isNewsKnown) => new(
         $"{fund.Symbol} {(price.Move is { } move ? Percent(move) : "—")}", price.Move switch { > 0m => "good", < 0m => "bad", _ => "muted" },
         $"{fund.Symbol} is the {fund.Name}. " + (headline is null ? isNewsKnown ? "No clear news about it in the last days." : "Whether there is news about it is not known." : $"Its newest clear news, {Moment(headline.PublishedAtUtc)}: {headline.Headline}")
-        + " It is shown for comparison and says nothing certain about this stock.");
+        + (price.LastTradeAt is { } traded ? $" Its price is the last trade, {Moment(traded)}, because bid and ask are far apart." : "") + " It is shown for comparison and says nothing certain about this stock.");
 
     /// <summary>The line above the list: which open is meant, how long it takes until then, and what is missing.</summary>
     public static MorningStatus DescribeList(BeforeOpenAnswer? candles, IReadOnlyList<string> problems, DateTimeOffset now)

@@ -4,11 +4,12 @@ namespace TradingFlow.Web.Services.Desk;
 /// One stock's display state in a quote frame. <see cref="State"/> is the provider subscription state, kept apart
 /// from the quote's age: <c>acknowledged</c>, <c>pending</c>, <c>unacknowledged</c>, <c>not_subscribed</c>,
 /// <c>upstream_unavailable</c> or <c>refused</c> (over the shared display limit). Prices are present only for an
-/// acknowledged subscription. <see cref="MidPrice"/> is the bid/ask midpoint, not a last-trade price.
+/// acknowledged subscription. <see cref="MidPrice"/> is the bid/ask midpoint, not a last-trade price;
+/// with <see cref="IsWide"/> the page shows the last trade instead.
 /// </summary>
 public sealed record DeskQuoteItem(string Symbol, string State, decimal? BidPrice = null, decimal? AskPrice = null,
     decimal? MidPrice = null, decimal? BidSize = null, decimal? AskSize = null, DateTimeOffset? Timestamp = null,
-    DateTimeOffset? ReceivedAtUtc = null, string? Feed = null);
+    DateTimeOffset? ReceivedAtUtc = null, string? Feed = null, bool IsWide = false);
 
 /// <summary>
 /// A browser quote frame. <c>quotes</c> frames carry only changed stocks and stocks that left the view; an
@@ -83,6 +84,6 @@ public sealed class DeskQuoteWatch(Guid viewId)
             return new(symbol, state);
         var quote = entry.Quote;
         return new(symbol, state, quote.BidPrice, quote.AskPrice, quote.MidPrice, quote.BidSize, quote.AskSize,
-            at, entry.ReceivedAtUtc, quote.Feed);
+            at, entry.ReceivedAtUtc, quote.Feed, quote.IsWide);
     }
 }

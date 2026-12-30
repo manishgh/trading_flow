@@ -44,12 +44,12 @@ public sealed class MorningReader(BeforeOpenClient services, DeskSources sources
     }
 
     /// <summary>
-    /// True when both services answered and at least half of the stocks have minutes of this day and a price move. An order made from less would keep a
+    /// True when both services answered and at least half of the stocks have minutes of this day and a price. An order made from less would keep a
     /// stock that moves with its news on a late page.
     /// </summary>
     public static bool IsEnough(BeforeOpenFacts facts, IReadOnlyCollection<MorningPrice> prices) =>
         facts is { Candles: { } candles, Headlines: not null } && candles.Stocks.Values.Count(stock => MorningPresenter.IsReadToday(stock, candles.OpensAtUtc)) * 2 >= candles.Stocks.Count
-        && prices.Count(price => price.Move is not null) * 2 >= prices.Count;
+        && prices.Count(price => price.Now is not null) * 2 >= prices.Count;
 
     // Asks the services, the prices and the sectors, and writes one row for each stock.
     private async Task<MorningList> BuildAsync(IReadOnlyCollection<string> symbols, CancellationToken cancellationToken)
@@ -74,7 +74,7 @@ public sealed class MorningReader(BeforeOpenClient services, DeskSources sources
         var newestDay = stocks?.Values.Max(stock => stock?.Days.LastOrDefault()?.Day);
         var now = await quotes.GetNewestQuotesAsync(symbols, cancellationToken);
         var closes = await quotes.GetDisplaySnapshotsAsync(symbols, "sip", clock.GetUtcNow(), cancellationToken);
-        return symbols.ToDictionary(symbol => symbol, symbol => MorningPresenter.Compare(now.GetValueOrDefault(symbol), LastClose(symbol)), StringComparer.Ordinal);
+        return symbols.ToDictionary(symbol => symbol, symbol => MorningPresenter.Compare(DeskPrice.Of(now.GetValueOrDefault(symbol), closes.GetValueOrDefault(symbol)?.LastTrade), LastClose(symbol)), StringComparer.Ordinal);
 
         (decimal, DateTimeOffset)? LastClose(string symbol)
         {

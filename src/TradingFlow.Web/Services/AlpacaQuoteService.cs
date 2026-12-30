@@ -20,6 +20,17 @@ public sealed record AlpacaLatestQuote(
 
     public decimal? MidPrice => BidPrice is { } bid && AskPrice is { } ask ? (bid + ask) / 2m : AskPrice ?? BidPrice;
 
+    /// <summary>Whether bid and ask are more than 1% apart, or one of them is missing. The middle then says little about what the stock is worth.</summary>
+    public bool IsWide => (BidPrice, AskPrice) switch
+    {
+        (null, null) => false,
+        ({ } bid, { } ask) => Math.Abs(ask - bid) > (bid + ask) / 2m * WidestTrustedSpread,
+        _ => true
+    };
+
+    // The user's limit of 30 December 2026: 1% of the middle.
+    private const decimal WidestTrustedSpread = 0.01m;
+
     public string DisplayPrice => Format(MidPrice);
 
     public string DisplayBid => Format(BidPrice);
@@ -57,8 +68,11 @@ public sealed record AlpacaPreviousClose(string Ticker, decimal Close, DateOnly 
 public sealed record AlpacaSessionVolume(string Ticker, decimal Volume, DateTimeOffset BarTimestamp,
     DateOnly SessionDate, DateTimeOffset AsOfUtc, string Feed);
 
-/// <summary>Display facts read together from one provider snapshot; either fact may be unavailable.</summary>
-public sealed record AlpacaDisplaySnapshot(AlpacaPreviousClose? PreviousClose, AlpacaSessionVolume? SessionVolume);
+/// <summary>The last trade Alpaca reports, also outside regular hours.</summary>
+public sealed record AlpacaLastTrade(decimal Price, DateTimeOffset TradedAtUtc);
+
+/// <summary>Display facts read together from one provider snapshot; each fact may be unavailable.</summary>
+public sealed record AlpacaDisplaySnapshot(AlpacaPreviousClose? PreviousClose, AlpacaSessionVolume? SessionVolume, AlpacaLastTrade? LastTrade = null);
 
 /// <summary>
 /// Reads Alpaca's latest stock quotes for the selected wishlist. This is kept
@@ -477,7 +491,7 @@ public sealed class AlpacaQuoteService
                 {
                     mapped[requested] = new AlpacaDisplaySnapshot(
                         viaProvider.PreviousClose is { } close ? close with { Ticker = requested } : null,
-                        viaProvider.SessionVolume is { } vol ? vol with { Ticker = requested } : null);
+                        viaProvider.SessionVolume is { } vol ? vol with { Ticker = requested } : null, viaProvider.LastTrade);
                 }
             }
             return mapped;
@@ -537,10 +551,15 @@ public sealed class AlpacaQuoteService
                 timestamp <= receivedAt && ReadDecimal(daily, "v") is { } shares && shares >= 0m)
                 volume = new(symbol, shares, timestamp.ToUniversalTime(), NewYorkDate(timestamp),
                     receivedAt.ToUniversalTime(), NormalizeFeed(feed));
-            results[symbol] = new(previous, volume);
+            results[symbol] = new(previous, volume, ReadLastTrade(entry.Value));
         }
         return results;
     }
+
+    // Reads the snapshot's last trade; without a price or a time there is none.
+    private static AlpacaLastTrade? ReadLastTrade(JsonElement snapshot) =>
+        snapshot.TryGetProperty("latestTrade", out var trade) && trade.ValueKind == JsonValueKind.Object &&
+        ReadDecimal(trade, "p") is > 0m and var price && ReadTimestamp(trade, "t") is { } time ? new(price, time.ToUniversalTime()) : null;
 
     /// <summary>
     /// The most recent daily bar whose New York date is before today. In the

@@ -75,7 +75,7 @@ window.createDeskQuoteStream = ({ getGeneration, getSnapshot, getSelected, patch
         if(!item?.timestamp||item.state!=='acknowledged')return !!item;
         const shown=Date.parse(row.quote?.timestamp||0)||0, offered=Date.parse(item.timestamp);
         if(row.quote?.source==='socket'?offered<shown:offered<=shown)return true;
-        row.quote={ticker:item.symbol,bidPrice:item.bidPrice,askPrice:item.askPrice,midPrice:item.midPrice,bidSize:item.bidSize,askSize:item.askSize,
+        row.quote={ticker:item.symbol,bidPrice:item.bidPrice,askPrice:item.askPrice,midPrice:item.midPrice,isWide:item.isWide,bidSize:item.bidSize,askSize:item.askSize,
             timestamp:item.timestamp,receivedAtUtc:item.receivedAtUtc,feed:item.feed||'sip',source:'socket'};
         return true;
     }

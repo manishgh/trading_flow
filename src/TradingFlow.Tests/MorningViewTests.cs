@@ -28,9 +28,14 @@ public sealed class MorningViewTests
     {
         Assert.Equal(new MorningPrice(null, null), Compare(LastClose.AddSeconds(-1)));
         Assert.Equal(new MorningPrice(110m, 0.1m), Compare(LastClose.AddHours(12)));
-        Assert.Equal(new MorningPrice(null, null), MorningPresenter.Compare(null, (100m, LastClose)));
+        Assert.Equal(new MorningPrice(null, null), MorningPresenter.Compare(default, (100m, LastClose)));
 
-        static MorningPrice Compare(DateTimeOffset time) => MorningPresenter.Compare(new("MU", 109, 111, 1, 1, time), (100m, LastClose));
+        // A last trade from before the close is known, but the stock has not moved since.
+        var trade = LastClose.AddSeconds(-1);
+        Assert.Equal(new MorningPrice(110m, null, trade), MorningPresenter.Compare(new(110m, trade, true), (100m, LastClose)));
+        Assert.Equal(new MorningPrice(110m, 0.1m, trade.AddHours(12)), MorningPresenter.Compare(new(110m, trade.AddHours(12), true), (100m, LastClose)));
+
+        static MorningPrice Compare(DateTimeOffset time) => MorningPresenter.Compare(new(110m, time), (100m, LastClose));
     }
 
     [Fact]

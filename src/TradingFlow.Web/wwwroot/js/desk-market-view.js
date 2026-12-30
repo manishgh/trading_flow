@@ -38,15 +38,21 @@ window.createDeskMarketView = ({ el, getSnapshot, isConnected }) => {
             ' · RVOL of the last completed day '+(Number.isFinite(relative)&&relative>=0?number(relative)+'×':'—')+' · ATR '+money(atr)+' · '+detail;
     }
 
-    // True when the quote is more than two minutes old, the age at which the Desk marks prices as stale.
-    const quoteIsOld=row=>!(Date.now()-Date.parse(row.quote?.timestamp)<=120000);
+    // With bid and ask far apart (the server marks it) the row shows Alpaca's last trade, because their middle says little.
+    const usesLastTrade=row=>Boolean(row?.quote?.isWide);
+    // The price a row shows and compares; null when it is not known. Orders keep using the bid and the ask.
+    const shownPrice=row=>(usesLastTrade(row)?row.lastTrade?.price:row?.quote?.midPrice)??null;
+    // When the shown price is from.
+    const shownPriceTime=row=>usesLastTrade(row)?row.lastTrade?.tradedAtUtc:row?.quote?.timestamp;
+    // True when the shown price is more than two minutes old, the age at which the Desk marks prices as stale.
+    const priceIsOld=row=>!(Date.now()-Date.parse(shownPriceTime(row))<=120000);
     // The daily indicators of a Desk row, in column order.
     const rowTrends=[['ema21','E21','EMA 21'],['sma50','S50','SMA 50'],['sma200','S200','SMA 200']];
     // Shows for each daily indicator whether the current price is above (▲) or below (▼) it; "—" when it has no value yet.
     function renderTrendCell(node,row){
         const cell=node.querySelector('.watch-row-trend'), technical=dailyTechnical(row);
-        const quoted=row.quote?.midPrice>0, price=quoted?row.quote.midPrice:row.previousClose?.close;
-        const priceName=quoted?'midpoint '+money(price)+(quoteIsOld(row)?' (older quote, '+when(row.quote.timestamp)+')':''):'previous close '+money(price);
+        const quoted=shownPrice(row)>0, price=quoted?shownPrice(row):row.previousClose?.close;
+        const priceName=quoted?(usesLastTrade(row)?'last trade ':'midpoint ')+money(price)+(priceIsOld(row)?' (older, '+when(shownPriceTime(row))+')':''):'previous close '+money(price);
         const warming=row.observation?.state==='insufficient'?' · few daily candles, the value is still settling':'';
         if(!cell.childElementCount)cell.append(...rowTrends.map(()=>{const chip=document.createElement('span');chip.className='watch-trend-chip';return chip;}));
         const smaShort=[Number.isFinite(technical?.sma10)?'SMA 10 '+money(technical.sma10):'',Number.isFinite(technical?.sma20)?'SMA 20 '+money(technical.sma20):''].filter(Boolean).join(' · ');
@@ -97,9 +103,10 @@ window.createDeskMarketView = ({ el, getSnapshot, isConnected }) => {
         return String(getSnapshot()?.session||'').toLowerCase().startsWith('regular');
     }
 
-    // Names the quote that is being compared outside regular hours, without claiming the market is closed when the
+    // Names the price that is being compared outside regular hours, without claiming the market is closed when the
     // session is overnight or could not be read.
     function quoteSessionLabel(row){
+        if(usesLastTrade(row))return 'Last trade of '+when(shownPriceTime(row));
         const session=String(getSnapshot()?.session||'').toLowerCase();
         if(row.quote?.feed==='overnight'||session==='overnight')return 'Overnight quote';
         if(session.startsWith('pre'))return 'Pre-market quote';
@@ -117,16 +124,16 @@ window.createDeskMarketView = ({ el, getSnapshot, isConnected }) => {
             '. This includes every move since that close, not only the latest session.';
     }
 
-    // Formats the midpoint's percent change against the server's previous close with a non-colour direction glyph;
+    // Formats the shown price's percent change against the server's previous close with a non-colour direction glyph;
     // fails closed when either price is absent (the tooltip then still names the previous close when it is known).
     function formatRowDayChange(row){
-        const prev = row.previousClose?.close, mid = row.quote?.midPrice;
+        const prev = row.previousClose?.close, mid = shownPrice(row);
         const fallbackTitle = prev > 0 ? 'Prev close ' + money(prev) : '';
         if (!(prev > 0) || typeof mid !== 'number' || !Number.isFinite(mid)) return { text: '—', value: null, title: fallbackTitle };
         const pct = (mid / prev - 1) * 100;
         if (!Number.isFinite(pct)) return { text: '—', value: null, title: fallbackTitle };
         const abs = Math.abs(pct).toFixed(2) + '%';
-        const title = isRegularSession() ? 'Today: midpoint vs previous close ' + money(prev) : changeBasisTitle(row);
+        const title = isRegularSession() ? 'Today: ' + (usesLastTrade(row) ? 'last trade' : 'midpoint') + ' vs previous close ' + money(prev) : changeBasisTitle(row);
         if (pct > 0) return { text: '▲ +' + abs, value: pct, title };
         if (pct < 0) return { text: '▼ \u2212' + abs, value: pct, title };
         return { text: '0.00%', value: 0, title };
@@ -139,9 +146,9 @@ window.createDeskMarketView = ({ el, getSnapshot, isConnected }) => {
         const regular=isRegularSession();
         head.textContent=regular?'Price · today':'Price · since close';
         head.title=regular
-            ?'Bid/ask midpoint now and its percent change since the previous close'
-            :'Latest bid/ask midpoint and its percent change since the previous completed session\u2019s close; outside regular hours this includes every move since that close';
+            ?'Bid/ask midpoint now, or the last trade when bid and ask are more than 1% apart, and its percent change since the previous close'
+            :'Latest bid/ask midpoint, or the last trade when bid and ask are more than 1% apart, and its percent change since the previous completed session\u2019s close; outside regular hours this includes every move since that close';
     }
 
-    return { dailyTechnical, dailyTechnicalDetail, renderDailyCells, renderTrendCell, showMorningView, renderMorningCells, formatRowDayChange, renderChangeHeader };
+    return { shownPrice, usesLastTrade, priceIsOld, dailyTechnical, dailyTechnicalDetail, renderDailyCells, renderTrendCell, showMorningView, renderMorningCells, formatRowDayChange, renderChangeHeader };
 };

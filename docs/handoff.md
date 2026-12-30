@@ -73,6 +73,18 @@ What it does: [signals-first-design.md](signals-first-design.md), "Stage 7 as bu
 - **Tests:** complete C# suite on the final code in three parallel parts: 5,169 passed, 6 skipped, 2 failed on their time limits beside a running backtest and passed alone (`DurableJobProcessorTests.RunningCancellation…`,
   `EarningsMonitorTests.A_bar_load_longer…`). 67 browser tests of the desk and signals passed. Programs before it: `bin-before-calm-parabolic-20261230`.
 
+## Desk price when bid and ask are far apart (approved 30 December 2026)
+
+- **What:** when bid and ask are more than 1% apart, or one is missing, the desk shows Alpaca's last trade with its New York time ("last trade 05:04") instead of the middle. Sorting by price move, the view before the open and the chart line use the same
+  price. Without a last trade the price is unknown. Orders, the ticket and the automatic buyer are unchanged. Rule: `AlpacaLatestQuote.IsWide` and `DeskPrice.Of`; the page follows the server's `isWide` mark.
+- **Checked on the live desk before the open:** CROX 0.00% instead of +7.71%, XMTR +1.31% instead of -6.64%, MHK, FCN and IBP 0.00%.
+- **Reviews:** code and trading review. Fixed: a bid above the ask counts as far apart, the age belongs to the trade, a lost connection marks the price as old, "no last trade" is said, sector funds name the last trade.
+- **Known:** a last trade from before new news can hide a gap, because bid and ask then moved without a trade; the mark shows the time and the buttons show bid and ask. Saved signals still store the middle (`SignalFactReader`).
+- **Below the chart** the indicators show only name and value; the reason for a missing value is in the tooltip. Not reviewed separately, because it only shortens a text.
+- **Open: missing averages on intraday charts** (ABNB, FTNT, HOG, ANET on 30 December). `ChartSeriesService.Merge` accepts the live minutes only when every minute that both sources have is the same, volume included, and at least one is in both. One minute that
+  Alpaca corrected later, or a stock with a single live minute, then removes the daily averages from the whole chart after that minute. The daily chart is not affected. The correction needs the user's yes.
+- **Tests:** 332 C# tests of the desk, quotes, morning view and signals; 24 page tests; browser tests of the desk: 69, then the short-list file again with 1 more. Site installed at 12:18 and 12:24, programs before it in `bin-before-last-trade-20261230`.
+
 ## Backtest of the two setups (requested 30 December 2026: "just 2026")
 
 - **Built (daily backtest only):** a stop order for the next day, selling one half, a stop that follows the 10-day exponential average. Files: `NextDayStopPlan.cs`, `BacktestRunner.NextDayStop.cs`,

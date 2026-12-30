@@ -1,6 +1,6 @@
 /* Desk chart column: the mounted chart, its indicator pills and the advisory trade plan lines. Display only. */
 'use strict';
-window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spreadDetail }) => {
+window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spreadDetail, shownPrice, usesLastTrade }) => {
     const { money, fixedMoney, when, normalizeChartSymbol } = window.TradingFlowDeskFormat;
     let deskChart, chartSymbol, deskChartSeriesInfo = '', deskHighlightedOverlay = null;
     let deskStudies = [], deskStudyInterval = '1d';
@@ -10,9 +10,9 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
     let signalLines = '', signalMarks = '';
     const deskDefaultChartStudies = ['ema21:1d', 'sma50:1d', 'sma200:1d'];
 
-    // Returns the current server-observed reference price (quote midpoint or previous close) for support/resistance labeling.
+    // Returns the current server-observed reference price (shown price or previous close) for support/resistance labeling.
     function deskReferencePrice(row) {
-        const mid = row?.quote?.midPrice;
+        const mid = shownPrice(row);
         if (typeof mid === 'number' && Number.isFinite(mid) && mid > 0) return mid;
         const prev = row?.previousClose?.close;
         return typeof prev === 'number' && Number.isFinite(prev) && prev > 0 ? prev : null;
@@ -56,16 +56,15 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
         pill.style.setProperty('--ind-swatch', 'var(--stock-chart-study-' + item.slot % 5 + ')');
         return pill;
     }
-    // Writes the value and, for a line on the price scale, whether it lies below (support) or above (resistance) the price.
+    // Writes only name and value, for example "EMA 21 $11.63", or a dash without a value. The tooltip says why it is missing, and for a line on the
+    // price scale whether it lies below (support) or above (resistance) the price.
     function updateStudyPill(pill, item, reference) {
         const name = item.label + (item.interval === '1d' ? ' day' : ' ' + item.interval);
         const onPrice = item.onPrice && typeof item.value === 'number' && reference != null;
         const role = onPrice ? (reference >= item.value ? 'support' : 'resistance') : '';
         if (role) pill.dataset.role = role; else delete pill.dataset.role;
         const missing = item.reason || item.state || 'no value';
-        pill.textContent = item.text
-            ? name + ' ' + (role === 'resistance' ? '↑ ' : role === 'support' ? '↓ ' : '') + item.text
-            : name + ' — ' + missing;
+        pill.textContent = (item.interval === '1d' ? item.label : name) + ' ' + (item.text || '—');
         const tip = [name + ' ' + (item.text ? item.text + ' at the latest candle' : missing), role === 'resistance' ? 'resistance (above price)' : role === 'support' ? 'support (below price)' : '',
             item.text && item.reason ? item.reason : '', 'Click to highlight on chart'].filter(Boolean).join(' · ');
         pill.title = tip;
@@ -155,7 +154,7 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
         deskChart?.setSymbol(symbol);
         window.dispatchEvent(new CustomEvent('tradingflow:desk-symbol-selected', { detail: { symbol: symbol || null } }));
     }
-    // Pushes the Desk quote midpoint onto the active chart as a horizontal price line with truthful feed/session/stream labeling.
+    // Pushes the price the Desk shows onto the active chart as a horizontal price line with truthful feed/session/stream labeling.
     function syncChartLiveQuote(row, streaming = false, session = '') {
         if (!deskChart) return;
         const symbol = row?.membership?.symbol || null;
@@ -163,13 +162,15 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
             deskChart.setLiveQuote?.(null);
             return;
         }
-        const mid = row?.quote?.midPrice;
+        const mid = shownPrice(row);
         if (typeof mid !== 'number' || !Number.isFinite(mid) || mid <= 0) {
             deskChart.setLiveQuote?.(null);
             return;
         }
         const normalizedSession = String(session || '').toLowerCase();
-        const label = row?.quote?.feed === 'overnight'
+        const label = usesLastTrade(row)
+            ? 'Last trade'
+            : row?.quote?.feed === 'overnight'
             ? 'Overnight'
             : !streaming
                 ? 'Quote'

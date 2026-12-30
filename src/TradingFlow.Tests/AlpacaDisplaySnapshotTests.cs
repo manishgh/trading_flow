@@ -30,6 +30,18 @@ public sealed class AlpacaDisplaySnapshotTests
         Assert.Equal(Now, volume.AsOfUtc); Assert.Equal("sip", volume.Feed);
     }
 
+    // The last trade needs a price and a time; it does not depend on the daily bars.
+    [Theory]
+    [InlineData("""{"p":140.98,"t":"2026-09-29T14:59:58Z"}""", 140.98)]
+    [InlineData("""{"p":0,"t":"2026-09-29T14:59:58Z"}""", null)]
+    [InlineData("""{"p":140.98}""", null)]
+    [InlineData("null", null)]
+    public void Parser_ReadsTheLastTrade(string trade, double? price)
+    {
+        var value = AlpacaQuoteService.ParseDisplaySnapshots("{\"MU\":{\"latestTrade\":" + trade + "}}", new(2026, 9, 29), Now, "sip")["MU"];
+        Assert.Equal(price is null ? null : new AlpacaLastTrade((decimal)price, Now.AddSeconds(-2)), value.LastTrade);
+    }
+
     // Missing or unusable daily volume remains unknown, even with a valid previous bar volume.
     [Theory]
     [InlineData("null")]

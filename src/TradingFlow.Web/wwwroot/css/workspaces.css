@@ -536,8 +536,6 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
   background: var(--ind-swatch, var(--color-accent));
 }
 .watch-study-pills { display: contents; }
-/* An unavailable indicator explains itself in the pill, so that text may wrap. */
-.watch-study-pills .watch-ind-pill { white-space: normal; }
 #watch-today-support { --ind-swatch: var(--stock-chart-up); }
 .watch-ind-pill[data-highlight-key][data-highlighted="true"] {
   border-color: var(--ind-swatch, var(--color-accent));

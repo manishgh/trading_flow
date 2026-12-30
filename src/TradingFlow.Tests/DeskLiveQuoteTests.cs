@@ -265,7 +265,7 @@ public sealed class DeskLiveQuoteTests
         Assert.Equal("connected", first.Upstream);
         Assert.Equal(new[] { "AMD", "NVDA", "TSLA" }, first.Quotes.Select(item => item.Symbol).Order(StringComparer.Ordinal));
         var nvda = first.Quotes.Single(item => item.Symbol == "NVDA");
-        Assert.Equal((10.5m, "acknowledged", "sip"), (nvda.MidPrice!.Value, nvda.State, nvda.Feed!));
+        Assert.Equal((10.5m, "acknowledged", "sip", true), (nvda.MidPrice!.Value, nvda.State, nvda.Feed!, nvda.IsWide));
         Assert.Equal("refused", first.Quotes.Single(item => item.Symbol == "TSLA").State);
         Assert.Null(first.Quotes.Single(item => item.Symbol == "AMD").MidPrice);
         Assert.Null(watch.Next(view, symbol => readings[symbol], Start));

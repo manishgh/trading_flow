@@ -26,6 +26,8 @@ function row(symbol, tags = [], volumeAgainstNormal = 0.42) {
 let server, url;
 const buyer = { label: 'Automatic buyer: needs attention', tone: 'bad', detail: 'No sell check for ABNB: Market Predictor did not mention it.' };
 const opened = [];
+// Whether TSLA and AAPL have a bid and an ask far apart; only TSLA has a last trade.
+let wide = false;
 // The view before the open: one stock with news and a fund, one without news, one that is still being loaded.
 const early = { label: 'Before the open of 29 Dec', tone: 'warn', detail: 'New York opens at 09:30, 15:30 in Berlin, in 58 min. 1 stocks are still being loaded.' };
 const morning = {
@@ -40,6 +42,8 @@ test.beforeAll(async () => {
     opened.push(Object.fromEntries(asked));
     // The server's order is not alphabetical, and the page must keep it.
     const rows = page === 0 ? [row('ABNB', ['held', 'Mid-cap']), row('TSLA', ['S&P 500'], 1.3), row('AAPL', [], null)] : [row('ZM'), row('CRWD')];
+    if (wide) for (const stock of rows.slice(1)) Object.assign(stock.quote, { bidPrice: 180, askPrice: 240, midPrice: 210, isWide: true });
+    if (wide) rows[1].lastTrade = { price: 199, tradedAtUtc: new Date().toISOString() };
     const isMorning = asked.get('sort') === 'morning';
     if (isMorning) for (const stock of rows) stock.morning = morning[stock.membership.symbol] ?? null;
     response.writeHead(200, { 'Content-Type': 'text/event-stream', 'Access-Control-Allow-Origin': '*' });
@@ -107,6 +111,45 @@ test('rows keep the server order and show marks and volume against a normal day'
     await page.setViewportSize({ width, height: 900 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
   }
+});
+
+test('with bid and ask far apart the last trade is shown and marked, and the buttons keep bid and ask', async ({ page }) => {
+  wide = true;
+  try {
+    await openDesk(page);
+    const price = page.locator('tr[data-symbol=TSLA] .watch-row-price');
+    await expect(price).toHaveText(/^\$199\.00 ▲ \+0\.51%\s*last trade \d\d:\d\d$/);
+    await expect(price).toHaveAttribute('title', /Last trade \$199\.00 at .* bid \$180\.00 · ask \$240\.00/);
+    await expect(page.locator('tr[data-symbol=TSLA] [data-row-side=buy]')).toHaveText('Buy240.00');
+    await expect(page.locator('tr[data-symbol=AAPL] .watch-row-price')).toHaveText(/no last trade$/);
+    await expect(page.locator('tr[data-symbol=ABNB] .watch-price-kind')).toBeHidden();
+    await page.locator('tr[data-symbol=TSLA] .watch-symbol-button').click();
+    await expect(page.locator('#watch-mid')).toHaveText('$199.00');
+    await expect(page.locator('#watch-prev-close')).toHaveText(/^▲ \+0\.51% · last trade \d\d:\d\d$/);
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1)).toBe(true);
+    }
+  } finally { wide = false; }
+});
+
+test('the indicators under the chart show only name and value; why one is missing is in its tooltip', async ({ page }) => {
+  await openDesk(page);
+  const shown = await page.evaluate(() => {
+    // A stand-in chart hands three indicators to the desk, as the real one does after each reading.
+    let chart;
+    const mount = window.TradingFlowStockChart.mount;
+    window.TradingFlowStockChart.mount = (root, options) => { chart = options; return { setSymbol() {} }; };
+    const panel = window.createDeskChartPanel({ el: id => document.getElementById('watch-' + id), getSelectedRow: () => null, shownPrice: () => null, usesLastTrade: () => false });
+    panel.syncChart('ABNB');
+    window.TradingFlowStockChart.mount = mount;
+    const study = (label, interval, extra) => ({ token: label + interval, label, interval, slot: 0, onPrice: true, ...extra });
+    chart.onStudies([study('EMA 21', '1d', { text: '$11.63', value: 11.63 }), study('SMA 50', '1h', { text: '$9.90', value: 9.9 }),
+      study('SMA 200', '1d', { reason: 'A long sentence about missing candles.' })], 'ABNB', '5m');
+    return [...document.querySelectorAll('#watch-study-pills .watch-ind-pill')].map(pill => [pill.textContent, pill.title]);
+  });
+  expect(shown.map(pill => pill[0])).toEqual(['EMA 21 $11.63', 'SMA 50 1h $9.90', 'SMA 200 —']);
+  expect(shown[2][1]).toContain('A long sentence about missing candles.');
 });
 
 test('the desk says when the automatic buyer needs attention, also on a phone', async ({ page }) => {
