@@ -194,6 +194,7 @@ public sealed class PaperJobService : IDurableJobHandler
         var job = new MutablePaperJob(Guid.NewGuid(), runName, fullConfigPath, DateTimeOffset.UtcNow);
         try
         {
+            SimpleYamlReader.RequireNoRemovedNewsFiles(fullConfigPath);
             var runConfig = yamlReader.ReadBacktestRun(fullConfigPath);
             var fileRequest = DurableFileJobRequest.Capture([fullConfigPath, .. runConfig.Strategies]);
             using (fileRequest.AcquireVerifiedReadLease())

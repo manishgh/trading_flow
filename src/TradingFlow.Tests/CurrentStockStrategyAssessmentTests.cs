@@ -306,9 +306,7 @@ public sealed class CurrentStockStrategyAssessmentTests
                     TestStrategies.Catalog(yaml);
                 var experiments = new StrategyExperimentArtifactStore(h.root, artifacts, yaml, AtomicFileArtifactWriter.Instance);
                 var profiles = new ConfigCatalogService(new(repo), yaml, artifacts, experiments, new StrategyAuthorizationTestRegistry());
-                // The desk serves price-only daily strategies; the historical-news diagnostic recipe is backtest-only.
-                var artifact = artifacts.GetSnapshot().ExecutableArtifacts.First(item => item.ResolvedStrategy.Timeframe == "1d" &&
-                    item.AdmissionProfile.HistoricalNewsDiagnosticPolicyId is null);
+                var artifact = artifacts.GetSnapshot().ExecutableArtifacts.First(item => item.ResolvedStrategy.Timeframe == "1d");
                 h.Strategy = new(artifact.Identity.StrategyId, artifact.Identity.SemanticVersion, artifact.Identity.ContentSha256);
                 var lists = new SqliteWishlistRepository(h.Database);
                 await lists.SaveAsync(new Wishlist { Id = Guid.NewGuid(), Name = "Fixture operator list", IsObserved = true }, default);
@@ -425,7 +423,7 @@ public sealed class CurrentStockStrategyAssessmentTests
                     .Select((item, index) => item with { Ticker = symbol, Timeframe = timeframe, Timestamp = Timestamp(timeframe, index) }).ToArray())), [],
                 new(regime is not { IsActive: true } || RegimeCalendarBuilder.IsRegimeOnAt(regimeBars!, regime.SmaPeriod, clock.Now),
                     "fixture_proven_regime", "fixture", original.AsOfUtc, "{}"),
-                null, Missing, query, regimeBars));
+                Missing, query, regimeBars));
             return Task.FromResult(new StockStrategyEvidenceBatch(clock.Now, result, calendar));
         }
     }

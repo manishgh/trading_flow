@@ -93,22 +93,6 @@ public sealed partial class BacktestPlanTests
         Assert.All(fixture.Written, item => Assert.Equal(fixture.ResolvedReplayPolicy, item.Run.ExecutionReplayPolicyId));
     }
 
-    /// <summary>All books share one live scope through first capture; retry reuses the exact durable input graph.</summary>
-    [Fact]
-    public async Task Start_RetainsOneVerificationScopeAcrossAllBooksAndReusesDurableBinding()
-    {
-        await using var fixture = await Fixture.CreateAsync(4, 2);
-        var saved = await fixture.Service.SaveAsync(new(fixture.Request, 2));
-        Assert.Empty(fixture.VerificationScopes);
-        var first = await fixture.Service.StartAsync(saved.PlanId, new("1.0", "scoped-start"));
-        var scope = Assert.Single(fixture.VerificationScopes);
-        Assert.True(scope.Disposed);
-        Assert.Equal(1 + 3 * first.Jobs.Count, fixture.ScopeUses.Count);
-        Assert.All(fixture.ScopeUses, used => Assert.Same(scope, used));
-        await fixture.Service.StartAsync(saved.PlanId, new("1.0", "scoped-start"));
-        Assert.Single(fixture.VerificationScopes);
-    }
-
     /// <summary>Plan exclusions retain all source evidence while only the selected stocks receive independently funded jobs.</summary>
     [Fact]
     public async Task ExcludedStock_SaveReopenAndStartRetainSourceAndCreateTenSelectedBooks()
@@ -227,7 +211,6 @@ public sealed partial class BacktestPlanTests
         fixture.Identities.VerifyNoOtherCalls();
         Assert.Empty(fixture.Written);
         Assert.Empty(fixture.PreparedRequests);
-        Assert.Empty(fixture.VerificationScopes);
         Assert.Empty(fixture.ExistingInputs);
         Assert.Empty(await fixture.Jobs.GetAllJobsAsync(default));
         Assert.Empty(await fixture.Service.ListAsync());
@@ -382,40 +365,45 @@ public sealed partial class BacktestPlanTests
         Assert.Equal(new[] { second.PlanId, first.PlanId }, (await fixture.Service.ListAsync()).Select(plan => plan.PlanId));
     }
 
-    /// <summary>Saved evidence and cost facts survive event-store reopen and job projection without consulting a newer profile.</summary>
+    /// <summary>Saved cost facts survive reopening without consulting a newer profile.</summary>
     [Fact]
-    public async Task EvidenceAndCosts_SaveReopenAndJobDetailsRetainReviewedFacts()
+    public async Task Costs_SaveAndReopenRetainReviewedFacts()
     {
         await using var fixture = await Fixture.CreateAsync(2, 1);
-        fixture.Evidence = SyntheticEvidence();
         fixture.Settings = new("fixture.yaml", fixture.Hash, 0.5m, 0.6m, 0.00001m, 0.0001m, 5m, 5m, 2m,
             null, null, [new(fixture.Request.Strategies[0], "Synthetic recipe", 10m, null, new("synthetic", "1.0.0", "synthetic", "synthetic"))]);
-        var request = fixture.Request with { DecisionContextEvidence = fixture.Evidence.Reference };
-        var saved = await fixture.Service.SaveAsync(new(request, 2));
+        var saved = await fixture.Service.SaveAsync(new(fixture.Request, 2));
         fixture.Settings = fixture.Settings with { FixedBuyFee = 999m };
         var reopened = (await fixture.Service.GetAsync(saved.PlanId))!;
         Assert.Equal(0.5m, reopened.ResolvedSettings!.FixedBuyFee);
-        Assert.Equal(fixture.Evidence.DependencyGraphSha256, reopened.EvidenceSummary!.DependencyGraphSha256);
-        Assert.Equal(request.DecisionContextEvidence, reopened.Run.DecisionContextEvidence);
-        var started = await fixture.Service.StartAsync(saved.PlanId, new("1.0", "evidence-costs"));
-        var job = Assert.Single(started.Jobs);
-        Assert.Equal(fixture.Evidence.DependencyGraphSha256, job.EvidenceSummary!.DependencyGraphSha256);
-        var persisted = (await fixture.Jobs.GetJobAsync(job.JobId, default))!;
-        var durable = DurableFileJobRequest.Deserialize(persisted.RequestJson);
-        Assert.Equal(fixture.Evidence.Reference, durable.Workflow!.EvidenceSummary!.Reference);
-        Assert.Equal(fixture.Evidence.DependencyGraphSha256, RunWorkflowService.Project(persisted).EvidenceSummary!.DependencyGraphSha256);
     }
 
-    /// <summary>A graph change fails the complete saved plan before creating child files or accepting even one job.</summary>
+    /// <summary>
+    /// Saved plans and requests are compared by checksum, so the two fields of the removed frozen news files must stay in the text as empty
+    /// values. A request that still names such files is refused, because nothing reads them any more.
+    /// </summary>
     [Fact]
-    public async Task ChangedEvidenceGraph_RejectsSavedPlanBeforeAnyChildAdmission()
+    public async Task RemovedNewsFiles_StayEmptyInSavedPlansAndAreRefusedInRequests()
     {
-        await using var fixture = await Fixture.CreateAsync(4, 1);
-        fixture.Evidence = SyntheticEvidence();
-        var plan = await fixture.Service.SaveAsync(new(fixture.Request with { DecisionContextEvidence = fixture.Evidence.Reference }, 2));
-        fixture.Evidence = fixture.Evidence with { DependencyGraphSha256 = new('f', 64) };
-        await Assert.ThrowsAsync<InvalidDataException>(() => fixture.Service.StartAsync(plan.PlanId, new("1.0", "changed-evidence")));
+        await using var fixture = await Fixture.CreateAsync(2, 1);
+        var saved = await fixture.Service.SaveAsync(new(fixture.Request, 2));
+        using var json = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(saved));
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, json.RootElement.GetProperty("EvidenceSummary").ValueKind);
+        Assert.Equal(System.Text.Json.JsonValueKind.Null, json.RootElement.GetProperty("Run").GetProperty("DecisionContextEvidence").ValueKind);
+
+        var named = System.Text.Json.JsonDocument.Parse("""{"id":"old/profile.yaml","manifestSha256":"d"}""").RootElement;
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            fixture.Service.SaveAsync(new(fixture.Request with { DecisionContextEvidence = named }, 2)));
+        Assert.Contains("only removed strategies could read", refused.Message, StringComparison.Ordinal);
         Assert.Empty(fixture.Written);
+
+        // A plan saved before the removal can be opened, but is refused before a research start is registered.
+        var old = saved with { PlanId = 0, Run = saved.Run with { DecisionContextEvidence = named } };
+        var id = await fixture.Database.Workflows.AppendAsync("backtest-plans", "backtest.plan.saved", fixture.Clock.Now,
+            System.Text.Json.JsonSerializer.Serialize(old, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web)), default);
+        Assert.NotNull((await fixture.Service.GetAsync(id))!.Run.DecisionContextEvidence);
+        refused = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.StartAsync(id, new("1.0", "old-plan")));
+        Assert.Contains("only removed strategies could read", refused.Message, StringComparison.Ordinal);
         Assert.Empty(await fixture.Jobs.GetAllJobsAsync(default));
     }
 
@@ -529,25 +517,17 @@ public sealed partial class BacktestPlanTests
     private static ResearchScreenReference ScreenReference(char fingerprint) => new("screen-a", new string(fingerprint, 64), new string(fingerprint, 64),
         "daily", "sessions", ["five"], ["one"]);
 
-    /// <summary>Provides explicitly synthetic transport facts without representing a real classifier evaluation or provider observation.</summary>
-    private static DecisionContextEvidenceSummary SyntheticEvidence() => new(new("synthetic/profile.yaml", new('d', 64)),
-        "synthetic-test", "1", ["synthetic-taxonomy"], ["synthetic-classifier"], [new string('e', 64)],
-        ["synthetic actual-receipt test clocks"], ["company", "sector", "global"], 5, 24, [], new('c', 64));
-
     private sealed class Fixture : IAsyncDisposable
     {
         public CandidateWorkflowTestDatabase Database { get; } = new();
         public CandidateWorkflowTestClock Clock { get; } = new(CandidateAuditIntegrityTests.Now);
         public string Hash { get; set; } = new('a', 64);
         public string? ResolvedReplayPolicy { get; set; }
-        public DecisionContextEvidenceSummary? Evidence { get; set; }
         public BacktestResolvedSettingsResponse? Settings { get; set; }
         public Mock<IStrategyIdentityResolver> Identities { get; } = new();
         public Mock<IWorkflowRunConfiguration> Configuration { get; } = new(MockBehavior.Strict);
         public List<(StartBacktestRequest Run, UniversePreviewResponse Source)> Written { get; } = [];
         public List<TradingFlow.Domain.Backtesting.PreparedMarketDataRequestReference> PreparedRequests { get; } = [];
-        public List<VerificationScope> VerificationScopes { get; } = [];
-        public List<IWorkflowEvidenceVerificationScope> ScopeUses { get; } = [];
         public string[] ExistingInputs => Directory.GetFiles(root);
         public SqliteJobRepository Jobs { get; private set; } = null!;
         public BacktestPlanService Service { get; private set; } = null!;
@@ -579,24 +559,10 @@ public sealed partial class BacktestPlanTests
             configuration.Setup(item => item.NormalizeBacktestRequestAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<CancellationToken>()))
                 .Returns<StartBacktestRequest, CancellationToken>((request, _) => Task.FromResult(
                     request with { ExecutionReplayPolicyId = fixture.ResolvedReplayPolicy ?? request.ExecutionReplayPolicyId }));
-            configuration.Setup(item => item.OpenEvidenceVerificationScopeAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync(() => {
-                    var scope = new VerificationScope();
-                    fixture.VerificationScopes.Add(scope);
-                    return (IWorkflowEvidenceVerificationScope?)scope;
-                });
-            configuration.Setup(item => item.GetDecisionContextEvidenceAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<CancellationToken>(), It.IsAny<IWorkflowEvidenceVerificationScope?>()))
-                .Returns<StartBacktestRequest, CancellationToken, IWorkflowEvidenceVerificationScope?>((_, _, scope) => {
-                    fixture.RecordScope(scope);
-                    return Task.FromResult(fixture.Evidence);
-                });
             configuration.Setup(item => item.GetBacktestResolvedSettingsAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(() => fixture.Settings);
-            configuration.Setup(item => item.ValidateCapturedBacktestInputsAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>(), It.IsAny<IWorkflowEvidenceVerificationScope?>()))
-                .Returns<string, IReadOnlyList<string>, CancellationToken, IWorkflowEvidenceVerificationScope?>((_, _, _, scope) => {
-                    fixture.RecordScope(scope);
-                    return Task.CompletedTask;
-                });
+            configuration.Setup(item => item.ValidateCapturedBacktestInputsAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
+                .Returns(Task.CompletedTask);
             configuration.Setup(item => item.DiscardUnacceptedAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
                 .Returns<string, IReadOnlyList<string>, CancellationToken>((_, paths, _) => {
                     foreach (var path in paths)
@@ -608,9 +574,8 @@ public sealed partial class BacktestPlanTests
                     return Task.CompletedTask;
                 });
             configuration.Setup(item => item.GetBacktestConfigurationHashAsync("fixture.yaml", It.IsAny<CancellationToken>())).ReturnsAsync(() => fixture.Hash);
-            configuration.Setup(item => item.WriteAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<UniversePreviewResponse>(), It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IWorkflowEvidenceVerificationScope?>()))
-                .Returns<StartBacktestRequest, UniversePreviewResponse, string, CancellationToken, IWorkflowEvidenceVerificationScope?>(async (run, universe, name, token, scope) => {
-                    fixture.RecordScope(scope);
+            configuration.Setup(item => item.WriteAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<UniversePreviewResponse>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+                .Returns<StartBacktestRequest, UniversePreviewResponse, string, CancellationToken>(async (run, universe, name, token) => {
                     fixture.Written.Add((run, universe));
                     var path = Path.Combine(fixture.root, name + ".yaml");
                     await File.WriteAllTextAsync(path, System.Text.Json.JsonSerializer.Serialize(run), token);
@@ -635,14 +600,6 @@ public sealed partial class BacktestPlanTests
             return fixture;
         }
 
-        /// <summary>Records only active operation tokens; preview/save use their ordinary no-token configuration path.</summary>
-        private void RecordScope(IWorkflowEvidenceVerificationScope? scope)
-        {
-            if (scope is null) return;
-            Assert.False(Assert.IsType<VerificationScope>(scope).Disposed);
-            ScopeUses.Add(scope);
-        }
-
         /// <summary>Deletes every disposable input and database created by this test fixture.</summary>
         public async ValueTask DisposeAsync()
         {
@@ -651,12 +608,5 @@ public sealed partial class BacktestPlanTests
                 throw new InvalidOperationException("Fixture cleanup escaped the temporary directory.");
             Directory.Delete(root, true);
         }
-    }
-
-    private sealed class VerificationScope : IWorkflowEvidenceVerificationScope
-    {
-        public bool Disposed { get; private set; }
-        /// <summary>Records application ownership ending without supplying any provider or verification bypass.</summary>
-        public void Dispose() => Disposed = true;
     }
 }

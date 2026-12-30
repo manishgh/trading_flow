@@ -138,23 +138,6 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         return request with { ExecutionReplayPolicyId = resolved.Engine.ExecutionReplayPolicyId };
     }
 
-    /// <summary>Opens one attempt's server scope and releases it if cancellation arrives during the complete replay.</summary>
-    public Task<IWorkflowEvidenceVerificationScope?> OpenEvidenceVerificationScopeAsync(StartBacktestRequest request, CancellationToken token)
-    {
-        token.ThrowIfCancellationRequested();
-        var scope = catalog.OpenEvidenceVerificationScope(request);
-        try
-        {
-            token.ThrowIfCancellationRequested();
-            return Task.FromResult(scope);
-        }
-        catch
-        {
-            scope?.Dispose();
-            throw;
-        }
-    }
-
     /// <summary>Reads costs and registered strategy policies under the selected profile lease for immutable plan review.</summary>
     public async Task<BacktestResolvedSettingsResponse?> GetBacktestResolvedSettingsAsync(StartBacktestRequest request, CancellationToken token)
     {
@@ -205,23 +188,11 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
             : "Positions remain open at the exclusive cutoff; no forced terminal exit.";
     }
 
-    /// <summary>Extracts reviewed server evidence facts with the exact selected recipe's lookback settings.</summary>
-    public async Task<DecisionContextEvidenceSummary?> GetDecisionContextEvidenceAsync(StartBacktestRequest request, CancellationToken token,
-        IWorkflowEvidenceVerificationScope? evidenceScope = null)
-    {
-        var config = SelectConfig(catalog.GetBacktestConfigs(), request.ConfigurationKey);
-        var options = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest, token);
-        var selected = request.Strategies.Select(identity => SelectStrategy(options, identity)).ToArray();
-        var run = await ResolveEffectiveProfileAsync(config.Config, selected, request, token);
-        return catalog.BindDecisionContextEvidence(request, run.Engine, selected, RequireScope(evidenceScope)).Summary;
-    }
-
-    /// <summary>Checks context hashes under the durable lease, closing the gap between writer validation and enqueue.</summary>
-    public Task ValidateCapturedBacktestInputsAsync(string configPath, IReadOnlyList<string> files, CancellationToken token,
-        IWorkflowEvidenceVerificationScope? evidenceScope = null)
+    /// <summary>Checks the named input files under the durable lease, closing the gap between writer validation and enqueue.</summary>
+    public Task ValidateCapturedBacktestInputsAsync(string configPath, IReadOnlyList<string> files, CancellationToken token)
     {
         token.ThrowIfCancellationRequested();
-        var required = ResolveInputs(configPath, reader.ReadBacktestRun(configPath), RequireScope(evidenceScope));
+        var required = TradingFlow.Backtesting.BacktestRunInputFiles.Resolve(configPath, reader.ReadBacktestRun(configPath));
         if (required.Except(files, StringComparer.OrdinalIgnoreCase).Any())
             throw new InvalidDataException("Generated backtest references an uncaptured dependency.");
         return Task.CompletedTask;
@@ -262,8 +233,7 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
     }
 
     /// <summary>Resolve exact catalog choices and freeze the backtest configuration plus its strategy evidence.</summary>
-    public async Task<IReadOnlyList<string>> WriteAsync(StartBacktestRequest request, UniversePreviewResponse universe, string uniqueName, CancellationToken token,
-        IWorkflowEvidenceVerificationScope? evidenceScope = null)
+    public async Task<IReadOnlyList<string>> WriteAsync(StartBacktestRequest request, UniversePreviewResponse universe, string uniqueName, CancellationToken token)
     {
         var config = SelectConfig(catalog.GetBacktestConfigs(), request.ConfigurationKey);
         // Keep the profile read-only during generation so the checked settings cannot change between hash and parsing.
@@ -296,20 +266,18 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         }
         if (universe.Horizon != StrategyHorizonResolver.Resolve(selected[0].Definition))
             throw new InvalidOperationException("The source preview horizon differs from the selected strategy. Preview the stock source again for this strategy.");
-        var scope = RequireScope(evidenceScope);
-        var evidence = catalog.BindDecisionContextEvidence(request, run.Engine, selected, scope);
         var path = writer.WriteBacktestConfig(new BacktestRunRequest(config.Path, uniqueName, 0, null, null,
             universe.Members.Select(item => item.Symbol).ToArray(), selected.Select(item => item.Path).ToArray(),
             request.StartingCapital, request.AccountRiskBudgetPct, request.MaxPositionNotionalPct, request.MaxConcurrentPositions,
             request.CachePolicy, [], request.TestWindowStartUtc, request.TestWindowEndUtc, universe.UniverseSnapshotId, universe.ResolvedAtUtc,
             String.Join("+", universe.Members.SelectMany(item => item.Sources).Select(item => item.SourceKind).Distinct().Order()),
-            evidence.Engine, run.Engine.ExecutionReplayPolicyId, run, TradingFlow.Application.Jobs.BacktestEligibility.ToRules(request.Eligibility), ranked,
+            run.Engine, run.Engine.ExecutionReplayPolicyId, run, TradingFlow.Application.Jobs.BacktestEligibility.ToRules(request.Eligibility), ranked,
             request.RetrospectiveSubset is { } subset ? new TradingFlow.Domain.Backtesting.RetrospectiveSubsetReference(
                 subset.SymbolsPath, subset.SymbolsSha256, subset.SourcePath, subset.SourceSha256, subset.ObservedAtUtc, subset.SelectionRule, subset.OriginalPlanSha256) : null));
         try
         {
             var generated = reader.ReadBacktestRun(path);
-            return ResolveInputs(path, generated, scope).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            return TradingFlow.Backtesting.BacktestRunInputFiles.Resolve(path, generated).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         }
         catch
         {
@@ -374,21 +342,6 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         writer.DiscardUnacceptedBacktest(configPath, capturedPaths);
         return Task.CompletedTask;
     }
-
-    /// <summary>Rejects fabricated or foreign application tokens before any reuse or generated-file write.</summary>
-    private WorkflowEvidenceVerificationScope? RequireScope(IWorkflowEvidenceVerificationScope? token)
-    {
-        if (token is null) return null;
-        if (token is not WorkflowEvidenceVerificationScope scope)
-            throw new InvalidOperationException("Evidence verification token was not created by the server scope factory.");
-        scope.RequireOwner(catalog);
-        return scope;
-    }
-
-    /// <summary>Every generated or captured input resolution keeps the owner's live guard and exact graph checks.</summary>
-    private static IReadOnlyList<string> ResolveInputs(string path, BacktestRunConfig run, WorkflowEvidenceVerificationScope? scope) =>
-        scope is null ? TradingFlow.Backtesting.BacktestRunInputFiles.Resolve(path, run)
-        : TradingFlow.Backtesting.BacktestRunInputFiles.Resolve(path, run, scope.Resolve(run.Engine), scope.Guard);
 
     /// <summary>Require an explicit server profile so missing input cannot silently choose a different mode's settings.</summary>
     private static RunConfigSummary SelectConfig(IReadOnlyList<RunConfigSummary> configs, string? key) =>

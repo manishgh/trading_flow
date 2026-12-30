@@ -30,75 +30,7 @@ public static class HistoricalDiagnosticNewsManifestStore
         return new(hash, path, hash);
     }
 
-    /// <summary>Discovers only content-addressed packages under the server-owned publication root.</summary>
-    public static IReadOnlyList<HistoricalDiagnosticNewsPublication> FindPublished(string publicationRoot)
-    {
-        if (!Directory.Exists(publicationRoot)) return [];
-        return Directory.EnumerateDirectories(publicationRoot).Where(path => HistoricalEvidenceManifestStore.IsHash(Path.GetFileName(path)))
-            .Select(path => new HistoricalDiagnosticNewsPublication(Path.GetFileName(path), Path.Combine(path, "manifest.json"), Path.GetFileName(path)))
-            .Where(item => File.Exists(item.Path)).OrderBy(item => item.Id, StringComparer.Ordinal).ToArray();
-    }
-
-    /// <summary>Reads only the small immutable manifest for catalog display; source dependency verification remains mandatory on binding.</summary>
-    public static HistoricalDiagnosticNewsManifest ReadPublished(HistoricalDiagnosticNewsPublication publication)
-    {
-        var directory = Path.GetDirectoryName(Path.GetFullPath(publication.Path))!;
-        if (publication.Id != publication.Sha256 || Path.GetFileName(directory) != publication.Sha256 ||
-            Path.GetFileName(publication.Path) != "manifest.json" || !HistoricalEvidenceManifestStore.IsHash(publication.Sha256))
-            throw new InvalidDataException("Diagnostic publication identity does not match its content-addressed path.");
-        var bytes = HistoricalEvidenceManifestStore.ReadBound(directory, "manifest.json");
-        if (HistoricalEvidenceManifestStore.Hash(bytes) != publication.Sha256) throw new InvalidDataException("Diagnostic publication bytes changed.");
-        var manifest = JsonSerializer.Deserialize<HistoricalDiagnosticNewsManifest>(bytes, HistoricalEvidenceManifestStore.JsonOptions)
-            ?? throw new InvalidDataException("Diagnostic publication is empty.");
-        if (manifest.SchemaVersion != HistoricalDiagnosticNewsManifest.CurrentSchema || !Path.IsPathFullyQualified(manifest.ResearchRoot) ||
-            manifest.QueryCoverage.IsDefault || manifest.Revisions.IsDefault || manifest.Archives.IsDefaultOrEmpty || manifest.SelectedSymbols.IsDefault)
-            throw new InvalidDataException("Diagnostic publication metadata is incomplete.");
-        return manifest;
-    }
-
-    /// <summary>Computes the declared graph for selection display without rereading raw bytes; full verification is still mandatory on binding.</summary>
-    public static string DeclaredDependencyGraphSha256(HistoricalDiagnosticNewsPublication publication,
-        HistoricalDiagnosticNewsManifest manifest) =>
-        ComputeDependencyGraphSha256(Path.GetFullPath(manifest.ResearchRoot), DeclaredDependencies(publication, manifest));
-
-    /// <summary>Discovers declarations only; callers must lease this exact set and run the complete source verifier before reuse.</summary>
-    public static IReadOnlyList<HistoricalDiagnosticNewsDependency> DeclaredDependencies(HistoricalDiagnosticNewsPublication publication,
-        HistoricalDiagnosticNewsManifest manifest)
-    {
-        var root = Path.GetFullPath(manifest.ResearchRoot);
-        var dependencies = new Dictionary<string, HistoricalDiagnosticNewsDependency>(StringComparer.OrdinalIgnoreCase);
-        // Normalize paths and hashes exactly as the verified loader does, rejecting contradictory declarations.
-        void Add(string path, string hash)
-        {
-            if (!HistoricalEvidenceManifestStore.IsHash(hash)) throw new InvalidDataException("Diagnostic dependency SHA-256 is invalid.");
-            var relative = Path.IsPathFullyQualified(path) ? Path.GetRelativePath(root, path) : path;
-            var full = HistoricalEvidenceManifestStore.BoundPath(root, relative);
-            hash = hash.ToLowerInvariant();
-            if (dependencies.TryGetValue(full, out var existing) && existing.Sha256 != hash)
-                throw new InvalidDataException("Diagnostic dependency path has contradictory declared hashes.");
-            dependencies[full] = new(full, hash);
-        }
-        Add(publication.Path, publication.Sha256);
-        foreach (var archive in manifest.Archives)
-        {
-            var archiveRoot = archive.RootRelativePath == "." ? root : HistoricalEvidenceManifestStore.BoundPath(root, archive.RootRelativePath);
-            foreach (var source in archive.Evidence.Observations)
-            {
-                Add(Path.Combine(archiveRoot, source.ReceiptRelativePath), source.ReceiptSha256);
-                Add(Path.Combine(archiveRoot, source.PayloadRelativePath), source.PayloadSha256);
-            }
-        }
-        if (manifest.QuerySemantics is { } semantics) Add(semantics.EvidenceRelativePath, semantics.EvidenceSha256);
-        if (manifest.CompanyAssessmentManifest is { } assessmentReference)
-        {
-            Add(assessmentReference.ResearchRootRelativePath, assessmentReference.Sha256);
-            foreach (var dependency in CompanyNewsAssessmentDependencyReader.ReadDeclarations(root,
-                assessmentReference.ResearchRootRelativePath, assessmentReference.Sha256)) Add(dependency.Path, dependency.Sha256);
-        }
-        return dependencies.Values.OrderBy(item => item.Path, StringComparer.OrdinalIgnoreCase).ToArray();
-    }
-
-    /// <summary>Shares one canonical root-relative path ordering for declared and verified dependency graph identities.</summary>
+    /// <summary>Hashes the dependencies in one fixed order of their paths.</summary>
     internal static string ComputeDependencyGraphSha256(string root, IEnumerable<HistoricalDiagnosticNewsDependency> dependencies) =>
         HistoricalEvidenceManifestStore.Hash(JsonSerializer.SerializeToUtf8Bytes(dependencies.OrderBy(item => item.Path, StringComparer.OrdinalIgnoreCase)
             .Select(item => new { Path = Path.GetRelativePath(root, item.Path).Replace('\\', '/'), item.Sha256 })));

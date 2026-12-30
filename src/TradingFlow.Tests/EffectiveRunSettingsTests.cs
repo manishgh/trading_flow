@@ -11,6 +11,23 @@ namespace TradingFlow.Tests;
 
 public sealed class EffectiveRunSettingsTests
 {
+    // Settings of an old run that name the news files of removed strategies stay readable, but no start accepts them.
+    [Fact]
+    public async Task SettingsWithRemovedNewsFilesAreReadButNotStarted()
+    {
+        using var fixture = await Fixture.CreateAsync(ExecutionReplayPolicy.DailyRthFiveMinuteV1);
+        var run = fixture.Reader.ReadBacktestRun(fixture.ProfilePath);
+        Assert.NotEmpty(TradingFlow.Backtesting.BacktestRunInputFiles.ResolveForResearchRegistration(fixture.ProfilePath, run));
+        var profile = await File.ReadAllTextAsync(fixture.ProfilePath);
+        await File.WriteAllTextAsync(fixture.ProfilePath, profile.Replace("engine:\n", "engine:\n  evidence_manifest_path: old/manifest.json\n", StringComparison.Ordinal));
+
+        Assert.Equal(run.RunName, fixture.Reader.ReadBacktestRun(fixture.ProfilePath).RunName);
+        Assert.Contains("engine.evidence_manifest_path", Assert.Throws<InvalidOperationException>(() =>
+            TradingFlow.Backtesting.BacktestRunInputFiles.ResolveForResearchRegistration(fixture.ProfilePath, run)).Message, StringComparison.Ordinal);
+        Assert.Contains("engine.evidence_manifest_path", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            new TradingFlow.Backtesting.BacktestRunner(fixture.Reader, TestStrategies.Catalog(fixture.Reader)).RunAsync(fixture.ProfilePath, default))).Message, StringComparison.Ordinal);
+    }
+
     // A generated run binds its profile's exact thresholds and permits no cadence override.
     [Fact]
     public async Task AccountLossReplaySettingsRoundTripAndUnsupportedSelectionsRefuse()
@@ -53,10 +70,12 @@ public sealed class EffectiveRunSettingsTests
         var retained = fixture.Writer.WriteBacktestConfig(fixture.Request);
         var rejectedFiles = TradingFlow.Backtesting.BacktestRunInputFiles.Resolve(rejected, fixture.Reader.ReadBacktestRun(rejected));
         var retainedFiles = TradingFlow.Backtesting.BacktestRunInputFiles.Resolve(retained, fixture.Reader.ReadBacktestRun(retained));
-        fixture.Writer.DiscardUnacceptedBacktest(rejected, [.. rejectedFiles, .. retainedFiles, fixture.ProfilePath]);
+        var foreign = Path.Combine(fixture.Root, "someone-elses.json");
+        await File.WriteAllTextAsync(foreign, "{}");
+        fixture.Writer.DiscardUnacceptedBacktest(rejected, [.. rejectedFiles, .. retainedFiles, fixture.ProfilePath, foreign]);
         Assert.All(rejectedFiles.Where(path => path.StartsWith(fixture.Paths.GeneratedBacktestConfigsRoot + Path.DirectorySeparatorChar,
             StringComparison.OrdinalIgnoreCase)), path => Assert.False(File.Exists(path)));
-        Assert.True(File.Exists(Path.Combine(fixture.Root, "manifest.json")));
+        Assert.True(File.Exists(foreign));
         Assert.All(retainedFiles, path => Assert.True(File.Exists(path)));
         Assert.True(File.Exists(fixture.ProfilePath));
     }
@@ -337,9 +356,6 @@ public sealed class EffectiveRunSettingsTests
                 var catalog = new ConfigCatalogService(paths, reader, artifacts, store, authorization);
                 var strategy = (await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest)).First(item => item.Definition.Timeframe == "1d");
                 var normalizedRoot = root.Replace('\\', '/');
-                // This empty synthetic graph tests setting preservation only; it cannot qualify an evidence-required recipe.
-                await File.WriteAllTextAsync(Path.Combine(root, "manifest.json"),
-                    """{"SchemaVersion":"drawdown-context-manifest.v1","Provider":"synthetic-settings-test","Version":"1","Sources":[],"Contexts":[]}""");
                 var yaml = (await File.ReadAllTextAsync(Path.Combine(repo, "configs", "backtest", "swing-backtest-profile.yaml")))
                     .Replace("\r\n", "\n", StringComparison.Ordinal)
                     .Replace("  raw_root: data/backtest/raw", $"  raw_root: {normalizedRoot}/raw", StringComparison.Ordinal)
@@ -349,7 +365,7 @@ public sealed class EffectiveRunSettingsTests
                     .Replace("  max_retained_replay_bars: 1000000", "  max_retained_replay_bars: 12345", StringComparison.Ordinal)
                     .Replace("  max_strategy_work_items: 10000", "  max_strategy_work_items: 321", StringComparison.Ordinal)
                     .Replace("  max_retained_candidates: 1000000", "  max_retained_candidates: 45678", StringComparison.Ordinal)
-                    .Replace("  fail_fast: false", $"  fail_fast: true\n  precommitted_liquidation_source_utc: 2026-05-21T04:00:00+00:00\n  execution_replay_policy_id: {policy}\n  evidence_manifest_path: {normalizedRoot}/manifest.json\n  evidence_research_root: {normalizedRoot}", StringComparison.Ordinal)
+                    .Replace("  fail_fast: false", $"  fail_fast: true\n  precommitted_liquidation_source_utc: 2026-05-21T04:00:00+00:00\n  execution_replay_policy_id: {policy}", StringComparison.Ordinal)
                     .Replace("  max_execution_order_history: 1000000", "  max_execution_order_history: 9876\n  max_open_trades_per_ticker: 3\n  impact_bps_at_max_participation: 7.5", StringComparison.Ordinal)
                     .Replace("    universe_as_of_date:", "    universe_as_of_date: 2026-01-02", StringComparison.Ordinal)
                     .Replace("  allow_extended_hours_trading: false", "  allow_extended_hours_trading: true\n  order_expiration: day\n  entry_order_type: limit", StringComparison.Ordinal);

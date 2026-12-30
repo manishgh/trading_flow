@@ -34,7 +34,7 @@ public sealed partial class BacktestRunner
     /// <summary>Uses seeded local catalyst files when present, otherwise falls back to the logical replay cache; ordinary research uses the configured collection path.</summary>
     internal ICatalystProvider? CreateNewsProvider(BacktestRunConfig run)
     {
-        if (!run.News.Enabled || _historicalNewsProvider is not null) return null;
+        if (!run.News.Enabled) return null;
         if (UseLocalReplayInputs(run))
         {
             if (run.News.ProviderName.Equals("none", StringComparison.OrdinalIgnoreCase)) return null;

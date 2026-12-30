@@ -1000,21 +1000,6 @@ public sealed class RunConfigWriter
             AppendOptionalDecimal(yaml, "    min_opening_gap_atr", openingRange.MinOpeningGapAtr);
             if (openingRange.RequireOpeningCloseAlignedWithVwap) yaml.AppendLine("    require_opening_close_aligned_with_vwap: true");
         }
-        if (strategy.EntryRules.DrawdownQualification is { } drawdown)
-        {
-            drawdown.Validate();
-            yaml.AppendLine("  drawdown_qualification:");
-            yaml.AppendLine($"    mode: {drawdown.Mode}");
-            if (drawdown.Metric is not null) yaml.AppendLine($"    metric: {drawdown.Metric}");
-            AppendOptionalDecimal(yaml, "    min_value", drawdown.MinValue);
-            AppendOptionalDecimal(yaml, "    max_value", drawdown.MaxValue);
-            yaml.AppendLine($"    require_sector_context: {drawdown.RequireSectorContext.ToString().ToLowerInvariant()}");
-            yaml.AppendLine($"    require_event_context: {drawdown.RequireEventContext.ToString().ToLowerInvariant()}");
-            yaml.AppendLine($"    minimum_matured_episodes: {drawdown.MinimumMaturedEpisodes}");
-            if (drawdown.RejectAdverseEvents) yaml.AppendLine("    reject_adverse_events: true");
-            if (drawdown.EventLookbackDays is { } eventDays) yaml.AppendLine($"    event_lookback_days: {eventDays}");
-            if (drawdown.EventMaxCoverageAgeHours is { } eventAge) yaml.AppendLine($"    event_max_coverage_age_hours: {eventAge}");
-        }
         yaml.AppendLine($"  enable_short: {strategy.EntryRules.EnableShort.ToString().ToLowerInvariant()}");
         yaml.AppendLine($"  min_volume_spike: {strategy.EntryRules.MinVolumeSpike.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  min_volume_spike_source: {strategy.EntryRules.MinVolumeSpikeSource.ToConfigValue()}");
@@ -1056,8 +1041,6 @@ public sealed class RunConfigWriter
         AppendOptionalDecimal(yaml, "  max_reversion_rsi2", strategy.EntryRules.MaxReversionRsi2);
         yaml.AppendLine($"  enable_lower_bollinger_stretch: {strategy.EntryRules.EnableLowerBollingerStretch.ToString().ToLowerInvariant()}");
         AppendOptionalDecimal(yaml, "  veto_fresh_news_hours", strategy.EntryRules.VetoFreshNewsHours);
-        if (strategy.EntryRules.HistoricalNewsDiagnostic is { } diagnosticNews)
-            yaml.AppendLine($"  historical_news_diagnostic: {diagnosticNews}");
         yaml.AppendLine($"  vcp_pivot_strength_bars: {strategy.EntryRules.VcpPivotStrengthBars}");
         yaml.AppendLine($"  vcp_maximum_depth_ratio_to_previous: {strategy.EntryRules.VcpMaximumDepthRatioToPrevious.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  vcp_minimum_low_rise_pct: {strategy.EntryRules.VcpMinimumLowRisePct.ToString(CultureInfo.InvariantCulture)}");
@@ -1488,18 +1471,6 @@ public sealed class RunConfigWriter
         }
         if (engine.ExecutionSourceManifestSha256 is { } executionHash)
             yaml.AppendLine($"  execution_source_manifest_sha256: {RunYamlScalar(executionHash, "engine.execution_source_manifest_sha256")}");
-        if (engine.EvidenceManifestPath is { } manifest)
-        {
-            var fullPath = Path.IsPathFullyQualified(manifest) ? manifest : Path.Combine(engine.EvidenceResearchRoot
-                ?? throw new InvalidDataException("Evidence manifest requires an explicit research root."), manifest);
-            yaml.AppendLine($"  evidence_manifest_path: {RunYamlScalar(NormalizePath(fullPath), "engine.evidence_manifest_path")}");
-        }
-        if (engine.EvidenceResearchRoot is { } root)
-            yaml.AppendLine($"  evidence_research_root: {RunYamlScalar(NormalizePath(root), "engine.evidence_research_root")}");
-        if (engine.EvidenceManifestSha256 is { } evidenceHash)
-            yaml.AppendLine($"  evidence_manifest_sha256: {RunYamlScalar(evidenceHash, "engine.evidence_manifest_sha256")}");
-        if (engine.EvidenceDependencyGraphSha256 is { } graphHash)
-            yaml.AppendLine($"  evidence_dependency_graph_sha256: {RunYamlScalar(graphHash, "engine.evidence_dependency_graph_sha256")}");
     }
 
     /// <summary>Retain execution fees, participation and history limits alongside the operator's portfolio choices.</summary>

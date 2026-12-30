@@ -791,9 +791,9 @@ public class LiveRunnerIntegrationTests
         }
     }
 
-    // Source expiry during context loading is audited before any candidate is evaluated.
+    // Source expiry while the market filter loads its index candles is audited before any candidate is evaluated.
     [Fact]
-    public async Task RunAsync_RecordsSourceExpiryDuringDecisionContextLoad()
+    public async Task RunAsync_RecordsSourceExpiryWhileTheMarketFilterLoads()
     {
         var resultsRoot = CreateTempDirectory();
         try
@@ -801,25 +801,24 @@ public class LiveRunnerIntegrationTests
             var started = new DateTimeOffset(2026, 8, 26, 19, 31, 0, TimeSpan.Zero);
             var expiredAt = started.AddMinutes(3);
             var clock = new MutableTimeProvider(started);
-            var context = new Mock<IStrategyDecisionContextProvider>();
-            context.Setup(source => source.ResolveAsync(
-                    It.IsAny<StrategyDecisionContextRequest>(), It.IsAny<CancellationToken>()))
-                .Returns(() =>
-                {
-                    clock.Set(expiredAt);
-                    return ValueTask.FromResult<DrawdownDecisionContext?>(null);
-                });
             var candidates = new MemoryCandidateRepository();
             var audits = new List<DecisionAuditRecord>();
             var provider = CreateRecordingProvider(new System.Collections.Concurrent.ConcurrentQueue<string>());
+            provider.Setup(source => source.GetBarsAsync(It.Is<IReadOnlyCollection<string>>(tickers => tickers.Contains("SPY")),
+                    It.IsAny<IReadOnlyCollection<string>>(), It.IsAny<DateTimeOffset>(), It.IsAny<DateTimeOffset>(), It.IsAny<CancellationToken>()))
+                .Returns((IReadOnlyCollection<string> _, IReadOnlyCollection<string> _, DateTimeOffset _, DateTimeOffset _, CancellationToken token) =>
+                {
+                    clock.Set(expiredAt);
+                    return YieldBars(CreateFiveMinuteBars("SPY"), token);
+                });
             var runner = CreateRunner(provider.Object, lockService: null, auditRepoMock: CaptureDecisionAudits(audits),
                 discoverySession: new ScriptedLiveDiscoverySession([["AAPL"]], clock),
-                timeProvider: clock, candidateRepository: candidates, decisionContextProvider: context.Object);
+                timeProvider: clock, candidateRepository: candidates);
             using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             await RunUntilCancelledAsync(
                 runner,
                 CreateRunConfig(resultsRoot, ["AAPL"], ["5m"], workerCount: 1, derivedSource: "5m"),
-                [CreateStrategy("1d", "5m")],
+                [CreateStrategy("1d", "5m") with { Regime = new RegimeRules("SPY", RegimeRules.PriceAboveSma, 20) }],
                 cancellation,
                 CancelAfterIterations(cancellation, 1));
 
@@ -2124,7 +2123,6 @@ public class LiveRunnerIntegrationTests
         LivePipelineHealth? initialPipelineHealth = null,
         Func<LivePipelineHealth, CancellationToken, Task>? publishPipelineHealth = null,
         IMarketStateSnapshotProvider? marketStateSnapshots = null,
-        IStrategyDecisionContextProvider? decisionContextProvider = null,
         bool exitOnly = false,
         IProtectiveStopReplacementRepository? stopReplacements = null)
     {
@@ -2160,7 +2158,6 @@ public class LiveRunnerIntegrationTests
             timeProvider: timeProvider ?? new FixedTimeProvider(
                 new DateTimeOffset(2026, 8, 26, 19, 31, 0, TimeSpan.Zero)),
             iterationInterval: iterationInterval,
-            decisionContextProvider: decisionContextProvider,
             initialPipelineHealth: initialPipelineHealth,
             publishPipelineHealth: publishPipelineHealth,
             exitOnly: exitOnly,

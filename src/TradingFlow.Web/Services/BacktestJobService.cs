@@ -24,22 +24,10 @@ public interface IBacktestRunExecutor
         CancellationToken cancellationToken,
         IProgress<BacktestProgress>? progress = null,
         PreparedMarketDataRequestReference? preparedDataReference = null);
-
-    /// <summary>Assessment execution requires an executor that propagates the exact retained evidence and its live owner guard.</summary>
-    Task<BacktestResult> RunAsync(string configPath, string resultPath, DateTimeOffset evaluationCutoffUtc,
-        CancellationToken cancellationToken, FrozenBacktestEvidence verified, Action<EngineConfig> requireLiveScope,
-        IProgress<BacktestProgress>? progress = null, PreparedMarketDataRequestReference? preparedDataReference = null) =>
-        throw new NotSupportedException("This executor does not support operation-scoped evidence verification.");
 }
 
 public sealed class BacktestRunExecutor(BacktestRunner runner) : IBacktestRunExecutor
 {
-    /// <summary>Passes one worker's existing provider and required lifetime guard through all runner workspaces.</summary>
-    public Task<BacktestResult> RunAsync(string configPath, string resultPath, DateTimeOffset evaluationCutoffUtc,
-        CancellationToken cancellationToken, FrozenBacktestEvidence verified, Action<EngineConfig> requireLiveScope,
-        IProgress<BacktestProgress>? progress = null, PreparedMarketDataRequestReference? preparedDataReference = null) =>
-        runner.RunAsync(configPath, resultPath, evaluationCutoffUtc, cancellationToken, verified, requireLiveScope, progress, preparedDataReference);
-
     public Task<BacktestResult> RunAsync(
         string configPath,
         string resultPath,
@@ -180,9 +168,8 @@ public sealed partial class BacktestJobService : IDurableJobHandler
     private async Task<PersistedJob> PrepareFileJobAsync(Guid id, string runName, string path, BacktestRunConfig run, DateTimeOffset cutoff,
         string preparedPath, CancellationToken token)
     {
-        using var evidenceScope = WorkflowEvidenceVerificationScope.Open(this, run.Engine);
         var job = new MutableBacktestJob(id, runName, path, cutoff);
-        var inputs = ResolveInputs(path, run, evidenceScope);
+        var inputs = BacktestRunInputFiles.Resolve(path, run);
         using var lease = DurableFileJobRequest.Capture(inputs).AcquireVerifiedReadLease();
         PreparedMarketDataRequestReference? reference = null;
         try
@@ -199,7 +186,7 @@ public sealed partial class BacktestJobService : IDurableJobHandler
             var request = DurableFileJobRequest.Capture(reference is null ? inputs : inputs.Append(reference.Path)) with
                 { CapturedAtUtc = cutoff, PreparedMarketData = reference };
             using var verified = request.AcquireVerifiedReadLease();
-            request.EnsureContains(ResolveInputs(path, yamlReader.ReadBacktestRun(path), evidenceScope));
+            request.EnsureContains(BacktestRunInputFiles.Resolve(path, yamlReader.ReadBacktestRun(path)));
             return new PersistedJob
             {
                 Id = id, JobType = JobType, RunName = runName, ConfigPath = path, RequestJson = request.Serialize(),
@@ -349,7 +336,6 @@ public sealed partial class BacktestJobService : IDurableJobHandler
         }
         var capturedRun = yamlReader.ReadBacktestRun(context.Job.ConfigPath);
         RequireEnabledStrategies(capturedRun);
-        using var evidenceScope = WorkflowEvidenceVerificationScope.Open(this, capturedRun.Engine);
         var job = jobs.GetOrAdd(
             context.Job.Id,
             _ => MutableBacktestJob.FromPersisted(context.Job, JsonOptions));
@@ -369,11 +355,9 @@ public sealed partial class BacktestJobService : IDurableJobHandler
                 update.StrategyName);
         });
         var runConfig = yamlReader.ReadBacktestRun(job.ConfigPath);
-        request.EnsureContains(ResolveInputs(job.ConfigPath, runConfig, evidenceScope));
+        request.EnsureContains(BacktestRunInputFiles.Resolve(job.ConfigPath, runConfig));
         var attemptResultPath = AttemptResultPath(runConfig, context);
-        var runTask = evidenceScope is not null ? runner.RunAsync(job.ConfigPath, attemptResultPath, request.CapturedAtUtc,
-            cancellationToken, evidenceScope.Resolve(runConfig.Engine), evidenceScope.Guard, progress, request.PreparedMarketData)
-            : runner.RunAsync(
+        var runTask = runner.RunAsync(
             job.ConfigPath,
             attemptResultPath,
             request.CapturedAtUtc,
@@ -395,11 +379,6 @@ public sealed partial class BacktestJobService : IDurableJobHandler
         foreach (var path in run.Strategies)
             strategyValidator.RequireEnabledForExecution(path);
     }
-
-    /// <summary>Retains all ordinary captured-input checks while reusing only this attempt's exact diagnostic graph.</summary>
-    private static IReadOnlyList<string> ResolveInputs(string path, BacktestRunConfig run, WorkflowEvidenceVerificationScope? scope) =>
-        scope is null ? BacktestRunInputFiles.Resolve(path, run)
-        : BacktestRunInputFiles.Resolve(path, run, scope.Resolve(run.Engine), scope.Guard);
 
     public Task OnTerminalPublishedAsync(PersistedJob persisted, CancellationToken cancellationToken)
     {

@@ -3,9 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Strategies;
-using TradingFlow.Engine.Catalysts;
 using TradingFlow.Engine.Indicators;
-using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Sessions;
 
 namespace TradingFlow.Engine.Strategies;

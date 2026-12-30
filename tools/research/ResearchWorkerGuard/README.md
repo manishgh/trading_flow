@@ -113,8 +113,8 @@ for `priorAttemptId` and the file SHA-256 of its `status.jsonl` for
 The new intent preserves the prior progress, lease and authorization. The
 supported scope is a frozen ranked evidence-catalog daily candle book.
 The worker checks the captured configuration and strategy definitions against
-the original prepared book. News, intraday or SIP trade-print execution,
-discovery and decision-context evidence require separately frozen original
+the original prepared book. News, intraday or SIP trade-print execution
+and discovery require separately frozen original
 selections before retry can support them. The worker reads the original
 candles, then atomically increments the attempt count and replaces the expired
 lease token under the same job ID.

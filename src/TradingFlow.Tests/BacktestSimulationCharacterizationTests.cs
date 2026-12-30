@@ -103,7 +103,7 @@ public sealed class BacktestSimulationCharacterizationTests
         Assert.Equal(sink.Events.OrderBy(item => item.Timestamp), sink.Events);
     }
 
-    // Published no-stop rules (Connors RSI-2, snapback): neither a deep fall nor a spike closes the position;
+    // Published no-stop rules (rules that sell on a price average): neither a deep fall nor a spike closes the position;
     // only the strategy's own exit does, and the recorded stop/target prices state that no such orders existed.
     [Fact]
     public void NoStopNoTarget_LongIgnoresPriceExtremesUntilItsOwnExit()
@@ -126,7 +126,7 @@ public sealed class BacktestSimulationCharacterizationTests
         Assert.Contains("max_hold_bars", Assert.Single(sink.Events, item => item.State == ExecutionState.PositionClosed).Message);
     }
 
-    // Published no-stop short rules (Connors RSI-2 short, snapback short): a spike far above entry does not close the
+    // Published no-stop short rules (rules that cover on a price average): a spike far above entry does not close the
     // position; the completed close below SMA5 covers it at the next bar's open, the same timing as the long SMA5 exit.
     [Fact]
     public void NoStopNoTarget_ShortIgnoresSpikeAndCoversAfterCloseBelowSma5()
@@ -315,7 +315,7 @@ public sealed class BacktestSimulationCharacterizationTests
         Assert.Equal(2m, result.Candidate.StopDistance);
     }
 
-    // A kept-gap strategy without a stop (Connors RSI-2 8.0.0 and its short mirror) reports the prior close as its
+    // A kept-gap strategy without a stop (long or short) reports the prior close as its
     // planning price for portfolio admission; rebuilding it from a stop price of 0 would give a negative short price.
     [Theory]
     [InlineData("long")]

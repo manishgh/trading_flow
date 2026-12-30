@@ -6,6 +6,7 @@ public sealed class RetiredStrategyConfigurationTests
 {
     public static TheoryData<string> RetiredKeys => new()
     {
+        "entry_rules.historical_news_diagnostic",
         "entry_rules.min_close_below_sma_pct",
         "entry_rules.close_below_sma_period",
         "entry_rules.min_close_above_sma_pct",

@@ -44,7 +44,6 @@ public sealed partial class LiveRunner(
     TradingFlow.Domain.Persistence.ICandidateRepository? candidateRepository = null,
     TimeProvider? timeProvider = null,
     TimeSpan? iterationInterval = null,
-    IStrategyDecisionContextProvider? decisionContextProvider = null,
     LivePipelineHealth? initialPipelineHealth = null,
     Func<LivePipelineHealth, CancellationToken, Task>? publishPipelineHealth = null,
     bool exitOnly = false,
@@ -59,8 +58,6 @@ public sealed partial class LiveRunner(
     // Verified stop replacements, used to recognize a moved stop that the broker lists without its parent order.
     IProtectiveStopReplacementRepository? stopReplacements = null)
 {
-    private readonly IStrategyDecisionContextProvider? _configuredDecisionContextProvider = decisionContextProvider;
-    private IStrategyDecisionContextProvider? _decisionContextProvider;
     private readonly IEarningsScheduleLookup? _earningsScheduleLookup = earningsScheduleLookup;
     private readonly IAfterCloseScreenVerifier? _afterCloseScreenVerifier = afterCloseScreenVerifier;
     private readonly PaperScreenReference? _reviewedScreen = reviewedScreen;
@@ -143,7 +140,6 @@ public sealed partial class LiveRunner(
         }
         ValidateLivePortfolioControls(run.Portfolio);
         RunUniverseValidator.RequireResolved(run);
-        _decisionContextProvider = _configuredDecisionContextProvider ?? FrozenManifestDecisionContextProvider.FromConfig(run.Engine);
         RequireSwingStrategies(strategies);
         runtimeStrategies = authorizations;
         logger.LogInformation("Starting LiveRunner for run: {RunName}", run.RunName);

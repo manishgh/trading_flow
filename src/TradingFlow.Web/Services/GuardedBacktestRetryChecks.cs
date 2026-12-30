@@ -45,7 +45,7 @@ public static class GuardedBacktestRetryChecks
         var book = prepared.Books.SingleOrDefault(value => value.BookId == job.Id.ToString("N"))
             ?? throw new InvalidDataException("The selected candle request has no book for the original job.");
         var run = reader.ReadBacktestRun(job.ConfigPath);
-        RequireFrozenInputs(run, admission, files);
+        RequireFrozenInputs(run, admission);
         files.EnsureContains(BacktestRunInputFiles.Resolve(job.ConfigPath, run));
         var comparable = run with { RunName = job.RunName, Strategies = [] };
         if (EvidenceCanonicalJson.ComputeSha256(comparable) != EvidenceCanonicalJson.ComputeSha256(book.Run))
@@ -55,23 +55,22 @@ public static class GuardedBacktestRetryChecks
         if (definitions.Length == 0 || book.Strategies is null ||
             EvidenceCanonicalJson.ComputeSha256(definitions) != EvidenceCanonicalJson.ComputeSha256(book.Strategies))
             throw new InvalidDataException("The prepared book differs from the original authorized strategy definitions.");
-        if (definitions.Any(HistoricalNewsPresenceEvaluation.StrategyUsesNews))
+        if (definitions.Any(StrategyNewsUse.StrategyUsesNews))
             throw new InvalidDataException("This strategy reads historical news whose exact original selection is not part of this guarded retry.");
         if (admission.ObservationCutoffUtc is not { } cutoff || prepared.EvaluationCutoffUtc > cutoff || binding.Summary.EndUtc > cutoff)
             throw new InvalidDataException("The prepared book does not retain the original reviewed observation cutoff.");
     }
 
     /// <summary>Limits retry to ranked daily candle replays whose other market inputs are covered by the frozen catalog screen.</summary>
-    internal static void RequireFrozenInputs(BacktestRunConfig run, ResearchWorkerAdmission admission, DurableFileJobRequest files)
+    internal static void RequireFrozenInputs(BacktestRunConfig run, ResearchWorkerAdmission admission)
     {
         if (!run.Mode.Equals("backtest", StringComparison.OrdinalIgnoreCase) || admission.RetrospectiveWishlist is not null ||
             !run.Provider.Equals(EvidenceCatalogMarketDataProvider.ProviderName, StringComparison.OrdinalIgnoreCase) ||
             run.Providers.EvidenceCatalog is null || run.Universe?.RankedMembership is null ||
             run.Screener.Enabled || run.News.Enabled || run.Discovery is { Enabled: true } ||
             run.Engine.ExecutionReplayPolicyId != ExecutionReplayPolicy.DailyRthFiveMinuteV1 ||
-            run.Engine.ExecutionSourceManifestPath is not null || run.Engine.EvidenceManifestPath is not null ||
-            files.Workflow?.EvidenceSummary is not null)
-            throw new InvalidDataException("Guarded retry requires a frozen ranked daily candle book without news, discovery, decision-context data, or separate trade-print execution evidence.");
+            run.Engine.ExecutionSourceManifestPath is not null)
+            throw new InvalidDataException("Guarded retry requires a frozen ranked daily candle book without news, discovery, or separate trade-print execution evidence.");
     }
 
     /// <summary>Accepts a missing PID; access errors propagate because the process might still exist.</summary>

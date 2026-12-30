@@ -109,7 +109,7 @@ public sealed class StrategyArtifactCatalog
         }
     }
 
-    // Research news diagnostics remain backtest-only even if an unrelated authorization grant names their identity.
+    // Returns the strategies that may be used in the asked mode; the paper modes also need a grant for the exact identity.
     // "Signals only" strategies are disabled ones: they are returned in their own mode and in no other.
     public IReadOnlyList<StrategyArtifact> GetSelectable(
         StrategySelectionMode mode,
@@ -125,9 +125,7 @@ public sealed class StrategyArtifactCatalog
         var artifacts = GetSnapshot().ExecutableArtifacts
             .Where(artifact => GetDisabledReason(artifact) is null)
             .Where(artifact => mode == StrategySelectionMode.Backtest ||
-                artifact.ResolvedStrategy.EntryRules.HistoricalNewsDiagnostic is null &&
-                artifact.ResolvedStrategy.EntryRules.OpeningRangeBreakout is null &&
-                artifact.AdmissionProfile.HistoricalNewsDiagnosticPolicyId is null)
+                artifact.ResolvedStrategy.EntryRules.OpeningRangeBreakout is null)
             .ToArray();
         return mode switch
         {
@@ -450,7 +448,7 @@ public sealed class StrategyArtifactCatalog
             .ToArray();
     }
 
-    // Preserve the optional Research-only diagnostic policy inside the artifact's immutable identity.
+    // Turns the admission profile of the catalog file into the one that is part of the artifact's identity.
     private static StrategyAdmissionProfile ToDomain(ManifestAdmissionProfile profile) =>
         new(
             Required(profile.ProfileId, nameof(profile.ProfileId)),
@@ -462,8 +460,7 @@ public sealed class StrategyArtifactCatalog
                 Required(profile.DerivedIndicatorProfile, nameof(profile.DerivedIndicatorProfile)),
                 Required(profile.DerivedIndicatorProfileVersion, nameof(profile.DerivedIndicatorProfileVersion))),
             Required(profile.RiskPolicy, nameof(profile.RiskPolicy)),
-            Required(profile.ExecutionTimingPolicy, nameof(profile.ExecutionTimingPolicy)),
-            profile.HistoricalNewsDiagnosticPolicyId);
+            Required(profile.ExecutionTimingPolicy, nameof(profile.ExecutionTimingPolicy)));
 
     private static StrategyLifecycleState ParseLifecycle(string value) =>
         value.Trim().ToLowerInvariant() switch
@@ -515,7 +512,6 @@ public sealed class StrategyArtifactCatalog
         public string DerivedIndicatorProfileVersion { get; init; } = String.Empty;
         public string RiskPolicy { get; init; } = String.Empty;
         public string ExecutionTimingPolicy { get; init; } = String.Empty;
-        public string? HistoricalNewsDiagnosticPolicyId { get; init; }
     }
 
     private sealed class ManifestStrategy

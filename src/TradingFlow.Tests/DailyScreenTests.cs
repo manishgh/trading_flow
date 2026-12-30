@@ -75,7 +75,7 @@ public sealed class DailyScreenCommandTests
         Assert.Equal(new[] { new DateOnly(2026, 5, 6) }, dates);
     }
 
-    // A 200-session history minimum (the Connors screen) passes once 200 earlier sessions exist; the screen once read only
+    // A 200-session history minimum (as in a screen that reads the 200-day average) passes once 200 earlier sessions exist; the screen once read only
     // 100 earlier sessions, so such a minimum never passed and the published screen was empty.
     [Fact]
     public void Screen_ReadsAsManyEarlierSessionsAsTheHistoryMinimumNeeds()

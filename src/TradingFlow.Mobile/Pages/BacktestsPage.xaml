@@ -33,9 +33,6 @@
                         <Label Text="Research execution assumptions" FontAttributes="Bold" FontSize="12" />
                         <Picker x:Name="ExecutionReplayPicker" Title="Selected strategy / profile" SelectedIndexChanged="OnFormChanged" />
                         <Label Text="The selected strategy supplies its horizon. Day and swing strategies use separate saved plans; preview freezes the execution assumptions." FontSize="12" />
-                        <Label Text="Optional approved decision-context evidence" FontAttributes="Bold" FontSize="12" />
-                        <Picker x:Name="EvidencePicker" Title="No evidence selected" SelectedIndexChanged="OnEvidenceChanged" />
-                        <Label x:Name="EvidenceChoiceLabel" FontSize="12" LineBreakMode="CharacterWrap" />
 
                             <Label Text="Optional test window (UTC). Enter both dates, or leave both blank to use lookback days." FontSize="12" />
                             <Entry x:Name="TestStartEntry" Placeholder="From UTC: YYYY-MM-DDTHH:MMZ" TextChanged="OnFormChanged" />
@@ -124,7 +121,6 @@
                         </Grid>
                         <Label x:Name="ResultLabel" FontSize="13" />
                         <Label x:Name="PreparedDataLabel" IsVisible="False" FontSize="12" LineBreakMode="CharacterWrap" />
-                        <Label x:Name="EvidenceDetailLabel" IsVisible="False" FontSize="12" LineBreakMode="CharacterWrap" />
                         <Label Text="Strategy Groups" FontAttributes="Bold" FontSize="14" />
                         <VerticalStackLayout x:Name="StrategyGroupsStack" Spacing="4" />
                         <Label Text="Recent Events" FontAttributes="Bold" FontSize="14" />

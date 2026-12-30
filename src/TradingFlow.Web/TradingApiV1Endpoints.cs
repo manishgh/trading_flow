@@ -57,7 +57,7 @@ public static class TradingApiV1Endpoints
                     StrategyHorizonResolver.Resolve(option.Definition),
                     option.Definition.Direction,
                     option.Lifecycle.ToString().ToLowerInvariant(),
-                    UsesNews(option.Definition),
+                    StrategyCapabilityInspector.UsesNews(option.Definition),
                     new[]
                     {
                         option.Definition.Timeframe,
@@ -72,7 +72,7 @@ public static class TradingApiV1Endpoints
                         .ToArray(),
                     null, (option.Definition.Research ?? option.Definition.CatalogResearch)?.Horizon,
                     (option.Definition.Research ?? option.Definition.CatalogResearch)?.WarmupSessions))
-                    .ToArray(), selectionMode == StrategySelectionMode.Backtest ? catalog.GetDecisionContextEvidenceChoices() : []);
+                    .ToArray());
             return Results.Ok(response);
         });
 
@@ -107,7 +107,7 @@ public static class TradingApiV1Endpoints
                 catalog.GetPaperConfigs().Select(ToMobileRunConfig).ToArray(),
                 strategies.Select(ToMobileStrategy).ToArray(),
                 paperExperimentStrategies.Select(ToMobileStrategy).ToArray(),
-                paperShadowStrategies.Select(ToMobileStrategy).ToArray(), catalog.GetDecisionContextEvidenceChoices(),
+                paperShadowStrategies.Select(ToMobileStrategy).ToArray(),
                 BacktestExecutionProfileResolver.Choices));
         });
 
@@ -716,7 +716,7 @@ public static class TradingApiV1Endpoints
             strategy.Timeframe,
             strategy.Execution.Timeframe,
             strategy.EntryRules.SetupType,
-            UsesNews(strategy),
+            StrategyCapabilityInspector.UsesNews(strategy),
             option.Audit?.ReturnPct,
             option.Audit?.MaxDrawdownPct,
             option.Audit?.Trades,
@@ -728,14 +728,6 @@ public static class TradingApiV1Endpoints
             new(option.Artifact.AdmissionProfile.ProfileId, option.Artifact.AdmissionProfile.ProfileVersion,
                 option.Artifact.AdmissionProfile.ExecutionTimingPolicy, option.Artifact.AdmissionProfile.RiskPolicy),
             StrategyHorizonResolver.Resolve(strategy));
-    }
-
-    /// <summary>Labels declared news use in both client catalogs without enabling a live provider for historical diagnostics.</summary>
-    internal static bool UsesNews(StrategyDefinition strategy)
-    {
-        return strategy.EntryRules.HistoricalNewsDiagnostic is not null ||
-            StrategyCapabilityInspector.UsesNews(strategy) ||
-            strategy.EntryRules.SetupType.Contains("news", StringComparison.OrdinalIgnoreCase);
     }
 
     private static IEnumerable<MobileNotificationItem> ToNotifications(BacktestJobSnapshot job)

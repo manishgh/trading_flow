@@ -14,57 +14,11 @@ using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Web;
 using TradingFlow.Web.Services;
-using TradingFlow.Data.Evidence.Historical;
 
 namespace TradingFlow.Tests;
 
 public sealed class BacktestMatrixExecutionTests
 {
-    /// <summary>A real retained assessment provider preserves every synthetic runner decision, rejection, order and provenance value.</summary>
-    [Fact]
-    public async Task ScopedAndOrdinaryAssessmentVerification_PreserveCompleteRunnerEvidence()
-    {
-        using var news = new HistoricalDiagnosticNewsTests.Archive();
-        var publication = await HistoricalDiagnosticNewsTests.PublishAssessmentDiagnosticAsync(news);
-        var provider = HistoricalDiagnosticNewsProvider.LoadVerified(news.Root, publication.Path, publication.Sha256);
-        var engine = new EngineConfig("batch", 1, 1, 0, 1, true, EvidenceResearchRoot: news.Root,
-            EvidenceManifestPath: publication.Path, EvidenceManifestSha256: publication.Sha256,
-            EvidenceDependencyGraphSha256: provider.DependencyGraphSha256);
-        await using var fixture = await BacktestMatrixFixture.CreateAsync(6, 1, evidence: engine);
-        var saved = await fixture.Plans.SaveAsync(new(fixture.Request, 6));
-        var started = await fixture.Plans.StartAsync(saved.PlanId, new("1.0", "scoped-assessment-parity"));
-        var job = Assert.Single(started.Jobs);
-        var ordinary = await fixture.RunEvidenceParityAsync(job.JobId, null, "ordinary");
-        using var scope = Assert.IsType<WorkflowEvidenceVerificationScope>(WorkflowEvidenceVerificationScope.Open(new object(), engine));
-        var scoped = await fixture.RunEvidenceParityAsync(job.JobId, scope, "scoped");
-        Assert.True(ordinary.CompletedTrades.Count > 0, JsonSerializer.Serialize(new { ordinary.CandidateTradeCount,
-            ordinary.AcceptedTradeCount, ordinary.RejectedTradeCount, ordinary.ProcessedBarCount,
-            ordinary.TickerResults, ordinary.Diagnostics, ordinary.HistoryEligibility, ordinary.Validation }));
-        Assert.NotEmpty(ordinary.CompletedTrades);
-        var ordinaryState = Assert.IsType<BacktestPortfolioState>(ordinary.PortfolioState);
-        var scopedState = Assert.IsType<BacktestPortfolioState>(scoped.PortfolioState);
-        Assert.NotEmpty(ordinaryState.AdmittedOrders);
-        Assert.NotEmpty(ordinaryState.Fills);
-        Assert.NotEmpty(scopedState.AdmittedOrders);
-        Assert.NotEmpty(scopedState.Fills);
-        Assert.Equal(JsonSerializer.Serialize(ordinaryState), JsonSerializer.Serialize(scopedState));
-        Assert.True(ordinary.RejectedTradeCount > 0 || (ordinary.UnifiedPortfolio?.RejectedTradeCount ?? 0) > 0,
-            "The fixture must exercise portfolio rejection as well as accepted orders.");
-        Assert.Equal(JsonSerializer.Serialize(ordinary.CompletedTrades), JsonSerializer.Serialize(scoped.CompletedTrades));
-        Assert.Equal(JsonSerializer.Serialize(ordinary.AcceptedOrders), JsonSerializer.Serialize(scoped.AcceptedOrders));
-        Assert.Equal(JsonSerializer.Serialize(ordinary.Diagnostics), JsonSerializer.Serialize(scoped.Diagnostics));
-        Assert.Equal(JsonSerializer.Serialize(ordinary.UnifiedPortfolio), JsonSerializer.Serialize(scoped.UnifiedPortfolio));
-        Assert.Equal(JsonSerializer.Serialize(ordinary.DecisionContextEvidence), JsonSerializer.Serialize(scoped.DecisionContextEvidence));
-        Assert.NotNull(scoped.DecisionContextEvidence);
-        Assert.Equal(provider.DependencyGraphSha256, scoped.DecisionContextEvidence.DependencyGraphSha256);
-        var ordinaryDecisions = await CandidateAuditFixtureReader.ReadAsync(ordinary);
-        var scopedDecisions = await CandidateAuditFixtureReader.ReadAsync(scoped);
-        Assert.NotEmpty(ordinaryDecisions);
-        Assert.Equal(JsonSerializer.Serialize(ordinaryDecisions.OrderBy(item => item.Candidate.CandidateId)),
-            JsonSerializer.Serialize(scopedDecisions.OrderBy(item => item.Candidate.CandidateId)));
-        scope.RequireLive(engine);
-    }
-
     /// <summary>Runs every API-admitted portfolio through the real durable handler, shared engine and monthly publication.</summary>
     [Theory]
     [InlineData(50, 10, 4, 20, false)]

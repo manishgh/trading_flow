@@ -7,7 +7,6 @@ using TradingFlow.Domain.Execution;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Strategies;
-using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Pipeline;
@@ -256,7 +255,7 @@ public sealed partial class LiveRunner
                 continue;
             }
 
-            if (catalystLoadFailed && HistoricalNewsPresenceEvaluation.StrategyUsesNews(strategy))
+            if (catalystLoadFailed && StrategyNewsUse.StrategyUsesNews(strategy))
             {
                 const string reason = "catalyst_provider_unavailable";
                 logger.LogWarning(
@@ -278,7 +277,7 @@ public sealed partial class LiveRunner
 
             if (run.News.Enabled &&
                 liveCatalystDiagnostics is { TotalLoaded: > 0, UsableCount: 0 } &&
-                HistoricalNewsPresenceEvaluation.StrategyUsesNews(strategy))
+                StrategyNewsUse.StrategyUsesNews(strategy))
             {
                 var reason = FormatLiveCatalystProvenanceUnavailableReason(liveCatalystDiagnostics);
                 logger.LogWarning(
@@ -488,12 +487,8 @@ public sealed partial class LiveRunner
                 candidateExpiresAtUtc,
                 run.Engine.IndicatorWarmupBars,
                 _executionRunContext.RunId,
-                await StrategyDecisionRequestAssembler.ResolveDrawdownContextAsync(_decisionContextProvider,
-                    ticker, now, completedBarsByTimeframe.ToDictionary(pair => pair.Key,
-                        pair => (IReadOnlyList<OhlcvBar>)pair.Value, StringComparer.OrdinalIgnoreCase), run.Mode,
-                    cancellationToken),
                 earningsContext: earningsContext);
-            // Source membership may expire while loading regime or decision context.
+            // Source membership may expire while loading the regime.
             var evaluationTime = _timeProvider.GetUtcNow();
             if (entryWindow is not null && evaluationTime < entryWindow.OpenUtc) continue;
             if (entryWindow is not null && !entryWindow.Contains(evaluationTime))

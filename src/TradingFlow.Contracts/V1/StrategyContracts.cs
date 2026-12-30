@@ -4,8 +4,7 @@ public sealed record StrategyCatalogResponse(
     string ContractVersion,
     string Mode,
     DateTimeOffset GeneratedAtUtc,
-    IReadOnlyList<StrategyCatalogItemResponse> Strategies,
-    IReadOnlyList<DecisionContextEvidenceChoice>? EvidenceChoices = null);
+    IReadOnlyList<StrategyCatalogItemResponse> Strategies);
 
 public sealed record StrategyCatalogItemResponse(
     StrategyReference Identity,

@@ -155,12 +155,12 @@ public sealed class TradingFlowApiClient
     public async Task<IReadOnlyList<BacktestJobSnapshot>?> GetPaperJobsAsync(CancellationToken cancellationToken = default) =>
         (await Workflow.JobsAsync("paper", cancellationToken)).Select(ToJobCard).ToArray();
 
-    /// <summary>Keeps each job associated with its cohort, exact strategy, candles and frozen decision-context evidence.</summary>
+    /// <summary>Keeps each job associated with its cohort, exact strategy and candles.</summary>
     private static BacktestJobSnapshot ToJobCard(RunJobResponse job) => new(
         job.JobId, job.RunName, String.Empty, job.Status, job.CreatedAtUtc, job.StartedAtUtc, job.FinishedAtUtc,
         job.Failure?.Message, job.CurrentStage, job.CompletedWorkItemCount, job.TotalWorkItemCount,
         [job.Provenance is null ? "Historical job: universe provenance unavailable." : "Universe " + job.Provenance.UniverseSnapshotId], null)
-        { Cohort = job.Cohort, PreparedMarketData = job.PreparedMarketData, EvidenceSummary = job.EvidenceSummary };
+        { Cohort = job.Cohort, PreparedMarketData = job.PreparedMarketData };
     public Task<IReadOnlyList<MobileAutomationSessionSnapshot>?> GetAutomationSessionsAsync(CancellationToken cancellationToken = default)
     {
         return httpClient.GetFromJsonAsync<IReadOnlyList<MobileAutomationSessionSnapshot>>($"{BaseUrl}/api/v1/automation/sessions", cancellationToken);
@@ -189,7 +189,6 @@ public sealed class TradingFlowApiClient
             PortfolioState = detail.PortfolioState,
             HistoryEligibility = detail.HistoryEligibility ?? [],
             PreparedMarketData = detail.PreparedMarketData ?? detail.Job.PreparedMarketData,
-            EvidenceSummary = detail.EvidenceSummary ?? detail.Job.EvidenceSummary,
             StrategyGroups = detail.Strategies.Select(item => new BacktestStrategyRunGroup(item.StrategyName, item.Status,
                 item.CompletedTickerCount, item.TotalTickerCount, item.CurrentTicker, item.RecentEvents)).ToArray()
         };
@@ -633,7 +632,6 @@ public sealed record BacktestJobSnapshot(
     public string? Summary { get; init; }
     public BacktestCohortExecution? Cohort { get; init; }
     public PreparedMarketDataSummaryResponse? PreparedMarketData { get; init; }
-    public DecisionContextEvidenceSummary? EvidenceSummary { get; init; }
     public IReadOnlyList<MonthlyRunResult> MonthlyResults { get; init; } = [];
     public string? MonthlyUnavailableReason { get; init; }
     public RunPortfolioStateResponse? PortfolioState { get; init; }

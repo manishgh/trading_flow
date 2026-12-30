@@ -32,13 +32,6 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
         if (request.Strategy.EntryRules.OpeningRangeBreakout is { } openingRules) openingRules.Validate(request.Strategy);
         else TechnicalExecutionEngine.RequireSupportedExitPolicy(request.Strategy);
         ValidateRequest(request);
-        var drawdown = request.Strategy.Timeframe == "1d"
-            ? DrawdownQualificationAnalyzer.Analyze(request.BarsByTimeframe[request.Strategy.Timeframe],
-                request.SnapshotsByTimeframe[request.Strategy.Timeframe],
-                request.BarsByTimeframe[request.Strategy.Timeframe].Length - 1, request.AsOfUtc,
-                request.Strategy.EntryRules.DrawdownQualification, context: request.DrawdownContext)
-            : null;
-
         var rules = new List<StrategyDecisionRule>();
         var transitions = new List<StrategyCandidateTransition>();
         var asOfUtc = request.AsOfUtc.ToUniversalTime();
@@ -52,7 +45,7 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             StrategyOrderPlan? orderPlan = null,
             string? noEntryReason = null)
         {
-            object semantic = new
+            var semantic = new
             {
                 schemaVersion = 1,
                 strategy = request.StrategyIdentity,
@@ -87,32 +80,6 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
                     .Select(catalyst => ToSemanticCatalyst(catalyst, request))
                     .ToArray()
             };
-            if (request.Strategy.EntryRules.DrawdownQualification is { Mode: "gate" } activeDrawdown &&
-                (activeDrawdown.UsesSectorContext || activeDrawdown.UsesEventContext || activeDrawdown.MinimumMaturedEpisodes > 0))
-            {
-                // Bind consumed context only for gates that use it. Legacy/default hashes remain exact.
-                var fields = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
-                    EvidenceCanonicalJson.SerializeToUtf8Bytes(semantic))!;
-                var history = activeDrawdown.MinimumMaturedEpisodes > 0 ? request.DrawdownContext?.History : null;
-                var source = request.BarsByTimeframe[request.Strategy.Timeframe];
-                fields["drawdownContext"] = JsonSerializer.SerializeToElement(new {
-                    context = drawdown?.Context,
-                    history = history is null ? null : new { history.SecurityId, history.AdjustmentVersion,
-                        history.Identity, history.CalendarKnownAtUtc, history.CalendarSha256,
-                        expectedSessionTimestamps = history.ExpectedSessionTimestamps.Where(time =>
-                            time >= source[0].Timestamp && time <= source[^1].Timestamp).ToArray() } });
-                semantic = fields;
-            }
-            if (request.Strategy.EntryRules.HistoricalNewsDiagnostic is not null)
-            {
-                // Exact assumed clocks and consumed revisions are part of this Research decision identity.
-                var fields = JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(
-                    EvidenceCanonicalJson.SerializeToUtf8Bytes(semantic))!;
-                fields["historicalNewsPresence"] = request.HistoricalNewsPresence is { } presence
-                    ? JsonSerializer.Deserialize<JsonElement>(EvidenceCanonicalJson.SerializeToUtf8Bytes(presence))
-                    : JsonSerializer.SerializeToElement<object?>(null);
-                semantic = fields;
-            }
             var audit = new
             {
                 schemaVersion = 1,
@@ -124,8 +91,7 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
                     .LastOrDefault(item => item.Event == signal.Catalyst),
                 universe = request.Candidate.Universe,
                 regime = request.Candidate.Regime,
-                rules,
-                drawdownQualification = drawdown
+                rules
             };
             var canonical = EvidenceCanonicalJson.SerializeToUtf8Bytes(audit);
             return new StrategyDecisionResult(
@@ -137,8 +103,7 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
                 orderPlan,
                 noEntryReason,
                 EvidenceCanonicalJson.ComputeSha256(semantic),
-                Encoding.UTF8.GetString(canonical),
-                drawdown);
+                Encoding.UTF8.GetString(canonical));
         }
 
         if (!request.Candidate.Discovery.IsPersisted)
@@ -463,30 +428,6 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             StopContextIndex = canonicalStopContextIndex,
             orderPlan
         });
-        if (request.Strategy.EntryRules.DrawdownQualification is { Mode: "gate" } && drawdown is not null)
-        {
-            var passed = drawdown.Verdict == "qualifies";
-            var reason = passed ? drawdown.Reason : $"drawdown_{drawdown.Verdict}:{drawdown.Reason}";
-            AddRule(rules, "qualifier", reason, passed, DrawdownQualificationRules.ContractVersion, drawdown);
-            if (!passed)
-            {
-                // This opportunity is decided at its original trigger; it must not wait
-                // for another bar to make the optional qualifier pass.
-                Move(ref currentState, StrategyCandidateState.Rejected, reason, asOfUtc, transitions);
-                return Finish(StrategyCandidateState.Rejected, direction, signal, noEntryReason: reason);
-            }
-        }
-        if (request.Strategy.EntryRules.HistoricalNewsDiagnostic is not null)
-        {
-            var diagnostic = HistoricalNewsPresenceEvaluation.Evaluate(request);
-            rules.AddRange(diagnostic.Rules);
-            if (diagnostic.RejectionReason is { } reason)
-            {
-                // Reject this original opportunity permanently; a later query/revision cannot postpone its trigger.
-                Move(ref currentState, StrategyCandidateState.Rejected, reason, asOfUtc, transitions);
-                return Finish(StrategyCandidateState.Rejected, direction, signal, noEntryReason: reason);
-            }
-        }
         Move(ref currentState, StrategyCandidateState.Triggered, "execution_trigger_satisfied", asOfUtc, transitions);
         return Finish(StrategyCandidateState.Triggered, direction, signal, orderPlan);
     }
@@ -505,7 +446,6 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
     private static void ValidateRequest(StrategyDecisionRequest request)
     {
         RequireUtc(request.AsOfUtc, nameof(request.AsOfUtc));
-        HistoricalNewsPresenceEvaluation.ValidateBinding(request);
         if (request.Candidate.CandidateId == Guid.Empty ||
             String.IsNullOrWhiteSpace(request.Candidate.Identity.Symbol) ||
             String.IsNullOrWhiteSpace(request.Candidate.Identity.SetupKey))
@@ -572,12 +512,6 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
                 request.Candidate.MarketState);
         }
 
-        if (request.Strategy.EntryRules.DrawdownQualification is { } drawdownRules)
-        {
-            drawdownRules.Validate();
-            if (request.Strategy.Timeframe != "1d")
-                throw new InvalidOperationException("Drawdown qualification requires completed native daily evidence.");
-        }
         foreach (var catalyst in request.Catalysts)
         {
             ValidateCatalyst(catalyst, request.Candidate.Identity.Symbol);

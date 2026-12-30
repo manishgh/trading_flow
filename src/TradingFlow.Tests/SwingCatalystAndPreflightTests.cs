@@ -231,7 +231,7 @@ public sealed class SwingCatalystAndPreflightTests
         {
             EntryRules = rubberBand.EntryRules with { VetoFreshNewsHours = 48m, MaxNewsAgeHours = 120m }
         };
-        Assert.False(HistoricalNewsPresenceEvaluation.UsesMaxNewsAge(unusedMaxNewsAge.EntryRules));
+        Assert.False(StrategyNewsUse.UsesMaxNewsAge(unusedMaxNewsAge.EntryRules));
         Assert.Equal(windowStart.AddHours(-96), BacktestRunner.ResolveCatalystLoadStart(baseRun, [unusedMaxNewsAge], dataStart, windowStart));
 
         // Larger VetoFreshNewsHours extends the load window (+24h daily-bar slack).

@@ -1,5 +1,4 @@
 using TradingFlow.Domain.Strategies;
-using TradingFlow.Engine.Indicators;
 
 namespace TradingFlow.Web.Services;
 
@@ -17,14 +16,12 @@ internal static class StrategyCapabilityInspector
             entryRules.MinCatalystPriceMovePct is not null ||
             entryRules.MaxCatalystPriceMovePct is not null ||
             entryRules.CatalystReceiptDelayMinutes is not null ||
-            entryRules.SetupType.Contains("catalyst", StringComparison.OrdinalIgnoreCase) ||
-            entryRules.SetupType.Contains("news_", StringComparison.OrdinalIgnoreCase);
+            entryRules.SetupType.Contains("catalyst", StringComparison.OrdinalIgnoreCase);
         var shortSideUsesNews =
             entryRules.EnableShort &&
             (entryRules.MaxShortNewsSentiment is not null ||
              entryRules.MinShortCatalystDropPct is not null ||
-             entryRules.ShortSetupType.Contains("catalyst", StringComparison.OrdinalIgnoreCase) ||
-             entryRules.ShortSetupType.Contains("news_", StringComparison.OrdinalIgnoreCase));
+             entryRules.ShortSetupType.Contains("catalyst", StringComparison.OrdinalIgnoreCase));
 
         return longSideUsesNews || shortSideUsesNews;
     }

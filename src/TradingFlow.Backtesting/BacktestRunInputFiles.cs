@@ -5,21 +5,17 @@ namespace TradingFlow.Backtesting;
 /// <summary>One input graph for durable jobs and their direct callers; evidence files are never treated as executable configs.</summary>
 public static class BacktestRunInputFiles
 {
-    /// <summary>Includes immutable strategy metadata, frozen SIP/calendar inputs and every verified context dependency.</summary>
-    public static IReadOnlyList<string> Resolve(string configPath, BacktestRunConfig run) => ResolveCore(configPath, run, null, true);
+    /// <summary>Includes immutable strategy metadata and frozen SIP/calendar inputs.</summary>
+    public static IReadOnlyList<string> Resolve(string configPath, BacktestRunConfig run) => ResolveCore(configPath, run, true);
 
     /// <summary>Reads the exact configuration and manifest identities without opening membership or execution observations.</summary>
     public static IReadOnlyList<string> ResolveForResearchRegistration(string configPath, BacktestRunConfig run) =>
-        ResolveCore(configPath, run, null, false);
+        ResolveCore(configPath, run, false);
 
-    /// <summary>Reuses the owner's leased diagnostic only after checking its complete configured identity and active lifetime.</summary>
-    public static IReadOnlyList<string> Resolve(string configPath, BacktestRunConfig run, FrozenBacktestEvidence verified,
-        Action<EngineConfig> requireLiveScope) =>
-        ResolveCore(configPath, run, FrozenBacktestEvidence.FromConfig(run.Engine, verified, requireLiveScope), true);
-
-    /// <summary>Collects ordinary strategies and market inputs while retaining every verified context dependency.</summary>
-    private static IReadOnlyList<string> ResolveCore(string configPath, BacktestRunConfig run, FrozenBacktestEvidence? verified, bool includeObservations)
+    /// <summary>Collects ordinary strategies and market inputs. Every start passes here before it is registered.</summary>
+    private static IReadOnlyList<string> ResolveCore(string configPath, BacktestRunConfig run, bool includeObservations)
     {
+        TradingFlow.Engine.Configuration.SimpleYamlReader.RequireNoRemovedNewsFiles(configPath);
         var files = new List<string> { configPath };
         if (run.Universe?.RetrospectiveSubset is { } subset)
         {
@@ -28,10 +24,6 @@ public static class BacktestRunInputFiles
         }
         files.AddRange(run.Strategies);
         files.AddRange(run.Strategies.Select(path => path + ".artifact.json").Where(File.Exists));
-        if (includeObservations && (verified ?? FrozenBacktestEvidence.FromConfig(run.Engine)) is { } evidence)
-            files.AddRange(evidence.Dependencies.Select(item => item.Path));
-        if (!includeObservations && run.Engine.EvidenceManifestPath is { } evidencePath)
-            files.Add(evidencePath);
         if (run.Engine.ExecutionSourceManifestPath is { } path)
         {
             if (run.Engine.ExecutionSourceManifestSha256 is not { } hash)

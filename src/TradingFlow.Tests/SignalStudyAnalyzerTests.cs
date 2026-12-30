@@ -4,7 +4,7 @@ namespace TradingFlow.Tests;
 
 public sealed class SignalStudyAnalyzerTests
 {
-    private const string Identity = "swing.connors-rsi2@7.0.0";
+    private const string Identity = "test.daily-rule@1.0.0";
     private static readonly DateOnly Start = new(2018, 6, 1);
     private static readonly SignalStudyPassRules SmallSample = new(MinimumTrades: 10, MinimumSignalDates: 10, MinimumIssuers: 3);
 

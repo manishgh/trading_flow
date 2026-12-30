@@ -8,7 +8,7 @@ namespace TradingFlow.Tests;
 
 /// <summary>
 /// The research-signal-study command on a synthetic evidence catalog (as-traded daily bars, XNYS sessions, corporate actions)
-/// with Connors 9.1.0 (as-traded, no stop) and a published eligible-list screen for 1 June to 28 September 2018. Weekday
+/// with a test strategy (as-traded, no stop) and a published eligible-list screen for 1 June to 28 September 2018. Weekday
 /// sessions from 2 January 2017; each stock rises 0.05 a session and opens 0.20 above its prior close. AAA closes 3.00 below
 /// trend on 10 July 2018 (RSI(2) under 5, above its SMA200) and 0.60 above trend from 11 July (above its SMA5). EEE falls the
 /// same way on 10 July and lower on 11 and 12 July, and splits 2-for-1 with ex-date 13 July. BBB rises throughout.

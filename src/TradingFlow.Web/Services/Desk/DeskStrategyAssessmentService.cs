@@ -38,7 +38,7 @@ public sealed class DeskStrategyAssessmentService(
             return enabledFamilyArtifact is not null;
         }
 
-        // Retired strategies absent from the catalog (such as swing.connors-rsi2) and disabled strategy families stay hidden in the picker.
+        // Retired strategies absent from the catalog and disabled strategy families stay hidden in the picker.
         enabledFamilyArtifact = artifacts.FirstOrDefault(artifact =>
             artifact.Identity.StrategyId == identity.StrategyId &&
             catalog.GetDisabledReason(artifact) is null);

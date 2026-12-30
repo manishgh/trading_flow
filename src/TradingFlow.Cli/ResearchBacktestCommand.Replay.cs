@@ -55,7 +55,7 @@ internal static partial class ResearchBacktestCommand
                 EvidenceCanonicalJson.ComputeSha256(book.Strategies))
                 throw new InvalidDataException("The original prepared strategy definitions differ from the captured authorized strategies.");
             if (!run.Mode.Equals("backtest", StringComparison.OrdinalIgnoreCase) ||
-                strategies.Any(value => HistoricalNewsPresenceEvaluation.StrategyUsesNews(value.Definition)))
+                strategies.Any(value => StrategyNewsUse.StrategyUsesNews(value.Definition)))
                 throw new InvalidDataException("This prepared replay requires a backtest whose strategy inputs are wholly covered by its frozen market selection.");
             var cutoff = originalStart.Binding.ProtectedObservationStartUtc
                 ?? throw new InvalidDataException("The original research start has no reviewed observation cutoff.");

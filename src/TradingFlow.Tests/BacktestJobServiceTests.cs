@@ -10,7 +10,6 @@ using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Jobs;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Web.Services;
-using TradingFlow.Data.Evidence.Historical;
 using TradingFlow.Domain.Research;
 
 namespace TradingFlow.Tests;
@@ -260,56 +259,6 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
         }
         Assert.Equal("cancelled", service.Get(started.JobId)!.Status);
         Assert.Equal("cancelled", (await repository.GetJobAsync(started.JobId, CancellationToken.None))!.Status);
-    }
-
-    /// <summary>The actual diagnostic worker scope keeps its guard and original-source lease alive until a cancelled child drains.</summary>
-    [Fact]
-    public async Task DiagnosticCancellation_HoldsVerificationScopeUntilRunnerDrainsAndThenDisposes()
-    {
-        using var news = new HistoricalDiagnosticNewsTests.Archive();
-        var publication = await HistoricalDiagnosticNewsTests.PublishAssessmentDiagnosticAsync(news);
-        var provider = HistoricalDiagnosticNewsProvider.LoadVerified(news.Root, publication.Path, publication.Sha256);
-        var text = await File.ReadAllTextAsync(configPath);
-        text = text.Replace("engine:", $"engine:\n  evidence_research_root: {news.Root.Replace('\\', '/')}\n" +
-            $"  evidence_manifest_path: {publication.Path.Replace('\\', '/')}\n  evidence_manifest_sha256: {publication.Sha256}\n" +
-            $"  evidence_dependency_graph_sha256: {provider.DependencyGraphSha256}", StringComparison.Ordinal);
-        await File.WriteAllTextAsync(configPath, text);
-        var executor = new BlockingBacktestExecutor();
-        var service = CreateService(executor);
-        var started = await service.StartAsync("diagnostic-cancel-drain", configPath);
-        var processing = ProcessOneAsync(service);
-        try
-        {
-            await executor.Started.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            var verified = Assert.IsType<FrozenBacktestEvidence>(executor.ScopedEvidence);
-            var guard = Assert.IsType<Action<EngineConfig>>(executor.ScopeGuard);
-            var engine = new SimpleYamlReader().ReadBacktestRun(configPath).Engine;
-            Assert.Same(verified, FrozenBacktestEvidence.FromConfig(engine, verified, guard));
-            Assert.Equal(BacktestCancellationOutcome.Accepted, await service.CancelJobAsync(started.JobId));
-            await executor.CancellationObserved.Task.WaitAsync(TimeSpan.FromSeconds(10));
-            guard(engine);
-            Assert.False(processing.IsCompleted);
-            Assert.Equal("cancelling", (await repository.GetJobAsync(started.JobId, default))!.Status);
-            var source = Path.Combine(news.Root, "datasets", "scope-company.json");
-            if (OperatingSystem.IsWindows())
-                Assert.ThrowsAny<IOException>(() => { using var attemptedWrite = File.Open(source, FileMode.Open, FileAccess.Write, FileShare.None); });
-            executor.AllowDrain.TrySetResult();
-            Assert.True(await processing.WaitAsync(TimeSpan.FromSeconds(10)));
-            Assert.Equal("cancelled", (await repository.GetJobAsync(started.JobId, default))!.Status);
-            Assert.Throws<ObjectDisposedException>(() => FrozenBacktestEvidence.FromConfig(engine, verified, guard));
-            using var released = File.Open(source, FileMode.Open, FileAccess.Write, FileShare.None);
-            Assert.True(released.CanWrite);
-        }
-        finally
-        {
-            // An earlier assertion may precede cancellation; always stop the owned worker before releasing fixture files.
-            try { await service.CancelJobAsync(started.JobId); }
-            finally
-            {
-                executor.AllowDrain.TrySetResult();
-                await processing.WaitAsync(TimeSpan.FromSeconds(10));
-            }
-        }
     }
 
     /// <summary>A full queue retains the exact pending inputs for a deterministic research retry.</summary>
@@ -663,21 +612,6 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
         public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource CancellationObserved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TaskCompletionSource AllowDrain { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        public FrozenBacktestEvidence? ScopedEvidence { get; private set; }
-        public Action<EngineConfig>? ScopeGuard { get; private set; }
-
-        /// <summary>Records the actual worker scope, checks its binding, and keeps the same cancellation/drain behavior as the existing executor.</summary>
-        public Task<BacktestResult> RunAsync(string configPath, string resultPath, DateTimeOffset evaluationCutoffUtc,
-            CancellationToken cancellationToken, FrozenBacktestEvidence verified, Action<EngineConfig> requireLiveScope,
-            IProgress<BacktestProgress>? progress = null, PreparedMarketDataRequestReference? preparedDataReference = null)
-        {
-            ScopedEvidence = verified;
-            ScopeGuard = requireLiveScope;
-            Assert.Same(verified, FrozenBacktestEvidence.FromConfig(new SimpleYamlReader().ReadBacktestRun(configPath).Engine,
-                verified, requireLiveScope));
-            return RunAsync(configPath, resultPath, evaluationCutoffUtc, cancellationToken, progress, preparedDataReference);
-        }
-
         public async Task<BacktestResult> RunAsync(
             string configPath,
             string resultPath,

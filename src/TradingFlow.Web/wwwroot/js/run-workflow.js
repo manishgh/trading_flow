@@ -16,22 +16,17 @@
     const paperStart = form.querySelector('[data-paper-action="start"]');
     let previewed = false;
     if (savePlanButton) savePlanButton.disabled = true;
-    const evidencePicker = form.querySelector('[data-evidence-picker]');
-    const evidenceSummary = form.querySelector('[data-evidence-summary]');
-    const evidenceAvailability = form.querySelector('[data-evidence-availability]');
-    let evidenceChoices = [];
     // The saved plan's monthly matrix, and the helpers that fill the backtest form (lab-matrix.js, lab-setup.js).
     const matrix = window.createLabMatrix({ api: path => api(path) });
     const setup = window.createLabSetup({ form });
     const lifetime = new AbortController();
     // Discards backend-bound choices on departure, including documents retained by browser history.
     function leavePage() {
-        lifetime.abort(); pending = undefined; savedPlan = undefined; savedPlans = []; evidenceChoices = []; previewed = false;
+        lifetime.abort(); pending = undefined; savedPlan = undefined; savedPlans = []; previewed = false;
         startKeys.clear();
-        if (evidencePicker) evidencePicker.value = '';
         if (startPlanButton) startPlanButton.disabled = true;
         if (savePlanButton) savePlanButton.disabled = true;
-        planPreview?.replaceChildren(); evidenceSummary?.replaceChildren();
+        planPreview?.replaceChildren();
         matrix.discard();
         clearPaperStockReview();
     }
@@ -185,107 +180,6 @@
         }
         return response.json();
     }
-    // Formats only server evidence facts; neither availability nor classification is inferred in the browser.
-    function evidenceLines(summary) {
-        if (!summary) return [];
-        if (summary.historicalNewsDiagnostic) return diagnosticEvidenceLines(summary);
-        return [
-            `Evidence: ${summary.reference.id}`,
-            `Manifest SHA-256: ${summary.reference.manifestSha256}`,
-            `Provider: ${summary.provider} · Version: ${summary.version}`,
-            `Taxonomy versions: ${summary.taxonomyVersions.join(', ') || 'None reported'}`,
-            `Classifier versions: ${summary.classifierVersions.join(', ') || 'None reported'}`,
-            `Evaluation SHA-256: ${summary.evaluationSha256s.join(', ') || 'None reported'}`,
-            `Availability basis: ${summary.availabilityBasis.join(', ') || 'None reported'}`,
-            `Coverage scopes: ${summary.coverageScopes.join(', ') || 'None reported'}`,
-            `Event lookback days: ${summary.eventLookbackDays ?? 'Not specified'}`,
-            `Maximum coverage age hours: ${summary.maxCoverageAgeHours ?? 'Not specified'}`,
-            `Dependency graph SHA-256: ${summary.dependencyGraphSha256}`,
-            `Unknown reasons: ${summary.unknownReasons.join('; ') || 'None reported'}`
-        ];
-    }
-    // Displays the server's research assumption alongside original receipt clocks; it never computes eligibility.
-    function diagnosticEvidenceLines(summary) {
-        const diagnostic = summary.historicalNewsDiagnostic;
-        const assessment = diagnostic.companyAssessments;
-        return [
-            'Historical news diagnostic — provider update + 24h, then next session',
-            `Evidence: ${summary.reference.id}`,
-            `Manifest SHA-256: ${summary.reference.manifestSha256}`,
-            `Policy: ${diagnostic.policyId}`,
-            `Policy SHA-256: ${diagnostic.policySha256}`,
-            `Publication age: up to ${diagnostic.freshnessHours} hours`,
-            `Actual receipts UTC: ${diagnostic.actualReceivedFromUtc} through ${diagnostic.actualReceivedThroughUtc}`,
-            'Original historical availability and classifier accuracy are unproved. Research only.',
-            `Query evidence: ${diagnostic.queryEvidenceNotes.join('; ') || 'None reported'}`,
-            `Dependency graph SHA-256: ${summary.dependencyGraphSha256}`,
-            `Unknown reasons: ${summary.unknownReasons.join('; ') || 'None reported'}`,
-            ...(assessment ? [
-                'Company news assessments — retrospective research; accuracy not yet measured',
-                `Classifier: ${assessment.classifierVersion}`,
-                `Model: ${assessment.model}@${assessment.modelRevision}`,
-                `Model artifact SHA-256: ${assessment.modelArtifactSha256}`,
-                `Company subject mapping: ${assessment.subjectMappingVersion}`,
-                `Training-data cutoff bound UTC: ${assessment.trainingDataCutoffUtc || 'Unknown'}. ${assessment.trainingDataProvenance}`,
-                `Actually assessed UTC: ${assessment.assessedFromUtc} through ${assessment.assessedThroughUtc}`,
-                `Assessments: ${assessment.assessmentCount}. ${Object.entries(assessment.stateCounts).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => `${key}: ${value}`).join(', ')}`,
-                'Model confidence describes its text label, not the probability of a profitable trade.'
-            ] : [])
-        ];
-    }
-    // Uses text nodes so provider descriptions and unknown reasons cannot become markup.
-    function renderEvidence(target, summary) {
-        if (!target) return;
-        target.replaceChildren();
-        for (const line of evidenceLines(summary)) {
-            const row = document.createElement('p'); row.textContent = line; target.append(row);
-        }
-    }
-    // Sends only the immutable catalog reference, rejecting a removed or unavailable choice before capture.
-    function selectedEvidence() {
-        if (!evidencePicker?.value) return null;
-        const choice = evidenceChoices.find(item => item.reference?.id === evidencePicker.value);
-        if (!choice?.available || !choice.reference) throw new Error(choice?.unavailableReason || 'This evidence choice is no longer available. Reload the choices.');
-        return { id: choice.reference.id, manifestSha256: choice.reference.manifestSha256 };
-    }
-    // Refreshes the server catalog without restoring a selection whose expected manifest bytes changed.
-    async function loadEvidenceChoices() {
-        if (!evidencePicker) return;
-        const previous = evidenceChoices.find(item => item.reference?.id === evidencePicker.value)?.reference;
-        const catalog = await api('catalog');
-        evidenceChoices = catalog.evidenceChoices || [];
-        evidencePicker.replaceChildren(new Option('No evidence selected', ''));
-        for (const [index, choice] of evidenceChoices.entries()) {
-            const option = new Option(choice.name + (choice.available ? '' : ' · Unavailable: ' + choice.unavailableReason), choice.reference?.id || `unavailable-${index}`);
-            option.disabled = !choice.available || !choice.reference;
-            evidencePicker.add(option);
-        }
-        const retained = previous && evidenceChoices.find(item => item.available && item.reference?.id === previous.id && item.reference.manifestSha256 === previous.manifestSha256);
-        evidencePicker.value = retained ? retained.reference.id : '';
-        showEvidenceChoice();
-    }
-    // Displays catalog availability reasons independently of whether an evidence choice can be selected.
-    function showEvidenceChoice() {
-        const choice = evidenceChoices.find(item => item.reference?.id === evidencePicker?.value);
-        if (evidenceAvailability) evidenceAvailability.textContent = choice?.unavailableReason ||
-            evidenceChoices.filter(item => !item.available).map(item => `${item.name}: ${item.unavailableReason}`).join(' ') ||
-            (evidenceChoices.length ? 'Only server-approved immutable evidence can be selected.' : 'No approved decision-context evidence is available.');
-        renderEvidence(evidenceSummary, choice?.summary);
-    }
-    evidencePicker?.addEventListener('change', showEvidenceChoice);
-    if (evidencePicker) loadEvidenceChoices().catch(error => { evidenceAvailability.textContent = error.message; });
-    // Reopens the job's frozen server summary beside its monthly results without recalculating evidence.
-    async function loadJobEvidence() {
-        const panel = document.querySelector('[data-job-evidence]');
-        if (!panel) return;
-        const id = panel.dataset.jobEvidence;
-        const detail = await api(`workflow/jobs/${encodeURIComponent(id)}/details`);
-        if (!panel.isConnected || detail.job.jobId.toLowerCase() !== id.toLowerCase()) return;
-        const summary = detail.evidenceSummary || detail.job.evidenceSummary;
-        renderEvidence(panel.querySelector('[data-job-evidence-summary]'), summary);
-        panel.hidden = !summary;
-    }
-    if (kind === 'backtest') loadJobEvidence().catch(error => { status.textContent = error.message; });
     // Renders the preview's frozen server settings identically when the saved plan is reopened.
     function settingsLines(settings) {
         if (!settings) return [];
@@ -347,13 +241,6 @@
         for (const line of settingsLines(plan.resolvedSettings)) {
             const row = document.createElement('p'); row.textContent = line; planPreview.append(row);
         }
-        const evidence = document.createElement('div');
-        renderEvidence(evidence, plan.evidenceSummary);
-        if (!plan.evidenceSummary && plan.run.decisionContextEvidence) {
-            const reference = plan.run.decisionContextEvidence;
-            evidence.textContent = `Evidence: ${reference.id} · Manifest SHA-256: ${reference.manifestSha256}. Summary unavailable.`;
-        }
-        planPreview.append(evidence);
     }
     // Lists saved plans without automatically starting or changing their membership.
     async function loadPlans() {
@@ -515,7 +402,6 @@
                         identities.push({ strategyId: item.artifactStrategyId, semanticVersion: item.semanticVersion, contentSha256: item.contentSha256 });
                     }
                 }
-                const decisionContextEvidence = kind === 'backtest' ? selectedEvidence() : null;
                 const sources = [];
                 const source = get("UniverseSource") || "wishlist";
                 if (kind === 'backtest') {
@@ -549,8 +435,7 @@
                         cachePolicy: get("CachePolicy") || "use_cache", retentionPolicy: "full",
                         executionReplayPolicyId: get("ExecutionReplayPolicyId") || null,
                         ...(get("WarmupSessions") ? { warmupSessions: Number(get("WarmupSessions")) } : {}),
-                        ...(dailyEligibility() ? { eligibility: dailyEligibility() } : {}),
-                        ...(decisionContextEvidence ? { decisionContextEvidence } : {}) };
+                        ...(dailyEligibility() ? { eligibility: dailyEligibility() } : {}) };
                 } else {
                     if (!showPaperStockReview(universe)) {
                         status.textContent = 'New entries require a verified strategy screen. Preview again after the reported issue is resolved.';

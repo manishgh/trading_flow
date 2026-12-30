@@ -25,28 +25,9 @@ namespace TradingFlow.Tests;
 
 public sealed class HistoricalDiagnosticNewsTests
 {
-    /// <summary>Publishes a small synthetic real assessment graph for runner and worker lifetime tests without inference.</summary>
-    internal static async Task<HistoricalDiagnosticNewsPublication> PublishAssessmentDiagnosticAsync(Archive fixture)
-    {
-        fixture.News("scope-company", [Story("scope-one", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", ["ABC"], "ABC raises full-year guidance")]);
-        var original = fixture.Provider();
-        var selectionPublication = HistoricalDiagnosticNewsManifestStore.PublishExclusive(Path.Combine(fixture.Root, "published"), original.Manifest);
-        var selection = CompanyNewsAssessmentBuilder.ReadDiagnostic(fixture.Root, selectionPublication.Path, selectionPublication.Sha256);
-        var at = Archive.Capture.AddDays(3);
-        var model = new CompanyNewsPinnedModel("finbert-http", "ProsusAI/finbert", new string('a', 40), new string('b', 64),
-            "Synthetic fixture; exact training data unknown.", null);
-        var assessments = await CompanyNewsAssessmentBuilder.BuildAsync(fixture.Root, "synthetic-scope-fixture",
-            new("diagnostic", Path.GetRelativePath(fixture.Root, selectionPublication.Path), selectionPublication.Sha256), selection.Sources,
-            selection.Dependencies, model, (extraction, _) => Task.FromResult(new CompanyNewsModelEvidence(model,
-                extraction.ModelInputSha256, CompanyNewsPolarity.Positive, .9m, at)), new AssessmentClock(at));
-        var publication = CompanyNewsAssessmentManifestStore.PublishExclusive(Path.Combine(fixture.Root, "assessments"), assessments);
-        return HistoricalDiagnosticNewsManifestStore.PublishExclusive(Path.Combine(fixture.Root, "published"), original.Manifest with {
-            CompanyAssessmentManifest = new(Path.GetRelativePath(fixture.Root, publication.Path), publication.Sha256) });
-    }
-
-    /// <summary>Assessment publication enriches the existing provider while preserving revision selection and actual source clocks.</summary>
+    /// <summary>Assessment publication is bound to the exact archived revision and keeps the actual receipt times.</summary>
     [Fact]
-    public async Task CompanyAssessmentsOverlayExactArchivedRevisionsAndVerifyDependencyGraph()
+    public async Task CompanyAssessmentsNameExactArchivedRevisionsAndVerifyDependencyGraph()
     {
         using var fixture = new Archive();
         fixture.News("company", [Story("one", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", ["ABC"], "ABC raises full-year guidance")]);
@@ -64,68 +45,14 @@ public sealed class HistoricalDiagnosticNewsTests
         var enriched = HistoricalDiagnosticNewsManifestStore.PublishExclusive(Path.Combine(fixture.Root, "published"), original.Manifest with {
             CompanyAssessmentManifest = new(Path.GetRelativePath(fixture.Root, published.Path), published.Sha256) });
         var provider = HistoricalDiagnosticNewsProvider.LoadVerified(fixture.Root, enriched.Path, enriched.Sha256);
-        var context = await provider.ResolveAsync("ABC", Utc("2026-08-19T13:30:00Z"));
-        var selected = Assert.Single(context.EligibleRevisions);
-        Assert.Equal(CompanyNewsAssessmentState.Positive, selected.Assessment!.State);
-        Assert.Equal(Archive.Capture, selected.ActualReceivedAtUtc);
-        Assert.Equal(at, selected.Assessment.AssessedAtUtc);
-        Assert.Equal(original.Manifest.PolicySha256, context.PolicySha256);
-        Assert.NotNull(context.AssessmentPolicy);
-        Assert.Equal(HistoricalDiagnosticNewsManifestStore.DeclaredDependencyGraphSha256(enriched, provider.Manifest), provider.DependencyGraphSha256);
-        // Replacing only an assessment's archived text must fail before a context can be resolved.
-        var row = Assert.Single(assessments.Rows);
+        var row = Assert.Single(provider.CompanyAssessments!.Rows);
+        Assert.Equal(CompanyNewsAssessmentState.Positive, row.Assessment.State);
+        Assert.Equal(Archive.Capture, row.Source.ActualReceivedAtUtc);
+        Assert.Equal(at, row.Assessment.AssessedAtUtc);
+        Assert.Equal(original.Manifest.PolicySha256, provider.Manifest.PolicySha256);
+        // Replacing only an assessment's archived text must fail.
         Assert.Throws<InvalidDataException>(() => CompanyNewsAssessmentManifestStore.Validate(assessments with { Rows = [row with {
             Source = row.Source with { Revision = row.Source.Revision with { Headline = "ABC cuts profit forecast" } } }] }));
-        VerifyOperationScope(fixture, enriched, provider, context);
-    }
-
-    /// <summary>Uses the full production factory to prove one operation reuses its provider while independent attempts verify afresh.</summary>
-    private static void VerifyOperationScope(Archive fixture, HistoricalDiagnosticNewsPublication publication,
-        HistoricalDiagnosticNewsProvider original, HistoricalNewsPresenceContext expected)
-    {
-        var owner = new object();
-        var config = new EngineConfig("batch", 1, 1, 0, 1, true, EvidenceResearchRoot: fixture.Root,
-            EvidenceManifestPath: publication.Path, EvidenceManifestSha256: publication.Sha256,
-            EvidenceDependencyGraphSha256: original.DependencyGraphSha256);
-        var scope = Assert.IsType<WorkflowEvidenceVerificationScope>(WorkflowEvidenceVerificationScope.Open(owner, config));
-        FrozenBacktestEvidence? retained = null;
-        try
-        {
-            var verified = scope.Resolve(config);
-            retained = verified;
-            Assert.NotNull(scope.AssessmentSummary);
-            Assert.Same(verified, FrozenBacktestEvidence.FromConfig(config, verified, scope.Guard));
-            Assert.Same(verified, scope.Resolve(config));
-            Assert.Throws<ArgumentNullException>(() => FrozenBacktestEvidence.FromConfig(config, verified, null!));
-            Assert.Throws<InvalidOperationException>(() => FrozenBacktestEvidence.FromConfig(config, verified, _ => { }));
-            var freshWithoutScope = FrozenBacktestEvidence.FromConfig(config)!;
-            Assert.Throws<InvalidOperationException>(() => FrozenBacktestEvidence.FromConfig(config, freshWithoutScope, _ => { }));
-            Assert.Throws<InvalidOperationException>(() => FrozenBacktestEvidence.FromConfig(config, freshWithoutScope, scope.Guard));
-            Assert.Throws<InvalidOperationException>(() => verified.BindVerificationScope(scope.Guard));
-            Assert.Empty(typeof(FrozenBacktestEvidence).GetConstructors());
-            Assert.Throws<InvalidOperationException>(() => scope.RequireOwner(new object()));
-            Assert.Throws<InvalidDataException>(() => scope.Resolve(config with { EvidenceManifestSha256 = new string('0', 64) }));
-            Assert.Throws<InvalidDataException>(() => scope.Resolve(config with { EvidenceDependencyGraphSha256 = new string('0', 64) }));
-            Assert.Throws<InvalidDataException>(() => scope.Resolve(config with { EvidenceResearchRoot = Path.GetDirectoryName(fixture.Root) }));
-            Assert.Throws<InvalidDataException>(() => scope.Resolve(config with { EvidenceManifestPath = Path.Combine(fixture.Root, "other.json") }));
-            var resolved = verified.HistoricalNewsProvider!.ResolveAsync("ABC", expected.DecisionAtUtc).AsTask().GetAwaiter().GetResult();
-            Assert.Equal(JsonSerializer.Serialize(expected), JsonSerializer.Serialize(resolved));
-            using var independent = Assert.IsType<WorkflowEvidenceVerificationScope>(WorkflowEvidenceVerificationScope.Open(new object(), config));
-            Assert.NotSame(verified, independent.Resolve(config));
-            Assert.NotSame(verified.HistoricalNewsProvider, independent.Resolve(config).HistoricalNewsProvider);
-            if (OperatingSystem.IsWindows())
-                Assert.ThrowsAny<IOException>(() => File.AppendAllText(Path.Combine(fixture.Root, "datasets", "company.json"), " "));
-        }
-        finally
-        {
-            scope.Dispose();
-        }
-        Assert.Throws<ObjectDisposedException>(() => scope.Resolve(config));
-        Assert.Throws<ObjectDisposedException>(() => scope.Guard(config));
-        Assert.Throws<ObjectDisposedException>(() => FrozenBacktestEvidence.FromConfig(config, retained!, scope.Guard));
-        using (var recovery = WorkflowEvidenceVerificationScope.Open(owner, config)) Assert.NotNull(recovery);
-        File.AppendAllText(Path.Combine(fixture.Root, "datasets", "company.json"), " ");
-        Assert.Throws<InvalidDataException>(() => WorkflowEvidenceVerificationScope.Open(owner, config));
     }
 
     private sealed class AssessmentClock(DateTimeOffset now) : TimeProvider
@@ -135,118 +62,8 @@ public sealed class HistoricalDiagnosticNewsTests
     }
 
     [Fact]
-    // The diagnostic policy must remain byte-identical to the already reviewed historical resolver policy.
-    public void DomainAndHistoricalResolverFreezeTheSamePolicyBytes() => Assert.Equal(
-        HistoricalEvidenceResolver.PolicySha256(HistoricalReconstructionPolicy.ConservativeV1), HistoricalNewsDiagnosticPolicy.PolicySha256);
-
-    [Fact]
-    // Equality with the delayed session open requires waiting another session; actual receipt remains October.
-    public async Task ExactOpenBoundaryWaitsForFollowingCapturedOpenAndKeepsActualReceipt()
-    {
-        using var fixture = new Archive();
-        fixture.News("a", [Story("one", "2026-08-17T13:30:00Z", "2026-08-17T13:30:00Z", ["AAA"])]);
-        var provider = fixture.Provider();
-        Assert.Empty((await provider.ResolveAsync("AAA", Utc("2026-08-18T13:30:00Z"))).EligibleRevisions);
-        var revision = Assert.Single((await provider.ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"))).EligibleRevisions);
-        Assert.Equal(Utc("2026-08-19T13:30:00Z"), revision.AssumedAvailableAtUtc);
-        Assert.Equal(Archive.Capture, revision.ActualReceivedAtUtc);
-    }
-
-    [Fact]
-    // Lookup may remember both tags, but decision membership always belongs to the latest arrived revision.
-    public async Task LaterRevisionRemovesMembershipWithoutChangingEarlierDecision()
-    {
-        using var fixture = new Archive();
-        fixture.News("a", [Story("one", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", ["AAA"]),
-            Story("one", "2026-08-17T10:00:00Z", "2026-08-18T10:00:00Z", ["BBB"])]);
-        var provider = fixture.Provider();
-        Assert.Single((await provider.ResolveAsync("AAA", Utc("2026-08-18T13:30:00Z"))).EligibleRevisions);
-        Assert.Empty((await provider.ResolveAsync("BBB", Utc("2026-08-18T13:30:00Z"))).EligibleRevisions);
-        Assert.Empty((await provider.ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"))).EligibleRevisions);
-        Assert.Single((await provider.ResolveAsync("BBB", Utc("2026-08-19T13:30:00Z"))).EligibleRevisions);
-    }
-
-    [Fact]
-    // Every selected article is searched and provider updates never renew original publication freshness.
-    public async Task SearchesAllFiveDaysAndDoesNotResetPublicationAge()
-    {
-        using var fixture = new Archive();
-        fixture.News("a", [Story("old-updated", "2026-08-01T10:00:00Z", "2026-08-17T10:00:00Z", ["AAA"]),
-            Story("four-days", "2026-08-14T14:00:00Z", "2026-08-14T14:00:00Z", ["AAA"]),
-            Story("recent", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", ["AAA"])]);
-        var context = await fixture.Provider().ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"));
-        Assert.True(context.QueryEvidenceComplete);
-        Assert.Equal(new[] { "four-days", "recent" }, context.EligibleRevisions.Select(item => item.ArticleId).ToArray());
-    }
-
-    [Fact]
-    // The frozen freshness interval includes exactly 120 hours and excludes the following instant.
-    public async Task PublicationFreshnessBoundaryIsInclusive()
-    {
-        using var fixture = new Archive();
-        fixture.News("a", [Story("one", "2026-08-14T13:30:00Z", "2026-08-14T13:30:00Z", ["AAA"])]);
-        var provider = fixture.Provider();
-        var boundary = Utc("2026-08-19T13:30:00Z");
-        Assert.Single((await provider.ResolveAsync("AAA", boundary)).EligibleRevisions);
-        Assert.Empty((await provider.ResolveAsync("AAA", boundary.AddTicks(1))).EligibleRevisions);
-    }
-
-    [Fact]
-    // An unclocked captured revision freezes its known symbol scope unavailable without contaminating other symbols.
-    public async Task MissingRevisionClockRemainsScopedUnknown()
-    {
-        using var fixture = new Archive();
-        fixture.News("a", [Story("one", "unverified", "2026-08-17T10:00:00Z", ["AAA"])]);
-        var provider = fixture.Provider();
-        var affected = await provider.ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"));
-        Assert.False(affected.QueryEvidenceComplete);
-        Assert.Equal("news_timestamp_unverified", affected.UnknownReason);
-        Assert.True((await provider.ResolveAsync("BBB", Utc("2026-08-19T13:30:00Z"))).QueryEvidenceComplete);
-    }
-
-    [Theory]
-    [InlineData(true, false)]
-    [InlineData(false, true)]
-    // A nonterminal capped query and an undocumented filter clock both remain unknown even with zero returned stories.
-    public async Task IncompleteQueryAndUnprovedClockNeverBecomeNoNews(bool capped, bool missingSemantics)
-    {
-        using var fixture = new Archive();
-        fixture.News("a", [], capped ? "uncollected-next-page" : null);
-        var context = await fixture.Provider(withSemantics: !missingSemantics).ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"));
-        Assert.False(context.QueryEvidenceComplete);
-        Assert.NotNull(context.UnknownReason);
-    }
-
-    [Fact]
-    // Conflicting later revisions cannot invalidate a decision before their assumed arrival.
-    public async Task SameUpdateConflictBecomesUnknownOnlyAfterArrival()
-    {
-        using var fixture = new Archive();
-        fixture.News("a", [Story("one", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", ["AAA"]),
-            Story("one", "2026-08-17T10:00:00Z", "2026-08-18T10:00:00Z", ["AAA"], "version-a"),
-            Story("one", "2026-08-17T10:00:00Z", "2026-08-18T10:00:00Z", ["AAA"], "version-b")]);
-        var provider = fixture.Provider();
-        Assert.True((await provider.ResolveAsync("AAA", Utc("2026-08-18T13:30:00Z"))).QueryEvidenceComplete);
-        var later = await provider.ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"));
-        Assert.False(later.QueryEvidenceComplete);
-        Assert.Equal("news_same_update_revision_conflict", later.UnknownReason);
-    }
-
-    [Fact]
-    // Exact re-downloads collapse by article/content identity while retaining their physical evidence hashes.
-    public async Task DuplicatePagesCountArticleOnce()
-    {
-        using var fixture = new Archive();
-        var story = Story("one", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", ["AAA"]);
-        fixture.News("a", [story]);
-        fixture.News("duplicate", [story]);
-        var revision = Assert.Single((await fixture.Provider().ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"))).EligibleRevisions);
-        Assert.True(revision.SourceSha256.Length >= 2);
-    }
-
-    [Fact]
     // Scope pruning retains revised-away membership and excludes unrelated malformed issuer news.
-    public async Task ScopedPackageKeepsRemovalAndDoesNotQuarantineUnrelatedSymbols()
+    public void ScopedPackageKeepsRemovalAndDoesNotQuarantineUnrelatedSymbols()
     {
         using var fixture = new Archive();
         fixture.News("a", [Story("one", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", ["AAA"]),
@@ -254,41 +71,31 @@ public sealed class HistoricalDiagnosticNewsTests
             Story("bad-other", "2026-08-18T10:00:00Z", "2026-08-17T10:00:00Z", ["OTHER"])]);
         var provider = fixture.Provider(selected: ["AAA"]);
         Assert.Equal(2, provider.Manifest.Revisions.Length);
-        var context = await provider.ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"));
-        Assert.True(context.QueryEvidenceComplete);
-        Assert.Empty(context.EligibleRevisions);
-        Assert.False((await provider.ResolveAsync("OTHER", Utc("2026-08-19T13:30:00Z"))).QueryEvidenceComplete);
+        Assert.All(provider.Manifest.Revisions, revision => Assert.Null(revision.UnknownReason));
     }
 
     [Fact]
-    // Scope pruning and decision membership normalize whitespace identically, preserving a provider-linked selected stock.
-    public async Task ScopedWhitespaceSymbolMatchesDecisionMembership()
+    // Scope pruning ignores spaces around a symbol, preserving a provider-linked selected stock.
+    public void ScopedPackageKeepsStoriesWhoseSymbolHasSpaces()
     {
         using var fixture = new Archive();
         fixture.News("a", [Story("one", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", [" AAA "])]);
         var provider = fixture.Provider(selected: ["AAA"]);
-        Assert.Single(provider.Manifest.Revisions);
-        var context = await provider.ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"));
-        Assert.True(context.QueryEvidenceComplete);
-        Assert.Equal(new[] { "AAA" }, Assert.Single(context.EligibleRevisions).Symbols.ToArray());
+        Assert.Null(Assert.Single(provider.Manifest.Revisions).UnknownReason);
     }
 
     [Theory]
     [InlineData("blank_symbol")]
     [InlineData("null_identity")]
     // Unsupported identity or blank association is retained as unknown; a content-hash fallback must never certify complete empty news.
-    public async Task ScopedMalformedMembershipAndNullIdentityRemainUnknown(string defect)
+    public void ScopedMalformedMembershipAndNullIdentityRemainUnknown(string defect)
     {
         using var fixture = new Archive();
         object story = defect == "blank_symbol" ? Story("one", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", [" "])
             : new { id = (string?)null, created_at = "2026-08-17T10:00:00Z", updated_at = "2026-08-17T10:00:00Z", symbols = new[] { "AAA" }, headline = "headline" };
         fixture.News("a", [story]);
         var provider = fixture.Provider(selected: ["AAA"]);
-        Assert.Single(provider.Manifest.Revisions);
-        var context = await provider.ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"));
-        Assert.False(context.QueryEvidenceComplete);
-        Assert.Equal("news_identity_or_symbols_malformed", context.UnknownReason);
-        Assert.Empty(context.EligibleRevisions);
+        Assert.Equal("news_identity_or_symbols_malformed", Assert.Single(provider.Manifest.Revisions).UnknownReason);
     }
 
     [Fact]
@@ -298,31 +105,29 @@ public sealed class HistoricalDiagnosticNewsTests
         using var fixture = new Archive();
         fixture.News("a", []);
         var provider = fixture.Provider();
-        var publication = Assert.Single(HistoricalDiagnosticNewsManifestStore.FindPublished(Path.Combine(fixture.Root, "published")));
+        var publication = Archive.OnlyPackage(Path.Combine(fixture.Root, "published"));
         Assert.Equal(provider.ManifestSha256, publication.Sha256);
-        var displayed = HistoricalDiagnosticNewsManifestStore.ReadPublished(publication);
-        Assert.Equal(provider.Manifest.SchemaVersion, displayed.SchemaVersion);
-        Assert.Equal(provider.DependencyGraphSha256, HistoricalDiagnosticNewsManifestStore.DeclaredDependencyGraphSha256(publication, displayed));
+        var original = File.ReadAllText(publication.Path);
+        File.AppendAllText(publication.Path, " ");
+        Assert.Throws<InvalidDataException>(() => HistoricalDiagnosticNewsProvider.LoadVerified(fixture.Root, publication.Path, publication.Sha256));
+        File.WriteAllText(publication.Path, original);
+        Assert.Equal(provider.DependencyGraphSha256, HistoricalDiagnosticNewsProvider.LoadVerified(fixture.Root, publication.Path, publication.Sha256).DependencyGraphSha256);
         File.AppendAllText(Path.Combine(fixture.Root, "datasets", "a.json"), " ");
         Assert.Throws<InvalidDataException>(() => HistoricalDiagnosticNewsProvider.LoadVerified(fixture.Root, publication.Path, publication.Sha256));
-        File.AppendAllText(publication.Path, " ");
-        Assert.Throws<InvalidDataException>(() => HistoricalDiagnosticNewsManifestStore.ReadPublished(publication));
     }
 
     [Fact]
     // A frozen receipt selection is unaffected by a later capture appended under the original shared archive root.
-    public async Task LaterUnrelatedCaptureDoesNotChangeFrozenPackage()
+    public void LaterUnrelatedCaptureDoesNotChangeFrozenPackage()
     {
         using var fixture = new Archive();
         fixture.News("a", []);
         var original = fixture.Provider(selected: ["AAA"]);
-        var publication = Assert.Single(HistoricalDiagnosticNewsManifestStore.FindPublished(Path.Combine(fixture.Root, "published")));
+        var publication = Archive.OnlyPackage(Path.Combine(fixture.Root, "published"));
         fixture.News("later-capture", [Story("later", "2026-08-17T10:00:00Z", "2026-08-17T10:00:00Z", ["AAA"])]);
         var reloaded = HistoricalDiagnosticNewsProvider.LoadVerified(fixture.Root, publication.Path, publication.Sha256);
         Assert.Equal(original.DependencyGraphSha256, reloaded.DependencyGraphSha256);
-        var context = await reloaded.ResolveAsync("AAA", Utc("2026-08-19T13:30:00Z"));
-        Assert.True(context.QueryEvidenceComplete);
-        Assert.Empty(context.EligibleRevisions);
+        Assert.Empty(reloaded.Manifest.Revisions);
     }
 
     [Fact]
@@ -336,8 +141,8 @@ public sealed class HistoricalDiagnosticNewsTests
         await HistoricalDiagnosticNewsPackagingCommand.ExecuteAsync(["--saved-plan", planPath,
             "--research-root", fixture.Root, "--evidence-root", artifacts, "--legacy-root", fixture.Root,
             "--query-semantics-evidence", Path.Combine(fixture.Root, "query-semantics.txt"), "--query-timestamp-field", "updated_at"]);
-        var publication = Assert.Single(HistoricalDiagnosticNewsManifestStore.FindPublished(Path.Combine(artifacts, "historical-news-diagnostics")));
-        Assert.Equal(new[] { "AAA" }, HistoricalDiagnosticNewsManifestStore.ReadPublished(publication).SelectedSymbols.ToArray());
+        var publication = Archive.OnlyPackage(Path.Combine(artifacts, "historical-news-diagnostics"));
+        Assert.Equal(new[] { "AAA" }, HistoricalDiagnosticNewsProvider.LoadVerified(fixture.Root, publication.Path, publication.Sha256).Manifest.SelectedSymbols.ToArray());
     }
 
     [Fact]
@@ -355,8 +160,8 @@ public sealed class HistoricalDiagnosticNewsTests
                 "--research-root", fixture.Root, "--evidence-root", evidenceRoot, "--legacy-root", fixture.Root,
                 "--catalog", catalogPath, "--dataset", datasetId, "--derived-root", Path.Combine(fixture.Root, "derived"),
                 "--query-semantics-evidence", Path.Combine(fixture.Root, "query-semantics.txt"), "--query-timestamp-field", "updated_at"]);
-            var publication = Assert.Single(HistoricalDiagnosticNewsManifestStore.FindPublished(Path.Combine(evidenceRoot, "historical-news-diagnostics")));
-            var manifest = HistoricalDiagnosticNewsManifestStore.ReadPublished(publication);
+            var publication = Archive.OnlyPackage(Path.Combine(evidenceRoot, "historical-news-diagnostics"));
+            var manifest = HistoricalDiagnosticNewsProvider.LoadVerified(fixture.Root, publication.Path, publication.Sha256).Manifest;
             Assert.Single(manifest.Revisions);
             Assert.Contains(manifest.QueryCoverage, item => item.Complete);
             Assert.False(Directory.Exists(Path.Combine(evidenceRoot, "objects", "historical-news-diagnostics")));
@@ -420,35 +225,6 @@ public sealed class HistoricalDiagnosticNewsTests
         var planPath = Path.Combine(root, "saved-plan.json");
         await File.WriteAllBytesAsync(planPath, JsonSerializer.SerializeToUtf8Bytes(saved, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
         return planPath;
-    }
-
-    [Fact]
-    // Saved-plan schema dispatch captures the complete raw graph, and restart verification refuses changed original bytes.
-    public void DiagnosticDispatchAndDurableInputCapturePreserveExactDependencyGraph()
-    {
-        using var fixture = new Archive();
-        fixture.News("a", []);
-        var provider = fixture.Provider();
-        var publication = Assert.Single(HistoricalDiagnosticNewsManifestStore.FindPublished(Path.Combine(fixture.Root, "published")));
-        var config = Path.Combine(fixture.Root, "run.yaml");
-        File.WriteAllText(config, "synthetic immutable request input");
-        var run = new SimpleYamlReader().ReadBacktestRun(Path.Combine(TestRepository.FindRoot(), "configs", "backtest", "swing-backtest-profile.yaml"));
-        run = run with { Strategies = [], Engine = run.Engine with { EvidenceResearchRoot = fixture.Root,
-            EvidenceManifestPath = publication.Path, EvidenceManifestSha256 = publication.Sha256,
-            EvidenceDependencyGraphSha256 = provider.DependencyGraphSha256 } };
-        var dispatched = FrozenBacktestEvidence.FromConfig(run.Engine)!;
-        Assert.Null(dispatched.StrictContextProvider);
-        Assert.NotNull(dispatched.HistoricalNewsProvider);
-        Assert.False(dispatched.Provenance.StrictCatalystProviderUsed);
-        Assert.Equal(HistoricalNewsDiagnosticPolicy.PolicyId, dispatched.Provenance.DiagnosticPolicyId);
-        Assert.Throws<InvalidDataException>(() => FrozenBacktestEvidence.FromConfig(run.Engine with { EvidenceDependencyGraphSha256 = new string('0', 64) }));
-        var inputs = BacktestRunInputFiles.Resolve(config, run);
-        Assert.Equal(provider.Dependencies.Count + 1, inputs.Count);
-        var durable = DurableFileJobRequest.Deserialize(DurableFileJobRequest.Capture(inputs).Serialize());
-        durable.Verify();
-        File.AppendAllText(Path.Combine(fixture.Root, "datasets", "a.json"), " ");
-        Assert.Throws<InvalidDataException>(() => durable.Verify());
-        Assert.Throws<InvalidDataException>(() => FrozenBacktestEvidence.FromConfig(run.Engine));
     }
 
     [Theory]
@@ -520,6 +296,13 @@ public sealed class HistoricalDiagnosticNewsTests
             var manifest = HistoricalDiagnosticNewsManifestBuilder.Build(Root, [historical], semantics, Capture.AddDays(2), selected);
             var published = HistoricalDiagnosticNewsManifestStore.PublishExclusive(Path.Combine(Root, "published"), manifest);
             return HistoricalDiagnosticNewsProvider.LoadVerified(Root, published.Path, published.Sha256);
+        }
+
+        // Finds the one published package in a folder; its folder name is its checksum.
+        internal static HistoricalDiagnosticNewsPublication OnlyPackage(string publicationRoot)
+        {
+            var folder = Assert.Single(Directory.GetDirectories(publicationRoot));
+            return new(Path.GetFileName(folder), Path.Combine(folder, "manifest.json"), Path.GetFileName(folder));
         }
 
         // Writes exact raw bytes and a distinct actual receipt; the diagnostic never edits that receipt date.

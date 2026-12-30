@@ -197,7 +197,7 @@ public sealed class OpeningRangeSignalTests
         var engine = new IndicatorEngine(new MarketEvidenceProfile(MarketEvidenceProfile.ProductionVersion, MarketEvidenceProfile.DefaultLookbackSessions, MarketEvidenceProfile.DefaultMinimumValidSamples,
             "America/New_York", calendar, operationalRules: MarketEvidenceOperationalRules.Production with { RequiredAdjustmentPolicy = "raw" }));
         var stocks = bars.GroupBy(bar => bar.Ticker).ToDictionary(stock => stock.Key, stock => new StockStrategyEvidence(new TickerMarketState(stock.Key,
-            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["5m"] = stock.ToArray() }, new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["5m"] = engine.Compute(stock.ToArray()) }), [], null, null, null, null, null));
+            new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["5m"] = stock.ToArray() }, new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["5m"] = engine.Compute(stock.ToArray()) }), [], null, null));
         return new(Close(Today), stocks, calendar);
     }
 }

@@ -55,7 +55,7 @@ public static class SignalStudyOutcomes
 
     /// <summary>
     /// Refuses strategies whose rules this study cannot follow on completed daily bars alone: other timeframes, confirmation
-    /// bars, confluence, regime gates, technical factors, drawdown gates, news, opening ranges, and intrabar orders (stops,
+    /// bars, confluence, regime gates, news, opening ranges, and intrabar orders (stops,
     /// targets, trailing stops, VWAP confirmations, log-price fades). Each is named in the refusal.
     /// </summary>
     public static void RequireSupported(StrategyDefinition strategy)
@@ -68,8 +68,7 @@ public static class SignalStudyOutcomes
             (strategy.Execution.EffectiveConfirmation.Enabled, "execution confirmation bars"),
             (strategy.Confluence.Enabled, "confluence"),
             (strategy.Regime is { IsActive: true }, "a market regime gate"),
-            (entry.DrawdownQualification is not null, "a drawdown gate"),
-            (entry.HistoricalNewsDiagnostic is not null || entry.RequirePositiveNews, "news rules"),
+            (entry.RequirePositiveNews, "news rules"),
             (entry.OpeningRangeBreakout is not null, "an opening range"),
             (exits.HasProtectiveStop || exits.HasProfitTarget || exits.EnableAtrTrailingStop, "intrabar stop or target orders"),
             (TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy), "breakeven or stale-trade exits requiring an original protective stop and entry risk"),

@@ -33,7 +33,7 @@ public sealed record IndicatorSnapshot(
     decimal? Ema5 = null,
     decimal? Adx = null,
     decimal? Obv = null,
-    // Short-period RSI (Connors RSI(2)) for the mean-reversion archetype's oversold stretch gate.
+    // Short-period RSI for the mean-reversion archetype's oversold stretch gate.
     decimal? Rsi2 = null,
     int SlotRelativeVolumeSampleCount = 0,
     string? MarketEvidenceProfileVersion = null,

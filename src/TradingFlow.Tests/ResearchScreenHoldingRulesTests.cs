@@ -10,7 +10,7 @@ using TradingFlow.Web.Models;
 namespace TradingFlow.Tests;
 
 /// <summary>
-/// Research-screen daily holding rules in the shared execution coordinator and native ledger, with Connors 7.1.0 (as-traded,
+/// Research-screen daily holding rules in the shared execution coordinator and native ledger, with a test strategy (as-traded,
 /// 10 bps slippage) holding a stop at 90 and a target at 120. Synthetic daily bars at New York midnight for TEST, weekday
 /// sessions 14 to 25 September 2026; the 500-share position fills on 15 September from a 100,000-share bar, while every later
 /// bar trades only 1,000 shares, so a 5% participation cap (50 shares) could never close it.
@@ -160,7 +160,7 @@ public sealed class ResearchScreenHoldingRulesTests
         DateTimeOffset? exit, BacktestExitEvidence? evidence = null, IExecutionEventSink? sink = null)
     {
         var coordinator = new ChronologicalBacktestExecutionCoordinator(Portfolio, bars, executionEvidence: sink, holdingRules: rules);
-        var candidate = new BacktestCandidateTrade("TEST", "Connors 7.1.0", "long", Midnight(new(2026, 9, 15)), 100m, 90m, 120m,
+        var candidate = new BacktestCandidateTrade("TEST", "No stop", "long", Midnight(new(2026, 9, 15)), 100m, 90m, 120m,
             exit, null, exit is null ? "open_at_study_end" : "close_above_sma5", 10m, StrategyId: Strategy.StrategyId, CandidateId: "held")
             {
                 ExitEvidence = exit is not null ? evidence : null,

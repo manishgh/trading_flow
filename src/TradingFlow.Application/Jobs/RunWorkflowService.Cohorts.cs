@@ -74,16 +74,15 @@ public sealed partial class RunWorkflowService
 
     /// <summary>Prepares exactly one strategy/cohort book, preserving ordinary authorization and source-expiry checks.</summary>
     internal async Task<PersistedJob> PrepareCohortAsync(StartBacktestRequest request, BacktestCohortExecution cohort,
-        UniversePreviewResponse source, CancellationToken token, IWorkflowEvidenceVerificationScope? evidenceScope = null)
+        UniversePreviewResponse source, CancellationToken token)
     {
         ValidateBacktest(request, clock.GetUtcNow());
         if (request.Strategies.Count != 1 || request.Strategies[0] != cohort.Strategy || request.StartingCapital != cohort.StartingCapital)
             throw new InvalidOperationException("Each cohort execution requires its exact strategy and independent capital.");
         var json = JsonSerializer.Serialize(new { request, cohort }, Json);
-        var evidence = await configuration.GetDecisionContextEvidenceAsync(request, token, evidenceScope);
         return await PrepareCoreAsync("backtest", request.IdempotencyKey, request.RunName, request.UniverseSnapshotId,
-            request.Strategies, json, (universe, name) => configuration.WriteAsync(request, universe, name, token, evidenceScope),
-            token, cohort, source, evidence, evidenceScope);
+            request.Strategies, json, (universe, name) => configuration.WriteAsync(request, universe, name, token),
+            token, cohort, source);
     }
 }
 

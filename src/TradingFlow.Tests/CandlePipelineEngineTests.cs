@@ -187,7 +187,7 @@ public class CandlePipelineEngineTests
     }
 
     // A finer timeframe that was downloaded but came back empty for one stock is missing data (a named reason research
-    // screens skip and count), not a settings error; the Connors November 2025 check stopped on 20 such stocks.
+    // screens skip and count), not a settings error; one whole-market check stopped on 20 such stocks.
     [Fact]
     public async Task RunAsync_DownloadedFinerTimeframeWithNoBarsIsNamedMissingData()
     {

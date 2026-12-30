@@ -167,5 +167,4 @@ public sealed class DurableFileReadLease : IDisposable
 }
 
 public sealed record WorkflowJobContext(TradingFlow.Contracts.V1.RunProvenance Provenance, string RequestSha256,
-    TradingFlow.Contracts.V1.BacktestCohortExecution? Cohort = null,
-    TradingFlow.Contracts.V1.DecisionContextEvidenceSummary? EvidenceSummary = null);
+    TradingFlow.Contracts.V1.BacktestCohortExecution? Cohort = null);

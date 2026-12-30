@@ -709,7 +709,7 @@ public sealed partial class BacktestRunner
     }
 
     // Gathers all true completed-bar exit predicates in evaluation precedence so causal exit evidence records every
-    // simultaneous scheduled condition (VWAP confirmation, technical/time rules, entry-factor/off-list, pre-earnings, news).
+    // simultaneous scheduled condition (VWAP confirmation, technical/time rules, pre-earnings, news).
     private List<BacktestExitCondition> CollectCompletedExitObservations(
         CandidateReplayContext context,
         int barIndex,

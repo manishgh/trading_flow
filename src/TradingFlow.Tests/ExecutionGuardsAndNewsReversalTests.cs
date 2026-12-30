@@ -81,8 +81,8 @@ public sealed class ExecutionGuardsAndNewsReversalTests
         Assert.DoesNotContain("ExitOnAdverseNewsReversal", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("MaxChaseOpenGapR", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("MaxAdverseOpenGapR", json, StringComparison.OrdinalIgnoreCase);
-        Assert.False(HistoricalNewsPresenceEvaluation.HasStrictNewsRequirements(baseline));
-        Assert.False(HistoricalNewsPresenceEvaluation.StrategyUsesNews(baseline));
+        Assert.False(StrategyNewsUse.HasStrictNewsRequirements(baseline));
+        Assert.False(StrategyNewsUse.StrategyUsesNews(baseline));
 
         var orphanThreshold = baseline.ExitRules with { AdverseNewsExitSentimentThreshold = -0.60m };
         Assert.Throws<InvalidOperationException>(() => orphanThreshold.ValidateAdverseNewsReversal());
@@ -108,8 +108,8 @@ public sealed class ExecutionGuardsAndNewsReversalTests
             }
         };
         newsExitStrategy.ExitRules.ValidateAdverseNewsReversal();
-        Assert.True(HistoricalNewsPresenceEvaluation.HasStrictNewsRequirements(newsExitStrategy));
-        Assert.True(HistoricalNewsPresenceEvaluation.StrategyUsesNews(newsExitStrategy));
+        Assert.True(StrategyNewsUse.HasStrictNewsRequirements(newsExitStrategy));
+        Assert.True(StrategyNewsUse.StrategyUsesNews(newsExitStrategy));
     }
 
     // -------------------------------------------------------------------------

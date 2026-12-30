@@ -28,10 +28,6 @@ public sealed class CompanyNewsAssessmentStreamingIoTests
         var parsed = CompanyNewsAssessmentManifestStore.ReadPublished(publication);
         Assert.Equal(previousBytes, JsonSerializer.SerializeToUtf8Bytes(parsed, CompanyNewsAssessmentManifestStore.JsonOptions));
         Assert.Equal(manifest.Rows[0].Source.Revision.Body, parsed.Rows[0].Source.Revision.Body);
-        var declarations = CompanyNewsAssessmentDependencyReader.ReadDeclarations(fixture.Root, publication.Path, publication.Sha256);
-        Assert.Equal(manifest.Dependencies.Length + 1, declarations.Length);
-        Assert.Contains(new CompanyNewsAssessmentDependency(Path.GetRelativePath(fixture.Root, publication.Path), publication.Sha256), declarations);
-        foreach (var dependency in manifest.Dependencies) Assert.Contains(dependency, declarations);
         Assert.Empty(Directory.GetFiles(Path.Combine(fixture.Root, "assessments"), "*.stage", SearchOption.AllDirectories));
         await File.AppendAllTextAsync(Path.Combine(fixture.Root, manifest.Dependencies[0].Path), "changed synthetic source");
         Assert.Throws<InvalidDataException>(() => CompanyNewsAssessmentManifestStore.ReadPublished(publication));
@@ -101,29 +97,6 @@ public sealed class CompanyNewsAssessmentStreamingIoTests
         Assert.Single(Directory.GetFiles(output));
     }
 
-    /// <summary>Declaration discovery ignores row-shaped content without granting verification and still checks hash, bounds and conflicting declarations.</summary>
-    [Fact]
-    public void DeclarationReaderSkipsLargeRowsButRejectsChangedHashAndEscapingGraph()
-    {
-        using var fixture = new HistoricalDiagnosticNewsTests.Archive();
-        var dependency = new CompanyNewsAssessmentDependency("query-semantics.txt", new string('a', 64));
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new { Rows = new[] { new { FakeRow = new string('雪', 170_000) } }, Dependencies = new[] { dependency } });
-        var path = Path.Combine(fixture.Root, "declarations-only.json");
-        File.WriteAllBytes(path, bytes);
-        var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
-        Assert.Equal(2, CompanyNewsAssessmentDependencyReader.ReadDeclarations(fixture.Root, path, hash).Length);
-        Assert.Throws<JsonException>(() => CompanyNewsAssessmentManifestStore.ReadVerified(fixture.Root, path, hash));
-        Assert.Throws<InvalidDataException>(() => CompanyNewsAssessmentDependencyReader.ReadDeclarations(fixture.Root, path, new string('b', 64)));
-        foreach (var dependencies in new[] { new[] { dependency with { Path = "../escape.json" } },
-            new[] { dependency, dependency with { Sha256 = new string('b', 64) } } })
-        {
-            bytes = JsonSerializer.SerializeToUtf8Bytes(new { Dependencies = dependencies, Rows = Array.Empty<object>() });
-            File.WriteAllBytes(path, bytes);
-            hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
-            Assert.Throws<InvalidDataException>(() => CompanyNewsAssessmentDependencyReader.ReadDeclarations(fixture.Root, path, hash));
-        }
-    }
-
     /// <summary>Builds one real synthetic archive lineage with long Unicode original text and deterministic local model evidence.</summary>
     internal static async Task<CompanyNewsAssessmentManifest> BuildManifest(HistoricalDiagnosticNewsTests.Archive fixture)
     {
@@ -131,7 +104,7 @@ public sealed class CompanyNewsAssessmentStreamingIoTests
             symbols = new[] { "ABC" }, headline = "ABC raises guidance", summary = (string?)null,
             content = String.Concat(Enumerable.Repeat("ABC raises guidance. café <tag> \\ 雪 🧪\n", 1200)) }]);
         fixture.Provider();
-        var publication = Assert.Single(HistoricalDiagnosticNewsManifestStore.FindPublished(Path.Combine(fixture.Root, "published")));
+        var publication = HistoricalDiagnosticNewsTests.Archive.OnlyPackage(Path.Combine(fixture.Root, "published"));
         var selected = CompanyNewsAssessmentBuilder.ReadDiagnostic(fixture.Root, publication.Path, publication.Sha256);
         return await CompanyNewsAssessmentBuilder.BuildAsync(fixture.Root, "synthetic-streaming-parity",
             new("diagnostic", Path.GetRelativePath(fixture.Root, publication.Path), publication.Sha256), selected.Sources,

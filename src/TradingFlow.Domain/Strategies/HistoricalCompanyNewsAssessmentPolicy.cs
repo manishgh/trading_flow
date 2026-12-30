@@ -2,25 +2,13 @@ using TradingFlow.Domain.News;
 
 namespace TradingFlow.Domain.Strategies;
 
-/// <summary>Frozen company-assessment treatments; retrospective labels never supply strict historical availability.</summary>
+/// <summary>Fixed names of the company news assessment; labels made afterwards never prove what was known at the time.</summary>
 public static class HistoricalCompanyNewsDiagnosticPolicy
 {
     public const string AdmissionPolicyId = "historical-company-news-assessment-research-v1";
     public const string AssessmentMethodVersion = "issuer-rule-finbert-agreement-v1";
     public const string PinnedModelName = "ProsusAI/finbert";
-    public const string CoverageOnly = "assessed_news_coverage";
-    public const string NegativeVeto = "avoid_negative_company_news";
-    public const string PositiveRequired = "require_positive_company_news";
     public const string HistoricalUseLimitation = "retrospective_measurement_model_historical_availability_unproven";
-
-    // Admit only the three reviewed assessment arms; their completeness test is deliberately identical.
-    public static bool IsTreatment(string? treatment) => treatment is CoverageOnly or NegativeVeto or PositiveRequired;
-
-    // Bind each treatment family to its own admission policy without changing existing presence recipes.
-    public static bool IsBoundTreatment(string? treatment, string? admissionPolicyId) =>
-        IsTreatment(treatment) ? admissionPolicyId == AdmissionPolicyId :
-        (treatment is HistoricalNewsDiagnosticPolicy.EvidenceChecked or HistoricalNewsDiagnosticPolicy.AvoidRecentCompanyNews) &&
-            admissionPolicyId == HistoricalNewsDiagnosticPolicy.AdmissionPolicyId;
 }
 
 /// <summary>

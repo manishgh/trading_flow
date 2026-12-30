@@ -103,27 +103,6 @@ public sealed class StrategyRunArtifactValidator(
             artifact.AdmissionProfile);
     }
 
-    public static AuthorizedRuntimeStrategy CreateDiagnosticRuntimeStrategy(
-        StrategyDefinition definition)
-    {
-        ArgumentNullException.ThrowIfNull(definition);
-        const string semanticVersion = "0.0.0-diagnostic";
-        var profile = StrategyAdmissionProfiles.DeterministicV1;
-        var identity = new StrategyArtifactIdentity(
-            definition.StrategyId,
-            semanticVersion,
-            EvidenceCanonicalJson.ComputeSha256(new CanonicalStrategyDocument(
-                definition.StrategyId,
-                semanticVersion,
-                definition,
-                profile)));
-        return new AuthorizedRuntimeStrategy(
-            identity,
-            StrategySelectionMode.DiagnosticReplay,
-            definition,
-            profile);
-    }
-
     public ValidatedStrategyRunArtifact ReadAndValidatePaperArtifact(string strategyPath)
     {
         var manifest = ValidatePaperSnapshot(strategyPath);
@@ -153,7 +132,7 @@ public sealed class StrategyRunArtifactValidator(
         return manifest;
     }
 
-    // Validate the immutable source/snapshot and prevent Research diagnostic policy from crossing into paper or live modes.
+    // Reads a strategy from its unchangeable source or snapshot and refuses it in a mode it is not allowed in.
     public StrategyDefinition ReadAndValidate(
         string strategyPath,
         StrategySelectionMode requiredMode)
@@ -174,7 +153,6 @@ public sealed class StrategyRunArtifactValidator(
                         $"Canonical strategy '{fullPath}' is not a research artifact.");
                 }
 
-                RequireDiagnosticBacktest(artifact.ResolvedStrategy, artifact.AdmissionProfile, requiredMode, artifact.Identity);
                 return artifact.ResolvedStrategy;
             }
 
@@ -202,7 +180,6 @@ public sealed class StrategyRunArtifactValidator(
         }
 
         var strategy = yamlReader.ReadStrategy(fullPath);
-        RequireDiagnosticBacktest(strategy, manifest.AdmissionProfile, requiredMode, manifest.SourceIdentity);
         var canonical = new CanonicalStrategyDocument(
             manifest.Identity.StrategyId,
             manifest.Identity.SemanticVersion,
@@ -218,21 +195,6 @@ public sealed class StrategyRunArtifactValidator(
         // Current exact metadata may label a historical snapshot without changing its canonical definition or frozen bytes.
         var known = strategyArtifacts.GetSnapshot().ExecutableArtifacts.SingleOrDefault(item => item.Identity == manifest.Identity);
         return strategy with { CatalogResearch = known?.ResolvedStrategy.CatalogResearch };
-    }
-
-    // A diagnostic recipe cannot become a paper/live snapshot even if an ordinary grant is later created.
-    private void RequireDiagnosticBacktest(StrategyDefinition strategy, StrategyAdmissionProfile profile,
-        StrategySelectionMode mode, StrategyArtifactIdentity sourceIdentity)
-    {
-        if (strategy.EntryRules.HistoricalNewsDiagnostic is null && profile.HistoricalNewsDiagnosticPolicyId is null) return;
-        if (mode != StrategySelectionMode.Backtest ||
-            !HistoricalCompanyNewsDiagnosticPolicy.IsBoundTreatment(strategy.EntryRules.HistoricalNewsDiagnostic,
-                profile.HistoricalNewsDiagnosticPolicyId))
-            throw new InvalidDataException("Historical news diagnostic recipes are bound exclusively to their Research backtest policy.");
-        var source = strategyArtifacts.RequireExact(sourceIdentity);
-        if (source.Disposition != StrategyArtifactDisposition.Research || source.EffectiveLifecycle != StrategyLifecycleState.Research ||
-            source.AdmissionProfile != profile || source.ResolvedStrategy.EntryRules.HistoricalNewsDiagnostic != strategy.EntryRules.HistoricalNewsDiagnostic)
-            throw new InvalidDataException("Historical news diagnostic snapshot requires its exact registered Research source and unchanged admission policy.");
     }
 
     private static StrategyRunArtifactManifest DeserializeManifest(string manifestPath) =>

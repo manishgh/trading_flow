@@ -14,7 +14,7 @@ using TradingFlow.Engine.Universe;
 namespace TradingFlow.Tests;
 
 /// <summary>
-/// Connors RSI(2) 9.1.0 (as-traded bars) through the ordinary runner on a whole-market research screen (an eligible list).
+/// A test strategy that buys below and sells above its average (as-traded bars) through the ordinary runner on a whole-market research screen (an eligible list).
 /// Synthetic fixture, weekday sessions from 2 June 2025 to 30 October 2026, daily bars at New York midnight:
 /// AAA rises 0.05 a session, dips 1.00 on each of 10, 11 and 14 September 2026 (RSI(2) 0, still above SMA200), fills at the
 /// 15 September open and keeps closing under SMA5 until its last bar on 16 September, after which it has no bars.

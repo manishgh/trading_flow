@@ -1,7 +1,6 @@
 using System.Net;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.Json;
 using TradingFlow.Alpaca;
 using TradingFlow.Backtesting;
 using TradingFlow.Domain.Backtesting;
@@ -411,7 +410,7 @@ public sealed class Checkpoint10SafeguardsTests
             var squeezeArtifact = catalog.GetSnapshot().ExecutableArtifacts
                 .Single(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakout" && a.Identity.SemanticVersion == "1.2.0");
             var pureBarRuntime = WithoutRegime(squeezeArtifact);
-            Assert.False(HistoricalNewsPresenceEvaluation.StrategyUsesNews(pureBarRuntime.Definition));
+            Assert.False(StrategyNewsUse.StrategyUsesNews(pureBarRuntime.Definition));
             await runner.RunValidatedAsync(run, [pureBarRuntime], DateTimeOffset.UtcNow, Path.Combine(tempDir, "results", "pure.json"), default);
             Assert.Equal(0, Volatile.Read(ref newsHttpRequests));
 
@@ -419,7 +418,7 @@ public sealed class Checkpoint10SafeguardsTests
             var rubberBandArtifact = catalog.GetSnapshot().ExecutableArtifacts
                 .Single(a => a.Identity.StrategyId == "technical.rubber-band-reclaim" && a.Identity.SemanticVersion == "2.0.0");
             var newsAwareRuntime = WithoutRegime(rubberBandArtifact);
-            Assert.True(HistoricalNewsPresenceEvaluation.StrategyUsesNews(newsAwareRuntime.Definition));
+            Assert.True(StrategyNewsUse.StrategyUsesNews(newsAwareRuntime.Definition));
             await runner.RunValidatedAsync(run, [newsAwareRuntime], DateTimeOffset.UtcNow, Path.Combine(tempDir, "results", "news.json"), default);
             Assert.True(Volatile.Read(ref newsHttpRequests) > 0, "Expected news provider to be queried for a news-aware strategy.");
         }

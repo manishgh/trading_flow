@@ -44,7 +44,6 @@ public sealed partial class BacktestRunner(
     IArtifactWriter? artifactWriter = null,
     ILogger<BacktestRunner>? logger = null,
     Func<BacktestRunConfig, IMarketDataProvider>? marketDataProviderFactory = null,
-    IStrategyDecisionContextProvider? decisionContextProvider = null,
     IBacktestOpportunityObserver? opportunityObserver = null,
     EventPortfolioReplayBinding? eventPortfolioReplay = null,
     ConfiguredDataProviders? dataProviders = null,
@@ -54,10 +53,6 @@ public sealed partial class BacktestRunner(
     BacktestRunConfig? logicalReplayConfiguration = null)
 {
     private readonly ConfiguredDataProviders _dataProviders = dataProviders ?? ConfiguredDataProviders.FromEnvironment();
-    private readonly IStrategyDecisionContextProvider? _decisionContextProvider = decisionContextProvider;
-    private IHistoricalNewsPresenceProvider? _historicalNewsProvider;
-    private FrozenBacktestEvidence? frozenEvidence;
-    private Action<EngineConfig>? requireLiveEvidenceScope;
     private readonly IBacktestOpportunityObserver? _opportunityObserver = opportunityObserver;
     private readonly BacktestRunConfig? _logicalReplayConfiguration = logicalReplayConfiguration;
     private bool eventBindingFromConfig;
@@ -105,26 +100,16 @@ public sealed partial class BacktestRunner(
         CancellationToken cancellationToken,
         IProgress<BacktestProgress>? progress = null,
         PreparedMarketDataRequestReference? preparedDataReference = null) =>
-        RunSelectedAsync(configPath, resultPath, evaluationCutoffUtc, cancellationToken, progress, preparedDataReference, null, null);
-
-    /// <summary>Executes one worker's already verified graph while its mandatory owner guard remains live through every workspace.</summary>
-    public Task<BacktestResult> RunAsync(string configPath, string resultPath, DateTimeOffset evaluationCutoffUtc,
-        CancellationToken cancellationToken, FrozenBacktestEvidence verified, Action<EngineConfig> requireLiveScope,
-        IProgress<BacktestProgress>? progress = null, PreparedMarketDataRequestReference? preparedDataReference = null)
-    {
-        ArgumentNullException.ThrowIfNull(verified);
-        ArgumentNullException.ThrowIfNull(requireLiveScope);
-        return RunSelectedAsync(configPath, resultPath, evaluationCutoffUtc, cancellationToken, progress, preparedDataReference,
-            verified, requireLiveScope);
-    }
+        RunSelectedAsync(configPath, resultPath, evaluationCutoffUtc, cancellationToken, progress, preparedDataReference);
 
     /// <summary>Reads and authorizes the selected strategies before creating an isolated execution workspace.</summary>
     private async Task<BacktestResult> RunSelectedAsync(string configPath, string resultPath, DateTimeOffset evaluationCutoffUtc,
         CancellationToken cancellationToken, IProgress<BacktestProgress>? progress,
-        PreparedMarketDataRequestReference? preparedDataReference, FrozenBacktestEvidence? verified, Action<EngineConfig>? requireLiveScope)
+        PreparedMarketDataRequestReference? preparedDataReference)
     {
         var startedAt = DateTimeOffset.UtcNow;
         progress?.Report(BacktestProgress.StageOnly("loading_config", $"Loading run config {Path.GetFileName(configPath)}."));
+        SimpleYamlReader.RequireNoRemovedNewsFiles(configPath);
         var run = yamlReader.ReadBacktestRun(configPath);
         if (preparedDataReference is null && run.TimeWindow.Type.Equals("rolling", StringComparison.OrdinalIgnoreCase))
         {
@@ -135,8 +120,7 @@ public sealed partial class BacktestRunner(
         var runtimeStrategies = run.Strategies
             .Select(path => artifactValidator.ReadAndAuthorizeRuntimeArtifact(path, StrategySelectionMode.Backtest))
             .ToArray();
-        return await RunValidatedAsync(run, runtimeStrategies, startedAt, resultPath, cancellationToken, progress, preparedDataReference,
-            verified, requireLiveScope);
+        return await RunValidatedAsync(run, runtimeStrategies, startedAt, resultPath, cancellationToken, progress, preparedDataReference);
     }
 
     /// <summary>Reads a research tool's base strategy and checks the catalog before that tool stages or loads data.</summary>
@@ -177,15 +161,14 @@ public sealed partial class BacktestRunner(
         BacktestRunConfig run, AuthorizedRuntimeStrategy[] runtimeStrategies,
         DateTimeOffset startedAt, string resultPath, CancellationToken cancellationToken,
         IProgress<BacktestProgress>? progress = null,
-        PreparedMarketDataRequestReference? preparedDataReference = null, FrozenBacktestEvidence? verified = null,
-        Action<EngineConfig>? requireLiveScope = null)
+        PreparedMarketDataRequestReference? preparedDataReference = null)
     {
         run = await ResolveAdmittedRollingEndAsync(run, preparedDataReference, cancellationToken);
         RequireTechnicalScreen(run, runtimeStrategies);
         run = await ResolveNewWarmupAsync(run, runtimeStrategies.Select(value => value.Definition).ToArray(), preparedDataReference, cancellationToken);
         var validated = runtimeStrategies.ToDictionary(
             artifact => artifact.Definition.StrategyId, StringComparer.Ordinal);
-        var workspace = CreateWorkspace(run, resultPath, verified, requireLiveScope);
+        var workspace = CreateWorkspace(run, resultPath);
         workspace.Runner.preparedDataReference = preparedDataReference;
         workspace.Runner._validatedRuntimeStrategies = validated;
         var definitions = runtimeStrategies.Select(artifact => artifact.Definition).ToArray();
@@ -257,18 +240,12 @@ public sealed partial class BacktestRunner(
         _validatedRuntimeStrategies = runtimeStrategies.ToDictionary(
             artifact => artifact.Definition.StrategyId, StringComparer.Ordinal);
         var strategies = runtimeStrategies.Select(item => item.Definition).ToArray();
-        // Bind diagnostic news evidence and SIP event source before running BacktestRunner's own pre-flight checks.
-        var evidence = FrozenBacktestEvidence.FromConfig(run.Engine);
-        var previousEvidence = frozenEvidence;
-        var previousNews = _historicalNewsProvider;
+        // Bind the SIP event source before running BacktestRunner's own pre-flight checks.
         var previousBinding = eventPortfolioReplay;
         try
         {
-            if (evidence is not null) frozenEvidence = evidence;
-            if (evidence?.HistoricalNewsProvider is not null) _historicalNewsProvider = evidence.HistoricalNewsProvider;
             if (eventPortfolioReplay is null && run.Engine.ExecutionSourceManifestPath is not null)
                 eventPortfolioReplay = EventPortfolioSourceBinding.FromConfig(run, resultPath);
-            RequireHistoricalDiagnosticEvidence(run.Engine, strategies);
             RequireEventBinding(run);
             ValidateRun(run, strategies);
             RunUniverseValidator.RequireResolved(run);
@@ -281,8 +258,6 @@ public sealed partial class BacktestRunner(
         }
         finally
         {
-            frozenEvidence = previousEvidence;
-            _historicalNewsProvider = previousNews;
             eventPortfolioReplay = previousBinding;
         }
     }
@@ -352,40 +327,11 @@ public sealed partial class BacktestRunner(
         return artifact with { Definition = strategy };
     }
 
-    // Refuse unbound treatments before market preparation; all diagnostic books retain the captured evidence graph.
-    private void RequireHistoricalDiagnosticEvidence(EngineConfig engine, IReadOnlyList<StrategyDefinition> strategies)
-    {
-        if (_historicalNewsProvider is null && !strategies.Any(strategy => strategy.EntryRules.HistoricalNewsDiagnostic is not null)) return;
-        if (_historicalNewsProvider is null || frozenEvidence is null ||
-            !String.Equals(engine.EvidenceManifestSha256, frozenEvidence.ManifestSha256, StringComparison.OrdinalIgnoreCase) ||
-            !String.Equals(engine.EvidenceDependencyGraphSha256, frozenEvidence.DependencyGraphSha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("Historical news diagnostic requires its selected manifest and complete frozen dependency graph before execution.");
-        if (strategies.Any(strategy => HistoricalNewsPresenceEvaluation.HasStrictNewsRequirements(strategy.EntryRules)))
-            throw new InvalidDataException("A frozen historical news diagnostic package cannot replace a selected strategy's strict news requirements.");
-        foreach (var strategy in strategies.Where(strategy => strategy.EntryRules.HistoricalNewsDiagnostic is not null))
-        {
-            var runtime = ResolveRuntimeStrategy(strategy);
-            if (runtime.SelectionMode != StrategySelectionMode.Backtest ||
-                !HistoricalCompanyNewsDiagnosticPolicy.IsBoundTreatment(strategy.EntryRules.HistoricalNewsDiagnostic,
-                    runtime.AdmissionProfile.HistoricalNewsDiagnosticPolicyId))
-                throw new InvalidDataException("Historical diagnostic treatments require an exact registered Research strategy admission profile.");
-        }
-    }
-
     /// <summary>Keeps original provider responses at the configured raw root while isolating disposable projections and execution journals.</summary>
-    internal BacktestRunWorkspace CreateWorkspace(BacktestRunConfig run, string resultPath,
-        FrozenBacktestEvidence? verified = null, Action<EngineConfig>? requireLiveScope = null)
+    internal BacktestRunWorkspace CreateWorkspace(BacktestRunConfig run, string resultPath)
     {
         // Every nested operation uses this same clock; independently started runs get a new cutoff.
         run = FreezeRollingEnd(run);
-        var guard = requireLiveScope ?? requireLiveEvidenceScope;
-        var reusable = verified ?? (guard is not null ? frozenEvidence : null);
-        var evidence = reusable is null ? FrozenBacktestEvidence.FromConfig(run.Engine)
-            : FrozenBacktestEvidence.FromConfig(run.Engine, reusable, guard
-                ?? throw new InvalidOperationException("Evidence reuse requires its live scope owner."));
-        var contextProvider = _decisionContextProvider ?? evidence?.StrictContextProvider;
-        if (contextProvider is not null && evidence?.HistoricalNewsProvider is not null)
-            throw new InvalidDataException("Historical diagnostic evidence cannot be combined with a strict decision-context provider.");
         if (ExecutionReplayPolicy.IsEventPortfolio(run.Engine.ExecutionReplayPolicyId) &&
             run.Engine.ExecutionSourceManifestPath is not null)
             resultPath = ReserveResultPath(resultPath);
@@ -402,7 +348,7 @@ public sealed partial class BacktestRunner(
         if (Directory.Exists(inputs)) throw new IOException("Run input workspace already exists.");
         Directory.CreateDirectory(inputs);
         var scoped = new BacktestRunner(yamlReader, strategyArtifacts, _artifactWriter, _logger, marketDataProviderFactory,
-            contextProvider, _opportunityObserver, executionBinding, _dataProviders, preparedDataBindingStore,
+            _opportunityObserver, executionBinding, _dataProviders, preparedDataBindingStore,
             intervalTradePrintSourceFactory, logicalReplayConfiguration: _logicalReplayConfiguration) {
             _csvSourceRoot = _csvSourceRoot ?? inputRoots.NormalizedRoot,
             _transientArtifactRoot = inputs,
@@ -411,9 +357,6 @@ public sealed partial class BacktestRunner(
             ReplayMetrics = ReplayMetrics,
             logicalInputRoots = inputRoots,
             _rawArchiveWriter = archiveWriter,
-            _historicalNewsProvider = evidence?.HistoricalNewsProvider,
-            frozenEvidence = evidence,
-            requireLiveEvidenceScope = guard,
             preparedDataReference = preparedDataReference,
             preparedData = preparedData,
             verifiedPreparedReplay = verifiedPreparedReplay,
@@ -435,7 +378,6 @@ public sealed partial class BacktestRunner(
         PreparedBacktestMarket? prePreparedMarket = null, UniverseMembership? preResolvedMembership = null,
         UniversePromotionEvidence? preResolvedPromotionEvidence = null)
     {
-        RequireHistoricalDiagnosticEvidence(run.Engine, strategies);
         RequireEventBinding(run);
         strategies = strategies.ToArray();
         ValidateRun(run, strategies);
@@ -811,7 +753,7 @@ public sealed partial class BacktestRunner(
             sink: candidateHypothesisJournal,
             evidenceScope: "candidate_hypothesis");
         // Only query live/cached news providers when at least one strategy in this run actually consumes news or catalysts.
-        var catalystProvider = strategies.Any(HistoricalNewsPresenceEvaluation.StrategyUsesNews)
+        var catalystProvider = strategies.Any(StrategyNewsUse.StrategyUsesNews)
             ? CreateNewsProvider(run)
             : null;
         var catalystStreamer = new CatalystStreamer(catalystProvider);
@@ -1131,7 +1073,6 @@ public sealed partial class BacktestRunner(
         {
             PortfolioState = unifiedPortfolio.PortfolioState,
             AccountLossReplay = BacktestAccountLossReplayReport.From(run.Engine.AccountLossReplay),
-            DecisionContextEvidence = frozenEvidence?.Provenance ?? (_decisionContextProvider as FrozenManifestDecisionContextProvider)?.Provenance,
             HistoryEligibility = batches.Where(b => b.HistoryEligibility is not null)
                 .Select(b => b.HistoryEligibility!).OrderBy(h => h.StrategyId).ThenBy(h => h.Ticker).ToArray(),
             CatalystDiagnostics = catalystDiagnostics,
@@ -1283,7 +1224,7 @@ public sealed partial class BacktestRunner(
             throw new InvalidOperationException("At least one strategy is required.");
         }
 
-        if (strategies.Any(HistoricalNewsPresenceEvaluation.HasStrictNewsRequirements) &&
+        if (strategies.Any(StrategyNewsUse.HasStrictNewsRequirements) &&
             (!run.News.Enabled || string.IsNullOrWhiteSpace(run.News.ProviderName) ||
              run.News.ProviderName.Equals("none", StringComparison.OrdinalIgnoreCase)))
         {
@@ -1384,7 +1325,7 @@ public sealed partial class BacktestRunner(
         }
 
         if (run.News.Enabled &&
-            strategies.Any(HistoricalNewsPresenceEvaluation.StrategyUsesNews) &&
+            strategies.Any(StrategyNewsUse.StrategyUsesNews) &&
             diagnostics.TotalLoaded > 0 &&
             diagnostics.UsableCount == 0)
         {
@@ -1501,7 +1442,7 @@ public sealed partial class BacktestRunner(
         {
             var rules = strategy.EntryRules;
             var delayHours = Math.Max(0, rules.CatalystReceiptDelayMinutes ?? 0) / 60d;
-            if (HistoricalNewsPresenceEvaluation.UsesMaxNewsAge(rules) && rules.MaxNewsAgeHours > 0m)
+            if (StrategyNewsUse.UsesMaxNewsAge(rules) && rules.MaxNewsAgeHours > 0m)
             {
                 lookbackHours = Math.Max(lookbackHours, (double)rules.MaxNewsAgeHours + DailyBarSlackHours + delayHours);
             }
@@ -2037,10 +1978,6 @@ public sealed partial class BacktestRunner(
                     discoveryExpiry,
                     DecisionWarmupBars(run, strategy),
                     simulationRun.RunId,
-                    await StrategyDecisionRequestAssembler.ResolveDrawdownContextAsync(_decisionContextProvider,
-                        snapshot.Ticker, decisionTime, barsByTimeframe, "backtest", cancellationToken),
-                    strategy.EntryRules.HistoricalNewsDiagnostic is not null && _historicalNewsProvider is not null
-                        ? await _historicalNewsProvider.ResolveAsync(snapshot.Ticker, decisionTime, cancellationToken) : null,
                     maxBarsPerTimeframe: maxBarsPerTimeframe,
                     earningsContext: earningsContext);
                 var persistedDecision = await candidateDecisions.EvaluateAsync(

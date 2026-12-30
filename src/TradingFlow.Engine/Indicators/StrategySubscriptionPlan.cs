@@ -429,15 +429,9 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
     }
 
     // Resolve the bounded tail bar count needed by SignalGenerator/evaluators once indicators are already precomputed in snapshots.
-    // Returns null when DrawdownQualification gates on MinimumMaturedEpisodes so full history reaches StrategyDecisionKernel without truncation.
-    private static int? ResolveRequiredLookbackBars(StrategyDefinition strategy)
+    private static int ResolveRequiredLookbackBars(StrategyDefinition strategy)
     {
         var rules = strategy.EntryRules;
-        if (rules.DrawdownQualification is { MinimumMaturedEpisodes: > 0 } drawdown &&
-            drawdown.Mode.Equals("gate", StringComparison.OrdinalIgnoreCase))
-        {
-            return null;
-        }
         var usesShort = strategy.AllowsShortEntries();
         var maxBars = 25; // Covers index-1, 20-bar ADR/ADV, and short setup lookbacks.
         maxBars = Math.Max(maxBars, checked(rules.Sma200RisingLookbackBars + 1));

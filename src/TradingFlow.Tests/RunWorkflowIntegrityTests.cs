@@ -26,11 +26,7 @@ public sealed class RunWorkflowIntegrityTests
             .ReturnsAsync(new string('b', 64));
         configuration.Setup(item => item.GetBacktestResolvedSettingsAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((BacktestResolvedSettingsResponse?)null);
-        configuration.Setup(item => item.OpenEvidenceVerificationScopeAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((IWorkflowEvidenceVerificationScope?)null);
-        configuration.Setup(item => item.GetDecisionContextEvidenceAsync(It.IsAny<StartBacktestRequest>(), It.IsAny<CancellationToken>(), It.IsAny<IWorkflowEvidenceVerificationScope?>()))
-            .ReturnsAsync((DecisionContextEvidenceSummary?)null);
-        configuration.Setup(item => item.ValidateCapturedBacktestInputsAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>(), It.IsAny<IWorkflowEvidenceVerificationScope?>()))
+        configuration.Setup(item => item.ValidateCapturedBacktestInputsAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
         var strategies = new Mock<IStrategyIdentityResolver>();
         var root = Path.Combine(Path.GetTempPath(), "workflow-prepared-" + Guid.NewGuid().ToString("N"));
@@ -47,7 +43,7 @@ public sealed class RunWorkflowIntegrityTests
                 .Returns<string, IReadOnlyList<TradingFlow.Domain.Jobs.PersistedJob>, DateTimeOffset, CancellationToken>((comparison, books, cutoff, token) =>
                     PreparedWorkflowTestRequest.WriteAsync(root, comparison, books, cutoff, preview, token));
             configuration.Setup(item => item.WriteAsync(request, It.Is<UniversePreviewResponse>(value => value.ContentSha256 == preview.ContentSha256),
-                It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IWorkflowEvidenceVerificationScope?>())).ReturnsAsync([path]);
+                It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync([path]);
             var repository = new SqliteJobRepository(database);
             configuration.Setup(item => item.DiscardUnacceptedAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
                 .Returns(Task.CompletedTask);
@@ -59,7 +55,7 @@ public sealed class RunWorkflowIntegrityTests
             Assert.Equal(identity, Assert.Single(first.Provenance.Strategies));
             clock.Now = clock.Now.AddHours(1);
             Assert.Equal(first.JobId, (await service.StartAsync(request)).JobId);
-            configuration.Verify(item => item.WriteAsync(request, It.IsAny<UniversePreviewResponse>(), It.IsAny<string>(), It.IsAny<CancellationToken>(), It.IsAny<IWorkflowEvidenceVerificationScope?>()), Times.Once);
+            configuration.Verify(item => item.WriteAsync(request, It.IsAny<UniversePreviewResponse>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
             configuration.Verify(item => item.WritePreparedComparisonRequestAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<TradingFlow.Domain.Jobs.PersistedJob>>(),
                 request.TestWindowEndUtc, It.IsAny<CancellationToken>()), Times.Once);
             var captured = TradingFlow.Application.Jobs.DurableFileJobRequest.Deserialize((await repository.GetJobAsync(first.JobId, default))!.RequestJson);

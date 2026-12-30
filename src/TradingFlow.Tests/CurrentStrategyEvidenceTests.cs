@@ -91,7 +91,7 @@ public sealed class CurrentStrategyEvidenceTests
             pair => (IReadOnlyList<OhlcvBar>)pair.Value), request.SnapshotsByTimeframe.ToDictionary(pair => pair.Key,
             pair => (IReadOnlyList<IndicatorSnapshot>)pair.Value));
         var stock = new StockStrategyEvidence(market, [], request.Candidate.Regime,
-            null, null, null, stale);
+            null, null, stale);
         var missing = StockStrategyEvidenceLoader.MissingAtDecision(strategy, stock, calendar, request.AsOfUtc);
         Assert.Contains("SPY", missing);
         Assert.Contains("stale", missing);

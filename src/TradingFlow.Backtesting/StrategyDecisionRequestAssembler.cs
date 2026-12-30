@@ -22,8 +22,7 @@ namespace TradingFlow.Backtesting;
 /// </summary>
 public static class StrategyDecisionRequestAssembler
 {
-    // Retain at least 45 calendar days (~30+ trading sessions) of auxiliary 5m bars so daily News ORB baselines
-    // survive extended-hours feeds (~192 bars/session), holidays, and skipped incomplete opening sessions.
+    // Keeps the hashed snapshot of an article for as long as the article itself is in memory.
     private static readonly ConditionalWeakTable<CatalystEvent, MemoizedCatalystSnapshot> CatalystSnapshotMemo = new();
     private static long catalystHashComputations;
 
@@ -48,8 +47,6 @@ public static class StrategyDecisionRequestAssembler
         DateTimeOffset discoveryWindowEndUtc,
         int requiredWarmupBars,
         Guid runId,
-        DrawdownDecisionContext? drawdownContext = null,
-        HistoricalNewsPresenceContext? historicalNewsPresence = null,
         IntradayBreakoutContext? previousSessionContext = null,
         IReadOnlyDictionary<string, int>? totalCompletedBarsByTimeframe = null,
         int? maxBarsPerTimeframe = null,
@@ -182,8 +179,6 @@ public static class StrategyDecisionRequestAssembler
             snapshots.ToImmutable(),
             ResolveCatalystSnapshots(catalysts, latestBar.Timestamp.ToUniversalTime(), asOfUtc, maxCatalystLookback),
             asOfUtc,
-            drawdownContext,
-            historicalNewsPresence,
             runtimeStrategy.SelectionMode,
             previousSessionContext,
             EarningsContext: earningsContext);
@@ -396,18 +391,6 @@ public static class StrategyDecisionRequestAssembler
             ? "completed bars and indicator snapshots do not contain the same ordered source observations"
             : $"source {hiddenDependency.Timestamp:O} is not known until {hiddenDependency.KnownAtUtc:O}, so its dependent indicator snapshots cannot be used";
         throw new InvalidOperationException($"point_in_time_indicator_snapshots_unavailable: {symbol} {timeframe} at {asOfUtc:O}: {detail}.");
-    }
-
-    public static async ValueTask<DrawdownDecisionContext?> ResolveDrawdownContextAsync(
-        IStrategyDecisionContextProvider? provider, string symbol, DateTimeOffset asOfUtc,
-        IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> barsByTimeframe, string mode,
-        CancellationToken cancellationToken = default)
-    {
-        if (provider is null) return null;
-        var daily = barsByTimeframe.TryGetValue("1d", out var source) ? source : Array.Empty<OhlcvBar>();
-        var completed = daily.Where(bar => bar.Timestamp.AddDays(1) <= asOfUtc &&
-            (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOfUtc)).OrderBy(bar => bar.Timestamp).ToImmutableArray();
-        return await provider.ResolveAsync(new(symbol, RequireUtc(asOfUtc, nameof(asOfUtc)), completed, mode), cancellationToken);
     }
 
     public static AuthorizedRuntimeStrategy CreateBacktestRuntimeStrategy(

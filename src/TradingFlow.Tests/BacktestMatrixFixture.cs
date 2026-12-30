@@ -103,7 +103,7 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
 
     /// <summary>Builds an isolated catalog and captured source while preserving the application's actual admission, configuration and execution paths.</summary>
     public static async Task<BacktestMatrixFixture> CreateAsync(int stockCount, int strategyCount, bool sip = false,
-        EngineConfig? evidence = null, bool keptGapTiming = false, bool requireNews = false, bool overlappingProjections = false)
+        bool keptGapTiming = false, bool requireNews = false, bool overlappingProjections = false)
     {
         var fixture = new BacktestMatrixFixture();
         try
@@ -115,11 +115,6 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
             var profilePath = Path.Combine(fixture.Root, "configs", "backtest", "matrix.yaml");
             Directory.CreateDirectory(Path.GetDirectoryName(profilePath)!);
             var profile = ProfileYaml(fixture.Root);
-            if (evidence is not null)
-                profile = profile.Replace("engine:", $"engine:\n  evidence_research_root: {evidence.EvidenceResearchRoot!.Replace('\\', '/')}\n" +
-                    $"  evidence_manifest_path: {evidence.EvidenceManifestPath!.Replace('\\', '/')}\n" +
-                    $"  evidence_manifest_sha256: {evidence.EvidenceManifestSha256}\n" +
-                    $"  evidence_dependency_graph_sha256: {evidence.EvidenceDependencyGraphSha256}", StringComparison.Ordinal);
             if (sip) profile = await fixture.AddSipSourceAsync(profile, stockCount);
             await File.WriteAllTextAsync(profilePath, profile);
             fixture.artifacts = new(fixture.Root, Path.Combine(fixture.Root, "configs", "strategy-catalog.json"), fixture.reader);
@@ -236,19 +231,6 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
         var monthly = new MonthlyRunResultWriter(new StrategyRunArtifactValidator(reader, artifacts)).Create(run, result,
             Request.TestWindowEndUtc, cohort.CohortName, [cohort.Strategy]);
         return (result, monthly);
-    }
-
-    /// <summary>Replays the same admitted synthetic book through ordinary or scoped verification without changing its registered strategies.</summary>
-    internal async Task<BacktestResult> RunEvidenceParityAsync(Guid jobId, WorkflowEvidenceVerificationScope? scope, string outputName)
-    {
-        var job = await Jobs.GetJobAsync(jobId, default) ?? throw new InvalidOperationException("Synthetic parity book was not admitted.");
-        using var captured = DurableFileJobRequest.Deserialize(job.RequestJson).AcquireVerifiedReadLease();
-        var run = reader.ReadBacktestRun(job.ConfigPath);
-        var runner = new BacktestRunner(reader, artifacts, marketDataProviderFactory: _ => provider);
-        var resultPath = Path.Combine(Root, "evidence-parity", outputName, "result.json");
-        return scope is null ? await runner.RunAsync(job.ConfigPath, resultPath, Request.TestWindowEndUtc, default)
-            : await runner.RunAsync(job.ConfigPath, resultPath, Request.TestWindowEndUtc, default,
-                scope.Resolve(run.Engine), scope.Guard);
     }
 
     /// <summary>Observes synchronous real-runner progress to simulate host shutdown without replacing execution or result publication.</summary>

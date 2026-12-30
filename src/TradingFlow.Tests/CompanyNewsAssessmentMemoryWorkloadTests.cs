@@ -11,7 +11,6 @@ using TradingFlow.Data.Evidence.Historical;
 using TradingFlow.Data.Evidence.Sentiment;
 using TradingFlow.Domain.News;
 using TradingFlow.Domain.Backtesting;
-using TradingFlow.Engine.Configuration;
 using TradingFlow.Web.Services;
 using Xunit.Abstractions;
 
@@ -68,7 +67,7 @@ public sealed class CompanyNewsAssessmentMemoryWorkloadTests(ITestOutputHelper o
 
     /// <summary>Checks the complete profiling fixture path with two stories before allocating any full-shaped packet.</summary>
     [Fact]
-    public async Task SmallSyntheticFixture_BuildPublishReportsReadAndBothScopeLifetimes()
+    public async Task SmallSyntheticFixture_BuildPublishReportsReadAndReopen()
     {
         ImmutableArray<CompanyNewsSyntheticShape> profile = [
             new(new(40, 40, 40), new(40, 40, 40), new(80, 80, 80), [265, 510]),
@@ -119,17 +118,9 @@ public sealed class CompanyNewsAssessmentMemoryWorkloadTests(ITestOutputHelper o
         // Collect only at a phase boundary, never as a production optimization or while timing a verifier.
         output.WriteLine(JsonSerializer.Serialize(new { Phase = "builder_graph_released_before_reader", RetainedManagedBytes = GC.GetTotalMemory(true) }));
         await ReadAndSummarizeAsync(fixture.Root, publication, profile.Sum(item => item.IssuerIds.Length));
-        output.WriteLine(JsonSerializer.Serialize(new { Phase = "reader_graph_released_before_start_scope", RetainedManagedBytes = GC.GetTotalMemory(true) }));
-        var run = new SimpleYamlReader().ReadBacktestRun(Path.Combine(TestRepository.FindRoot(), "configs", "backtest", "swing-backtest-profile.yaml"));
-        run = run with { Strategies = [], Engine = run.Engine with { EvidenceResearchRoot = fixture.Root,
-            EvidenceManifestPath = diagnostic.Path, EvidenceManifestSha256 = diagnostic.Sha256, EvidenceDependencyGraphSha256 = null } };
-        var configPath = Path.Combine(fixture.Root, "synthetic-scope-input.yaml");
-        File.WriteAllText(configPath, "synthetic immutable input marker; this file is never executed");
-        var beforeScopes = GC.GetTotalMemory(true);
-        var prepared = await ExerciseStartScopeAsync(run, configPath);
-        WriteRetained("start_scope_disposed", beforeScopes);
-        await ExerciseWorkerScopeAsync(prepared.Run, configPath, prepared.Capture);
-        WriteRetained("fresh_worker_scope_disposed", beforeScopes);
+        var beforeReopen = GC.GetTotalMemory(true);
+        await ReopenAsync(fixture.Root, diagnostic);
+        WriteRetained("diagnostic_package_released", beforeReopen);
     }
 
     /// <summary>Leaves only publication identity after exercising actual assessment and CLI report implementations.</summary>
@@ -195,56 +186,14 @@ public sealed class CompanyNewsAssessmentMemoryWorkloadTests(ITestOutputHelper o
         GC.KeepAlive(loaded);
     }
 
-    /// <summary>Measures one real scope replay followed by twenty resolver consumers; this exercises resources, not economic simulation.</summary>
+    /// <summary>Opens the enriched news package once, which checks every file it names, and lets the caller measure what stays in memory.</summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private async Task<(BacktestRunConfig Run, DurableFileJobRequest Capture)> ExerciseStartScopeAsync(BacktestRunConfig run, string configPath)
+    private async Task ReopenAsync(string root, HistoricalDiagnosticNewsPublication diagnostic)
     {
-        using var scope = await MeasureAsync("start_scope_open_full_replay", () => Task.FromResult(
-            WorkflowEvidenceVerificationScope.Open(new object(), run.Engine)
-            ?? throw new InvalidDataException("Synthetic mapped diagnostic did not produce a verification scope.")));
-        run = run with { Engine = scope.Bind(run.Engine) };
-        var verified = scope.Resolve(run.Engine);
-        var required = await MeasureAsync("start_scope_twenty_sequential_resolver_consumers", () => {
-            IReadOnlyList<string>? first = null;
-            for (var book = 0; book < 20; book++)
-            {
-                scope.RequireLive(run.Engine);
-                Assert.Same(verified, scope.Resolve(run.Engine));
-                var inputs = BacktestRunInputFiles.Resolve(configPath, run, verified, scope.Guard);
-                Assert.Equal(verified.Dependencies.Count + 1, inputs.Count);
-                if (first is null) first = inputs;
-                else Assert.Equal(first, inputs);
-            }
-            return Task.FromResult(first!);
-        });
-        var capture = await MeasureAsync("durable_input_capture_existing_path", () => Task.FromResult(DurableFileJobRequest.Capture(required)));
-        output.WriteLine(JsonSerializer.Serialize(new { Phase = "start_scope_resource_exercise", SequentialConsumers = 20,
-            DependencyFiles = verified.Dependencies.Count, GraphSha256 = verified.DependencyGraphSha256,
-            Meaning = "Existing leased scope, identity guard and input resolver paths; no economic simulation or job enqueue. Multi-book workflow plumbing is verified separately on a smaller fixture." }));
-        return (run, capture);
-    }
-
-    /// <summary>Reacquires durable inputs before a new worker scope and reuses its object at nested resolver boundaries.</summary>
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private async Task ExerciseWorkerScopeAsync(BacktestRunConfig run, string configPath, DurableFileJobRequest capture)
-    {
-        using var capturedLease = await MeasureAsync("worker_captured_input_lease", () => Task.FromResult(capture.AcquireVerifiedReadLease()));
-        using var scope = await MeasureAsync("fresh_worker_scope_open_full_replay", () => Task.FromResult(
-            WorkflowEvidenceVerificationScope.Open(new object(), run.Engine)
-            ?? throw new InvalidDataException("Fresh worker failed to verify synthetic mapped evidence.")));
-        var verified = scope.Resolve(run.Engine);
-        await MeasureAsync("worker_and_nested_scope_resolver_consumers", () => {
-            for (var nesting = 0; nesting < 3; nesting++)
-            {
-                scope.RequireLive(run.Engine);
-                Assert.Same(verified, scope.Resolve(run.Engine));
-                Assert.Same(verified, FrozenBacktestEvidence.FromConfig(run.Engine, verified, scope.Guard));
-                capture.EnsureContains(BacktestRunInputFiles.Resolve(configPath, run, verified, scope.Guard));
-            }
-            return Task.FromResult(verified.Dependencies.Count);
-        });
-        output.WriteLine(JsonSerializer.Serialize(new { Phase = "worker_scope_resource_exercise", NestedResolverConsumers = 3,
-            GraphSha256 = verified.DependencyGraphSha256, Meaning = "Fresh worker lease and scope replay after Start disposal; no backtest or custom economic driver." }));
+        var provider = await MeasureAsync("diagnostic_package_open_and_verify", () => Task.FromResult(
+            HistoricalDiagnosticNewsProvider.LoadVerified(root, diagnostic.Path, diagnostic.Sha256)));
+        Assert.NotNull(provider.CompanyAssessments);
+        Assert.NotEmpty(provider.Dependencies);
     }
 
     /// <summary>Calls the CLI's actual private bounded report methods without introducing a second report implementation.</summary>

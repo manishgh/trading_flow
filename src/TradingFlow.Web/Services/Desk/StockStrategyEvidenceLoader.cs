@@ -16,7 +16,7 @@ using TradingFlow.Engine.Strategies;
 namespace TradingFlow.Web.Services.Desk;
 
 public sealed record StockStrategyEvidence(TickerMarketState? Market, IReadOnlyList<CatalystEvent> News,
-    StrategyEligibilityEvidence? Regime, DrawdownDecisionContext? DrawdownContext, string? Missing,
+    StrategyEligibilityEvidence? Regime, string? Missing,
     CatalystQueryResult? NewsCoverage = null, IReadOnlyList<OhlcvBar>? RegimeBars = null,
     // Nasdaq home-market rule: the stock's listing exchange (broker asset record) and the home-market fund's bars (QQQ).
     IReadOnlyList<OhlcvBar>? HomeMarketBars = null, string? ListingExchange = null, AssetTradingEligibility? Eligibility = null)
@@ -104,10 +104,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
                     lookup.Eligibility, lookup.LookupFailed, adjustment);
                 missing ??= regimeMissing;
                 var query = news.GetValueOrDefault(symbol);
-                var context = state is null ? null : await StrategyDecisionRequestAssembler.ResolveDrawdownContextAsync(
-                    FrozenManifestDecisionContextProvider.FromConfig(profile.Engine), symbol, asOf,
-                    state.BarsByTimeframe, "diagnostic_replay", deadline.Token);
-                result[symbol] = new(state, query?.Events ?? [], regime, context, missing,
+                result[symbol] = new(state, query?.Events ?? [], regime, missing,
                     query, strategy.Regime is { IsActive: true } rule ? benchmarks.GetValueOrDefault(rule.BenchmarkSymbol) : null,
                     strategy.Regime is { UsesNasdaqHomeMarket: true } home ? benchmarks.GetValueOrDefault(home.NasdaqListingBenchmark!) : null, listing, lookup.Eligibility) { SplitDays = splits.GetValueOrDefault(symbol) ?? [] };
             }

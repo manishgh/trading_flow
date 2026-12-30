@@ -57,7 +57,7 @@ public sealed class SwingCausalityAndMethodTests
     }
 
     [Fact]
-    public void ConnorsSma5Exit_IsStrict_AndDoesNotUseEma5()
+    public void Sma5Exit_IsStrict_AndDoesNotUseEma5()
     {
         var strategy=Read("daily-dip.yaml");
         var snapshot=new IndicatorEngine().Compute(Enumerable.Range(1,30).Select(i=>Bar("2026-06-01T04:00:00Z",i) with {

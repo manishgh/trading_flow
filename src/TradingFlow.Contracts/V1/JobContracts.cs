@@ -16,7 +16,8 @@ public sealed record StartBacktestRequest(
     string IdempotencyKey,
     string? ConfigurationKey = null,
     string? ConfigurationSha256 = null,
-    DecisionContextEvidenceReference? DecisionContextEvidence = null,
+    // Always empty: the frozen news files it named were read only by removed strategies. It stays because saved requests are compared by checksum.
+    System.Text.Json.JsonElement? DecisionContextEvidence = null,
     string? ExecutionReplayPolicyId = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     BacktestEligibilityRules? Eligibility = null,
@@ -63,8 +64,7 @@ public sealed record RunJobResponse(
     string? ResultReference,
     JobFailureResponse? Failure,
     BacktestCohortExecution? Cohort = null,
-    PreparedMarketDataSummaryResponse? PreparedMarketData = null,
-    DecisionContextEvidenceSummary? EvidenceSummary = null);
+    PreparedMarketDataSummaryResponse? PreparedMarketData = null);
 
 public sealed record JobFailureResponse(
     string Code,
@@ -75,8 +75,7 @@ public sealed record JobFailureResponse(
 public sealed record RunJobDetailsResponse(RunJobResponse Job, IReadOnlyList<string> Events, RunResultSummary? Result,
     IReadOnlyList<RunStrategyProgress> Strategies, IReadOnlyList<MonthlyRunResult>? MonthlyResults = null,
     string? MonthlyUnavailableReason = null, PreparedMarketDataSummaryResponse? PreparedMarketData = null,
-    RunPortfolioStateResponse? PortfolioState = null, IReadOnlyList<RunHistoryEligibility>? HistoryEligibility = null,
-    DecisionContextEvidenceSummary? EvidenceSummary = null);
+    RunPortfolioStateResponse? PortfolioState = null, IReadOnlyList<RunHistoryEligibility>? HistoryEligibility = null);
 
 /// <summary>The actual terminal book; reservations remain separate from cash and marked holdings.</summary>
 public sealed record RunPortfolioStateResponse(string ValuationBasis, DateTimeOffset CutoffUtc,

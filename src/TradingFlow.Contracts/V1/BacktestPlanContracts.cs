@@ -81,7 +81,8 @@ public sealed record BacktestPlanResponse(long PlanId, DateTimeOffset SavedAtUtc
     StartBacktestRequest Run, IReadOnlyList<BacktestCohort> Cohorts, int ExecutionCount,
     int MaximumAcceptedExecutions, string MembershipDescription, UniversePreviewResponse Source,
     string ConfigurationSha256, IReadOnlyList<string>? ExcludedSymbols = null,
-    DecisionContextEvidenceSummary? EvidenceSummary = null,
+    // Always empty in new plans; it stays because saved plans are compared by checksum.
+    System.Text.Json.JsonElement? EvidenceSummary = null,
     BacktestResolvedSettingsResponse? ResolvedSettings = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     string? GroupOrder = null,

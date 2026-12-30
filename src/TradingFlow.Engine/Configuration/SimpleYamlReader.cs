@@ -169,8 +169,6 @@ public sealed class SimpleYamlReader
                 Sma200RisingLookbackBars: OptionalInt(map, "entry_rules.sma200_rising_lookback_bars", 0),
                 MinBreakoutVolumeVs50DayAverage: OptionalDecimal(map, "entry_rules.min_breakout_volume_vs_50_day_average"),
                 RequireOrderedReclaimPullback: OptionalBool(map, "entry_rules.require_ordered_reclaim_pullback", false),
-                DrawdownQualification: ReadDrawdownQualification(map),
-                HistoricalNewsDiagnostic: ReadHistoricalNewsDiagnostic(map),
                 OpeningRangeBreakout: ReadOpeningRangeBreakout(map),
                 BollingerSqueezeLookbackBars: OptionalInt(map, "entry_rules.bollinger_squeeze_lookback_bars", 0),
                 MaxBollingerWidthPercentile: OptionalDecimal(map, "entry_rules.max_bollinger_width_percentile"),
@@ -425,6 +423,17 @@ public sealed class SimpleYamlReader
         return "flush_low";
     }
 
+    /// <summary>
+    /// Refuses to start a run whose settings name the frozen news files of removed strategies: those files are no longer read, so the
+    /// run would differ from what its settings say. Old settings can still be read, so that old results stay visible.
+    /// </summary>
+    public static void RequireNoRemovedNewsFiles(string path)
+    {
+        var named = ReadKeyValueMap(path).Keys.FirstOrDefault(key => key.StartsWith("engine.evidence_", StringComparison.OrdinalIgnoreCase));
+        if (named is not null)
+            throw new InvalidOperationException($"The run settings name '{named}': frozen news files that only removed strategies could read. Remove the engine.evidence_ lines or make new settings.");
+    }
+
     public BacktestRunConfig ReadBacktestRun(string path)
     {
         var runMap = ReadKeyValueMap(path);
@@ -450,10 +459,6 @@ public sealed class SimpleYamlReader
                 OptionalNullableString(runMap, "engine.execution_replay_policy_id")) {
                     AccountLossReplay = ReadBacktestAccountLossReplay(runMap),
                     Warmup = ReadWarmupResolution(runMap),
-                    EvidenceManifestPath = OptionalNullableString(runMap, "engine.evidence_manifest_path"),
-                    EvidenceResearchRoot = OptionalNullableString(runMap, "engine.evidence_research_root"),
-                    EvidenceManifestSha256 = OptionalNullableString(runMap, "engine.evidence_manifest_sha256"),
-                    EvidenceDependencyGraphSha256 = OptionalNullableString(runMap, "engine.evidence_dependency_graph_sha256"),
                     ExecutionSourceManifestPath = OptionalNullableString(runMap, "engine.execution_source_manifest_path"),
                     ExecutionSourceManifestSha256 = OptionalNullableString(runMap, "engine.execution_source_manifest_sha256") },
             new TimeWindowConfig(
@@ -933,15 +938,6 @@ public sealed class SimpleYamlReader
         }
     }
 
-    // Only reviewed presence/assessment treatments are supported; diagnostic timing has no editable YAML knobs.
-    private static string? ReadHistoricalNewsDiagnostic(IReadOnlyDictionary<string, List<string>> map)
-    {
-        var treatment = OptionalNullableString(map, "entry_rules.historical_news_diagnostic");
-        return treatment is null or HistoricalNewsDiagnosticPolicy.EvidenceChecked or HistoricalNewsDiagnosticPolicy.AvoidRecentCompanyNews ||
-            HistoricalCompanyNewsDiagnosticPolicy.IsTreatment(treatment)
-            ? treatment : throw new InvalidOperationException("Unsupported historical_news_diagnostic treatment.");
-    }
-
     // Thresholds of the removed VCP, anchored-VWAP bounce and swing-reclaim setups (and daily short setups) have no
     // evaluator rule any more. Reject them when the file is loaded; silently ignoring them would let a copied
     // config trade without the filter its author set. The parameter fields stay because kept configs list them at
@@ -1257,24 +1253,6 @@ public sealed class SimpleYamlReader
             map.ContainsKey(prefix + "target_step_r") ? RequireDecimal(map, prefix + "target_step_r") : 1m);
     }
 
-    private static DrawdownQualificationRules? ReadDrawdownQualification(IReadOnlyDictionary<string, List<string>> map)
-    {
-        const string prefix = "entry_rules.drawdown_qualification.";
-        if (!map.Keys.Any(key => key.StartsWith(prefix, StringComparison.Ordinal))) return null;
-        var rules = new DrawdownQualificationRules(
-            OptionalString(map, prefix + "mode", "observe"),
-            OptionalNullableString(map, prefix + "metric"),
-            OptionalDecimal(map, prefix + "min_value"), OptionalDecimal(map, prefix + "max_value"),
-            OptionalBool(map, prefix + "require_sector_context", false),
-            OptionalBool(map, prefix + "require_event_context", false),
-            OptionalInt(map, prefix + "minimum_matured_episodes", 0),
-            OptionalBool(map, prefix + "reject_adverse_events", false),
-            OptionalNullableInt(map, prefix + "event_lookback_days"),
-            OptionalNullableInt(map, prefix + "event_max_coverage_age_hours"));
-        rules.Validate();
-        return rules;
-    }
-
     private static string RequireString(IReadOnlyDictionary<string, List<string>> map, string key)
     {
         if (!TryGetScalar(map, key, out var value) || String.IsNullOrWhiteSpace(value))
@@ -1535,9 +1513,7 @@ public sealed class SimpleYamlReader
         private static readonly HashSet<string> KnownSectionKeys = new(StringComparer.OrdinalIgnoreCase)
         {
             "entry_rules",
-            "entry_rules.technical_factor",
             "entry_rules.opening_range_breakout",
-            "entry_rules.drawdown_qualification",
             "risk_guards",
             "risk_guards.per_ticker_daily",
             "confluence",

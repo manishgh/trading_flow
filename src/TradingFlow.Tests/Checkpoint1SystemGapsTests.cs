@@ -97,6 +97,40 @@ public sealed class Checkpoint1SystemGapsTests
     // 2.1 — CashReservePct Backtest Admission Capacity
     // -------------------------------------------------------------------------
 
+    // With both settings off the capacity stays the usual one; a sale at the same open frees its slot and marked value, a stop
+    // inside the bar does not; marked equity adds the gains of held positions at their last close.
+    [Fact]
+    public void AdmissionCapacity_IsUnchangedWhenOffAndCountsSwapsAndMarksWhenOn()
+    {
+        var open = new DateTimeOffset(2026, 8, 3, 4, 0, 0, TimeSpan.Zero);
+        ActiveBacktestExecution Held(string ticker, DateTimeOffset? exit, string? reason) =>
+            new(ticker, "s", "s", open.AddDays(-30), 100, 10_000m) { PlannedExitTimestamp = exit, PlannedExitReason = reason, LastClose = 110m };
+        var held = new[] { Held("A", null, null), Held("B", open, "max_hold"), Held("C", open, "stop_loss") };
+        var off = new PortfolioConfig(100_000m, 1m, 32.5m, 3, 0m, 0m, 1, true);
+
+        Assert.Equal(new AdmissionCapacity(3, 100_000m / 3, 70_000m, 100_000m),
+            BacktestRunner.MeasureAdmissionCapacity(off, 100_000m, held, open));
+        var on = off with { SameOpenExitsReleaseCapacity = true, SizeFromMarkedEquity = true };
+        // B is released, C is not. Marked equity adds 3 x 100 x (110 - 100). The 2.5% that three slots of 32.5% leave unused
+        // (2,575 of 103,000) stays in cash: 70,000 + 11,000 - 2,575.
+        Assert.Equal(new AdmissionCapacity(2, 103_000m / 3, 78_425m, 103_000m),
+            BacktestRunner.MeasureAdmissionCapacity(on, 100_000m, held, open));
+    }
+
+    // A Monday morning expects Friday as the last finished session; a day missing in the calendar is an error and no holiday.
+    [Fact]
+    public void ExpectedSessions_SkipTheWeekendAndRefuseAMissingCalendarDay()
+    {
+        var calendar = new Dictionary<DateOnly, MarketSessionSchedule>();
+        for (var day = new DateOnly(2026, 5, 1); day <= new DateOnly(2026, 6, 8); day = day.AddDays(1))
+            calendar[day] = day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? MarketSessionSchedule.Closed(day) : MarketSessionSchedule.RegularDay(day);
+        var monday = DateTimeOffset.Parse("2026-06-08T04:00:00Z", System.Globalization.CultureInfo.InvariantCulture);
+
+        Assert.Equal(new DateOnly(2026, 6, 5), TradingFlow.Engine.Strategies.ExchangeSessionCalendar.ExpectedCompletedSessions(calendar, monday, 21)[^1]);
+        calendar.Remove(new DateOnly(2026, 6, 7));
+        Assert.Throws<InvalidDataException>(() => TradingFlow.Engine.Strategies.ExchangeSessionCalendar.ExpectedCompletedSessions(calendar, monday, 21));
+    }
+
     [Fact]
     public void MeasureAdmissionCapacity_EnforcesCashReservePct_AndMaxWithSwapReserve()
     {

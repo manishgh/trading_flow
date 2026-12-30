@@ -85,18 +85,17 @@ public sealed class GuardedBacktestRetryTests
             null!, null!, null!, new(false, "unused", 0, 0), new(false, "unused", []), null!, [],
             new("ranked", [], 0, 0, 1, null, null, RankedMembership: new("screen.json", new string('d', 64))));
         var admission = new ResearchWorkerAdmission(DateTimeOffset.UtcNow);
-        var files = new DurableFileJobRequest(1, DateTimeOffset.UtcNow, []);
-        GuardedBacktestRetryChecks.RequireFrozenInputs(run, admission, files);
-        Assert.Throws<InvalidDataException>(() => GuardedBacktestRetryChecks.RequireFrozenInputs(run with { Provider = "alpaca" }, admission, files));
-        Assert.Throws<InvalidDataException>(() => GuardedBacktestRetryChecks.RequireFrozenInputs(run with { News = run.News with { Enabled = true } }, admission, files));
+        GuardedBacktestRetryChecks.RequireFrozenInputs(run, admission);
+        Assert.Throws<InvalidDataException>(() => GuardedBacktestRetryChecks.RequireFrozenInputs(run with { Provider = "alpaca" }, admission));
+        Assert.Throws<InvalidDataException>(() => GuardedBacktestRetryChecks.RequireFrozenInputs(run with { News = run.News with { Enabled = true } }, admission));
         Assert.Throws<InvalidDataException>(() => GuardedBacktestRetryChecks.RequireFrozenInputs(run with
         {
             Engine = run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.IntradayRthFiveMinuteV1 }
-        }, admission, files));
+        }, admission));
         Assert.Throws<InvalidDataException>(() => GuardedBacktestRetryChecks.RequireFrozenInputs(run with
         {
             Engine = run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthSipPortfolioV1 }
-        }, admission, files));
+        }, admission));
     }
 
     /// <summary>Builds a synthetic decision whose contents are never used to launch a process.</summary>

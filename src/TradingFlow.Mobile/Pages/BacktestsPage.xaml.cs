@@ -68,7 +68,6 @@ public partial class BacktestsPage : ContentPage
     {
         lastSeenSessionVersion = api.SessionVersion;
         pageLifetime?.Cancel(); refreshTimer.Stop(); catalog = null; pendingRequest = null;
-        EvidencePicker.ItemsSource = null; EvidenceChoiceLabel.Text = String.Empty;
         previewedRevision = null; SavePlanButton.IsEnabled = false;
         selectedStrategyPaths.Clear();
         jobs.Clear(); selectedJob = null; RenderSelectedJob();
@@ -101,7 +100,6 @@ public partial class BacktestsPage : ContentPage
             if (showBusy || catalog is null) {
             refreshingForm = true;
             var previousConfig = (ConfigPicker.SelectedItem as MobileRunConfigOption)?.Path;
-            var previousEvidence = (EvidencePicker.SelectedItem as EvidenceChoiceItem)?.Choice?.Reference;
             var loadedCatalog = await api.GetCatalogAsync(token);
             token.ThrowIfCancellationRequested();
             catalog = loadedCatalog;
@@ -127,7 +125,6 @@ public partial class BacktestsPage : ContentPage
 
             if (previousConfig is not null) SelectConfigByPath(previousConfig);
             RenderStrategyChoices();
-            RenderEvidenceChoices(previousEvidence);
             ApplyProfileSettings(false);
             var selectedPlanId = (SavedPlanPicker.SelectedItem as BacktestPlanResponse)?.PlanId;
             var savedPlans = await api.Workflow.BacktestPlansAsync(token);
@@ -220,7 +217,6 @@ public partial class BacktestsPage : ContentPage
                 var risk = RequireDecimal(RiskEntry.Text, "Account risk budget");
                 var notional = RequireDecimal(MaxPositionEntry.Text, "Maximum position notional");
                 var positions = RequireInt(MaxConcurrentEntry.Text, "Maximum open positions");
-                var evidence = SelectedEvidence();
                 var cache = CachePolicyPicker.SelectedItem?.ToString() == "refresh" ? "refresh" : "use_cache";
                 var horizons = strategies.Select(item => item.Horizon).Distinct(StringComparer.Ordinal).ToArray();
                 if (horizons.Length != 1)
@@ -232,7 +228,6 @@ public partial class BacktestsPage : ContentPage
                     strategies.Select(item => new StrategyReference(item.ArtifactStrategyId, item.SemanticVersion, item.ContentSha256)).ToArray(),
                     window.Start, window.End, capital, risk, notional, positions,
                     cache, "full", Guid.NewGuid().ToString("N"), config.FileName,
-                    DecisionContextEvidence: evidence,
                     ExecutionReplayPolicyId: (ExecutionReplayPicker.SelectedItem as BacktestExecutionReplayChoice)?.PolicyId is { Length: > 0 } policy ? policy : null);
             }
             var manual = ParseManualCohorts(ManualCohortsEditor.Text);
@@ -430,57 +425,6 @@ public partial class BacktestsPage : ContentPage
         return text;
     }
 
-    /// <summary>Refreshes approved choices, preserving only an exact ID/hash from the same active connection.</summary>
-    private void RenderEvidenceChoices(DecisionContextEvidenceReference? previous)
-    {
-        var choices = new[] { new EvidenceChoiceItem(null) }.Concat(
-            (catalog?.EvidenceChoices ?? []).Select(choice => new EvidenceChoiceItem(choice))).ToList();
-        EvidencePicker.ItemsSource = choices;
-        var retained = choices.FirstOrDefault(item => item.Choice is { Available: true } choice &&
-            choice.Reference == previous && previous is not null);
-        EvidencePicker.SelectedItem = retained ?? choices[0];
-        if (previous is not null && retained is null) {
-            pendingRequest = null; formRevision++; previewedRevision = null; SavePlanButton.IsEnabled = false;
-        }
-        ShowEvidenceChoice();
-    }
-
-    /// <summary>Invalidates the next plan on selection edits while leaving saved plans immutable.</summary>
-    private void OnEvidenceChanged(object? sender, EventArgs e)
-    {
-        ShowEvidenceChoice();
-        SaveFormState();
-    }
-
-    /// <summary>Shows unavailable reasons and frozen summary fields without interpreting their economic meaning.</summary>
-    private void ShowEvidenceChoice()
-    {
-        var choice = (EvidencePicker.SelectedItem as EvidenceChoiceItem)?.Choice;
-        var reason = choice?.UnavailableReason ?? String.Join("\n", (catalog?.EvidenceChoices ?? [])
-            .Where(item => !item.Available).Select(item => $"{item.Name}: {item.UnavailableReason}"));
-        EvidenceChoiceLabel.Text = String.Join("\n", new[] { reason }
-            .Concat(DecisionContextEvidencePresentation.Lines(choice?.Summary)).Where(line => !String.IsNullOrWhiteSpace(line)));
-        if (String.IsNullOrWhiteSpace(EvidenceChoiceLabel.Text) && (catalog?.EvidenceChoices?.Count ?? 0) == 0)
-            EvidenceChoiceLabel.Text = "No approved decision-context evidence is available.";
-    }
-
-    /// <summary>Rejects unavailable choices before sending only their immutable server reference.</summary>
-    private DecisionContextEvidenceReference? SelectedEvidence()
-    {
-        var choice = (EvidencePicker.SelectedItem as EvidenceChoiceItem)?.Choice;
-        if (choice is null) return null;
-        if (!choice.Available || choice.Reference is null)
-            throw new InvalidOperationException(choice.UnavailableReason ?? "This evidence choice is unavailable. Refresh the choices.");
-        return choice.Reference;
-    }
-
-    private sealed record EvidenceChoiceItem(DecisionContextEvidenceChoice? Choice)
-    {
-        /// <summary>Keeps unavailable evidence visible with the server's descriptive reason.</summary>
-        public override string ToString() => Choice is null ? "No evidence selected" : Choice.Name +
-            (Choice.Available ? String.Empty : $" · Unavailable: {Choice.UnavailableReason}");
-    }
-
     /// <summary>Restores an explicit stored picker value only when it is still available.</summary>
     private static void SelectByValue(Picker picker, string value)
     {
@@ -527,7 +471,7 @@ public partial class BacktestsPage : ContentPage
         var detail = await api.GetBacktestJobAsync(id, token);
         if (!token.IsCancellationRequested && selectedJob?.JobId == id) selectedJob = detail ?? selectedJob;
     }
-    /// <summary>Displays server monthly/terminal facts, preparation failures, committed candles and frozen context evidence.</summary>
+    /// <summary>Displays server monthly/terminal facts, preparation failures, and committed candles.</summary>
     private void RenderSelectedJob()
     {
         DetailCard.IsVisible = selectedJob is not null;
@@ -535,8 +479,6 @@ public partial class BacktestsPage : ContentPage
         StrategyGroupsStack.Clear();
         PreparedDataLabel.Text = String.Empty;
         PreparedDataLabel.IsVisible = false;
-        EvidenceDetailLabel.Text = String.Empty;
-        EvidenceDetailLabel.IsVisible = false;
         if (selectedJob is null)
         {
             return;
@@ -564,8 +506,6 @@ public partial class BacktestsPage : ContentPage
             PreparedDataLabel.IsVisible = true;
         }
         ResultLabel.Text = selectedJob.ResultSummary;
-        EvidenceDetailLabel.Text = String.Join("\n", DecisionContextEvidencePresentation.Lines(selectedJob.EvidenceSummary));
-        EvidenceDetailLabel.IsVisible = selectedJob.EvidenceSummary is not null;
         if (!String.IsNullOrWhiteSpace(selectedJob.MonthlyUnavailableReason))
             ResultLabel.Text += "\n" + selectedJob.MonthlyUnavailableReason;
         RenderPortfolioState(selectedJob.PortfolioState);
@@ -702,7 +642,7 @@ public partial class BacktestsPage : ContentPage
         }
     }
 
-    /// <summary>Displays frozen membership, recipe lineage, resolved costs and evidence before save and after reopen.</summary>
+    /// <summary>Displays frozen membership, recipe lineage, and resolved costs before save and after reopen.</summary>
     private void ShowPlan(BacktestPlanResponse plan)
     {
         PlanSummaryLabel.Text = $"{plan.Run.RunName} · {plan.Cohorts.Count} groups · {plan.Run.Strategies.Count} strategies\n{plan.ExecutionCount} independent research portfolios";
@@ -713,10 +653,6 @@ public partial class BacktestsPage : ContentPage
             "\nStrategies: " + String.Join("; ", plan.Run.Strategies.Select(strategy => $"{strategy.StrategyId} {strategy.SemanticVersion} ({strategy.ContentSha256})")) +
             "\n" + plan.MembershipDescription;
         PlanPreviewLabel.Text += "\n" + String.Join("\n", BacktestSettingsPresentation.Lines(plan.ResolvedSettings));
-        var evidence = DecisionContextEvidencePresentation.Lines(plan.EvidenceSummary);
-        if (evidence.Count > 0) PlanPreviewLabel.Text += "\n" + String.Join("\n", evidence);
-        else if (plan.Run.DecisionContextEvidence is { } reference)
-            PlanPreviewLabel.Text += $"\nEvidence: {reference.Id} · Manifest SHA-256: {reference.ManifestSha256}. Summary unavailable.";
     }
 
     /// <summary>Reads operator rows into shared contracts; the server verifies source membership.</summary>

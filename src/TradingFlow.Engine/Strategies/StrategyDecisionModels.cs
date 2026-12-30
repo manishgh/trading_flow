@@ -81,8 +81,6 @@ public sealed record StrategyDecisionRequest(
     ImmutableDictionary<string, ImmutableArray<IndicatorSnapshot>> SnapshotsByTimeframe,
     ImmutableArray<StrategyCatalystSnapshot> Catalysts,
     DateTimeOffset AsOfUtc,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DrawdownDecisionContext? DrawdownContext = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HistoricalNewsPresenceContext? HistoricalNewsPresence = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] StrategySelectionMode? SelectionMode = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IntradayBreakoutContext? PreviousSessionContext = null,
     // Point-in-time upcoming earnings proximity resolved before kernel evaluation; omitted when null to preserve existing hashes.
@@ -147,8 +145,7 @@ public sealed record StrategyDecisionResult(
     StrategyOrderPlan? OrderPlan,
     string? NoEntryReason,
     string SemanticDecisionSha256,
-    string CanonicalDecisionJson,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DrawdownQualificationAudit? DrawdownQualification = null)
+    string CanonicalDecisionJson)
 {
     public bool IsTriggered => State == StrategyCandidateState.Triggered;
 }

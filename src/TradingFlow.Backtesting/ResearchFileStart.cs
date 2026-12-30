@@ -75,7 +75,7 @@ public static class ResearchFileStart
             new[] { catalog.DailyDatasetId, catalog.ExchangeSessionsDatasetId, catalog.CorporateActionsDatasetId, catalog.SecurityMasterDatasetId,
                     "screen-membership:" + catalog.RankedListSha256, run.Universe?.RankedMembership?.ManifestSha256,
                     fredVixDataset,
-                    run.Engine.ExecutionSourceManifestSha256, run.Engine.EvidenceDependencyGraphSha256 }
+                    run.Engine.ExecutionSourceManifestSha256 }
                 .Where(value => value is not null).Select(value => value!)
                 .Concat(catalog.FiveMinuteDatasetIds).Concat(catalog.OneMinuteDatasetIds).Concat(catalog.HourlyDatasetIds ?? [])
                 .Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
@@ -112,7 +112,7 @@ public static class ResearchFileStart
             },
             partitions, objective ?? "completed_executions",
             ["Any missing required evidence or incomplete execution", "Investment success policy awaits explicit approval."],
-            catalog is not null && partitionFrozen && run.Engine.ExecutionSourceManifestPath is null && run.Engine.EvidenceManifestPath is null);
+            catalog is not null && partitionFrozen && run.Engine.ExecutionSourceManifestPath is null);
         return ApplyRetrospectiveSubset(variant, run.Universe?.RetrospectiveSubset);
     }
 

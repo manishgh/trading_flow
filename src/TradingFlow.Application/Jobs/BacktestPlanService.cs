@@ -40,7 +40,6 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
         if (count > limits.Backtest)
             throw new InvalidOperationException($"This plan needs {count} executions; the configured backtest queue budget is {limits.Backtest}. Change the resource budget or reduce this plan.");
         var configurationHash = await configuration.GetBacktestConfigurationHashAsync(request.Run.ConfigurationKey, token);
-        var evidence = await configuration.GetDecisionContextEvidenceAsync(request.Run, token);
         var settings = await configuration.GetBacktestResolvedSettingsAsync(request.Run, token);
         if (settings is not null && settings.Horizon != source.Horizon)
             throw new InvalidOperationException("The source preview horizon differs from the selected strategy. Preview the stock source again for this strategy.");
@@ -57,7 +56,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
                 : "Cohorts use the source stocks after explicit exclusions. The original source snapshot is retained; current wishlist/Finviz membership does not establish historical membership.";
         return new(0, clock.GetUtcNow(), request.Run with { ConfigurationSha256 = configurationHash }, cohorts, count, limits.Backtest,
             membershipDescription, source,
-            configurationHash, request.ExcludedSymbols, evidence, settings, groupOrder, groupOrder is null ? null : request.GroupSeed, screen?.Reference);
+            configurationHash, request.ExcludedSymbols, null, settings, groupOrder, groupOrder is null ? null : request.GroupSeed, screen?.Reference);
     }
 
     /// <summary>
@@ -115,6 +114,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
         SaveRetrospectiveSubsetPlanRequest request, CancellationToken token = default)
     {
         var source = await GetAsync(sourcePlanId, token) ?? throw new InvalidOperationException("Original saved plan not found.");
+        RunWorkflowService.RequireNoRemovedNewsFiles(source.Run);
         if (EvidenceCanonicalJson.ComputeSha256(source) != request.SourcePlanSha256 || source.ResearchScreen is null ||
             source.Run.RetrospectiveSubset is not null || String.IsNullOrWhiteSpace(request.RunName) || request.RunName.Length > 100)
             throw new InvalidDataException("A diagnostic subset requires the exact original screen plan and a new bounded run name.");
@@ -174,6 +174,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
             throw new InvalidOperationException("A supported contract and a retry key of at most 100 characters are required.");
         request = request with { IdempotencyKey = request.IdempotencyKey.Trim() };
         var plan = await GetAsync(id, token) ?? throw new InvalidOperationException("Saved backtest plan not found.");
+        RunWorkflowService.RequireNoRemovedNewsFiles(plan.Run);
         if (plan.ExecutionCount > limits.Backtest)
             throw new InvalidOperationException("The complete plan exceeds the current backtest queue budget.");
         await RequireSavedScreenBeforeRegistrationAsync(plan, token);
@@ -184,11 +185,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
             var accepted = await workflow.Research.AdmitAsync(start, limits.Backtest, async (_, ct) =>
             {
                 await RequireUnchangedResearchScreenAsync(plan, ct);
-                using var scope = await configuration.OpenEvidenceVerificationScopeAsync(plan.Run, ct);
-                var evidence = await configuration.GetDecisionContextEvidenceAsync(plan.Run, ct, scope);
-                if (plan.EvidenceSummary?.DependencyGraphSha256 != evidence?.DependencyGraphSha256)
-                    throw new InvalidDataException("Decision-context dependencies differ from the saved plan. Review and save a new plan before starting.");
-                await PrepareExecutionsAsync(plan, request.IdempotencyKey, attempts, ct, scope);
+                await PrepareExecutionsAsync(plan, request.IdempotencyKey, attempts, ct);
                 var comparisonId = "comparison-" + ResearchStartIdentity.HashText($"{plan.PlanId}:{request.IdempotencyKey}");
                 await workflow.AttachPreparedComparisonAsync(comparisonId, attempts, plan.Run.TestWindowEndUtc, ct);
                 if (request.GuardedWorkerRequired)
@@ -218,8 +215,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
     }
 
     /// <summary>Prepares each exact strategy/group independently and records completed attempts for cleanup if a later group fails.</summary>
-    private async Task PrepareExecutionsAsync(BacktestPlanResponse plan, string startKey, List<PersistedJob> attempts, CancellationToken token,
-        IWorkflowEvidenceVerificationScope? evidenceScope)
+    private async Task PrepareExecutionsAsync(BacktestPlanResponse plan, string startKey, List<PersistedJob> attempts, CancellationToken token)
     {
         foreach (var cohort in plan.Cohorts)
         foreach (var strategy in plan.Run.Strategies)
@@ -228,7 +224,7 @@ public sealed class BacktestPlanService(IApplicationEventRepository events, IUni
             var run = plan.Run with { Strategies = [strategy], StartingCapital = cohort.StartingCapital, ConfigurationSha256 = plan.ConfigurationSha256,
                 RunName = $"{plan.Run.RunName[..Math.Min(plan.Run.RunName.Length, 65)]}_{key[..20]}", IdempotencyKey = key };
             attempts.Add(await workflow.PrepareCohortAsync(run,
-                new(plan.PlanId, cohort.Name, cohort.Symbols, cohort.StartingCapital, strategy), plan.Source, token, evidenceScope));
+                new(plan.PlanId, cohort.Name, cohort.Symbols, cohort.StartingCapital, strategy), plan.Source, token));
         }
     }
 

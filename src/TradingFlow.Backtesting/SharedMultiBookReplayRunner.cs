@@ -284,7 +284,6 @@ public sealed class SharedMultiBookReplayRunner(
             artifactWriter,
             logger,
             marketDataProviderFactory: null,
-            decisionContextProvider: null,
             opportunityObserver: null,
             eventPortfolioReplay: null,
             dataProviders: dataProviders,

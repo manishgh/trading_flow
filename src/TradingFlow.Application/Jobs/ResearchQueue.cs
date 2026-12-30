@@ -128,7 +128,7 @@ public sealed class ResearchQueue(IResearchStartRegistry registry, IDurableJobRe
             },
             [new("development", run.TestWindowStartUtc.ToUniversalTime(), run.TestWindowEndUtc.ToUniversalTime(), TimeSpan.Zero)],
             "completed_executions", ["Any missing required evidence or incomplete execution", "Investment success policy awaits explicit approval."],
-            screen is not null && settings is not null && run.DecisionContextEvidence is null);
+            screen is not null && settings is not null);
         if (run.RetrospectiveSubset is not { } subset) return variant;
         if (screen is null) throw new InvalidDataException("A retrospective subset must retain the original frozen screen.");
         var formulas = variant.Formulas.ToDictionary();

@@ -374,13 +374,6 @@
                 }
             </section>
         }
-        @if (job is not null)
-        {
-            <section class="lab-panel" data-job-evidence="@job.JobId" hidden style="overflow-wrap:anywhere">
-                <h2 class="section-heading">Decision-context evidence</h2>
-                <div data-job-evidence-summary></div>
-            </section>
-        }
         @if (result?.AccountLossReplay is { } loss)
         {
             <section class="lab-panel">

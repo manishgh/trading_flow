@@ -23,8 +23,7 @@ public sealed partial class BacktestJobService
         var book = prepared.Books.SingleOrDefault(value => value.BookId == job.Id.ToString("N"))
             ?? throw new InvalidDataException($"The prepared snapshot request does not admit backtest {job.Id:N}.");
         var run = yamlReader.ReadBacktestRun(job.ConfigPath);
-        using var scope = WorkflowEvidenceVerificationScope.Open(this, run.Engine);
-        files.EnsureContains(ResolveInputs(job.ConfigPath, run, scope));
+        files.EnsureContains(BacktestRunInputFiles.Resolve(job.ConfigPath, run));
         var strategies = run.Strategies.Select(path =>
             strategyValidator.ReadAndAuthorizeRuntimeArtifact(path, StrategySelectionMode.Backtest)).ToArray();
         if (strategies.Length == 0 || book.Strategies is null ||

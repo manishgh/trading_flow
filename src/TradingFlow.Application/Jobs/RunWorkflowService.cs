@@ -12,27 +12,17 @@ using TradingFlow.Domain.Strategies;
 
 namespace TradingFlow.Application.Jobs;
 
-/// <summary>Opaque operation lifetime only; the Web owner retains the provider and read leases.</summary>
-public interface IWorkflowEvidenceVerificationScope : IDisposable { }
-
 public interface IWorkflowRunConfiguration
 {
     /// <summary>Resolves the strategy/profile execution choice before it is frozen in a saved command.</summary>
     Task<StartBacktestRequest> NormalizeBacktestRequestAsync(StartBacktestRequest request, CancellationToken token) => Task.FromResult(request);
-    /// <summary>Opens a fresh server-owned verification lifetime for one backtest operation, where assessment reuse applies.</summary>
-    Task<IWorkflowEvidenceVerificationScope?> OpenEvidenceVerificationScopeAsync(StartBacktestRequest request, CancellationToken token);
     /// <summary>Identifies the current base profile so saved research cannot silently change execution settings.</summary>
     Task<string> GetBacktestConfigurationHashAsync(string? configurationKey, CancellationToken token);
     /// <summary>Freezes public cost and execution-policy facts for review and later saved-plan display.</summary>
     Task<BacktestResolvedSettingsResponse?> GetBacktestResolvedSettingsAsync(StartBacktestRequest request, CancellationToken token);
-    /// <summary>Resolves the optional server evidence identity before saving or admitting research.</summary>
-    Task<DecisionContextEvidenceSummary?> GetDecisionContextEvidenceAsync(StartBacktestRequest request, CancellationToken token,
-        IWorkflowEvidenceVerificationScope? evidenceScope = null);
     /// <summary>Rechecks the parsed dependency graph while its exact captured bytes are held open for admission.</summary>
-    Task ValidateCapturedBacktestInputsAsync(string configPath, IReadOnlyList<string> files, CancellationToken token,
-        IWorkflowEvidenceVerificationScope? evidenceScope = null);
-    Task<IReadOnlyList<string>> WriteAsync(StartBacktestRequest request, UniversePreviewResponse universe, string uniqueName, CancellationToken token,
-        IWorkflowEvidenceVerificationScope? evidenceScope = null);
+    Task ValidateCapturedBacktestInputsAsync(string configPath, IReadOnlyList<string> files, CancellationToken token);
+    Task<IReadOnlyList<string>> WriteAsync(StartBacktestRequest request, UniversePreviewResponse universe, string uniqueName, CancellationToken token);
     Task<IReadOnlyList<string>> WriteAsync(StartPaperRunRequest request, UniversePreviewResponse universe, string uniqueName, CancellationToken token);
     /// <summary>Freezes comparison-wide effective source requirements without collecting provider data or rewriting child inputs.</summary>
     Task<TradingFlow.Domain.Backtesting.PreparedMarketDataRequestReference?> WritePreparedComparisonRequestAsync(
@@ -92,12 +82,9 @@ public sealed partial class RunWorkflowService(
         {
             var queued = await research.AdmitAsync(start, limits.Backtest, async (_, ct) =>
             {
-                using var scope = await configuration.OpenEvidenceVerificationScopeAsync(request, ct);
-                var evidence = await configuration.GetDecisionContextEvidenceAsync(request, ct, scope);
                 staged = await PrepareCoreAsync("backtest", request.IdempotencyKey, request.RunName, request.UniverseSnapshotId,
                     request.Strategies, JsonSerializer.Serialize(request, Json),
-                    (universe, name) => configuration.WriteAsync(request, universe, name, ct, scope), ct,
-                    evidenceSummary: evidence, evidenceScope: scope);
+                    (universe, name) => configuration.WriteAsync(request, universe, name, ct), ct);
                 await AttachPreparedComparisonAsync("run-" + jobId.ToString("N"), [staged], request.TestWindowEndUtc, ct);
                 return [staged];
             }, token);
@@ -121,6 +108,14 @@ public sealed partial class RunWorkflowService(
             request.CachePolicy is not ("use_cache" or "cache_only" or "refresh") || request.Strategies is null || request.Strategies.Count == 0 ||
             request.Strategies.Any(item => item is null) || request.Strategies.Distinct().Count() != request.Strategies.Count)
             throw new InvalidOperationException("Select valid backtest dates, distinct strategies, positive portfolio limits, cache policy and full retention.");
+        RequireNoRemovedNewsFiles(request);
+    }
+
+    /// <summary>Refuses a request or an old saved plan that names the frozen news files of removed strategies, because nothing reads them any more.</summary>
+    internal static void RequireNoRemovedNewsFiles(StartBacktestRequest request)
+    {
+        if (request.DecisionContextEvidence is not null)
+            throw new InvalidOperationException("This request names frozen news files that only removed strategies could read. Save a new plan without them.");
     }
 
     /// <summary>Keeps technical starts tied to an explicit published screen or the saved dated rules before creating trials.</summary>
@@ -183,11 +178,9 @@ public sealed partial class RunWorkflowService(
     /// <summary>Enqueues one prepared execution using the same configured budget as cohort comparisons.</summary>
     private async Task<RunJobResponse> StartCoreAsync(string mode, string key, string name, Guid snapshotId,
         IReadOnlyList<StrategyReference> identities, string json, Func<UniversePreviewResponse, string, Task<IReadOnlyList<string>>> write,
-        CancellationToken token, DateTimeOffset? preparedCutoffUtc = null, DecisionContextEvidenceSummary? evidenceSummary = null,
-        IWorkflowEvidenceVerificationScope? evidenceScope = null, StartPaperRunRequest? paperRequest = null)
+        CancellationToken token, DateTimeOffset? preparedCutoffUtc = null, StartPaperRunRequest? paperRequest = null)
     {
-        var job = await PrepareCoreAsync(mode, key, name, snapshotId, identities, json, write, token,
-            evidenceSummary: evidenceSummary, evidenceScope: evidenceScope, paperRequest: paperRequest);
+        var job = await PrepareCoreAsync(mode, key, name, snapshotId, identities, json, write, token, paperRequest: paperRequest);
         try
         {
             var replay = await jobs.GetJobAsync(job.Id, token);
@@ -214,7 +207,6 @@ public sealed partial class RunWorkflowService(
     private async Task<PersistedJob> PrepareCoreAsync(string mode, string key, string name, Guid snapshotId,
         IReadOnlyList<StrategyReference> identities, string json, Func<UniversePreviewResponse, string, Task<IReadOnlyList<string>>> write,
         CancellationToken token, BacktestCohortExecution? cohort = null, UniversePreviewResponse? frozenResearchSource = null,
-        DecisionContextEvidenceSummary? evidenceSummary = null, IWorkflowEvidenceVerificationScope? evidenceScope = null,
         StartPaperRunRequest? paperRequest = null)
     {
         if (identities is null || identities.Count == 0 || identities.Any(item => item is null) ||
@@ -263,11 +255,11 @@ public sealed partial class RunWorkflowService(
             var review = kind == "paper" ? universe.PaperMembership : null;
             var provenance = new RunProvenance(mode, snapshotId, kind == "paper" ? id : null, identities,
                 review, review is not null ? universe.ContentSha256 : null);
-            captured = DurableFileJobRequest.Capture(files) with { Workflow = new(provenance, hash, cohort, evidenceSummary) };
+            captured = DurableFileJobRequest.Capture(files) with { Workflow = new(provenance, hash, cohort) };
             if (kind == "backtest")
             {
                 using var lease = captured.AcquireVerifiedReadLease();
-                await configuration.ValidateCapturedBacktestInputsAsync(files[0], files, token, evidenceScope);
+                await configuration.ValidateCapturedBacktestInputsAsync(files[0], files, token);
             }
         }
         catch
@@ -331,7 +323,7 @@ public sealed partial class RunWorkflowService(
             result = result with { EndingCapital = null, NetProfit = null, TotalReturnPct = null,
                 AverageDailyReturnPct = null, MaxDrawdownPct = null };
         return new(Project(job), events, result, groups, monthly, unavailable, ReadPreparedMarketData(root),
-            RunPortfolioStateProjection.Project(portfolio), RunPortfolioStateProjection.ProjectEligibility(eligibility), Project(job).EvidenceSummary);
+            RunPortfolioStateProjection.Project(portfolio), RunPortfolioStateProjection.ProjectEligibility(eligibility));
     }
     public async Task<RunJobResponse?> GetAsync(Guid id, CancellationToken token = default) =>
         await jobs.GetJobAsync(id, token) is { } job ? Project(job) : null;
@@ -365,13 +357,11 @@ public sealed partial class RunWorkflowService(
     {
         RunProvenance? provenance = null;
         BacktestCohortExecution? cohort = null;
-        DecisionContextEvidenceSummary? evidenceSummary = null;
         try
         {
             var context = DurableFileJobRequest.Deserialize(job.RequestJson).Workflow;
             provenance = context?.Provenance;
             cohort = context?.Cohort;
-            evidenceSummary = context?.EvidenceSummary;
         }
         catch (Exception exception) when (exception is JsonException or InvalidDataException) { }
         using var snapshot = JsonDocument.Parse(job.SnapshotJson ?? "{}");
@@ -383,7 +373,7 @@ public sealed partial class RunWorkflowService(
             job.FinishedAt, job.CancellationRequestedAtUtc, stage, Number("completedTickerCount"), Number("totalTickerCount"), 0,
             job.ResultReference is null ? null : $"/api/v1/workflow/jobs/{job.Id}/details",
             job.ErrorMessage is null ? null : new("run_failed", job.ErrorMessage, false, job.FinishedAt ?? job.CreatedAt), cohort,
-            ReadPreparedMarketData(root), evidenceSummary);
+            ReadPreparedMarketData(root));
     }
 
     /// <summary>Reads only the committed public summary from live or terminal snapshots; queued jobs have no selected hash yet.</summary>

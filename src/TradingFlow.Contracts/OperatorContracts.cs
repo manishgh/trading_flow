@@ -6,7 +6,6 @@ public sealed record MobileCatalogResponse(
     IReadOnlyList<MobileStrategyOption> Strategies,
     IReadOnlyList<MobileStrategyOption> PaperExperimentStrategies,
     IReadOnlyList<MobileStrategyOption> PaperShadowStrategies,
-    IReadOnlyList<TradingFlow.Contracts.V1.DecisionContextEvidenceChoice>? EvidenceChoices = null,
     IReadOnlyList<BacktestExecutionReplayChoice>? ExecutionReplayChoices = null);
 
 /// <summary>A server-supported research execution assumption; it does not authorize trading.</summary>

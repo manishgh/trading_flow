@@ -105,8 +105,7 @@ public sealed record StrategyAdmissionProfile(
     string ParserProfile,
     StrategyIndicatorProfile Indicators,
     string RiskPolicy,
-    string ExecutionTimingPolicy,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? HistoricalNewsDiagnosticPolicyId = null);
+    string ExecutionTimingPolicy);
 
 public static class StrategyAdmissionProfiles
 {
