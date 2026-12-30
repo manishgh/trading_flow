@@ -17,7 +17,6 @@ public sealed record UniverseRequest(
 public sealed class UniverseMembership
 {
     private readonly IReadOnlyDictionary<string, HashSet<DateOnly>> eligibleDaysByTicker;
-    private IReadOnlySet<DateOnly>? originalMemberDays;
 
     public UniverseMembership(IReadOnlyDictionary<string, HashSet<DateOnly>> eligibleDaysByTicker)
     {
@@ -28,7 +27,6 @@ public sealed class UniverseMembership
     public UniverseMembership RestrictTo(IReadOnlySet<string> symbols) => new(eligibleDaysByTicker
         .Where(pair => symbols.Contains(pair.Key)).ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase))
     {
-        originalMemberDays = originalMemberDays ?? eligibleDaysByTicker.Values.SelectMany(days => days).ToHashSet(),
         KnownFromNewYorkTime = KnownFromNewYorkTime,
         SessionRankings = SessionRankings.Select(session => session with
             { Members = session.Members.Where(member => symbols.Contains(member.Security.Symbol)).ToArray() }).ToArray()
@@ -38,12 +36,6 @@ public sealed class UniverseMembership
 
     public bool IsMember(string ticker, DateOnly day) =>
         eligibleDaysByTicker.TryGetValue(ticker, out var days) && days.Contains(day);
-
-    /// <summary>
-    /// True when the list names at least one stock on <paramref name="day"/>. A day it names nobody on lies outside the
-    /// list's (or the run's) sessions, so absence that day says nothing about a single stock.
-    /// </summary>
-    public bool NamesAnyStockOn(DateOnly day) => originalMemberDays?.Contains(day) ?? eligibleDaysByTicker.Values.Any(days => days.Contains(day));
 
     /// <summary>The days a ticker qualified on, in date order; empty when it never qualified. Used to publish the audit record.</summary>
     public IReadOnlyList<DateOnly> EligibleDays(string ticker) =>

@@ -49,8 +49,6 @@ public static class StrategyDecisionRequestAssembler
         DateTimeOffset discoveryWindowEndUtc,
         int requiredWarmupBars,
         Guid runId,
-        IReadOnlyList<OhlcvBar>? referenceBars = null,
-        IReadOnlyList<DateOnly>? expectedReferenceSessions = null,
         DrawdownDecisionContext? drawdownContext = null,
         HistoricalNewsPresenceContext? historicalNewsPresence = null,
         IntradayBreakoutContext? previousSessionContext = null,
@@ -75,7 +73,6 @@ public static class StrategyDecisionRequestAssembler
         {
             throw new ArgumentOutOfRangeException(nameof(maxCatalystLookback), "Catalyst lookback window cannot be negative.");
         }
-        requiredWarmupBars = Math.Max(requiredWarmupBars, runtimeStrategy.Definition.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0);
         // The squeeze ranks the previous bar's 20-session Bollinger width among its look-back widths: the earliest of those
         // widths needs 20 completed bars of its own, so look-back + 20 bars must exist before the setup can be judged.
         if (runtimeStrategy.Definition.EntryRules.BollingerSqueezeLookbackBars > 0)
@@ -219,10 +216,6 @@ public static class StrategyDecisionRequestAssembler
             snapshots.ToImmutable(),
             ResolveCatalystSnapshots(catalysts, latestBar.Timestamp.ToUniversalTime(), asOfUtc, maxCatalystLookback),
             asOfUtc,
-            runtimeStrategy.Definition.EntryRules.TechnicalFactor?.Metric == TechnicalFactorRules.RelativeRoc
-                ? CompletedReferenceBars(referenceBars ?? Array.Empty<OhlcvBar>(), asOfUtc) : null,
-            runtimeStrategy.Definition.EntryRules.TechnicalFactor?.Metric == TechnicalFactorRules.RelativeRoc
-                ? expectedReferenceSessions?.ToImmutableArray() : null,
             drawdownContext,
             historicalNewsPresence,
             runtimeStrategy.SelectionMode,
@@ -612,16 +605,6 @@ public static class StrategyDecisionRequestAssembler
             (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOfUtc)).OrderBy(bar => bar.Timestamp).ToImmutableArray();
         return await provider.ResolveAsync(new(symbol, RequireUtc(asOfUtc, nameof(asOfUtc)), completed, mode), cancellationToken);
     }
-
-    private static ImmutableArray<OhlcvBar> CompletedReferenceBars(IReadOnlyList<OhlcvBar> source, DateTimeOffset asOfUtc) =>
-        source.Where(bar => bar.Timestamp.AddDays(1) <= asOfUtc && (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOfUtc))
-            .GroupBy(bar => bar.Timestamp).OrderBy(group => group.Key).Select(group =>
-            {
-                var latestKnown = group.Max(bar => bar.KnownAtUtc ?? bar.Timestamp.AddDays(1));
-                var versions = group.Where(bar => (bar.KnownAtUtc ?? bar.Timestamp.AddDays(1)) == latestKnown).Distinct().ToArray();
-                if (versions.Length != 1) throw new InvalidDataException("Benchmark revision order is ambiguous.");
-                return versions[0];
-            }).ToImmutableArray();
 
     public static AuthorizedRuntimeStrategy CreateBacktestRuntimeStrategy(
         StrategyDefinition strategy,

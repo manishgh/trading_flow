@@ -312,7 +312,7 @@ public sealed partial class BacktestRunner
     {
         strategy.EntryRules.MinPriceVs52WeekLowPct is not null || strategy.EntryRules.MaxPriceVs52WeekHighPct is not null ? 252 : 0,
         strategy.EntryRules.Sma200RisingLookbackBars > 0 ? 200 + strategy.EntryRules.Sma200RisingLookbackBars : 0,
-        strategy.EntryRules.RequirePriceAboveSma200 || strategy.EntryRules.RequirePriceAboveSma200Daily || strategy.EntryRules.RequirePriceBelowSma200ForShort ? 200 : 0,
+        strategy.EntryRules.RequirePriceAboveSma200 || strategy.EntryRules.RequirePriceAboveSma200Daily ? 200 : 0,
         strategy.EntryRules.RequirePriceAboveSma50 ||
             strategy.EntryRules.RequirePullbackLowAboveSma50 ||
             strategy.EntryRules.RequireSma20AboveSma50 ||
@@ -331,7 +331,6 @@ public sealed partial class BacktestRunner
         strategy.EntryRules.OneilBase is { } oneil ? oneil.RequiredHistoryBars : 0,
         strategy.ExitRules.ExitOnCloseBelowSma50 ? 51 : 0,
         strategy.Confluence.Enabled ? strategy.Confluence.EmaPeriod : 0,
-        strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0,
         strategy.Execution.NextDayStopOrder is not null ? 100 : 0,
         20
     }.Max();
@@ -389,5 +388,30 @@ public sealed partial class BacktestRunner
             $"{strategy.StrategyId}:{eligibilityDay:yyyy-MM-dd}", decisionTime,
             regimeEvidenceJson);
         return (universe, regime);
+    }
+
+    /// <summary>
+    /// Refuses, before any data work, settings a run would otherwise ignore: the same-open swap and marked-equity settings
+    /// are applied only by the default daily replay's admission.
+    /// </summary>
+    private static void RequireSwapSettingsSupported(BacktestRunConfig run)
+    {
+        if ((run.Portfolio.SameOpenExitsReleaseCapacity || run.Portfolio.SizeFromMarkedEquity) && run.Engine.ExecutionReplayPolicyId is not null)
+            throw new InvalidOperationException(
+                "portfolio.same_open_exits_release_capacity and portfolio.size_from_marked_equity apply only to the default daily replay.");
+    }
+
+    /// <summary>
+    /// The session whose list membership governs a decision: the New York date of the decision time, moved to the calendar's
+    /// next trading session when that date is a weekend or holiday. A daily bar's decision time is the following midnight, so
+    /// a Friday close is judged on Monday's list (the session it fills in), not on a Saturday the list never contains. Without
+    /// an exchange calendar, or for a date the calendar does not cover, the date itself is used.
+    /// </summary>
+    private DateOnly EligibilitySession(DateTimeOffset decisionTime)
+    {
+        var day = ExchangeSessionCalendar.SessionDate(decisionTime);
+        return candidateSessionSchedules is { } calendar && calendar.TryGetValue(day, out var schedule) && !schedule.IsTradingDay
+            ? ExchangeSessionCalendar.NextTradingSession(calendar, day)
+            : day;
     }
 }

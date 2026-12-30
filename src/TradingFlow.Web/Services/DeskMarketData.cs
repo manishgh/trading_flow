@@ -454,7 +454,7 @@ public static class DeskMarketData
             IReadOnlyList<DateOnly> expected;
             try
             {
-                expected = TechnicalFactorCalculator.ExpectedCompletedSessions(schedules, now, requiredSessions);
+                expected = ExchangeSessionCalendar.ExpectedCompletedSessions(schedules, now, requiredSessions);
             }
             catch (InvalidDataException)
             {

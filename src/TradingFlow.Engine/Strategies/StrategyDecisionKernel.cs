@@ -31,7 +31,7 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
         ArgumentNullException.ThrowIfNull(request);
         if (request.Strategy.EntryRules.OpeningRangeBreakout is { } openingRules) openingRules.Validate(request.Strategy);
         else TechnicalExecutionEngine.RequireSupportedExitPolicy(request.Strategy);
-        var validatedFactor = ValidateRequest(request);
+        ValidateRequest(request);
         var drawdown = request.Strategy.Timeframe == "1d"
             ? DrawdownQualificationAnalyzer.Analyze(request.BarsByTimeframe[request.Strategy.Timeframe],
                 request.SnapshotsByTimeframe[request.Strategy.Timeframe],
@@ -244,13 +244,6 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             return Finish(failedState, noEntryReason: "outside_session_window");
         }
 
-        if (request.Strategy.EntryRules.DecisionSchedule is { } schedule &&
-            ScheduleRejection(schedule, latest.Timestamp, request.NextExchangeSessionDate, rules) is { } scheduleReason)
-        {
-            var failedState = FailAdmission(ref currentState, scheduleReason, asOfUtc, transitions);
-            return Finish(failedState, noEntryReason: scheduleReason);
-        }
-
         AddRule(rules, "qualification", "inside_session_window", true, "exchange_calendar", new
         {
             latest.Timestamp,
@@ -272,10 +265,7 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             setupBars,
             pointInTimeSnapshots[request.Strategy.Timeframe],
             setupSnapshots.Length - 1,
-            request.ReferenceBars?.ToArray(),
             request.AsOfUtc,
-            request.ReferenceSessionDates?.ToArray(),
-            validatedFactor,
             fiveMinuteBars,
             availableCatalystEvents,
             request.SessionSchedules,
@@ -523,26 +513,8 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
         return strategy.Execution.EnforceSecRule201 && isShort && NextDayStopOrderRules.IsShortSaleLimited(entryPrice, close) ? "next_day_order_below_short_sale_limit" : null;
     }
 
-    /// <summary>
-    /// Records whether the setup bar's session is on the entry decision schedule and returns the rejection reason when it is
-    /// not. The next trading session comes from the exchange calendar; without it the schedule cannot be judged, so the
-    /// decision fails with a data error rather than trading on an unknown day.
-    /// </summary>
-    private static string? ScheduleRejection(string schedule, DateTimeOffset setupBarStart, DateOnly? nextSession,
-        List<StrategyDecisionRule> rules)
-    {
-        var session = ExchangeSessionCalendar.SessionDate(setupBarStart);
-        if (nextSession is not { } next)
-            throw new InvalidDataException(
-                $"Entry decision schedule {schedule} needs the exchange calendar's next session after {session:yyyy-MM-dd}; it was not supplied.");
-        var onSchedule = DecisionSchedules.IsDecisionSession(schedule, session, next);
-        AddRule(rules, "qualification", onSchedule ? "on_decision_schedule" : "not_on_decision_schedule", onSchedule,
-            "exchange_calendar", new { schedule, session, nextSession = next });
-        return onSchedule ? null : "not_on_decision_schedule";
-    }
-
     // Verify immutable identity, policy/mode binding and aligned completed inputs before computing any strategy fields.
-    private static TechnicalFactorEvidence? ValidateRequest(StrategyDecisionRequest request)
+    private static void ValidateRequest(StrategyDecisionRequest request)
     {
         RequireUtc(request.AsOfUtc, nameof(request.AsOfUtc));
         HistoricalNewsPresenceEvaluation.ValidateBinding(request);
@@ -633,44 +605,10 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             if (request.Strategy.Timeframe != "1d")
                 throw new InvalidOperationException("Drawdown qualification requires completed native daily evidence.");
         }
-        if (request.Strategy.EntryRules.TechnicalFactor is { } factor)
-        {
-            factor.Validate();
-            if (request.AdmissionProfile.Indicators.DerivedIndicatorProfileVersion != "2.2.0" ||
-                request.Strategy.Timeframe != "1d" || request.Strategy.Session.IsContinuousMarket ||
-                request.Strategy.Session.ExchangeTimezone != "America/New_York" ||
-                !request.Strategy.Direction.Equals("long", StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Technical factors require the versioned 2.2.0 long native-daily profile.");
-        }
-        if (request.ReferenceBars is { } reference)
-        {
-            var referenceFactor = request.Strategy.EntryRules.TechnicalFactor;
-            if (referenceFactor?.Metric != TechnicalFactorRules.RelativeRoc)
-                throw new InvalidOperationException("Undeclared benchmark reference evidence.");
-            DateTimeOffset? previous = null;
-            foreach (var bar in reference)
-            {
-                if (bar.Ticker != referenceFactor.BenchmarkSymbol || bar.Timeframe != "1d" ||
-                    previous is { } prior && bar.Timestamp <= prior || bar.Timestamp.AddDays(1) > request.AsOfUtc ||
-                    bar.KnownAtUtc is { } known && known > request.AsOfUtc ||
-                    bar.DataFeed != request.Candidate.MarketState.Feed || bar.AdjustmentPolicy != request.Candidate.MarketState.AdjustmentPolicy)
-                    throw new InvalidOperationException("Benchmark evidence is duplicated, future-known or has mismatched provenance.");
-                previous = bar.Timestamp;
-            }
-        }
         foreach (var catalyst in request.Catalysts)
         {
             ValidateCatalyst(catalyst, request.Candidate.Identity.Symbol);
         }
-        if (request.Strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } requiredFactor &&
-            request.Candidate.MarketState.IsWarm && request.Candidate.Universe.IsEligible)
-        {
-            var setup = request.BarsByTimeframe[request.Strategy.Timeframe];
-            return TechnicalFactorCalculator.Analyze(requiredFactor, setup,
-                request.SnapshotsByTimeframe[request.Strategy.Timeframe], setup.Length - 1,
-                request.ReferenceBars?.ToArray(), request.AsOfUtc, request.ReferenceSessionDates?.ToArray());
-        }
-        return null;
     }
 
     /// <summary>

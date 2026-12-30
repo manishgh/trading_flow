@@ -24,7 +24,7 @@ internal static class FixedIntradayBreakoutBaseline
             strategy.Session.CloseBufferMinutes != 5 || strategy.Session.FridayCloseBufferMinutes != 5 ||
             strategy.Confluence.Enabled || strategy.Regime?.IsActive == true || HasCompetingEntryFilters(strategy.EntryRules) ||
             strategy.EntryRules.RequirePositiveNews || strategy.EntryRules.HistoricalNewsDiagnostic is not null ||
-            strategy.EntryRules.TechnicalFactor is not null || strategy.EntryRules.DrawdownQualification is not null ||
+            strategy.EntryRules.DrawdownQualification is not null ||
             strategy.Execution.EffectiveConfirmation.Enabled || strategy.ExitRules.InitialStopMode != initialStopMode ||
             strategy.ExitRules.ExitOnCloseAboveSma5 || strategy.ExitRules.ExitOnCloseBelowEma20 ||
             strategy.ExitRules.ExitOnCloseBelowVwap || strategy.ExitRules.ExitOnMacdHistogramNegative ||

@@ -229,7 +229,7 @@ public static class VixRegime
     /// <summary>
     /// Resolves the latest completed exchange trading day at <paramref name="decisionTime"/> using the authoritative session
     /// schedule (same completion boundary and calendar continuity check as
-    /// <see cref="TechnicalFactorCalculator.ExpectedCompletedSessions"/>). Returns false when the schedule has a gap or no
+    /// <see cref="ExchangeSessionCalendar.ExpectedCompletedSessions"/>). Returns false when the schedule has a gap or no
     /// completed trading day before <paramref name="decisionTime"/>.
     /// </summary>
     public static bool TryExpectedPreviousSession(
@@ -239,7 +239,7 @@ public static class VixRegime
     {
         try
         {
-            var sessions = TechnicalFactorCalculator.ExpectedCompletedSessions(schedules, decisionTime, 1);
+            var sessions = ExchangeSessionCalendar.ExpectedCompletedSessions(schedules, decisionTime, 1);
             expectedSession = sessions[0];
             return true;
         }

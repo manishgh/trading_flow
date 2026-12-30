@@ -77,15 +77,10 @@ public sealed record TradeSignal(
     // close back above the prior day's high. StretchLow feeds the swing-low stop.
     bool IsMeanReversionReclaim = false,
     decimal? ReversionStretchLow = null,
-    bool IsConnorsRsi2Oversold = false,
     decimal? CurrentRsi2 = null,
     decimal? SetupStructuralStopPrice = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsSma200Rising = false,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? BreakoutVolumeVs50DayAverage = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] TechnicalFactorEvidence? TechnicalFactor = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? CloseBelowSmaPct = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] bool IsConnorsRsi2Overbought = false,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? CloseAboveSmaPct = null,
     // Rank (0-1) of the previous session's Bollinger band width among the strategy's look-back widths; null when not requested.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? PriorBollingerWidthPercentile = null,
     // Strategy-owned 20-session ADR% and average dollar volume (populated when configured on EntryRules); omitted when null.

@@ -1267,7 +1267,7 @@ public sealed partial class BacktestRunner(
         // Only the removed same-day replay applied these two settings; the daily replays would silently ignore them.
         if (run.Portfolio.CommissionPerShare != 0m || run.Portfolio.MaxGrossExposurePct is not null)
             throw new InvalidOperationException("portfolio.commission_per_share and portfolio.max_gross_exposure_pct are not applied by the daily replays; remove them.");
-        RequireRotationSettingsSupported(run, strategies);
+        RequireSwapSettingsSupported(run);
         if (run.Engine.ExecutionReplayPolicyId is not null)
             foreach (var strategy in strategies)
                 ValidateFineExecutionPolicy(run, ResolveRuntimeStrategy(strategy), strategy);
@@ -1878,7 +1878,6 @@ public sealed partial class BacktestRunner(
         CancellationToken cancellationToken,
         BacktestDecisionClock.Participant? decisionClock = null)
     {
-        RequireScheduledRulesSupported(run, strategy);
         var candidates = new List<BacktestCandidateTrade>();
         var diagnostics = new StrategyCandidateDiagnostics(strategy.StrategyId, strategy.StrategyName);
         var indexedExecutionClocks = (executionBars as ICandleAvailabilitySeries)?.AvailabilityClocks;
@@ -1954,14 +1953,6 @@ public sealed partial class BacktestRunner(
                     continue;
                 }
 
-                if (strategy.EntryRules.DecisionSchedule is not null &&
-                    NextExitSession(snapshot.Timestamp, requireCalendar: false) is not null &&
-                    IsOffDecisionSchedule(strategy, snapshot))
-                {
-                    diagnostics.IncrementRejection("not_on_decision_schedule");
-                    continue;
-                }
-
                 diagnostics.EvaluatedBarCount++;
                 diagnostics.IncrementRejection(strategy.Execution.EntryWindow is not null
                     ? "entry_window_missed"
@@ -1983,12 +1974,6 @@ public sealed partial class BacktestRunner(
             if (signalAvailableTimestamp > evaluationEnd)
             {
                 diagnostics.IncrementRejection("entry_window_missed");
-                continue;
-            }
-
-            if (IsOffDecisionSchedule(strategy, snapshot))
-            {
-                diagnostics.IncrementRejection("not_on_decision_schedule");
                 continue;
             }
 
@@ -2058,12 +2043,6 @@ public sealed partial class BacktestRunner(
                     discoveryExpiry,
                     DecisionWarmupBars(run, strategy),
                     simulationRun.RunId,
-                    strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } factor &&
-                        factorReferenceBars.TryGetValue(factor.BenchmarkSymbol, out var reference) ? reference : null,
-                    strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } expectedFactor
-                        ? TechnicalFactorCalculator.ExpectedCompletedSessions(candidateSessionSchedules
-                            ?? throw new InvalidDataException("Relative strength requires an authoritative calendar."),
-                            decisionTime, expectedFactor.LookbackBars + 1) : null,
                     await StrategyDecisionRequestAssembler.ResolveDrawdownContextAsync(_decisionContextProvider,
                         snapshot.Ticker, decisionTime, barsByTimeframe, "backtest", cancellationToken),
                     strategy.EntryRules.HistoricalNewsDiagnostic is not null && _historicalNewsProvider is not null
@@ -2071,7 +2050,6 @@ public sealed partial class BacktestRunner(
                     sessionSchedules: candidateSessionSchedules,
                     maxBarsPerTimeframe: maxBarsPerTimeframe,
                     earningsContext: earningsContext);
-                request = WithNextExchangeSession(request, strategy);
                 var persistedDecision = await candidateDecisions.EvaluateAsync(
                     simulationRun,
                     request,

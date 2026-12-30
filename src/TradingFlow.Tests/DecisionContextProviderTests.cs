@@ -31,7 +31,7 @@ public sealed partial class DecisionContextProviderTests
         var strategy = seed.Strategy with {
             Timeframe = "1d", Confluence = seed.Strategy.Confluence with { Enabled = false },
             Execution = seed.Strategy.Execution with { Timeframe = "1d" },
-            EntryRules = seed.Strategy.EntryRules with { TechnicalFactor = null,
+            EntryRules = seed.Strategy.EntryRules with {
                 DrawdownQualification = new("gate", RequireSectorContext: true, RequireEventContext: true) }
         };
         var runtime = new AuthorizedRuntimeStrategy(seed.StrategyIdentity, StrategySelectionMode.Backtest,

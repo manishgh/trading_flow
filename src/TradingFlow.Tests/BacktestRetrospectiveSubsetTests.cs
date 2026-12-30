@@ -85,7 +85,6 @@ public sealed class RetrospectiveSubsetMembershipTests
         Assert.True(restricted.IsMember("A", day));
         Assert.False(restricted.IsMember("A", next));
         Assert.False(restricted.IsMember("B", day));
-        Assert.True(restricted.NamesAnyStockOn(next));
         Assert.Equal(2, Assert.Single(Assert.Single(restricted.SessionRankings).Members).Rank);
         Assert.False(restricted.IsMemberAt("A", new(2026, 10, 5, 13, 34, 59, TimeSpan.Zero)));
         Assert.True(restricted.IsMemberAt("A", new(2026, 10, 5, 13, 35, 0, TimeSpan.Zero)));

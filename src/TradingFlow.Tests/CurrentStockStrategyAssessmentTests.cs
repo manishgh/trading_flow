@@ -407,7 +407,7 @@ public sealed class CurrentStockStrategyAssessmentTests
             IReadOnlyList<OhlcvBar> Benchmark(string symbol, int count)
             {
                 var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
-                return TechnicalFactorCalculator.ExpectedCompletedSessions(calendar, clock.Now, count).Select((date, index) => {
+                return ExchangeSessionCalendar.ExpectedCompletedSessions(calendar, clock.Now, count).Select((date, index) => {
                     var local = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
                     var timestamp = new DateTimeOffset(local, zone.GetUtcOffset(local)).ToUniversalTime();
                     return new OhlcvBar(symbol, timestamp, "1d", 100 + index, 101 + index, 99 + index, 100 + index,
@@ -416,8 +416,6 @@ public sealed class CurrentStockStrategyAssessmentTests
             }
             var regime = strategy.Definition.Regime;
             var regimeBars = regime is { IsActive: true } ? Benchmark(regime.BenchmarkSymbol, regime.SmaPeriod) : null;
-            var factor = strategy.Definition.EntryRules.TechnicalFactor;
-            var referenceBars = factor is { Metric: TechnicalFactorRules.RelativeRoc } ? Benchmark(factor.BenchmarkSymbol, factor.LookbackBars + 1) : null;
             var query = StrategyCapabilityInspector.UsesNews(strategy.Definition) ? new CatalystQueryResult([], true, "Complete fixture window", 1,
                 clock.Now.AddHours(-(double)StrategyCapabilityInspector.RequiredNewsLookbackHours(strategy.Definition)), clock.Now) : null;
             var result = symbols.ToDictionary(symbol => symbol, symbol => new StockStrategyEvidence(new(symbol,
@@ -426,8 +424,7 @@ public sealed class CurrentStockStrategyAssessmentTests
                 required.ToDictionary(timeframe => timeframe, timeframe => (IReadOnlyList<IndicatorSnapshot>)original.SnapshotsByTimeframe["1d"]
                     .Select((item, index) => item with { Ticker = symbol, Timeframe = timeframe, Timestamp = Timestamp(timeframe, index) }).ToArray())), [],
                 new(regime is not { IsActive: true } || RegimeCalendarBuilder.IsRegimeOnAt(regimeBars!, regime.SmaPeriod, clock.Now),
-                    "fixture_proven_regime", "fixture", original.AsOfUtc, "{}"), referenceBars,
-                factor is { Metric: TechnicalFactorRules.RelativeRoc } ? TechnicalFactorCalculator.ExpectedCompletedSessions(calendar, clock.Now, factor.LookbackBars + 1) : null,
+                    "fixture_proven_regime", "fixture", original.AsOfUtc, "{}"),
                 null, Missing, query, regimeBars));
             return Task.FromResult(new StockStrategyEvidenceBatch(clock.Now, result, calendar));
         }

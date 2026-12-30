@@ -5,26 +5,6 @@ namespace TradingFlow.Tests;
 
 public sealed class BasicStrategyEvaluatorTests
 {
-    // Snapback stretch: the close must sit at least the configured percent below its SMA; missing evidence fails closed.
-    [Theory]
-    [InlineData(12.0, true)]
-    [InlineData(10.0, true)]
-    [InlineData(9.99, false)]
-    [InlineData(null, false)]
-    public void GetLongEntryRejection_CloseBelowSmaGate_RequiresTheConfiguredStretch(double? stretch, bool accepted)
-    {
-        var strategy = CreateStrategy("momentum") with
-        {
-            EntryRules = CreateEntryRules("momentum") with { MinCloseBelowSmaPct = 10m, CloseBelowSmaPeriod = 20 }
-        };
-        var signal = CreateSignal() with { CloseBelowSmaPct = (decimal?)stretch };
-
-        var rejection = new BasicStrategyEvaluator().GetLongEntryRejection(strategy, signal, 1m);
-
-        if (accepted) Assert.Null(rejection);
-        else Assert.StartsWith("close_not_far_enough_below_sma20", rejection);
-    }
-
     // Bollinger squeeze breakout: needs the 10-session high breakout and the previous session's band-width rank at or below the
     // maximum; a missing rank fails closed (design 2026-11-18 regime gate and Bollinger squeeze).
     [Theory]
@@ -46,19 +26,6 @@ public sealed class BasicStrategyEvaluatorTests
 
         if (accepted) Assert.Null(rejection);
         else Assert.StartsWith("setup_bollinger_squeeze_breakout_not_triggered (PriorWidthRank: ", rejection);
-    }
-
-    [Fact]
-    public void GetLongEntryRejection_Rsi2Setup_UsesDedicatedCompletedDailySignal()
-    {
-        var signal = CreateSignal() with { IsConnorsRsi2Oversold = true, CurrentRsi2 = 3m };
-
-        var rejection = new BasicStrategyEvaluator().GetLongEntryRejection(
-            CreateStrategy("rsi2_oversold"),
-            signal,
-            1m);
-
-        Assert.Null(rejection);
     }
 
     // No swing short setup remains, so a daily strategy that enables shorts fails closed instead of silently trading.

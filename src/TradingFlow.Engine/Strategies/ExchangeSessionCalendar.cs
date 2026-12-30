@@ -26,4 +26,25 @@ public static class ExchangeSessionCalendar
         }
         throw new InvalidDataException($"The exchange calendar shows no trading session within 14 days after {session:yyyy-MM-dd}.");
     }
+
+    /// <summary>
+    /// The newest <paramref name="count"/> trading days whose daily bar was complete at this instant, oldest first. A calendar
+    /// that does not cover every date in between is refused, so a missing session is never mistaken for a holiday.
+    /// </summary>
+    public static IReadOnlyList<DateOnly> ExpectedCompletedSessions(IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar,
+        DateTimeOffset asOfUtc, int count)
+    {
+        var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(asOfUtc, NewYork).DateTime);
+        DateTimeOffset Receipt(DateOnly date)
+        {
+            var local = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+            return new DateTimeOffset(local, NewYork.GetUtcOffset(local)).ToUniversalTime().AddDays(1);
+        }
+        var dates = calendar.Where(pair => pair.Value.IsTradingDay && Receipt(pair.Key) <= asOfUtc)
+            .Select(pair => pair.Key).Order().TakeLast(count).ToArray();
+        if (dates.Length != count || Enumerable.Range(0, today.DayNumber - dates[0].DayNumber + 1)
+            .Any(offset => !calendar.ContainsKey(dates[0].AddDays(offset))))
+            throw new InvalidDataException("Authoritative benchmark calendar coverage is incomplete.");
+        return dates;
+    }
 }

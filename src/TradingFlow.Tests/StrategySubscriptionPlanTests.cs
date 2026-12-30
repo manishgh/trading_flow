@@ -122,10 +122,10 @@ public sealed class StrategySubscriptionPlanTests
             byKey["technical.ema21-trend-pullback@3.1.0"].GetIndicatorKey("1d"));
     }
 
-    // Generic config-driven strategies declare exact flags for SMA stacks, RSI-2/SMA200, technical factors, VWAP targets,
+    // Generic config-driven strategies declare exact flags for SMA stacks, RSI-2 with SMA200, VWAP targets,
     // execution confirmation, and non-5m intraday RVOL without strategy-name branching.
     [Fact]
-    public void ResolveFeatureSet_CoversGenericRulesConfirmationTechnicalFactorsAndNon5mIntradayRvol()
+    public void ResolveFeatureSet_CoversGenericRulesConfirmationAndNon5mIntradayRvol()
     {
         var seed = Seed();
 
@@ -134,14 +134,8 @@ public sealed class StrategySubscriptionPlanTests
         Assert.True(smaStackFlags.HasFlag(IndicatorFeatureFlags.Sma10 | IndicatorFeatureFlags.Sma20 | IndicatorFeatureFlags.Sma50));
         Assert.False(smaStackFlags.HasFlag(IndicatorFeatureFlags.Ema50));
 
-        var rsi2 = seed with { EntryRules = seed.EntryRules with { SetupType = "rsi2_oversold", MaxReversionRsi2 = 10m } };
+        var rsi2 = seed with { EntryRules = seed.EntryRules with { RequirePriceAboveSma200 = true, MaxReversionRsi2 = 10m } };
         Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(rsi2).Flags.HasFlag(IndicatorFeatureFlags.Rsi2 | IndicatorFeatureFlags.Sma200));
-
-        var atrDist = seed with { EntryRules = seed.EntryRules with { TechnicalFactor = new(TechnicalFactorRules.AtrDistance, 20, MaxValue: 2m) } };
-        Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(atrDist).Flags.HasFlag(IndicatorFeatureFlags.Sma20));
-
-        var squeezeFactor = seed with { EntryRules = seed.EntryRules with { TechnicalFactor = new(TechnicalFactorRules.Squeeze, 20, MaxValue: 0.2m) } };
-        Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(squeezeFactor).Flags.HasFlag(IndicatorFeatureFlags.Bollinger20));
 
         var vwapTarget = seed with { ExitRules = seed.ExitRules with { ProfitTargetMode = "vwap" } };
         Assert.True(StrategySubscriptionPlan.ResolveFeatureSet(vwapTarget).Flags.HasFlag(IndicatorFeatureFlags.Vwap));

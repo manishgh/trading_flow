@@ -1015,17 +1015,6 @@ public sealed class RunConfigWriter
             if (drawdown.EventLookbackDays is { } eventDays) yaml.AppendLine($"    event_lookback_days: {eventDays}");
             if (drawdown.EventMaxCoverageAgeHours is { } eventAge) yaml.AppendLine($"    event_max_coverage_age_hours: {eventAge}");
         }
-        if (strategy.EntryRules.TechnicalFactor is { } factor)
-        {
-            factor.Validate();
-            yaml.AppendLine("  technical_factor:");
-            yaml.AppendLine($"    metric: {factor.Metric}");
-            yaml.AppendLine($"    lookback_bars: {factor.LookbackBars}");
-            AppendOptionalDecimal(yaml, "    min_value", factor.MinValue);
-            AppendOptionalDecimal(yaml, "    max_value", factor.MaxValue);
-            AppendOptionalDecimal(yaml, "    max_context_value", factor.MaxContextValue);
-            yaml.AppendLine($"    benchmark_symbol: {factor.BenchmarkSymbol}");
-        }
         yaml.AppendLine($"  enable_short: {strategy.EntryRules.EnableShort.ToString().ToLowerInvariant()}");
         yaml.AppendLine($"  min_volume_spike: {strategy.EntryRules.MinVolumeSpike.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  min_volume_spike_source: {strategy.EntryRules.MinVolumeSpikeSource.ToConfigValue()}");
@@ -1080,13 +1069,6 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"  portfolio_rank_mode: {strategy.EntryRules.PortfolioRankMode}");
         yaml.AppendLine($"  sma200_rising_lookback_bars: {strategy.EntryRules.Sma200RisingLookbackBars}");
         AppendOptionalDecimal(yaml, "  min_breakout_volume_vs_50_day_average", strategy.EntryRules.MinBreakoutVolumeVs50DayAverage);
-        AppendOptionalDecimal(yaml, "  min_close_below_sma_pct", strategy.EntryRules.MinCloseBelowSmaPct);
-        if (strategy.EntryRules.CloseBelowSmaPeriod is { } closeBelowSmaPeriod) yaml.AppendLine($"  close_below_sma_period: {closeBelowSmaPeriod}");
-        AppendOptionalDecimal(yaml, "  min_short_reversion_rsi2", strategy.EntryRules.MinShortReversionRsi2);
-        if (strategy.EntryRules.RequirePriceBelowSma200ForShort) yaml.AppendLine("  require_price_below_sma200_for_short: true");
-        AppendOptionalDecimal(yaml, "  min_close_above_sma_pct", strategy.EntryRules.MinCloseAboveSmaPct);
-        if (strategy.EntryRules.CloseAboveSmaPeriod is { } closeAboveSmaPeriod) yaml.AppendLine($"  close_above_sma_period: {closeAboveSmaPeriod}");
-        if (strategy.EntryRules.DecisionSchedule is { } entrySchedule) yaml.AppendLine($"  decision_schedule: {entrySchedule}");
         if (strategy.EntryRules.BollingerSqueezeLookbackBars != 0)
             yaml.AppendLine($"  bollinger_squeeze_lookback_bars: {strategy.EntryRules.BollingerSqueezeLookbackBars.ToString(CultureInfo.InvariantCulture)}");
         AppendOptionalDecimal(yaml, "  max_bollinger_width_percentile", strategy.EntryRules.MaxBollingerWidthPercentile);
@@ -1352,9 +1334,6 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"  exit_on_close_above_sma5: {strategy.ExitRules.ExitOnCloseAboveSma5.ToString().ToLowerInvariant()}");
         if (strategy.ExitRules.ExitOnCloseBelowSma5) yaml.AppendLine("  exit_on_close_below_sma5: true");
         if (strategy.ExitRules.CheckExitsFromFillDay) yaml.AppendLine("  check_exits_from_fill_day: true");
-        AppendOptionalDecimal(yaml, "  exit_on_entry_factor_at_or_below", strategy.ExitRules.ExitOnEntryFactorAtOrBelow);
-        if (strategy.ExitRules.EntryFactorExitSchedule is { } exitSchedule) yaml.AppendLine($"  entry_factor_exit_schedule: {exitSchedule}");
-        if (strategy.ExitRules.ExitWhenOffList) yaml.AppendLine("  exit_when_off_list: true");
         yaml.AppendLine($"  enable_atr_trailing_stop: {strategy.ExitRules.EnableAtrTrailingStop.ToString().ToLowerInvariant()}");
         yaml.AppendLine($"  trailing_stop_atr_multiple: {strategy.ExitRules.TrailingStopAtrMultiple.ToString(CultureInfo.InvariantCulture)}");
         yaml.AppendLine($"  trailing_activation_r: {strategy.ExitRules.TrailingActivationR.ToString(CultureInfo.InvariantCulture)}");

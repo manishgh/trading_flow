@@ -63,18 +63,6 @@ public sealed class BasicStrategyEvaluator
             return $"rsi_outside_range (Actual: {signal.CurrentRsi:F2}, Required: {strategy.EntryRules.MinEntryRsi:F2}-{strategy.EntryRules.MaxEntryRsi:F2})";
         }
 
-        if (strategy.EntryRules.TechnicalFactor is { } factor)
-        {
-            factor.Validate();
-            var evidence = signal.TechnicalFactor;
-            if (evidence?.Metric != factor.Metric || evidence.Value is not { } value)
-                return $"technical_factor_unavailable ({evidence?.UnavailableReason ?? factor.Metric})";
-            if (factor.MinValue is { } min && value <= min || factor.MaxValue is { } max && value >= max)
-                return FormattableString.Invariant($"technical_factor_threshold_failed ({factor.Metric}: {value})");
-            if (factor.MaxContextValue is { } context &&
-                (evidence.ContextValue is null || evidence.ContextValue > context))
-                return FormattableString.Invariant($"technical_factor_context_failed ({factor.Metric}: {evidence.ContextValue})");
-        }
         var researchRuleRejection = GetResearchRuleRejection(strategy, signal);
         if (researchRuleRejection is not null)
         {
@@ -283,7 +271,6 @@ public sealed class BasicStrategyEvaluator
 
         var setupTriggered = rules.ShortSetupType.ToLowerInvariant() switch
         {
-            "rsi2_overbought" => signal.IsConnorsRsi2Overbought,
             "momentum" => true,
             "bollinger_squeeze_breakdown" => IsBollingerSqueezeBreakdown(strategy, signal),
             "news_orb_breakdown" => IsNewsOrbBreakdown(strategy, signal),
@@ -308,13 +295,6 @@ public sealed class BasicStrategyEvaluator
         if (rules.MaxShortEntryRsi is { } maxShortRsi && signal.CurrentRsi > maxShortRsi)
         {
             return $"short_rsi_above_range (Actual: {signal.CurrentRsi:F2}, RequiredMax: {maxShortRsi:F2})";
-        }
-
-        // Snapback short stretch: the close must sit at least the configured percent above its SMA; missing evidence fails closed.
-        if (rules.MinCloseAboveSmaPct is { } minStretch &&
-            (signal.CloseAboveSmaPct is null || signal.CloseAboveSmaPct < minStretch))
-        {
-            return $"close_not_far_enough_above_sma{rules.CloseAboveSmaPeriod} (Actual: {signal.CloseAboveSmaPct?.ToString("F2") ?? "n/a"}, Required: {minStretch:F2})";
         }
 
         return null;
@@ -421,7 +401,6 @@ public sealed class BasicStrategyEvaluator
         {
             "momentum" => true,
             "mean_reversion_reclaim" => signal.IsMeanReversionReclaim,
-            "rsi2_oversold" => signal.IsConnorsRsi2Oversold,
             "bollinger_squeeze_breakout" => IsBollingerSqueezeBreakout(strategy, signal),
             "ema21_pullback_reclaim" => signal.IsEma21PullbackReclaim,
             "news_orb_swing" => IsNewsOrbSwing(strategy, signal),
@@ -699,9 +678,6 @@ public sealed class BasicStrategyEvaluator
         if (rules.MinBreakoutVolumeVs50DayAverage is { } requiredVolume &&
             (signal.BreakoutVolumeVs50DayAverage is null || signal.BreakoutVolumeVs50DayAverage < requiredVolume))
             return "breakout_volume_below_prior_50_day_average_threshold";
-        if (rules.MinCloseBelowSmaPct is { } minStretch &&
-            (signal.CloseBelowSmaPct is null || signal.CloseBelowSmaPct < minStretch))
-            return $"close_not_far_enough_below_sma{rules.CloseBelowSmaPeriod} (Actual: {signal.CloseBelowSmaPct?.ToString("F2") ?? "n/a"}, Required: {minStretch:F2})";
 
         if (rules.RequireSma150AboveSma200 && !signal.IsSma150AboveSma200)
         {

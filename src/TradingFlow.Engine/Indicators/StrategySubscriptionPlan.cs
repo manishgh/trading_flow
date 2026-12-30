@@ -291,9 +291,6 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
     {
         var flags = IndicatorFeatureFlags.None;
 
-        flags |= ResolveSmaPeriodFlag(rules.CloseAboveSmaPeriod);
-        flags |= ResolveSmaPeriodFlag(rules.CloseBelowSmaPeriod);
-
         if (rules.RequirePriceAboveSma10 || rules.RequireSma10AboveSma20 || rules.DailyShape is { UsesExtension: true } ||
             rules.TrendFilter.Equals("sma10_above_sma20", StringComparison.OrdinalIgnoreCase) ||
             rules.TrendFilter.Equals("sma_stack_10_20_50", StringComparison.OrdinalIgnoreCase))
@@ -302,8 +299,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         }
         if (rules.RequirePriceAboveSma20 || rules.RequireSma10AboveSma20 || rules.RequireSma20AboveSma50 ||
             rules.TrendFilter.Equals("sma10_above_sma20", StringComparison.OrdinalIgnoreCase) ||
-            rules.TrendFilter.Equals("sma_stack_10_20_50", StringComparison.OrdinalIgnoreCase) ||
-            rules.TechnicalFactor?.Metric == TechnicalFactorRules.AtrDistance)
+            rules.TrendFilter.Equals("sma_stack_10_20_50", StringComparison.OrdinalIgnoreCase))
         {
             flags |= IndicatorFeatureFlags.Sma20;
         }
@@ -317,9 +313,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         }
         if (rules.RequirePriceAboveSma150 || rules.RequireSma50AboveSma150 || rules.RequireSma150AboveSma200) flags |= IndicatorFeatureFlags.Sma150;
         if (rules.RequirePriceAboveSma200 || rules.RequirePriceAboveSma200Daily || rules.RequireSma150AboveSma200 ||
-            rules.Sma200RisingLookbackBars > 0 ||
-            rules.SetupType.Equals("rsi2_oversold", StringComparison.OrdinalIgnoreCase) ||
-            (usesShort && rules.RequirePriceBelowSma200ForShort))
+            rules.Sma200RisingLookbackBars > 0)
         {
             flags |= IndicatorFeatureFlags.Sma200;
         }
@@ -356,12 +350,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         {
             flags |= IndicatorFeatureFlags.Rsi14;
         }
-        if (rules.MaxReversionRsi2 is not null ||
-            rules.SetupType.Equals("rsi2_oversold", StringComparison.OrdinalIgnoreCase) ||
-            rankMode.Equals(TradingFlow.Engine.Strategies.PortfolioCandidateRanker.Rsi2Ascending, StringComparison.OrdinalIgnoreCase) ||
-            rankMode.Equals(TradingFlow.Engine.Strategies.PortfolioCandidateRanker.Rsi2Descending, StringComparison.OrdinalIgnoreCase) ||
-            (usesShort && (rules.MinShortReversionRsi2 is not null ||
-                rules.ShortSetupType.Equals("rsi2_overbought", StringComparison.OrdinalIgnoreCase))))
+        if (rules.MaxReversionRsi2 is not null)
         {
             flags |= IndicatorFeatureFlags.Rsi2;
         }
@@ -375,7 +364,6 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         }
         if (rules.RequirePriceAboveBollingerMiddle || rules.EnableLowerBollingerStretch ||
             rules.BollingerSqueezeLookbackBars > 0 || rules.MaxBollingerWidthPercentile is not null ||
-            rules.TechnicalFactor?.Metric == TechnicalFactorRules.Squeeze ||
             rules.SetupType.Equals("bollinger_squeeze_breakout", StringComparison.OrdinalIgnoreCase) ||
             (usesShort && rules.ShortSetupType.Equals("bollinger_squeeze_breakdown", StringComparison.OrdinalIgnoreCase)))
         {
@@ -454,18 +442,6 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         return flags;
     }
 
-    // Map a configured close-vs-SMA period directly to its IndicatorFeatureFlags bit.
-    private static IndicatorFeatureFlags ResolveSmaPeriodFlag(int? period) => period switch
-    {
-        5 => IndicatorFeatureFlags.Sma5,
-        10 => IndicatorFeatureFlags.Sma10,
-        20 => IndicatorFeatureFlags.Sma20,
-        50 => IndicatorFeatureFlags.Sma50,
-        150 => IndicatorFeatureFlags.Sma150,
-        200 => IndicatorFeatureFlags.Sma200,
-        _ => IndicatorFeatureFlags.None
-    };
-
     // Resolve the bounded tail bar count needed by SignalGenerator/evaluators once indicators are already precomputed in snapshots.
     // Returns null when DrawdownQualification gates on MinimumMaturedEpisodes so full history reaches StrategyDecisionKernel without truncation.
     private static int? ResolveRequiredLookbackBars(StrategyDefinition strategy)
@@ -487,8 +463,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         if (rules.RecentHighLookbackBars > 0) maxBars = Math.Max(maxBars, checked(rules.RecentHighLookbackBars + 2));
         if (rules.RecentLowLookbackBars > 0) maxBars = Math.Max(maxBars, checked(rules.RecentLowLookbackBars + 2));
         if (rules.VolatilityContractionLookbackBars > 0) maxBars = Math.Max(maxBars, checked(rules.VolatilityContractionLookbackBars + 2));
-        if (rules.EnableLowerBollingerStretch || rules.MaxReversionRsi2 is not null || rules.MinConsecutiveDownClosesForStretch > 0 ||
-            (usesShort && rules.MinShortReversionRsi2 is not null))
+        if (rules.EnableLowerBollingerStretch || rules.MaxReversionRsi2 is not null || rules.MinConsecutiveDownClosesForStretch > 0)
             maxBars = Math.Max(maxBars, checked(Math.Max(1, rules.ReversionStretchLookbackBars) + Math.Max(0, rules.MinConsecutiveDownClosesForStretch) + 2));
         if (rules.MinPriceVs52WeekLowPct is not null || rules.MaxPriceVs52WeekHighPct is not null ||
             rules.PortfolioRankMode.Trim().Equals(TradingFlow.Engine.Strategies.PortfolioCandidateRanker.CloseVs52WeekHighDescending, StringComparison.OrdinalIgnoreCase))
@@ -504,8 +479,6 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
             maxBars = Math.Max(maxBars, rules.AnchoredVwapLookbackBars);
         if (!rules.ShortAnchoredVwapMode.Equals("none", StringComparison.OrdinalIgnoreCase))
             maxBars = Math.Max(maxBars, rules.ShortAnchoredVwapLookbackBars);
-        if (rules.TechnicalFactor is { } factor)
-            maxBars = Math.Max(maxBars, factor.RequiredCompletedBars);
         if (rules.VcpContraction is { } vcp)
             maxBars = Math.Max(maxBars, checked(Math.Max(vcp.BaseLookbackBars, 50) + 1));
         if (rules.OneilBase is { } oneil)
@@ -552,7 +525,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
     {
         // Preserve the explicit bar gate on existing frozen runs; each evaluator still checks its required indicator values.
         if (strategy.Research is null && strategy.Dependencies is null)
-            return Math.Max(runDefault, strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0);
+            return runDefault;
         var requested = strategy.Dependencies?.IndicatorWarmupBars ??
             (StrategyHorizonResolver.Resolve(strategy) == "swing" ? strategy.Research?.WarmupSessions : null) ?? runDefault;
         return Math.Max(StrategyWarmupRequirements.IndicatorSessions(strategy), requested);

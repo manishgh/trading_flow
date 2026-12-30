@@ -16,8 +16,7 @@ using TradingFlow.Engine.Strategies;
 namespace TradingFlow.Web.Services.Desk;
 
 public sealed record StockStrategyEvidence(TickerMarketState? Market, IReadOnlyList<CatalystEvent> News,
-    StrategyEligibilityEvidence? Regime, IReadOnlyList<OhlcvBar>? ReferenceBars,
-    IReadOnlyList<DateOnly>? ReferenceSessions, DrawdownDecisionContext? DrawdownContext, string? Missing,
+    StrategyEligibilityEvidence? Regime, DrawdownDecisionContext? DrawdownContext, string? Missing,
     CatalystQueryResult? NewsCoverage = null, IReadOnlyList<OhlcvBar>? RegimeBars = null,
     // Nasdaq home-market rule: the stock's listing exchange (broker asset record) and the home-market fund's bars (QQQ).
     IReadOnlyList<OhlcvBar>? HomeMarketBars = null, string? ListingExchange = null, AssetTradingEligibility? Eligibility = null)
@@ -105,15 +104,10 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
                     lookup.Eligibility, lookup.LookupFailed, adjustment);
                 missing ??= regimeMissing;
                 var query = news.GetValueOrDefault(symbol);
-                var factor = strategy.EntryRules.TechnicalFactor;
-                var reference = factor is { Metric: TechnicalFactorRules.RelativeRoc }
-                    ? benchmarks.GetValueOrDefault(factor.BenchmarkSymbol) : null;
-                var sessions = factor is { Metric: TechnicalFactorRules.RelativeRoc }
-                    ? TechnicalFactorCalculator.ExpectedCompletedSessions(calendar, asOf, factor.LookbackBars + 1) : null;
                 var context = state is null ? null : await StrategyDecisionRequestAssembler.ResolveDrawdownContextAsync(
                     FrozenManifestDecisionContextProvider.FromConfig(profile.Engine), symbol, asOf,
                     state.BarsByTimeframe, "diagnostic_replay", deadline.Token);
-                result[symbol] = new(state, query?.Events ?? [], regime, reference, sessions, context, missing,
+                result[symbol] = new(state, query?.Events ?? [], regime, context, missing,
                     query, strategy.Regime is { IsActive: true } rule ? benchmarks.GetValueOrDefault(rule.BenchmarkSymbol) : null,
                     strategy.Regime is { UsesNasdaqHomeMarket: true } home ? benchmarks.GetValueOrDefault(home.NasdaqListingBenchmark!) : null, listing, lookup.Eligibility) { SplitDays = splits.GetValueOrDefault(symbol) ?? [] };
             }
@@ -206,7 +200,6 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
             symbols.Add(regime.BenchmarkSymbol);
             if (regime.UsesNasdaqHomeMarket) symbols.Add(regime.NasdaqListingBenchmark!);
         }
-        if (strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } factor) symbols.Add(factor.BenchmarkSymbol);
         var result = new Dictionary<string, IReadOnlyList<OhlcvBar>>(StringComparer.OrdinalIgnoreCase);
         var reader = new RegimeGateService();
         foreach (var symbol in symbols)
@@ -386,9 +379,6 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
             RegimeRules.NasdaqExchange.Equals(stock.ListingExchange, StringComparison.OrdinalIgnoreCase))
             missing = MissingBenchmark(homeRule.NasdaqListingBenchmark!, stock.HomeMarketBars, homeRule.RequiredCloses, calendar, cutoff,
                 strategy.Session.ExchangeTimezone, allowRevisions: homeRule.IsMarketTrafficLightRule, adjustment);
-        if (missing is not null) return missing;
-        if (strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } factor)
-            missing = MissingBenchmark(factor.BenchmarkSymbol, stock.ReferenceBars, factor.LookbackBars + 1, calendar, cutoff, strategy.Session.ExchangeTimezone, adjustment: adjustment);
         return missing ?? MissingNewsCoverage(strategy, stock.NewsCoverage, stock.News, cutoff);
     }
 
@@ -427,7 +417,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         var freshness = MissingCurrentMarket(state, ["1d"], calendar, cutoff, timezone);
         if (freshness is not null) return $"Benchmark evidence is missing: {freshness}";
         IReadOnlyList<DateOnly> expected;
-        try { expected = TechnicalFactorCalculator.ExpectedCompletedSessions(calendar, cutoff, requiredBars); }
+        try { expected = ExchangeSessionCalendar.ExpectedCompletedSessions(calendar, cutoff, requiredBars); }
         catch (InvalidDataException exception) { return $"{symbol} benchmark calendar: {exception.Message}"; }
         var zone = TimeZoneInfo.FindSystemTimeZoneById(timezone);
         var completed = bars.Where(bar => bar.Timestamp.AddDays(1) <= cutoff && (bar.KnownAtUtc is null || bar.KnownAtUtc <= cutoff))

@@ -708,7 +708,7 @@ public sealed class VixSizingTests
         DateTimeOffset asOf, int count)
     {
         var zone = VixRegime.NewYorkTimeZone;
-        return TradingFlow.Engine.Strategies.TechnicalFactorCalculator.ExpectedCompletedSessions(schedules, asOf, count)
+        return TradingFlow.Engine.Strategies.ExchangeSessionCalendar.ExpectedCompletedSessions(schedules, asOf, count)
             .Select((day, i) =>
             {
                 var local = day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);

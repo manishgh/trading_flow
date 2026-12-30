@@ -52,21 +52,8 @@ public sealed class StrategyEvaluationEngine
             provider,
             cancellationToken);
 
-        IReadOnlyList<OhlcvBar>? factorReference = null;
-        IReadOnlyList<DateOnly>? factorSessions = null;
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules = null;
-        if (strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } factor)
-        {
-            factorReference = await new TradingFlow.Engine.Regime.RegimeGateService().LoadBenchmarkDailyBarsAsync(
-                provider, factor.BenchmarkSymbol, ["1d"], end.AddDays(-Math.Max(400, factor.LookbackBars * 3)), end, cancellationToken);
-            if (provider is not IMarketSessionScheduleProvider calendarProvider)
-                throw new InvalidDataException("Relative strength preview requires an authoritative calendar.");
-            sessionSchedules = await calendarProvider.LoadMarketSessionSchedulesAsync(
-                DateOnly.FromDateTime(end.AddDays(-Math.Max(400, factor.LookbackBars * 3)).UtcDateTime),
-                DateOnly.FromDateTime(end.UtcDateTime).AddDays(1), cancellationToken);
-            factorSessions = TechnicalFactorCalculator.ExpectedCompletedSessions(sessionSchedules, end, factor.LookbackBars + 1);
-        }
-        else if ((strategy.EntryRules.OpeningRangeMinutes > 0 || strategy.EntryRules.UsePreviousSessionCloseNewsWindow) &&
+        if ((strategy.EntryRules.OpeningRangeMinutes > 0 || strategy.EntryRules.UsePreviousSessionCloseNewsWindow) &&
             provider is IMarketSessionScheduleProvider scheduleProvider)
         {
             sessionSchedules = await scheduleProvider.LoadMarketSessionSchedulesAsync(
@@ -80,7 +67,7 @@ public sealed class StrategyEvaluationEngine
                 runtimeStrategy,
                 marketState,
                 end.ToUniversalTime(),
-                runConfig, factorReference, factorSessions, sessionSchedules)));
+                runConfig, sessionSchedules)));
 
         return new StrategyEvaluationResponse(
             runConfig.RunName,
@@ -99,7 +86,7 @@ public sealed class StrategyEvaluationEngine
         AuthorizedRuntimeStrategy runtimeStrategy,
         CandlePipelineResult marketState,
         DateTimeOffset asOfUtc,
-        BacktestRunConfig runConfig, IReadOnlyList<OhlcvBar>? referenceBars, IReadOnlyList<DateOnly>? referenceSessions,
+        BacktestRunConfig runConfig,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? sessionSchedules)
     {
         var strategy = runtimeStrategy.Definition;
@@ -167,7 +154,7 @@ public sealed class StrategyEvaluationEngine
                 setupAvailableAt,
                 expiresAt,
                 runConfig.Engine.IndicatorWarmupBars,
-                simulationRun.RunId, referenceBars, referenceSessions,
+                simulationRun.RunId,
                 sessionSchedules: sessionSchedules);
             var persisted = await candidateDecisions.EvaluateAsync(
                 simulationRun,

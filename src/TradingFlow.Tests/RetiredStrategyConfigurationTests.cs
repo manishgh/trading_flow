@@ -6,6 +6,16 @@ public sealed class RetiredStrategyConfigurationTests
 {
     public static TheoryData<string> RetiredKeys => new()
     {
+        "entry_rules.min_close_below_sma_pct",
+        "entry_rules.close_below_sma_period",
+        "entry_rules.min_close_above_sma_pct",
+        "entry_rules.close_above_sma_period",
+        "entry_rules.min_short_reversion_rsi2",
+        "entry_rules.require_price_below_sma200_for_short",
+        "entry_rules.decision_schedule",
+        "exit_rules.exit_on_entry_factor_at_or_below",
+        "exit_rules.entry_factor_exit_schedule",
+        "exit_rules.exit_when_off_list",
         "entry_rules.opening_range_break_buffer",
         "entry_rules.vwap_hold_bars",
         "entry_rules.max_entries_per_ticker_per_day",

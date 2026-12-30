@@ -9,8 +9,6 @@ namespace TradingFlow.Engine.Strategies;
 public static class PortfolioCandidateRanker
 {
     public const string None = "none";
-    public const string Rsi2Ascending = "rsi2_ascending";
-    public const string Rsi2Descending = "rsi2_descending";
     public const string CloseVs52WeekHighDescending = "close_vs_52w_high_descending";
     public const string RelativeVolumeDescending = "relative_volume_descending";
     public const string Rsi14Descending = "rsi14_descending";
@@ -26,8 +24,7 @@ public static class PortfolioCandidateRanker
             return false;
         }
 
-        return Normalize(mode) is None or Rsi2Ascending or Rsi2Descending or
-            CloseVs52WeekHighDescending or RelativeVolumeDescending or Rsi14Descending or Rsi14Ascending;
+        return Normalize(mode) is None or CloseVs52WeekHighDescending or RelativeVolumeDescending or Rsi14Descending or Rsi14Ascending;
     }
 
     /// <summary>
@@ -39,7 +36,7 @@ public static class PortfolioCandidateRanker
         {
             throw new InvalidOperationException(
                 $"Unsupported entry_rules.portfolio_rank_mode: '{mode}'. Supported values: " +
-                $"{None}, {Rsi2Ascending}, {Rsi2Descending}, {CloseVs52WeekHighDescending}, " +
+                $"{None}, {CloseVs52WeekHighDescending}, " +
                 $"{RelativeVolumeDescending}, {Rsi14Descending}, {Rsi14Ascending}.");
         }
     }
@@ -47,8 +44,7 @@ public static class PortfolioCandidateRanker
     /// <summary>
     /// Computes the deterministic portfolio selection score for <paramref name="signal"/> under
     /// <paramref name="strategy"/>'s <see cref="EntryRules.PortfolioRankMode"/>.
-    /// Higher scores are admitted first; missing metrics for newly added modes fall back to <see cref="decimal.MinValue"/>
-    /// while preserving historical <c>0m</c> fallback behavior for <c>rsi2_ascending</c> and <c>rsi2_descending</c>.
+    /// Higher scores are admitted first; a missing metric falls back to <see cref="decimal.MinValue"/>.
     /// </summary>
     public static decimal ResolveSelectionScore(StrategyDefinition strategy, TradeSignal signal)
     {
@@ -58,8 +54,6 @@ public static class PortfolioCandidateRanker
         return Normalize(strategy.EntryRules.PortfolioRankMode) switch
         {
             None => 0m,
-            Rsi2Ascending => signal.CurrentRsi2 is { } rsi2 ? 100m - rsi2 : 0m,
-            Rsi2Descending => signal.CurrentRsi2 ?? 0m,
             // SignalGenerator defines PriceVs52WeekHighPct = ((close / high52w) - 1) * 100 (0% at high, negative below high),
             // so higher (less negative) values rank stocks closest to their 52-week high first.
             CloseVs52WeekHighDescending => signal.PriceVs52WeekHighPct ?? Decimal.MinValue,

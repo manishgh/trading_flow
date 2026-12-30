@@ -37,7 +37,7 @@ public sealed class DrawdownConfigurationRoundtripTests
     }
 
     private static StrategyDefinition Strategy() => new("research.drawdown.roundtrip", "Roundtrip", "test", 1, "1d", "long",
-        new EntryRules("rsi2_oversold", 0, 0, 100, "none", "none", false, false,
+        new EntryRules("momentum", 0, 0, 100, "none", "none", false, false,
             false, false, false, false, null, 20, 10),
         new ConfluenceRules(false, "1d", 50, "none"),
         new ExitRules(2, 3, 240, false, 2, 1, false, false, false, 1),

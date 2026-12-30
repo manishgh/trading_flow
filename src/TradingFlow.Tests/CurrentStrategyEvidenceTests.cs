@@ -77,30 +77,25 @@ public sealed class CurrentStrategyEvidenceTests
         Assert.DoesNotContain("unavailable", missing, StringComparison.OrdinalIgnoreCase);
     }
 
-    /// <summary>Both regime and relative-strength readers reject ample old benchmark history and require each latest completed session.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void CurrentBenchmark_RequiresFreshAuthoritativeSessionsForRegimeAndRelativeStrength(bool relativeStrength)
+    /// <summary>The market gate rejects ample old index-fund history and requires each latest completed session.</summary>
+    [Fact]
+    public void CurrentBenchmark_RequiresFreshAuthoritativeSessionsForTheMarketGate()
     {
         var request = StrategyDecisionKernelTests.CreateRequest();
-        var strategy = request.Strategy with {
-            Regime = relativeStrength ? null : new("SPY", RegimeRules.PriceAboveSma, 50),
-            EntryRules = request.Strategy.EntryRules with { TechnicalFactor = relativeStrength
-                ? new(TechnicalFactorRules.RelativeRoc, 20, MinValue: 0) : null } };
+        var strategy = request.Strategy with { Regime = new("SPY", RegimeRules.PriceAboveSma, 50) };
         var calendar = Calendar(request.AsOfUtc);
-        var count = relativeStrength ? 21 : 50;
+        const int count = 50;
         var fresh = Benchmark("SPY", count, calendar, request.AsOfUtc);
         var stale = fresh.Select(bar => bar with { Timestamp = bar.Timestamp.AddDays(-90) }).ToArray();
         var market = new TickerMarketState("RGTI", request.BarsByTimeframe.ToDictionary(pair => pair.Key,
             pair => (IReadOnlyList<OhlcvBar>)pair.Value), request.SnapshotsByTimeframe.ToDictionary(pair => pair.Key,
             pair => (IReadOnlyList<IndicatorSnapshot>)pair.Value));
         var stock = new StockStrategyEvidence(market, [], request.Candidate.Regime,
-            relativeStrength ? stale : null, null, null, null, null, relativeStrength ? null : stale);
+            null, null, null, stale);
         var missing = StockStrategyEvidenceLoader.MissingAtDecision(strategy, stock, calendar, request.AsOfUtc);
         Assert.Contains("SPY", missing);
         Assert.Contains("stale", missing);
-        var current = stock with { RegimeBars = relativeStrength ? null : fresh, ReferenceBars = relativeStrength ? fresh : null };
+        var current = stock with { RegimeBars = fresh };
         Assert.Null(StockStrategyEvidenceLoader.MissingAtDecision(strategy, current, calendar, request.AsOfUtc));
         Assert.Contains("missing", StockStrategyEvidenceLoader.MissingBenchmark("SPY", fresh.Where((_, index) => index != 3).ToArray(),
             count, calendar, request.AsOfUtc, "America/New_York"));
@@ -121,7 +116,7 @@ public sealed class CurrentStrategyEvidenceTests
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset now)
     {
         var zone = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
-        return TechnicalFactorCalculator.ExpectedCompletedSessions(calendar, now, count).Select((date, index) => {
+        return ExchangeSessionCalendar.ExpectedCompletedSessions(calendar, now, count).Select((date, index) => {
             var local = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
             var stamp = new DateTimeOffset(local, zone.GetUtcOffset(local)).ToUniversalTime();
             return new OhlcvBar(symbol, stamp, "1d", 100 + index, 101 + index, 99 + index, 100 + index,

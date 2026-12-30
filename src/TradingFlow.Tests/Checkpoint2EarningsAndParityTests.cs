@@ -651,10 +651,6 @@ public sealed class Checkpoint2EarningsAndParityTests
         };
 
         Assert.Equal(0m, PortfolioCandidateRanker.ResolveSelectionScore(WithRankMode(baseStrategy, "none"), signal));
-        Assert.Equal(88m, PortfolioCandidateRanker.ResolveSelectionScore(WithRankMode(baseStrategy, "rsi2_ascending"), signal));
-        Assert.Equal(0m, PortfolioCandidateRanker.ResolveSelectionScore(WithRankMode(baseStrategy, "rsi2_ascending"), missingSignal));
-        Assert.Equal(12m, PortfolioCandidateRanker.ResolveSelectionScore(WithRankMode(baseStrategy, "rsi2_descending"), signal));
-        Assert.Equal(0m, PortfolioCandidateRanker.ResolveSelectionScore(WithRankMode(baseStrategy, "rsi2_descending"), missingSignal));
 
         // close_vs_52w_high_descending: 0% > -2.5% > -15% > missing (decimal.MinValue).
         var nearHigh = signal with { PriceVs52WeekHighPct = -1m };
@@ -1665,12 +1661,8 @@ public sealed class Checkpoint2EarningsAndParityTests
             var baseDaily = CreateSimpleDailyLongStrategy("plan_rank", "Plan Rank");
             var rsi14DescFlags = StrategySubscriptionPlan.ResolveFeatureSet(WithRankMode(baseDaily, PortfolioCandidateRanker.Rsi14Descending)).Flags;
             var rsi14AscFlags = StrategySubscriptionPlan.ResolveFeatureSet(WithRankMode(baseDaily, PortfolioCandidateRanker.Rsi14Ascending)).Flags;
-            var rsi2AscFlags = StrategySubscriptionPlan.ResolveFeatureSet(WithRankMode(baseDaily, PortfolioCandidateRanker.Rsi2Ascending)).Flags;
-            var rsi2DescFlags = StrategySubscriptionPlan.ResolveFeatureSet(WithRankMode(baseDaily, PortfolioCandidateRanker.Rsi2Descending)).Flags;
             Assert.True(rsi14DescFlags.HasFlag(IndicatorFeatureFlags.Rsi14));
             Assert.True(rsi14AscFlags.HasFlag(IndicatorFeatureFlags.Rsi14));
-            Assert.True(rsi2AscFlags.HasFlag(IndicatorFeatureFlags.Rsi2));
-            Assert.True(rsi2DescFlags.HasFlag(IndicatorFeatureFlags.Rsi2));
 
             var intradayRvolStrategy = baseDaily with
             {

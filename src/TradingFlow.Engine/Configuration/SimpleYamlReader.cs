@@ -168,18 +168,10 @@ public sealed class SimpleYamlReader
                 PortfolioRankMode: OptionalString(map, "entry_rules.portfolio_rank_mode", "none"),
                 Sma200RisingLookbackBars: OptionalInt(map, "entry_rules.sma200_rising_lookback_bars", 0),
                 MinBreakoutVolumeVs50DayAverage: OptionalDecimal(map, "entry_rules.min_breakout_volume_vs_50_day_average"),
-                TechnicalFactor: ReadTechnicalFactor(map),
                 RequireOrderedReclaimPullback: OptionalBool(map, "entry_rules.require_ordered_reclaim_pullback", false),
                 DrawdownQualification: ReadDrawdownQualification(map),
                 HistoricalNewsDiagnostic: ReadHistoricalNewsDiagnostic(map),
                 OpeningRangeBreakout: ReadOpeningRangeBreakout(map),
-                MinCloseBelowSmaPct: OptionalDecimal(map, "entry_rules.min_close_below_sma_pct"),
-                CloseBelowSmaPeriod: OptionalNullableInt(map, "entry_rules.close_below_sma_period"),
-                MinShortReversionRsi2: OptionalDecimal(map, "entry_rules.min_short_reversion_rsi2"),
-                RequirePriceBelowSma200ForShort: OptionalBool(map, "entry_rules.require_price_below_sma200_for_short", false),
-                MinCloseAboveSmaPct: OptionalDecimal(map, "entry_rules.min_close_above_sma_pct"),
-                CloseAboveSmaPeriod: OptionalNullableInt(map, "entry_rules.close_above_sma_period"),
-                DecisionSchedule: OptionalNullableString(map, "entry_rules.decision_schedule"),
                 BollingerSqueezeLookbackBars: OptionalInt(map, "entry_rules.bollinger_squeeze_lookback_bars", 0),
                 MaxBollingerWidthPercentile: OptionalDecimal(map, "entry_rules.max_bollinger_width_percentile"),
                 MinAverageRangePct: OptionalDecimal(map, "entry_rules.min_average_range_pct"),
@@ -255,9 +247,6 @@ public sealed class SimpleYamlReader
                 OptionalBool(map, "exit_rules.exit_on_close_below_sma5", false),
                 OptionalBool(map, "exit_rules.check_exits_from_fill_day", false),
                 ReadContinuationProtection(map),
-                OptionalDecimal(map, "exit_rules.exit_on_entry_factor_at_or_below"),
-                OptionalNullableString(map, "exit_rules.entry_factor_exit_schedule"),
-                OptionalBool(map, "exit_rules.exit_when_off_list", false),
                 OptionalNullableString(map, "exit_rules.volatility_unit")?.Trim().ToLowerInvariant(),
                 OptionalBool(map, "exit_rules.exit_before_earnings_close", false),
                 OptionalBool(map, "exit_rules.check_protective_stops_on_fill_day", false),
@@ -341,10 +330,9 @@ public sealed class SimpleYamlReader
         strategy.Execution.ValidateOpeningGapGuards();
         strategy.EntryRules.DailyShape?.Validate(strategy);
         strategy.Execution.NextDayStopOrder?.Validate(strategy);
-        ValidateStretchAndShortThresholds(strategy.EntryRules);
+        ValidateSetupThresholds(strategy.EntryRules);
         ValidateDailyOpeningRangeAndTierOneCatalyst(strategy);
         ValidateShortCoverExit(strategy);
-        ValidateScheduledRules(strategy);
         map.ThrowIfUnknownKeys(path);
         return strategy;
     }
@@ -984,22 +972,15 @@ public sealed class SimpleYamlReader
                 "This strategy sets a threshold of a removed setup (VCP, anchored-VWAP bounce or swing reclaim); no rule enforces it.");
         if (rules.EnableShort && rules.OpeningRangeBreakout is null &&
             rules.ShortSetupType.ToLowerInvariant() is not (
-                "rsi2_overbought" or "momentum" or "bollinger_squeeze_breakdown" or
+                "momentum" or "bollinger_squeeze_breakdown" or
                 "news_orb_breakdown"))
             throw new InvalidOperationException(
-                "enable_short on a daily strategy supports short_setup_type rsi2_overbought, momentum, bollinger_squeeze_breakdown, or news_orb_breakdown.");
+                "enable_short on a daily strategy supports short_setup_type momentum, bollinger_squeeze_breakdown, or news_orb_breakdown.");
     }
 
-    // Each stretch gate (below or above an SMA) needs both its threshold and an SMA period the indicator snapshot computes;
-    // an RSI(2) short setup needs its threshold, otherwise it would silently never fire.
-    private static void ValidateStretchAndShortThresholds(EntryRules rules)
+    // Refuses a setup whose own settings are incomplete or contradict each other; it would otherwise silently never fire.
+    private static void ValidateSetupThresholds(EntryRules rules)
     {
-        ValidateStretchGate(rules.MinCloseBelowSmaPct, rules.CloseBelowSmaPeriod, "min_close_below_sma_pct", "close_below_sma_period");
-        ValidateStretchGate(rules.MinCloseAboveSmaPct, rules.CloseAboveSmaPeriod, "min_close_above_sma_pct", "close_above_sma_period");
-        var rsi2ShortSetup = rules.EnableShort && rules.ShortSetupType.Equals("rsi2_overbought", StringComparison.OrdinalIgnoreCase);
-        if ((rsi2ShortSetup && rules.MinShortReversionRsi2 is null) ||
-            rules.MinShortReversionRsi2 is not (null or (> 0m and < 100m)))
-            throw new InvalidOperationException("min_short_reversion_rsi2 is required for short_setup_type rsi2_overbought and must be above 0 and below 100.");
         ValidateBollingerSqueeze(rules);
         ValidateSma50AndLiquidityFilters(rules);
         ValidateEma21PullbackReclaim(rules);
@@ -1340,41 +1321,11 @@ public sealed class SimpleYamlReader
             throw new InvalidOperationException("bollinger_squeeze_lookback_bars and max_bollinger_width_percentile apply only to bollinger_squeeze_breakout or bollinger_squeeze_breakdown.");
     }
 
-    // Decision schedules must be known names on a daily rule. The entry-factor exit recomputes the long entry factor from the
-    // stock's own completed bars, so it needs a factor that does not read a benchmark; its schedule needs the exit itself.
-    private static void ValidateScheduledRules(StrategyDefinition strategy)
-    {
-        DecisionSchedules.Validate(strategy.EntryRules.DecisionSchedule, "entry_rules.decision_schedule");
-        DecisionSchedules.Validate(strategy.ExitRules.EntryFactorExitSchedule, "exit_rules.entry_factor_exit_schedule");
-        var scheduled = strategy.EntryRules.DecisionSchedule is not null || strategy.ExitRules.EntryFactorExitSchedule is not null;
-        if (scheduled && !(strategy.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase) &&
-                strategy.Execution.Timeframe.Equals("1d", StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidOperationException("Decision schedules require a daily strategy and daily execution.");
-        // The off-list exit is judged on the same schedule as the list-gated entries, so it needs a decision schedule.
-        if (strategy.ExitRules.ExitWhenOffList && (strategy.EntryRules.DecisionSchedule is null ||
-                !strategy.Direction.Equals("long", StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidOperationException("exit_rules.exit_when_off_list requires entry_rules.decision_schedule and direction: long.");
-        if (strategy.ExitRules.EntryFactorExitSchedule is not null && strategy.ExitRules.ExitOnEntryFactorAtOrBelow is null)
-            throw new InvalidOperationException("exit_rules.entry_factor_exit_schedule requires exit_rules.exit_on_entry_factor_at_or_below.");
-        if (strategy.ExitRules.ExitOnEntryFactorAtOrBelow is not null &&
-            strategy.EntryRules.TechnicalFactor is not { Metric: not TechnicalFactorRules.RelativeRoc })
-            throw new InvalidOperationException("exit_rules.exit_on_entry_factor_at_or_below requires an entry technical_factor that does not use a benchmark.");
-    }
-
     // The close-below-SMA5 cover exit is checked only on short positions; on any other direction it would silently never fire.
     private static void ValidateShortCoverExit(StrategyDefinition strategy)
     {
         if (strategy.ExitRules.ExitOnCloseBelowSma5 && strategy.Direction.ToLowerInvariant() is not "short")
             throw new InvalidOperationException("exit_on_close_below_sma5 covers a short position and requires direction: short.");
-    }
-
-    // Reject a threshold without its period (or the reverse) and periods the snapshot does not compute.
-    private static void ValidateStretchGate(decimal? pct, int? period, string pctKey, string periodKey)
-    {
-        if (pct is null && period is null) return;
-        if (pct is not (> 0m and < 100m) || period is not (5 or 10 or 20 or 50 or 150 or 200))
-            throw new InvalidOperationException(
-                $"{pctKey} (above 0 and below 100) and {periodKey} (5, 10, 20, 50, 150 or 200) must be set together.");
     }
 
     // A strategy without a protective stop is a daily research rule (long or short) sized by position notional: there is no
@@ -1448,22 +1399,6 @@ public sealed class SimpleYamlReader
             OptionalBool(map, prefix + "reject_adverse_events", false),
             OptionalNullableInt(map, prefix + "event_lookback_days"),
             OptionalNullableInt(map, prefix + "event_max_coverage_age_hours"));
-        rules.Validate();
-        return rules;
-    }
-
-    private static TechnicalFactorRules? ReadTechnicalFactor(IReadOnlyDictionary<string, List<string>> map)
-    {
-        if (!map.Keys.Any(key => key.StartsWith("entry_rules.technical_factor.", StringComparison.Ordinal)) &&
-            !map.ContainsKey("entry_rules.technical_factor")) return null;
-        if (!RequireString(map, "direction").Equals("long", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("Technical factors currently require a long strategy.");
-        var rules = new TechnicalFactorRules(RequireString(map, "entry_rules.technical_factor.metric"),
-            OptionalInt(map, "entry_rules.technical_factor.lookback_bars", 20),
-            OptionalDecimal(map, "entry_rules.technical_factor.min_value"),
-            OptionalDecimal(map, "entry_rules.technical_factor.max_value"),
-            OptionalDecimal(map, "entry_rules.technical_factor.max_context_value"),
-            OptionalString(map, "entry_rules.technical_factor.benchmark_symbol", "SPY"));
         rules.Validate();
         return rules;
     }

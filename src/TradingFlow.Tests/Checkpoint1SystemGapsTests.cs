@@ -1209,7 +1209,7 @@ public sealed class Checkpoint1SystemGapsTests
     // -------------------------------------------------------------------------
 
     [Theory]
-    [InlineData("rsi2_overbought")]
+    [InlineData("momentum")]
     [InlineData("bollinger_squeeze_breakdown")]
     public void BasicStrategyEvaluator_ShortNewsAndCatalystVetoes_ApplyAcrossAllShortSetups(string shortSetupType)
     {
@@ -1889,7 +1889,6 @@ public sealed class Checkpoint1SystemGapsTests
             IsMacdNotBearish: false,
             Catalyst: catalyst,
             CatalystAgeHours: catalystAgeHours,
-            IsConnorsRsi2Overbought: true,
             PriorBollingerWidthPercentile: 0.10m);
 
     // Yields in-memory OHLCV bars as an async sequence for strict market-data provider mocks.

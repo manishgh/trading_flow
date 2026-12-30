@@ -283,11 +283,7 @@ public sealed partial class BacktestRunner
                 exitPriceLogTrend?.Slope,
                 exitVolumeLogTrend?.Slope,
                 previousSnapshot);
-            // The entry-factor, off-list, and pre-earnings exits are completed-close exits filled at the next open.
-            if (exitReason is null && EntryFactorExitReason(strategy, bars, snapshots, i) is { } factorExit)
-                (exitPrice, exitReason) = (bar.Close, factorExit);
-            if (exitReason is null && OffListExitReasonAt(strategy, bars, i, membership) is { } offList)
-                (exitPrice, exitReason) = (bar.Close, offList);
+            // The pre-earnings exit is decided at the completed close and filled at the next open.
             if (exitReason is null && GetBacktestPreEarningsExitReason(strategy, signal.Ticker, bar) is { } preEarningsExit)
                 (exitPrice, exitReason) = (bar.Close, preEarningsExit);
             if (exitReason is null && GetBacktestAdverseNewsReversalExitReason(
@@ -756,7 +752,6 @@ public sealed partial class BacktestRunner
                 observations,
                 context.EntryPrice,
                 progressDistance);
-            ObserveLongScheduledExits(context.Strategy, context.Bars, context.Snapshots, barIndex, context.Membership, exitReason, observations);
         }
 
         if (exitReason == TechnicalExecutionEngine.PreEarningsExitReason)

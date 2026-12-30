@@ -49,7 +49,7 @@ public sealed record NextDayStopOrderRules(
         ExitOnCloseBelowEma20 = false, ExitOnCloseBelowVwap = false, EnableConfirmedVwapExit = false, ExitOnMacdHistogramNegative = false, ExitOnLogPriceFade = false,
         ExitOnSma10NearSma20 = false, ExitOnSma10CrossBelowSma20 = false, ExitShortOnSma10CrossAboveSma20 = false, ExitOnEma10CrossBelowEma20 = false,
         ExitOnRsi2Above = null, ExitOnCloseAboveSma5 = false, ExitOnCloseBelowSma5 = false, ExitOnCloseBelowSma50 = false,
-        ContinuationProtection = null, ExitOnEntryFactorAtOrBelow = null, ExitWhenOffList = false
+        ContinuationProtection = null
     };
 
     /// <summary>The price of the stop order: above the day's high to buy, below its low to sell short. A price between two cents goes to the outer one.</summary>

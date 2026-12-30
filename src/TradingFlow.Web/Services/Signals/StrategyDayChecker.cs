@@ -103,7 +103,7 @@ public static class StrategyDayChecker
         return StrategyDecisionRequestAssembler.Create(strategy, symbol, stock.Market!.BarsByTimeframe, stock.Market.SnapshotsByTimeframe, stock.News.Select(KnownWhenPublished).ToArray(), asOfUtc,
             // The kernel wants a saved candidate, as the backtest's journal makes one. Here nothing is ordered, so the saved evening list stands for it.
             StrategyDecisionRequestAssembler.CreateBacktestDiscovery(symbol, setupKey, asOfUtc, expires) with { IsPersisted = true }, universe, regime, StrategyCandidateState.DataWarming, 0, setupKey, asOfUtc, expires,
-            WarmupDays(definition, profile), StrategyDecisionRequestAssembler.CreateDeterministicId(new { setupKey, symbol, strategy.Identity }), stock.ReferenceBars, stock.ReferenceSessions,
+            WarmupDays(definition, profile), StrategyDecisionRequestAssembler.CreateDeterministicId(new { setupKey, symbol, strategy.Identity }),
             stock.DrawdownContext, sessionSchedules: batch.Calendar,
             earningsContext: EarningsContextResolver.Resolve(definition, symbol, day.Timestamp, asOfUtc, batch.Earnings, batch.Calendar, isLive));
     }

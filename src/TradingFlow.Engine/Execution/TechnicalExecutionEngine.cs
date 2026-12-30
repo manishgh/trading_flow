@@ -83,15 +83,10 @@ public sealed class TechnicalExecutionEngine
             (strategy.ExitRules.BreakevenActivationR is not null || strategy.ExitRules.EnableAtrTrailingStop))
             throw new NotSupportedException(
                 $"{strategy.StrategyName} is a short strategy with a break-even or ATR trailing stop; paper and live trading can only move stops for long positions.");
-        if (strategy.EntryRules.DecisionSchedule is not null || strategy.ExitRules.ExitOnEntryFactorAtOrBelow is not null ||
-            strategy.ExitRules.EntryFactorExitSchedule is not null || strategy.ExitRules.ExitWhenOffList)
-            throw new NotSupportedException(
-                $"{strategy.StrategyName} uses a decision schedule, the entry-factor exit or the off-list exit, which only the daily backtest replay applies; it cannot run in paper or live trading yet.");
         if (strategy.Execution.NextDayStopOrder is not null)
             throw new NotSupportedException($"{strategy.StrategyName} enters by a stop order for the next day and sells in parts. Only a daily backtest applies that; it cannot run in paper or live trading.");
     }
 
-    public const string EntryFactorExitReason = "technical_exit_entry_factor";
     public const string PreEarningsExitReason = "pre_earnings_exit";
     public const string AdverseNewsReversalExitReason = "adverse_news_reversal_exit";
 
@@ -310,23 +305,6 @@ public sealed class TechnicalExecutionEngine
             schedules);
     }
 
-    /// <summary>
-    /// Exit when the entry rule's technical factor, recomputed on completed bar <paramref name="index"/>, is at or below the
-    /// strategy's exit threshold (for example the close falling below its 210-day average). Checked only when
-    /// <paramref name="isScheduledSession"/> says this session is on the exit schedule. The caller fills at the next open.
-    /// A factor that cannot be computed keeps the position: no exit is invented from missing history.
-    /// </summary>
-    public static string? GetEntryFactorExitReason(StrategyDefinition strategy, IReadOnlyList<OhlcvBar> bars,
-        IReadOnlyList<IndicatorSnapshot> snapshots, int index, bool isScheduledSession)
-    {
-        if (strategy.ExitRules.ExitOnEntryFactorAtOrBelow is not { } threshold || !isScheduledSession) return null;
-        var factor = strategy.EntryRules.TechnicalFactor
-            ?? throw new InvalidOperationException("exit_on_entry_factor_at_or_below requires entry_rules.technical_factor.");
-        var evidence = TradingFlow.Engine.Strategies.TechnicalFactorCalculator.Analyze(
-            factor, bars, snapshots, index, null, bars[index].Timestamp);
-        return evidence.Value is { } value && value <= threshold ? EntryFactorExitReason : null;
-    }
-
     /// <summary>Evaluates supported long exits with resting protection first; a breakeven update from this completed bar applies to the next bar.</summary>
     public (decimal? ExitPrice, string? ExitReason) EvaluateBarForExit(
         StrategyDefinition strategy,
@@ -462,7 +440,7 @@ public sealed class TechnicalExecutionEngine
             if (strategy.ExitRules.ExitOnMacdHistogramNegative && snapshot.MacdHistogram is { } histogram && histogram > 0 &&
                 match.Add("technical_exit_macd_histogram_positive", BacktestExitCondition.PositiveMacdHistogram))
                 return match.Reason;
-            // Connors short mirror: cover when the close falls below its 5-day average.
+            // Cover a short when the close falls below its 5-day average.
             if (strategy.ExitRules.ExitOnCloseBelowSma5 && snapshot.Sma5 is { } sma5 && snapshot.CurrentPrice < sma5 &&
                 match.Add("technical_exit_below_sma5", BacktestExitCondition.CloseBelowSma5))
                 return match.Reason;

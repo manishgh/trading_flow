@@ -68,12 +68,9 @@ public static class SignalStudyOutcomes
             (strategy.Execution.EffectiveConfirmation.Enabled, "execution confirmation bars"),
             (strategy.Confluence.Enabled, "confluence"),
             (strategy.Regime is { IsActive: true }, "a market regime gate"),
-            (entry.TechnicalFactor is not null, "a technical factor"),
             (entry.DrawdownQualification is not null, "a drawdown gate"),
             (entry.HistoricalNewsDiagnostic is not null || entry.RequirePositiveNews, "news rules"),
             (entry.OpeningRangeBreakout is not null, "an opening range"),
-            (entry.DecisionSchedule is not null || exits.ExitOnEntryFactorAtOrBelow is not null || exits.ExitWhenOffList,
-                "a decision schedule, entry-factor exit or off-list exit"),
             (exits.HasProtectiveStop || exits.HasProfitTarget || exits.EnableAtrTrailingStop, "intrabar stop or target orders"),
             (TechnicalExecutionEngine.UsesOriginalRiskForProgress(strategy), "breakeven or stale-trade exits requiring an original protective stop and entry risk"),
             (exits.EnableConfirmedVwapExit || exits.ExitOnLogPriceFade, "VWAP-confirmation or log-price-fade exits")

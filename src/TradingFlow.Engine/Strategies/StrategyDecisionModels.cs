@@ -81,14 +81,10 @@ public sealed record StrategyDecisionRequest(
     ImmutableDictionary<string, ImmutableArray<IndicatorSnapshot>> SnapshotsByTimeframe,
     ImmutableArray<StrategyCatalystSnapshot> Catalysts,
     DateTimeOffset AsOfUtc,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<OhlcvBar>? ReferenceBars = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableArray<DateOnly>? ReferenceSessionDates = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DrawdownDecisionContext? DrawdownContext = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] HistoricalNewsPresenceContext? HistoricalNewsPresence = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] StrategySelectionMode? SelectionMode = null,
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IntradayBreakoutContext? PreviousSessionContext = null,
-    // The exchange calendar's next trading session after the setup bar's session; required by a scheduled entry rule.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DateOnly? NextExchangeSessionDate = null,
     // Authoritative exchange session schedules (honoring early closes such as 13:00 NY) for daily sub-session rules.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] ImmutableDictionary<DateOnly, MarketSessionSchedule>? SessionSchedules = null,
     // Point-in-time upcoming earnings proximity resolved before kernel evaluation; omitted when null to preserve existing hashes.

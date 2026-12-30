@@ -457,7 +457,7 @@ public sealed class StrategySignalTests : IDisposable
         var market = new TradingFlow.Engine.Pipeline.TickerMarketState(bars[0].Ticker, new Dictionary<string, IReadOnlyList<OhlcvBar>> { ["1d"] = bars },
             new Dictionary<string, IReadOnlyList<IndicatorSnapshot>> { ["1d"] = Days(bars) });
         var borrow = new TradingFlow.Engine.Execution.AssetTradingEligibility(bars[0].Ticker, true, true, true, Now, Shortable: true, Exchange: "NASDAQ", EasyToBorrow: true);
-        var stock = new StockStrategyEvidence(market, [], null, null, null, null, null, RegimeBars: Fund("SPY"), HomeMarketBars: Fund("QQQ"), ListingExchange: "NASDAQ", Eligibility: borrow);
+        var stock = new StockStrategyEvidence(market, [], null, null, null, RegimeBars: Fund("SPY"), HomeMarketBars: Fund("QQQ"), ListingExchange: "NASDAQ", Eligibility: borrow);
         var none = TradingFlow.Data.Earnings.InMemoryEarningsScheduleLookup.Create([]);
         return new(StrategySignalBook.FinalAt(LastDay), new Dictionary<string, StockStrategyEvidence> { [bars[0].Ticker] = stock }, calendar) { Vix = vix, Earnings = none };
     }

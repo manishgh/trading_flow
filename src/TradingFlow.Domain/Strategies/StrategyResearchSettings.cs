@@ -49,7 +49,7 @@ public static class StrategyWarmupRequirements
         var rules = strategy.EntryRules;
         return new[]
         {
-            rules.RequirePriceAboveSma200 || rules.RequirePriceAboveSma200Daily || rules.RequirePriceBelowSma200ForShort || rules.Sma200RisingLookbackBars > 0
+            rules.RequirePriceAboveSma200 || rules.RequirePriceAboveSma200Daily || rules.Sma200RisingLookbackBars > 0
                 ? checked(200 + Math.Max(0, rules.Sma200RisingLookbackBars)) : 0,
             rules.RequirePriceAboveSma50 || rules.RequirePullbackLowAboveSma50 || rules.RequireSma20AboveSma50 ||
                 rules.Sma50RisingLookbackBars > 0 || rules.RequirePriceBelowSma50ForShort || rules.Sma50FallingLookbackBars > 0 ||
@@ -66,7 +66,6 @@ public static class StrategyWarmupRequirements
             rules.VcpContraction is { } vcp ? checked(Math.Max(vcp.BaseLookbackBars, 50) + 1) : 0,
             rules.OneilBase is { } oneil ? oneil.RequiredHistoryBars : 0,
             strategy.Confluence.Enabled ? strategy.Confluence.EmaPeriod : 0,
-            rules.TechnicalFactor?.RequiredCompletedBars ?? 0,
             rules.RequireLogPriceRising ? rules.LogPriceLookbackBars : 0,
             rules.RequireLogVolumeRising ? rules.LogVolumeLookbackBars : 0,
             rules.RequireVolumeSmaRising ? checked(rules.VolumeSmaPeriod + rules.VolumeSmaRisingLookbackBars) : 0,
