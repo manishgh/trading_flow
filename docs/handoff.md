@@ -197,7 +197,7 @@ The comparison files are in `V:/trading_flow/data/research/swing-2026-tenth-cent
 26 runs, one version and one year each, one after another, after the 2026 runs: Bollinger short, calm breakout and parabolic short 1.0.0 and 1.1.0 on 2022 and 2023; Minervini and O'Neil 1.0.0, 1.1.0 and 1.2.0 on 2019 and 2021, and O'Neil
 1.0.0 with at most 15% instead of 10% below the yearly high. Same costs as above. Settings, copies of the rules and logs: `V:/trading_flow/data/research/audit-proposals-2026-12-30`. The rule for keeping a Minervini or O'Neil version is the one
 written down before under "New exits to test". No earnings dates are stored for these years, so the runs do not test the earnings protection of 1.1.0. Parabolic short 1.0.0 pays no borrowing cost, 1.1.0 pays 5% per year.
-`.tmp/run-2026/audit.sh` runs them; `guard.ps1` pauses them at the opening (15:28 to 15:50) and from 21:50 to 01:00 Berlin. Afterwards: clean-up of old documents and unused code, a check of the site and the push to GitHub.
+`.tmp/audit-2026/queue.sh` runs them after the two owed 2026 runs and the Minervini repeat; `guard.ps1` pauses them at the opening (15:28 to 15:50) and from 21:50 to 01:00 Berlin. Afterwards: clean-up of old documents and unused code, a check of the site and the push to GitHub.
 
 **Deleted by mistake on 30 December, 07:10 Berlin:** Claude removed `.tmp/run-2026/marks-data` (48 MB) with its test programs. It held the original Alpaca answers (daily candles and trading calendar) that the chart-mark check downloaded that
 morning, with their receipts. Provider answers need the user's approval first. The candles can be downloaded again; the receipts of that morning cannot be restored. The stored candles, the backtests and the comparison files are not affected.
