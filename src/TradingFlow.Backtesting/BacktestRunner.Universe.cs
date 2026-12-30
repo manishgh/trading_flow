@@ -2,6 +2,8 @@ using System.Text.Json;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
+using TradingFlow.Engine.Regime;
+using TradingFlow.Engine.Strategies;
 
 namespace TradingFlow.Backtesting;
 
@@ -52,19 +54,16 @@ public sealed partial class BacktestRunner
     /// <summary>
     /// Publishes the run's data gaps beside the results: each skipped stock work item (stock, strategy, reason) with the
     /// skipped stocks counted against the pool and flagged above 5%, each holding closed at its last real close because
-    /// its bars never resumed or a split took effect, with the counts, and (decision-hour timing) the stock-days skipped
-    /// because their decision or last-hour bar was missing, by strategy and reason. Writes nothing when none of these occurred.
+    /// its bars never resumed or a split took effect, with the counts. Writes nothing when none of these occurred.
     /// </summary>
     private async Task PublishDataGapsAsync(BacktestRunConfig run, IReadOnlyList<StrategyTickerBacktestBatch> batches,
         IReadOnlyList<StrategyTickerBacktestBatch> stopping, IReadOnlyList<BacktestTrade> portfolioTrades,
-        CancellationToken cancellationToken, IReadOnlyDictionary<string, int>? decisionHourCounts = null)
+        CancellationToken cancellationToken)
     {
         var skipped = batches.Where(batch => !batch.Succeeded && !stopping.Contains(batch)).ToArray();
         var closed = portfolioTrades.Where(trade => trade.ExitReason is ChronologicalBacktestExecutionCoordinator.DataEndedExitReason
             or ChronologicalBacktestExecutionCoordinator.SplitExitReason).ToArray();
-        var skippedStockDays = DecisionHourSkippedStockDays(batches);
-        var execution = DecisionHourExecutionCounts(decisionHourCounts);
-        if (skipped.Length == 0 && closed.Length == 0 && skippedStockDays is null && execution is null) return;
+        if (skipped.Length == 0 && closed.Length == 0) return;
         var pool = run.Tickers.Count;
         var skippedStocks = skipped.Select(batch => batch.Ticker).Distinct(StringComparer.OrdinalIgnoreCase).Count();
         var skippedPct = pool == 0 ? 0m : Decimal.Round(skippedStocks * 100m / pool, 4);
@@ -77,47 +76,13 @@ public sealed partial class BacktestRunner
             items = skipped.OrderBy(batch => batch.Ticker, StringComparer.Ordinal)
                 .Select(batch => new { ticker = batch.Ticker, strategyId = batch.StrategyId, reason = batch.ErrorMessage }).ToArray(),
             forcedExits = closed.Select(trade => new { ticker = trade.Ticker, strategyId = trade.StrategyId, reason = trade.ExitReason,
-                candidateId = trade.CandidateId, lastCloseUtc = trade.ExitTimestamp, exitPrice = trade.ExitPrice }).ToArray(),
-            decisionHourSkippedStockDays = skippedStockDays,
-            decisionHourExecution = execution
+                candidateId = trade.CandidateId, lastCloseUtc = trade.ExitTimestamp, exitPrice = trade.ExitPrice }).ToArray()
         };
-        // The decision-hour fields are left out when null, so other runs publish exactly the earlier fields.
         await _artifactWriter.WriteTextAsync(Path.Combine(run.ResultsRoot, "evidence", $"{run.RunName}-data-gaps.json"),
             JsonSerializer.Serialize(payload, new JsonSerializerOptions
             {
                 WriteIndented = true, DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull
             }), cancellationToken);
-    }
-
-    /// <summary>
-    /// The decision-hour execution counts (gap_open_stop, first_half_hour_stop, missing_hourly_bar_stop, fill_bar_stop and
-    /// their target mirrors, cancelled entry and exit remainders, refused ex-date-eve entries) plus the hourly bars dropped
-    /// outside their session; null when all are zero (every other timing).
-    /// </summary>
-    private SortedDictionary<string, int>? DecisionHourExecutionCounts(IReadOnlyDictionary<string, int>? counts)
-    {
-        var all = new SortedDictionary<string, int>(StringComparer.Ordinal);
-        foreach (var pair in counts ?? new Dictionary<string, int>()) if (pair.Value > 0) all[pair.Key] = pair.Value;
-        if (decisionHourDroppedHourlyBars > 0) all["hourly_bars_outside_session"] = decisionHourDroppedHourlyBars;
-        return all.Count == 0 ? null : all;
-    }
-
-    /// <summary>
-    /// Decision-hour stock-days skipped for a missing decision or last-hour bar, counted per strategy and reason from the
-    /// work items' rejection counts; null when there are none (every other timing).
-    /// </summary>
-    private static Dictionary<string, Dictionary<string, int>>? DecisionHourSkippedStockDays(IEnumerable<StrategyTickerBacktestBatch> batches)
-    {
-        string[] reasons = [TradingFlow.Engine.Indicators.DecisionHourDailyBars.DecisionBarMissingReason,
-            TradingFlow.Engine.Indicators.DecisionHourDailyBars.LastHourBarMissingReason];
-        var counts = batches.Where(batch => batch.Diagnostics is not null)
-            .SelectMany(batch => reasons.Select(reason => (batch.StrategyId, Reason: reason,
-                Count: batch.Diagnostics!.RejectionCounts.GetValueOrDefault(reason))))
-            .Where(item => item.Count > 0)
-            .GroupBy(item => item.StrategyId, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.GroupBy(item => item.Reason)
-                .ToDictionary(reasonGroup => reasonGroup.Key, reasonGroup => reasonGroup.Sum(item => item.Count)), StringComparer.Ordinal);
-        return counts.Count == 0 ? null : counts;
     }
 
     private static string ResolveDailyTimeframe(BacktestRunConfig run)
@@ -395,5 +360,34 @@ public sealed partial class BacktestRunner
             path,
             JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }),
             cancellationToken);
+    }
+
+    /// <summary>
+    /// The universe and regime evidence of one decision: the stock's membership on the session the decision trades in (see
+    /// EligibilitySession) and the strategy's regime calendar at the decision time (static universe / no regime gate when absent).
+    /// </summary>
+    private (StrategyEligibilityEvidence Universe, StrategyEligibilityEvidence Regime) EligibilityEvidence(string ticker,
+        StrategyDefinition strategy, DateTimeOffset decisionTime, UniverseMembership? universeMembership, RegimeCalendar? regimeCalendar)
+    {
+        var eligibilityDay = EligibilitySession(decisionTime);
+        var universeEligible = universeMembership is null || universeMembership.IsMember(ticker, eligibilityDay);
+        // Per stock: the benchmark, optional Nasdaq home-market, and optional VIX sizing evaluated once; the reason names the part that failed.
+        var regimeDecision = regimeCalendar is null
+            ? RegimeEntryDecision.Allowed
+            : regimeCalendar.EntryDecisionFor(decisionTime, ticker);
+        var regimeRejection = regimeDecision.Rejection;
+        var regimeEligible = regimeRejection is null;
+        var universe = new StrategyEligibilityEvidence(universeEligible,
+            universeMembership is null ? "static_run_universe" : "historical_universe_membership",
+            $"{ticker}:{eligibilityDay:yyyy-MM-dd}", decisionTime,
+            System.Text.Json.JsonSerializer.Serialize(new { Ticker = ticker, eligibilityDay, universeEligible }));
+        var regimeEvidenceJson = regimeCalendar is { UsesVix: true }
+            ? System.Text.Json.JsonSerializer.Serialize(new { strategy.StrategyId, eligibilityDay, regimeEligible, regimeRejection, vix = regimeDecision.Vix, riskScale = regimeDecision.RiskScale })
+            : System.Text.Json.JsonSerializer.Serialize(new { strategy.StrategyId, eligibilityDay, regimeEligible, regimeRejection });
+        var regime = new StrategyEligibilityEvidence(regimeEligible,
+            regimeCalendar is null ? "strategy_has_no_regime_gate" : "historical_regime_calendar",
+            $"{strategy.StrategyId}:{eligibilityDay:yyyy-MM-dd}", decisionTime,
+            regimeEvidenceJson);
+        return (universe, regime);
     }
 }

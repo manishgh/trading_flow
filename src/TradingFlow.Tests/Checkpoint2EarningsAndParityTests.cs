@@ -1452,45 +1452,6 @@ public sealed class Checkpoint2EarningsAndParityTests
     }
 
     [Fact]
-    public async Task BacktestRunner_RejectsEarningsRules_InDecisionHourReplay()
-    {
-        var tempDir = CreateTempDirectory();
-        try
-        {
-            var dailyBars = BuildTrendingDailyBars("AAPL", new DateOnly(2026, 4, 1), 25, startPrice: 100m, step: 0.5m);
-            var schedules = BuildDailySchedules(dailyBars);
-            var provider = new StaticScheduleMarketDataProvider(dailyBars, schedules);
-            var runner = CreateBacktestRunner(tempDir, provider);
-
-            // Decision-hour timing (completed-bar-decision-hour-v1) must reject earnings rules explicitly.
-            var decisionHourStrategy = CreateSimpleDailyLongStrategy("dh_earn", "Decision Hour Earnings") with
-            {
-                EntryRules = CreateSimpleDailyLongStrategy("dh_earn", "Decision Hour Earnings").EntryRules with
-                {
-                    ExcludeDaysBeforeEarnings = 2
-                }
-            };
-            var decisionHourProfile = StrategyAdmissionProfiles.DeterministicV1 with
-            {
-                ExecutionTimingPolicy = ExecutionRules.DecisionHourAsTradedTimingPolicy
-            };
-            var decisionHourRuntime = AuthorizeStrategy(decisionHourStrategy, StrategySelectionMode.Backtest, decisionHourProfile);
-            var dhRun = CreateDailyBacktestRunConfig(tempDir, ["AAPL"], dailyBars[18].Timestamp, dailyBars[^1].Timestamp.AddDays(1), null);
-            var dhEx = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunResolvedAsync(
-                dhRun,
-                [decisionHourRuntime],
-                DateTimeOffset.UtcNow,
-                Path.Combine(tempDir, "results", "dh-reject.json"),
-                CancellationToken.None));
-            Assert.Contains("exclude_days_before_earnings", dhEx.Message, StringComparison.OrdinalIgnoreCase);
-        }
-        finally
-        {
-            TryDeleteDirectory(tempDir);
-        }
-    }
-
-    [Fact]
     public async Task LiveRunner_PrefetchesEarningsOncePerPoll_AndSqliteRepositoryFiltersTickersInSql()
     {
         var tempDir = CreateTempDirectory();

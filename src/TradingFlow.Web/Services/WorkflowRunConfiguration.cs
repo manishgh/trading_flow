@@ -80,18 +80,6 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
     }
 
     /// <summary>
-    /// A strategy bound to the decision-hour timing reads hourly bars, so a research-screen plan for it needs hourly datasets
-    /// collected for the screen's list (evidence-plan-minute-bars --eligible ... --timeframe 1Hour); refuses the plan otherwise.
-    /// </summary>
-    internal static void RequireHourlyBarsForDecisionHourStrategies(ResearchScreenReference reference, IEnumerable<string> timingPolicies)
-    {
-        if (timingPolicies.Contains(TradingFlow.Domain.Strategies.ExecutionRules.DecisionHourAsTradedTimingPolicy) &&
-            reference.HourlyDatasetIds is not { Count: > 0 })
-            throw new InvalidOperationException($"Research screen '{reference.ScreenName}' has no hourly bar dataset collected for its list, " +
-                "which the decision-hour strategy needs. Plan it with evidence-plan-minute-bars --eligible eligible.csv --timeframe 1Hour and collect it first.");
-    }
-
-    /// <summary>
     /// Refuses a research-screen backtest plan before trial registration when selected strategies need 5-minute bars
     /// (daily opening-range confirmation or 5-minute RTH causal stop/target replay) and the screen has no collected 5m datasets.
     /// </summary>
@@ -296,7 +284,6 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
             // switch happens before the profile is resolved, so even the session calendar comes from the catalog, never Alpaca.
             var (screen, reference) = await ReadResearchScreenAsync(universe, token);
             screenReference = reference;
-            RequireHourlyBarsForDecisionHourStrategies(reference, selected.Select(option => option.Artifact.AdmissionProfile.ExecutionTimingPolicy));
             profile = profile with { Provider = TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.ProviderName,
                 Providers = profile.Providers with { EvidenceCatalog = researchScreens!.ProviderConfig(reference) } };
             ranked = new RankedMembershipReference(screen.ManifestPath, screen.ManifestSha256);

@@ -15,8 +15,8 @@ public sealed partial class BacktestRunner
     private void RequireNextDayStopSupport(BacktestRunConfig run, StrategyDefinition strategy)
     {
         if (strategy.Execution.NextDayStopOrder is null) return;
-        if (run.Engine.ExecutionReplayPolicyId is not null || run.Engine.PrecommittedLiquidationSourceUtc is not null || IsDecisionHour(strategy))
-            throw new NotSupportedException($"{strategy.StrategyName} enters by a stop order for the next day. Only the plain daily replay fills it: remove execution_replay_policy_id, the fixed closing date or the decision-hour timing.");
+        if (run.Engine.ExecutionReplayPolicyId is not null || run.Engine.PrecommittedLiquidationSourceUtc is not null)
+            throw new NotSupportedException($"{strategy.StrategyName} enters by a stop order for the next day. Only the plain daily replay fills it: remove execution_replay_policy_id and the fixed closing date.");
         // Two positions in one stock could each be closed by the other one's orders.
         if (!run.Portfolio.PreventOverlappingTickerPositions)
             throw new NotSupportedException($"{strategy.StrategyName} enters by a stop order for the next day and needs prevent_overlapping_ticker_positions: true.");

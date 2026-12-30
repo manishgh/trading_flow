@@ -24,9 +24,6 @@ internal sealed class RollingExecutionMarketView
     internal int InvalidOhlc { get; }
     internal int NegativeVolume { get; }
     internal int ZeroVolume { get; }
-    public IReadOnlyDictionary<(string Symbol, DateTimeOffset Start), string> WindowKinds { get; } =
-        new Dictionary<(string Symbol, DateTimeOffset Start), string>();
-
     private RollingExecutionMarketView(
         Slice[] slices,
         DateTimeOffset windowStartUtc,

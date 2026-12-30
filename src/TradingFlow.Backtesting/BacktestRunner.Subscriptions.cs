@@ -31,7 +31,6 @@ public sealed partial class BacktestRunner
         foreach (var consumer in plan.Consumers)
         {
             var frames = consumer.IndicatorTimeframes.AsEnumerable();
-            if (IsDecisionHour(consumer.Strategy)) frames = frames.Append(ExecutionRules.DecisionHourFillTimeframe);
             MarketEvidenceProfile? consumerProfile = null;
             foreach (var timeframe in frames.Distinct(StringComparer.OrdinalIgnoreCase))
             {

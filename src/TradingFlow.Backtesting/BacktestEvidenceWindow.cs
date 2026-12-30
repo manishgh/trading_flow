@@ -1,6 +1,4 @@
 using System.Collections;
-using TradingFlow.Domain.Market;
-using TradingFlow.Engine.Abstractions;
 
 namespace TradingFlow.Backtesting;
 
@@ -18,34 +16,4 @@ internal sealed class BacktestEvidenceWindow<T>(IReadOnlyList<T> source, int cou
     }
 
     IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-}
-
-/// <summary>Preserves canonical ordering and exact availability when a timing adapter borrows selected source ordinals.</summary>
-internal sealed class BacktestCanonicalCandleWindow : IWindowedCandleSeries, ICandleAvailabilitySeries
-{
-    private readonly BacktestEvidenceWindow<OhlcvBar> bars;
-    public IReadOnlyList<DateTimeOffset> AvailabilityClocks { get; }
-
-    // The caller admits only canonical disk series, so a filtered window can safely retain their immutable metadata contract.
-    public BacktestCanonicalCandleWindow(IReadOnlyList<OhlcvBar> source, ICandleAvailabilitySeries metadata,
-        int count, IReadOnlyList<int>? positions = null)
-    {
-        bars = new(source, count, positions);
-        AvailabilityClocks = new BacktestEvidenceWindow<DateTimeOffset>(metadata.AvailabilityClocks, count, positions);
-    }
-
-    public int Count => bars.Count;
-    public OhlcvBar this[int index] => bars[index];
-    public IEnumerator<OhlcvBar> GetEnumerator() => bars.GetEnumerator();
-    IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-
-    // Use the original dependency clocks even when a regular-session view omits an earlier source observation.
-    public IEnumerable<DateTimeOffset> ReadAvailability(CancellationToken cancellationToken)
-    {
-        foreach (var at in AvailabilityClocks)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            yield return at;
-        }
-    }
 }

@@ -33,11 +33,6 @@ public sealed record BacktestCandidateTrade(
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IntradayExecutionEvidence? IntradayExecution { get; init; }
 
-    // The bar timeframe the orders fill on when it is finer than the strategy's execution timeframe (decision-hour timing:
-    // a daily strategy filling on the last hourly bar); null fills on the strategy's own execution bars.
-    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public string? FillTimeframe { get; init; }
-
     // Strictly causal end-of-day stepped trailing stop levels keyed by the NY session date they take effect on
     // (computed solely from completed daily bars through the prior session). Omitted when null.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]

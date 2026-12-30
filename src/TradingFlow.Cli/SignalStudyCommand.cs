@@ -280,8 +280,7 @@ public static class SignalStudyCommand
         SignalStudyOutcomes.RequireSupported(strategy);
         var runtime = StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(strategy, catalog);
         var timing = runtime.AdmissionProfile.ExecutionTimingPolicy;
-        if (timing == ExecutionRules.DecisionHourAsTradedTimingPolicy ||
-            MarketEvidenceOperationalRules.ForExecutionTimingPolicy(timing).RequiredAdjustmentPolicy != "raw")
+        if (MarketEvidenceOperationalRules.ForExecutionTimingPolicy(timing).RequiredAdjustmentPolicy != "raw")
             throw new NotSupportedException($"{strategy.StrategyName}: the signal study reads as-traded daily bars decided at the close; " +
                 $"timing '{timing}' does not.");
         return new(strategy, $"{runtime.Identity.StrategyId}@{runtime.Identity.SemanticVersion}", runtime.Identity, path,

@@ -73,7 +73,7 @@ public sealed partial class BacktestRunner
         await CandleCloseFanout.RunAvailabilityClocksAsync(sources,
             (at, cancellation) => clock.DispatchThroughAsync(at <= end ? at : end, cancellation),
             (next, cancellation) => clock.DispatchThroughAsync(next <= end ? next.AddTicks(-1) : end, cancellation), token);
-        // Calendar decisions can fall between source closes (for example a skipped decision-hour session).
+        // Calendar decisions can fall between source closes.
         await clock.DispatchThroughAsync(end, token);
 
         // In-memory prepared fixtures preserve the same dependency clock without requiring a disk metadata implementation.

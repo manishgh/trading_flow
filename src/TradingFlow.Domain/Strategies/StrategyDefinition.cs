@@ -960,22 +960,17 @@ public sealed record ExecutionRules(
     public const string KeptGapAsTradedTimingPolicy = "prior-close-plan-next-open-fill-kept-gap-exits-as-traded-v1";
 
     /// <summary>
-    /// Decision-hour timing on as-traded bars (approved 12 November 2026): each session's daily rules are evaluated on the
-    /// prior completed daily closes plus the 15:00 New York hourly close standing in for that day's close, and entries and
-    /// exits fill in the 15:00-16:00 hourly bar (on a half day, the last hourly bar before the early close). Implemented for
-    /// backtests (BacktestRunner.DecisionHour.cs); the paper/live runner does not yet decide at the decision hour.
+    /// Label of published results only: these removed strategies decided and filled in the last trading hour, so their fills
+    /// belong to that same session. No strategy can run with it any more.
     /// </summary>
     public const string DecisionHourAsTradedTimingPolicy = "decision-hour-close-last-hour-fill-as-traded-v1";
-
-    /// <summary>The bar timeframe decision-hour orders fill on and their stops and targets are checked on.</summary>
-    public const string DecisionHourFillTimeframe = "1h";
 
     /// <summary>
     /// True for the timings that read as-traded (unadjusted) daily bars in whole-market research screens: their holdings are
     /// closed before a split's ex-date and their screens must leave out stock-days with a split in the look-back.
     /// </summary>
     public static bool IsAsTradedResearchTiming(string policy) =>
-        policy is KeptGapAsTradedTimingPolicy or DecisionHourAsTradedTimingPolicy or OpeningRangeBreakoutRules.AsTradedExecutionTimingPolicy;
+        policy is KeptGapAsTradedTimingPolicy or OpeningRangeBreakoutRules.AsTradedExecutionTimingPolicy;
 
     public ExecutionConfirmationRules EffectiveConfirmation =>
         Confirmation ?? ExecutionConfirmationRules.Disabled;

@@ -50,12 +50,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
     /// <summary>Exit reason of a holding closed at the last close before a split's ex-date.</summary>
     public const string SplitExitReason = "split_exit_before_ex_date";
 
-    // Decision-hour execution (sub-daily fills of daily strategies): session schedules, the unresolved window of each session
-    // by (symbol, window start) with its kind, and the published counts of the resting-order and remainder rules.
-    private readonly DecisionHourExecution? _decisionHour;
-    private readonly Dictionary<(string Symbol, DateTimeOffset Start), string> _windowKinds = [];
-    private readonly SortedDictionary<string, int> _decisionHourCounts = new(StringComparer.Ordinal);
-
     // A verified disk index supplies bounded timeline pages while this one book retains account and order state.
     public ChronologicalBacktestExecutionCoordinator(
         PortfolioConfig portfolio,
@@ -63,22 +57,16 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         IDeterministicExecutionSimulator? simulator = null,
         IExecutionEventSink? executionEvidence = null,
         HoldingDataRules? holdingRules = null,
-        DecisionHourExecution? decisionHour = null,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? fillSchedules = null,
         BacktestAccountLossInputs? accountLoss = null,
         IReadOnlyDictionary<string, IReadOnlySet<DateTimeOffset>>? confirmedQuietIntervals = null)
         : this(portfolio, Array.Empty<OhlcvBar>(), simulator, executionEvidence, holdingRules,
-            decisionHour, fillSchedules, accountLoss, marketTimeIndex, confirmedQuietIntervals)
+            fillSchedules, accountLoss, marketTimeIndex, confirmedQuietIntervals)
     {
     }
 
-    /// <summary>Published decision-hour execution counts (gap and first-half-hour touches, fill-bar exits, cancelled remainders).</summary>
-    public IReadOnlyDictionary<string, int> DecisionHourCounts => _decisionHourCounts;
-
     // holdingRules (research-screen daily runs only): the run's trading sessions and split ex-dates, so a holding is closed at
     // its last real close before a split or when its bars never resume; null keeps the original behaviour exactly.
-    // decisionHour: the schedules and symbols of decision-hour candidates, whose unresolved windows (DecisionHourDailyBars)
-    // join the bar stream for resting orders; null (every other run) adds nothing.
     // Fill schedules are reporting evidence. Account loss uses its own authoritative regular-session boundary stream.
     public ChronologicalBacktestExecutionCoordinator(
         PortfolioConfig portfolio,
@@ -86,7 +74,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         IDeterministicExecutionSimulator? simulator = null,
         IExecutionEventSink? executionEvidence = null,
         HoldingDataRules? holdingRules = null,
-        DecisionHourExecution? decisionHour = null,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? fillSchedules = null,
         BacktestAccountLossInputs? accountLoss = null,
         IExecutionMarketTimeIndex? marketTimeIndex = null,
@@ -96,13 +83,12 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         _simulator = simulator ?? new DeterministicExecutionSimulator();
         _executionEvidence = executionEvidence;
         _holdingRules = holdingRules;
-        _decisionHour = decisionHour;
-        _fillSchedules = fillSchedules ?? holdingRules?.Schedules ?? decisionHour?.Schedules;
+        _fillSchedules = fillSchedules ?? holdingRules?.Schedules;
         _confirmedQuietIntervals = confirmedQuietIntervals;
         _exactLossMark = ExactLossMark;
         if (accountLoss?.Settings.Enabled == true)
         {
-            if (decisionHour is not null || holdingRules is not null)
+            if (holdingRules is not null)
                 throw new InvalidOperationException("Sampled account loss only supports the five-minute IOC replay book.");
             _accountLoss = new(accountLoss, portfolio.StartingCapital);
             _lossBoundaries = _accountLoss.Boundaries().GetEnumerator();
@@ -110,11 +96,10 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         }
         for (var index = 0; index < (holdingRules?.Sessions.Count ?? 0); index++) _holdingSessionIndex[holdingRules!.Sessions[index]] = index;
         _marketIndex = marketTimeIndex ?? new MaterializedMarketTimeIndex(
-            marketBars, BuildTimeline(marketBars, UnresolvedWindows(marketBars)), _windowKinds);
+            marketBars, BuildTimeline(marketBars));
         if (holdingRules is { Sessions.Count: > 0 })
             foreach (var pair in _marketIndex.LastDailySessionsThrough(holdingRules.Sessions[^1]))
                 _lastDailySessionBySymbol[pair.Key] = pair.Value;
-        foreach (var pair in _marketIndex.WindowKinds) _windowKinds[pair.Key] = pair.Value;
         _timelineCursor = _marketIndex.OpenTimeline();
     }
 
@@ -546,7 +531,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
             bar = bar with { High = bar.Open, Low = bar.Open, Close = bar.Open, Volume = previous.Bar.Volume };
         }
         _lastBarsBySymbol[symbol] = timelineBar;
-        SellBeforeSplitAtLastHour(symbol, trackers, timelineBar);
         var commands = BuildCommands(timelineBar.StartUtc, trackers);
         var hasWorkingOrder = _state.WorkingOrders.Values.Any(order =>
             NormalizeSymbol(order.Command.Symbol).Equals(symbol, StringComparison.OrdinalIgnoreCase));
@@ -579,8 +563,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
                 policy));
             _state = step.State;
             ApplyEvents(step.Events, bar, timelineBar.AvailableAtUtc);
-            if (_windowKinds.TryGetValue((symbol, timelineBar.StartUtc), out var windowKind))
-                CountProtectiveFills(step.Events, windowKind, bar.Open);
             var consumedQuantity = step.Events.Sum(e => e.LastFillQuantity);
             FinalizeTerminalTrackers();
             CheckFillBarProtection(symbol, trackers, timelineBar, consumedQuantity);
@@ -595,25 +577,21 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         _active.RemoveAll(item => item.IsTerminal && !HasWorkingOrders(item));
     }
 
-    // Holdings whose entry first filled on this bar: for decision-hour runs (FillTimeframe != null) both stop and target
-    // are placed just after the fill; for native daily runs (ExecutionReplay is null) with CheckProtectiveStopsOnFillDay
-    // (and not already gapped through the stop at the open), ONLY the initial protective stop is placed on the fill bar;
+    // Holdings whose entry first filled on this bar: for native daily runs (ExecutionReplay is null) with
+    // CheckProtectiveStopsOnFillDay (and not already gapped through the stop at the open), ONLY the initial protective stop
+    // is placed on the fill bar;
     // next-day stop orders follow AddNextDayStopExits instead.
     // Restricts the simulator sub-pass exclusively to the newly submitted protective order IDs (so pre-existing working
     // entry/sibling orders cannot re-execute or zombie-reopen) and caps fills to the bar's exact remaining participation budget.
     private void CheckFillBarProtection(string symbol, IReadOnlyCollection<ExecutionTracker> trackers, ExecutionTimelineBar bar, int consumedQuantity)
     {
-        var hasSymbolMarketOrder = _state.WorkingOrders.Values.Any(order =>
-            order.Command.OrderType == SimulatedOrderType.Market &&
-            NormalizeSymbol(order.Command.Symbol) == symbol);
         var filled = trackers.Where(t =>
             !t.IsTerminal &&
             t.FirstEntryFillUtc == bar.EndUtc &&
             t.EntryFilledQuantity > t.ExitFilledQuantity &&
-            ((t.Plan.Candidate.FillTimeframe is not null && !hasSymbolMarketOrder) ||
-             (t.Plan.Candidate.ExecutionReplay is null &&
-              (t.Plan.Strategy.ExitRules.CheckProtectiveStopsOnFillDay || t.Plan.Candidate.NextDayStop is not null) &&
-              !t.Plan.Candidate.ExitReason.Equals("gap_fill_through_structural_stop", StringComparison.OrdinalIgnoreCase)))).ToArray();
+            t.Plan.Candidate.ExecutionReplay is null &&
+            (t.Plan.Strategy.ExitRules.CheckProtectiveStopsOnFillDay || t.Plan.Candidate.NextDayStop is not null) &&
+            !t.Plan.Candidate.ExitReason.Equals("gap_fill_through_structural_stop", StringComparison.OrdinalIgnoreCase)).ToArray();
         if (filled.Length == 0) return;
         var policy = SlicePolicy(symbol, filled);
         int? remainingSliceFillQuantity = null;
@@ -632,9 +610,8 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         var commands = new List<SimulatedOrderCommand>();
         foreach (var tracker in filled)
         {
-            var includeTarget = tracker.Plan.Candidate.FillTimeframe is not null;
             if (tracker.Plan.Candidate.NextDayStop is { } nextDayStop) AddNextDayStopExits(start, tracker, nextDayStop, commands, bar.Bar);
-            else AddProtectiveOrderCommands(start, tracker, commands, includeTarget);
+            else AddProtectiveOrderCommands(start, tracker, commands, includeTarget: false);
         }
         if (commands.Count == 0) return;
         var protectiveOrderIds = new HashSet<string>(commands.Select(c => c.ClientOrderId), StringComparer.Ordinal);
@@ -645,10 +622,9 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
             commands, policy, remainingSliceFillQuantity, protectiveOrderIds));
         _state = step.State;
         ApplyEvents(step.Events, bar.Bar, bar.AvailableAtUtc);
-        CountProtectiveFills(step.Events, "fill_bar", null);
         // If a partially filled native daily entry hit its fill-day protective stop (even partially), cancel any unfilled entry remainder immediately.
         CancelAtSliceEnd(symbol, bar, filled, filled
-            .Where(tracker => tracker.Plan.Candidate.FillTimeframe is null && tracker.ExitFilledQuantity > 0)
+            .Where(tracker => tracker.ExitFilledQuantity > 0)
             .Select(tracker => _state.WorkingOrders.GetValueOrDefault(tracker.EntryClientOrderId)).OfType<SimulatedWorkingOrder>().ToArray());
         FinalizeTerminalTrackers();
     }
@@ -666,25 +642,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         _state = step.State;
         ApplyEvents(step.Events, bar.Bar, bar.AvailableAtUtc);
     }
-
-    // Counts the stop and target fills of decision-hour holdings in one step as "{kind}_stop" / "{kind}_target"; when the
-    // slice opens (open) already through the level, the fill is a gap and counts as "gap_open_stop" / "gap_open_target".
-    private void CountProtectiveFills(IReadOnlyCollection<SimulatedExecutionEvent> events, string kind, decimal? open)
-    {
-        foreach (var fill in events.Where(item => item.LastFillQuantity > 0))
-        {
-            var tracker = _active.FirstOrDefault(item => item.OwnsOrder(fill.ClientOrderId));
-            if (tracker?.Plan.Candidate.FillTimeframe is null || tracker.ProtectiveKindOf(fill.ClientOrderId) is not { } level) continue;
-            var candidate = tracker.Plan.Candidate;
-            var gap = open is { } price && (level == "stop"
-                ? tracker.IsShort ? price >= candidate.StopLossPrice : price <= candidate.StopLossPrice
-                : tracker.IsShort ? price <= candidate.TakeProfitPrice : price >= candidate.TakeProfitPrice);
-            Count($"{(gap ? "gap_open" : kind)}_{level}");
-        }
-    }
-
-    // Adds one to a published decision-hour count.
-    private void Count(string name) => _decisionHourCounts[name] = _decisionHourCounts.GetValueOrDefault(name) + 1;
 
     // Build the shared cost policy for one symbol slice; every tracker on a symbol must carry one slippage setting.
     private ExecutionSimulationPolicy SlicePolicy(string symbol, IReadOnlyCollection<ExecutionTracker> trackers)
@@ -753,35 +710,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         ForceExitAt(symbol, holdings, new ExecutionMarketSlice(symbol, last.EndUtc.AddTicks(-1), last.EndUtc, last.AvailableAtUtc, 0,
             IsCompleted: true, last.Bar.Close, last.Bar.Close, last.Bar.Close, last.Bar.Close, last.Bar.Volume), last.Bar,
             "forced_last_close_exit_not_filled", priceAtClose: true);
-    }
-
-    // Sub-daily holdings (decision-hour timing) whose next session is a split's ex-date are sold (or covered) at the open of
-    // this session's last-hour bar, the timing's exit point, before the bar's own orders run; the one-tick slice at the open
-    // ends inside this session. Daily holdings keep the last-close rule above.
-    private void SellBeforeSplitAtLastHour(string symbol, IReadOnlyCollection<ExecutionTracker> trackers, ExecutionTimelineBar bar)
-    {
-        if (!IsLastHourBeforeExDate(symbol, bar.StartUtc)) return;
-        var holdings = trackers
-            .Where(t => !t.IsTerminal && t.Plan.Candidate.FillTimeframe is not null && t.EntryFilledQuantity > t.ExitFilledQuantity)
-            .OrderBy(t => t.Identity, StringComparer.Ordinal).Select(t => (t, SplitExitReason)).ToArray();
-        if (holdings.Length == 0) return;
-        var open = bar.Bar.Open;
-        var end = bar.StartUtc.AddTicks(1);
-        ForceExitAt(symbol, holdings, new ExecutionMarketSlice(symbol, bar.StartUtc, end, end, 0, IsCompleted: true,
-            open, open, open, open, bar.Bar.Volume), bar.Bar, "forced_split_exit_not_filled", priceAtClose: false);
-    }
-
-    // True when the bar starting at barStart is the last-hour bar (DecisionHourDailyBars) of a session whose next trading
-    // session is a split ex-date of the symbol; false without the session schedules.
-    private bool IsLastHourBeforeExDate(string symbol, DateTimeOffset barStart)
-    {
-        if (_holdingRules?.Schedules is not { } schedules) return false;
-        var session = SessionOf(barStart);
-        if (!schedules.TryGetValue(session, out var schedule) || !schedule.IsTradingDay ||
-            TradingFlow.Engine.Indicators.DecisionHourDailyBars.DecisionTimeUtc(schedule, NewYork) != barStart ||
-            !_holdingSessionIndex.TryGetValue(session, out var index) || index + 1 >= _holdingRules.Sessions.Count)
-            return false;
-        return _holdingRules.SplitExDates.Contains((symbol, _holdingRules.Sessions[index + 1]));
     }
 
     // Run the forced exits of the given holdings on one price-point slice through the shared simulator: working entry, exit and
@@ -887,7 +815,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
                 continue;
             }
 
-            if (ExpireSessionMarketOrders(timestamp, tracker, commands)) continue;
             if (!tracker.EntrySubmitted && tracker.Plan.Candidate.EntryTimestamp.ToUniversalTime() <= timestamp)
             {
                 if (AccountLossRefusalAt(timestamp) is { } refusal)
@@ -929,8 +856,7 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
             }
             if (IsPriceTriggeredExit(tracker.Plan.Candidate.ExitReason) ||
                 tracker.Plan.Candidate.ExitTimestamp is null ||
-                tracker.Plan.Candidate.ExitTimestamp.Value.ToUniversalTime() > timestamp ||
-                tracker.ExitRetryAtUtc > timestamp)
+                tracker.Plan.Candidate.ExitTimestamp.Value.ToUniversalTime() > timestamp)
             {
                 AddProtectiveOrderCommands(timestamp, tracker, commands);
                 continue;
@@ -969,7 +895,7 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
                 tracker.IsShort ? SimulatedOrderSide.Buy : SimulatedOrderSide.Sell,
                 SimulatedOrderType.Market,
                 tracker.EntryFilledQuantity - tracker.ExitFilledQuantity,
-                tracker.ExitRetryAtUtc ?? tracker.Plan.Candidate.ExitTimestamp.Value.ToUniversalTime(),
+                tracker.Plan.Candidate.ExitTimestamp.Value.ToUniversalTime(),
                 _nextCommandSequence++,
                 IsRiskReducing: true,
                 SimulatedTimeInForce.Day,
@@ -987,33 +913,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
             tracker.Plan.Candidate.StrategyName, timestamp, ExecutionState.OrderStateChanged,
             $"Opening IOC refused: {refusal.Detail}", "portfolio_execution", tracker.Identity,
             JsonSerializer.Serialize(refusal)));
-    }
-
-    // Decision-hour market orders are day orders of their session: a remainder still working when a later session's first
-    // slice arrives is cancelled at that boundary (no fill happened after the close) and counted. An entry that never filled
-    // ends without a position (returns true); an exit remainder gets a new order submitted at this session's last hour.
-    private bool ExpireSessionMarketOrders(DateTimeOffset timestamp, ExecutionTracker tracker, ICollection<SimulatedOrderCommand> commands)
-    {
-        if (tracker.Plan.Candidate.FillTimeframe is null || _decisionHour is null) return false;
-        var session = SessionOf(timestamp);
-        if (_state.WorkingOrders.TryGetValue(tracker.EntryClientOrderId, out var entry) && SessionOf(entry.Command.KnownAtUtc) < session)
-        {
-            commands.Add(CancelCommand(entry, timestamp));
-            Count("entry_remainder_cancelled");
-            if (tracker.EntryFilledQuantity == 0)
-            {
-                tracker.IsTerminal = true;
-                return true;
-            }
-        }
-        if (_state.WorkingOrders.TryGetValue(tracker.ExitClientOrderId, out var exit) && SessionOf(exit.Command.KnownAtUtc) < session)
-        {
-            commands.Add(CancelCommand(exit, timestamp));
-            Count("exit_remainder_cancelled");
-            tracker.RenewExitOrder(_decisionHour.Schedules.TryGetValue(session, out var schedule) && schedule.IsTradingDay
-                ? TradingFlow.Engine.Indicators.DecisionHourDailyBars.DecisionTimeUtc(schedule, NewYork) : timestamp);
-        }
-        return false;
     }
 
     // A cancel command for one working order, known at the given instant.
@@ -1260,10 +1159,10 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
             _accountLoss?.RecordFill(executionEvent);
 
             tracker.ExecutionFees += executionEvent.Fees;
-            // Fine-replay (5m) and decision-hour (sub-daily) fills belong to their own New York session; daily fills keep the daily convention.
+            // Fine-replay (5m) fills belong to their own New York session; daily fills keep the daily convention.
             var fillTimeframe = tracker.Plan.Candidate.ExecutionReplay is not null
                 ? ExecutionReplayPolicy.Timeframe
-                : tracker.Plan.Candidate.FillTimeframe;
+                : null;
             _fills.Add(new(tracker.Identity, tracker.Plan.Candidate.StrategyId, tracker.Plan.Candidate.Ticker,
                 executionEvent.Side == SimulatedOrderSide.Buy,
                 executionEvent.ClientOrderId == tracker.EntryClientOrderId, executionEvent.LastFillQuantity,
@@ -1481,34 +1380,7 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         return bar.Bar.Timeframe.Trim().Equals(executionTimeframe, StringComparison.OrdinalIgnoreCase);
     }
 
-    // The unresolved window of every session of each decision-hour symbol (DecisionHourDailyBars.OpeningWindow over its daily
-    // bar and regular-session hourly bars), as timeline slices from the regular open to the first hourly bar or the close; each
-    // window's kind is kept to classify the resting-order fills on it. Empty without decision-hour candidates.
-    private List<ExecutionTimelineBar> UnresolvedWindows(IReadOnlyCollection<OhlcvBar> marketBars)
-    {
-        var windows = new List<ExecutionTimelineBar>();
-        if (_decisionHour is not { } decisionHour) return windows;
-        var bySymbol = marketBars.Where(bar => decisionHour.Symbols.Contains(NormalizeSymbol(bar.Ticker)))
-            .GroupBy(bar => NormalizeSymbol(bar.Ticker));
-        foreach (var symbol in bySymbol)
-        {
-            var hourly = symbol.Where(bar => bar.Timeframe.Trim().Equals(ExecutionRules.DecisionHourFillTimeframe, StringComparison.OrdinalIgnoreCase))
-                .ToLookup(bar => SessionOf(bar.Timestamp));
-            foreach (var daily in symbol.Where(bar => bar.Timeframe.Trim().Equals("1d", StringComparison.OrdinalIgnoreCase)))
-            {
-                var session = SessionOf(daily.Timestamp);
-                if (!decisionHour.Schedules.TryGetValue(session, out var schedule) || !schedule.IsTradingDay) continue;
-                var regular = hourly[session].Where(bar => TradingFlow.Engine.Indicators.DecisionHourDailyBars.IsRegularSessionHour(bar, schedule, NewYork)).ToArray();
-                if (TradingFlow.Engine.Indicators.DecisionHourDailyBars.OpeningWindow(daily, regular, schedule, NewYork) is not { } window) continue;
-                windows.Add(new ExecutionTimelineBar(window.Bar, window.Bar.Timestamp, window.EndUtc, window.EndUtc));
-                _windowKinds[(symbol.Key, window.Bar.Timestamp)] = window.Kind;
-            }
-        }
-        return windows;
-    }
-
-    private static ExecutionTimelineBar[] BuildTimeline(
-        IReadOnlyCollection<OhlcvBar> marketBars, IReadOnlyCollection<ExecutionTimelineBar> windows)
+    private static ExecutionTimelineBar[] BuildTimeline(IReadOnlyCollection<OhlcvBar> marketBars)
     {
         var timeline = marketBars
             .Where(bar => !String.IsNullOrWhiteSpace(bar.Ticker) && !String.IsNullOrWhiteSpace(bar.Timeframe))
@@ -1529,7 +1401,6 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
                 var knownAtUtc = bar.KnownAtUtc?.ToUniversalTime() ?? endUtc;
                 return new ExecutionTimelineBar(bar, startUtc, endUtc, knownAtUtc > endUtc ? knownAtUtc : endUtc);
             })
-            .Concat(windows)
             .OrderBy(item => item.AvailableAtUtc)
             .ThenBy(item => item.StartUtc)
             .ThenBy(item => NormalizeSymbol(item.Bar.Ticker), StringComparer.OrdinalIgnoreCase)
@@ -1569,18 +1440,14 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         private readonly HashSet<MarketBarIdentity> duplicates;
 
         // Materialize only the legacy input contract; no such arrays are constructed for an externally supplied index.
-        public MaterializedMarketTimeIndex(IReadOnlyCollection<OhlcvBar> bars, ExecutionTimelineBar[] timeline,
-            IReadOnlyDictionary<(string Symbol, DateTimeOffset Start), string> windowKinds)
+        public MaterializedMarketTimeIndex(IReadOnlyCollection<OhlcvBar> bars, ExecutionTimelineBar[] timeline)
         {
             this.bars = bars;
             this.timeline = timeline;
-            WindowKinds = new Dictionary<(string Symbol, DateTimeOffset Start), string>(windowKinds);
             var grouped = bars.GroupBy(bar => Identity(bar.Ticker, bar.Timeframe, bar.Timestamp));
             identities = grouped.Select(group => group.Key).ToHashSet();
             duplicates = grouped.Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet();
         }
-
-        public IReadOnlyDictionary<(string Symbol, DateTimeOffset Start), string> WindowKinds { get; }
 
         // Match source identities using the same normalized symbol, timeframe and instant as the legacy hash sets.
         private static MarketBarIdentity Identity(string symbol, string timeframe, DateTimeOffset start) =>
@@ -1650,21 +1517,7 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         public string Identity { get; } = identity;
         public ChronologicalExecutionPlan Plan { get; } = plan;
         public string EntryClientOrderId { get; } = entryClientOrderId;
-        public string ExitClientOrderId { get; private set; } = exitClientOrderId;
-        private readonly HashSet<string> exitOrderIds = new(StringComparer.Ordinal) { exitClientOrderId };
-        private int exitRetries;
-
-        // When a decision-hour market exit whose remainder was cancelled at the session close may be submitted again.
-        public DateTimeOffset? ExitRetryAtUtc { get; private set; }
-
-        // A fresh client order ID for the remainder of a cancelled market exit, submitted again at retryAtUtc.
-        public void RenewExitOrder(DateTimeOffset retryAtUtc)
-        {
-            ExitClientOrderId = $"exit-{Identity}-retry-{++exitRetries}";
-            exitOrderIds.Add(ExitClientOrderId);
-            ExitRetryAtUtc = retryAtUtc;
-            MarketExitSubmitted = false;
-        }
+        public string ExitClientOrderId { get; } = exitClientOrderId;
         private string DataEndedClientOrderId => $"data-ended-{Identity}";
         private string SplitExitClientOrderId => $"split-exit-{Identity}";
 
@@ -1705,7 +1558,7 @@ internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDispo
         public bool OwnsOrder(string clientOrderId)
         {
             if (EntryClientOrderId.Equals(clientOrderId, StringComparison.Ordinal) ||
-                exitOrderIds.Contains(clientOrderId) ||
+                clientOrderId.Equals(ExitClientOrderId, StringComparison.Ordinal) ||
                 DataEndedClientOrderId.Equals(clientOrderId, StringComparison.Ordinal) ||
                 SplitExitClientOrderId.Equals(clientOrderId, StringComparison.Ordinal))
             {
@@ -1790,30 +1643,21 @@ internal sealed record ChronologicalExecutionPlan(
     StrategyDefinition Strategy,
     int RequestedQuantity)
 {
-    // The bars this plan's orders fill on: the fine replay slices, the candidate's own fill timeframe (decision-hour: hourly
-    // bars), or the strategy's execution timeframe.
+    // The bars this plan's orders fill on: the fine replay slices or the strategy's execution timeframe.
     public string ExecutionTimeframe => Candidate.ExecutionReplay is not null
-        ? ExecutionReplayPolicy.Timeframe : Candidate.FillTimeframe ?? Strategy.Execution.Timeframe;
+        ? ExecutionReplayPolicy.Timeframe : Strategy.Execution.Timeframe;
 }
 
 /// <summary>
 /// Research-screen daily holding rules: the run's ordered trading sessions (as the native ledger resolves them) and each
 /// stock's split ex-dates (symbol upper case). A holding is closed at its last real close before an ex-date, or when its
-/// bars never resume within these sessions. A holding that fills on sub-daily bars (decision-hour timing) is instead sold
-/// at the open of the last-hour bar of the session before the ex-date, which needs the session schedules.
+/// bars never resume within these sessions.
 /// </summary>
 internal sealed record HoldingDataRules(IReadOnlyList<DateOnly> Sessions, IReadOnlySet<(string Symbol, DateOnly ExDate)> SplitExDates)
 {
-    /// <summary>The exchange schedule of each session (regular or early close); null when no holding fills on sub-daily bars.</summary>
+    /// <summary>The exchange schedule of each session (regular or early close).</summary>
     public IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Indicators.MarketSessionSchedule>? Schedules { get; init; }
 }
-
-/// <summary>
-/// Decision-hour execution inputs of one book: the exchange schedule of each session and the symbols (upper case) of the
-/// candidates that fill on sub-daily bars, whose sessions get unresolved windows and session-close order expiry.
-/// </summary>
-internal sealed record DecisionHourExecution(IReadOnlyDictionary<DateOnly, TradingFlow.Engine.Indicators.MarketSessionSchedule> Schedules,
-    IReadOnlySet<string> Symbols);
 
 internal sealed record ActiveBacktestExecution(
     string Ticker,

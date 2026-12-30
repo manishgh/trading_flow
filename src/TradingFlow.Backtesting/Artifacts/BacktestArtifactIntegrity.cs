@@ -476,7 +476,7 @@ public static class BacktestArtifactIntegrity
             throw new InvalidDataException("An exit fill precedes its parent's first actual entry fill.");
         var remaining = fills.GroupBy(fill => (Physical: fill with { FillTiming = null }, Timing: fill.FillTiming))
             .ToDictionary(group => group.Key, group => group.Count());
-        // One candidate fills on one timeframe; a sub-daily one (decision-hour timing) books each fill to its own session.
+        // One candidate fills on one timeframe; a sub-daily one books each fill to its own session.
         var fillTimeframes = fills.Select(fill => fill.FillTimeframe).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (fillTimeframes.Length > 1)
             throw new InvalidDataException("Native fills of one admitted candidate declare different fill timeframes.");

@@ -15,11 +15,11 @@ public sealed partial class BacktestRunner
     /// Scheduled entries and the entry-factor exit are implemented only on the ordinary daily candle path; reject the other
     /// execution paths before any candidate work so they can never ignore the schedule or never close a position.
     /// </summary>
-    private static void RequireScheduledRulesSupported(BacktestRunConfig run, StrategyDefinition strategy, bool decisionHour)
+    private static void RequireScheduledRulesSupported(BacktestRunConfig run, StrategyDefinition strategy)
     {
         var scheduled = strategy.EntryRules.DecisionSchedule is not null || strategy.ExitRules.ExitWhenOffList ||
             strategy.ExitRules.ExitOnEntryFactorAtOrBelow is not null || strategy.ExitRules.EntryFactorExitSchedule is not null;
-        if (scheduled && (decisionHour || run.Engine.ExecutionReplayPolicyId is not null))
+        if (scheduled && run.Engine.ExecutionReplayPolicyId is not null)
             throw new NotSupportedException(
                 $"{strategy.StrategyId} uses a decision schedule or the entry-factor exit, which only the default daily candle replay supports.");
     }

@@ -179,11 +179,10 @@ internal sealed class SharedChronologicalMarketStream : IDisposable
             }
 
             var defaultSnapshots = new Dictionary<string, IReadOnlyList<IndicatorSnapshot>>(StringComparer.OrdinalIgnoreCase);
-            var runtimeById = book.RuntimeStrategies.ToDictionary(r => r.Definition.StrategyId, StringComparer.Ordinal);
             foreach (var consumer in plan.Consumers)
             {
                 var consumerSnapshots = new Dictionary<string, IReadOnlyList<IndicatorSnapshot>>(StringComparer.OrdinalIgnoreCase);
-                foreach (var timeframe in ResolveConsumerIndicatorFrames(consumer, runtimeById[consumer.Strategy.StrategyId]))
+                foreach (var timeframe in ResolveConsumerIndicatorFrames(consumer))
                 {
                     var key = consumer.GetIndicatorKey(timeframe);
                     if (snapshotsByKey.TryGetValue((prefixKey, timeframe.ToLowerInvariant(), key), out var series))
@@ -443,11 +442,10 @@ internal sealed class SharedChronologicalMarketStream : IDisposable
                 book.ResolvedRun.Engine.IndicatorWarmupBars,
                 book.OperationalRules);
 
-            var runtimeById = book.RuntimeStrategies.ToDictionary(r => r.Definition.StrategyId, StringComparer.Ordinal);
             foreach (var consumer in plan.Consumers)
             {
                 MarketEvidenceProfile? consumerProfile = null;
-                foreach (var timeframe in ResolveConsumerIndicatorFrames(consumer, runtimeById[consumer.Strategy.StrategyId]))
+                foreach (var timeframe in ResolveConsumerIndicatorFrames(consumer))
                 {
                     var normalizedFrame = timeframe.ToLowerInvariant();
                     var indicatorKey = consumer.GetIndicatorKey(normalizedFrame);
@@ -611,14 +609,9 @@ internal sealed class SharedChronologicalMarketStream : IDisposable
     }
 
     // Resolves the exact indicator timeframes required by a consumer, omitting dead 5m snapshots when RequiresFiveMinuteSnapshots is false.
-    private static IEnumerable<string> ResolveConsumerIndicatorFrames(StrategySubscription consumer, AuthorizedRuntimeStrategy runtime)
+    private static IEnumerable<string> ResolveConsumerIndicatorFrames(StrategySubscription consumer)
     {
         var frames = consumer.IndicatorTimeframes.AsEnumerable();
-        if (runtime.AdmissionProfile.ExecutionTimingPolicy == ExecutionRules.DecisionHourAsTradedTimingPolicy)
-        {
-            frames = frames.Append(ExecutionRules.DecisionHourFillTimeframe);
-        }
-
         foreach (var timeframe in frames.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             if (timeframe.Equals("5m", StringComparison.OrdinalIgnoreCase) && !consumer.Features.RequiresFiveMinuteSnapshots)

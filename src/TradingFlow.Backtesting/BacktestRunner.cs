@@ -275,8 +275,6 @@ public sealed partial class BacktestRunner(
             var (resolvedRun, membership, promotionEvidence) = await ResolveUniverseAsync(run, strategies, cancellationToken, null);
             var (dataStart, evaluationStart, windowEnd) = ResolveWindow(resolvedRun.TimeWindow);
             var requiredTimeframes = ResolveRequiredTimeframes(strategies);
-            if (strategies.Any(IsDecisionHour))
-                requiredTimeframes = requiredTimeframes.Append(ExecutionRules.DecisionHourFillTimeframe).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (resolvedRun.Engine.ExecutionReplayPolicyId is ExecutionReplayPolicy.DailyRthFiveMinuteV1 or ExecutionReplayPolicy.DailyRthSipPortfolioV1)
                 requiredTimeframes = requiredTimeframes.Append(ExecutionReplayPolicy.Timeframe).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             return (resolvedRun, strategies, membership, promotionEvidence, dataStart, evaluationStart, windowEnd, requiredTimeframes);
@@ -635,12 +633,6 @@ public sealed partial class BacktestRunner(
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(TimeframeParser.Parse)
             .ToArray();
-        // Decision-hour strategies decide on and fill on hourly bars beside their daily series.
-        if (strategies.Any(IsDecisionHour))
-        {
-            requiredTimeframes = requiredTimeframes.Append(ExecutionRules.DecisionHourFillTimeframe).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-            indicatorTimeframes = indicatorTimeframes.Append(ExecutionRules.DecisionHourFillTimeframe).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
-        }
         // SIP fills use physical events; observed five-minute bars are also needed for separately verified close valuation.
         if (run.Engine.ExecutionReplayPolicyId is ExecutionReplayPolicy.DailyRthFiveMinuteV1 or ExecutionReplayPolicy.DailyRthSipPortfolioV1)
             requiredTimeframes = requiredTimeframes.Append(ExecutionReplayPolicy.Timeframe).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -825,9 +817,6 @@ public sealed partial class BacktestRunner(
         var catalystStreamer = new CatalystStreamer(catalystProvider);
         using var newsHistory = catalystProvider is null ? null : new BacktestCatalystHistory(
             Path.Combine(TransientArtifactRoot, "candles", "news-projection-" + Guid.NewGuid().ToString("N") + ".sqlite"));
-        decisionHourIndicators = preparedMarket.MarketState.Indicators;
-        decisionHourEvidence = new DecisionHourEvidenceCache();
-        decisionHourDroppedHourlyBars = 0;
 
         var completedTickerCount = 0;
         var totalTickerCount = run.Tickers.Count;
@@ -858,9 +847,6 @@ public sealed partial class BacktestRunner(
             preparedMarket.DataStart,
             preparedMarket.WindowEnd,
             cancellationToken, preparedMarket.WindowStart);
-        // Decision-hour runs read only regular-session hourly bars (the calendar is loaded with the regime calendars above).
-        if (strategies.Any(IsDecisionHour))
-            (tickerContexts, decisionHourDroppedHourlyBars) = KeepRegularSessionHourlyBars(tickerContexts);
 
         foreach (var strategy in strategies)
         {
@@ -986,8 +972,7 @@ public sealed partial class BacktestRunner(
             .Where(context => context.ErrorMessage is null)
             .ToArray();
         var useDirectRollingView = !UseReferenceExecutionInputs &&
-            run.Engine.ExecutionReplayPolicyId == ExecutionReplayPolicy.DailyRthFiveMinuteV1 &&
-            !strategies.Any(IsDecisionHour);
+            run.Engine.ExecutionReplayPolicyId == ExecutionReplayPolicy.DailyRthFiveMinuteV1;
         var rollingMarketView = useDirectRollingView
             ? RollingExecutionMarketView.TryBorrow(
                 activeContexts.Select(context => (context.Ticker, context.BarsByTimeframe)),
@@ -1047,8 +1032,7 @@ public sealed partial class BacktestRunner(
                 universeMembership, regimeCalendars, portfolioExecutionJournal, cancellationToken)
             : accounting is not null || lossInputs is not null ? BuildUnifiedPortfolioTradesWithAudit(run.Portfolio, strategies, candidates,
                 universeMembership, regimeCalendars, allBars, portfolioExecutionJournal, accounting, lossInputs, fineExecutionQuietIntervals) : null;
-        await PublishDataGapsAsync(run, batches, stoppingBatches, eventOutcome?.Trades ?? [], cancellationToken,
-            eventOutcome?.DecisionHourCounts);
+        await PublishDataGapsAsync(run, batches, stoppingBatches, eventOutcome?.Trades ?? [], cancellationToken);
         if (eventOutcome?.State is { } nativeState && stoppingBatches.Count > 0)
             eventOutcome = eventOutcome with { State = NativeDailySessionLedger.MarkUnavailableFrom(nativeState,
                 DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(preparedMarket.WindowStart,
@@ -1287,13 +1271,6 @@ public sealed partial class BacktestRunner(
         if (run.Engine.ExecutionReplayPolicyId is not null)
             foreach (var strategy in strategies)
                 ValidateFineExecutionPolicy(run, ResolveRuntimeStrategy(strategy), strategy);
-        foreach (var strategy in strategies)
-        {
-            if (IsDecisionHour(strategy))
-            {
-                RequireDecisionHourSupport(run, strategy);
-            }
-        }
         if (!run.Mode.Equals("backtest", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException($"Expected mode backtest, got {run.Mode}.");
@@ -1901,11 +1878,7 @@ public sealed partial class BacktestRunner(
         CancellationToken cancellationToken,
         BacktestDecisionClock.Participant? decisionClock = null)
     {
-        RequireScheduledRulesSupported(run, strategy, IsDecisionHour(strategy));
-        if (IsDecisionHour(strategy))
-            return await CreateDecisionHourCandidatesAsync(run, ResolveRuntimeStrategy(strategy), bars, snapshots, barsByTimeframe,
-                snapshotsByTimeframe, catalysts, evaluationStart, evaluationEnd, universeMembership, regimeCalendar, candidateJournal,
-                executionAuditor, retainedCandidateBudget, cancellationToken, decisionClock);
+        RequireScheduledRulesSupported(run, strategy);
         var candidates = new List<BacktestCandidateTrade>();
         var diagnostics = new StrategyCandidateDiagnostics(strategy.StrategyId, strategy.StrategyName);
         var indexedExecutionClocks = (executionBars as ICandleAvailabilitySeries)?.AvailabilityClocks;

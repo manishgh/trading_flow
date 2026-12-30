@@ -11,8 +11,6 @@ internal interface IExecutionMarketTimeIndex
     bool HasDuplicateBar(string symbol, string timeframe, DateTimeOffset startUtc);
     // Supply the existing data-ended holding rule with dates only.
     IReadOnlyDictionary<string, DateOnly> LastDailySessionsThrough(DateOnly finalSession);
-    // Preserve the classification of any derived decision-hour opening windows.
-    IReadOnlyDictionary<(string Symbol, DateTimeOffset Start), string> WindowKinds { get; }
     // Order rows by availability, source start, normalized symbol and timeframe duration, as the reference coordinator does.
     IExecutionTimelineCursor OpenTimeline();
 }

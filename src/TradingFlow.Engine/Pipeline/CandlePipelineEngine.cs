@@ -90,8 +90,7 @@ public sealed record CandlePipelineResult(
     public IReadOnlyList<OhlcvBar> AllBars => TickerStates.Values.SelectMany(x => x.AllBars).ToArray();
 
     /// <summary>
-    /// The indicator engine (with the run's market evidence profile and calendar) that computed these snapshots, so a later
-    /// provisional snapshot (decision-hour timing) is computed exactly as the completed ones were. Null when not produced here.
+    /// The indicator engine (with the run's market evidence profile and calendar) that computed these snapshots. Null when not produced here.
     /// </summary>
     public IndicatorEngine? Indicators { get; init; }
 

@@ -447,7 +447,7 @@ public sealed class TechnicalExecutionEngine
     }
 
     // The short side's technical exits (after the minimum hold), then the bar-count and hour limits, read from one observation:
-    // shared by the daily and decision-hour backtest builders and research signal studies. Returns
+    // shared by the daily backtest builder and research signal studies. Returns
     // the first exit reason or null; optional observations retain all true conditions in the same precedence.
     public static string? GetShortTechnicalOrTimeExitReason(StrategyDefinition strategy, IndicatorSnapshot snapshot, int barsHeld,
         DateTimeOffset sourceTimestamp, DateTimeOffset entryTimestamp, IndicatorSnapshot? previousSnapshot,

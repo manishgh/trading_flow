@@ -793,7 +793,7 @@ public sealed class MinerviniV2AndOneilTests
 
     /// <summary>
     /// Stale-trade and breakeven exits are computed from the assumed entry fill, so every replay that cannot know that fill
-    /// in advance is refused: nonzero size-dependent impact, SIP trade replay, breakeven in decision-hour replay, and a
+    /// in advance is refused: nonzero size-dependent impact, SIP trade replay, and a
     /// published result whose actual portfolio fill differs from the assumed price or session.
     /// </summary>
     [Fact]
@@ -803,7 +803,6 @@ public sealed class MinerviniV2AndOneilTests
         var zeroImpact = run with { Portfolio = run.Portfolio with { ImpactBpsAtMaxParticipation = 0m } };
         var baseStrategy = LoadMinerviniV1();
         var stale = baseStrategy with { ExitRules = baseStrategy.ExitRules with { StaleTradeMaxHoldBars = 20, StaleTradeMinProfitR = 0.5m } };
-        var breakeven = stale with { ExitRules = stale.ExitRules with { BreakevenActivationR = 1.5m } };
 
         BacktestRunner.RequireProgressExitPreconditions(zeroImpact, stale);
         Assert.Throws<NotSupportedException>(() => BacktestRunner.RequireProgressExitPreconditions(
@@ -811,11 +810,9 @@ public sealed class MinerviniV2AndOneilTests
         Assert.Throws<NotSupportedException>(() => BacktestRunner.ValidateFineExecutionPolicy(
             zeroImpact with { Engine = zeroImpact.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthSipPortfolioV1 } },
             null, stale));
-        BacktestRunner.ValidateDecisionHourExitPolicy(zeroImpact, stale);
-        Assert.Throws<NotSupportedException>(() => BacktestRunner.ValidateDecisionHourExitPolicy(zeroImpact, breakeven));
 
         // Pivot-extension and stop caps are checked on the open plus fixed slippage, so every replay whose fill can
-        // differ from that price is refused: size-dependent impact, SIP replay and decision-hour replay.
+        // differ from that price is refused: size-dependent impact and SIP replay.
         var capped = baseStrategy with
         {
             EntryRules = baseStrategy.EntryRules with
@@ -829,7 +826,6 @@ public sealed class MinerviniV2AndOneilTests
             run with { Portfolio = run.Portfolio with { ImpactBpsAtMaxParticipation = 5m } }, capped));
         Assert.Throws<NotSupportedException>(() => BacktestRunner.RequireFillCapPreconditions(
             zeroImpact with { Engine = zeroImpact.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthSipPortfolioV1 } }, capped));
-        Assert.Throws<NotSupportedException>(() => BacktestRunner.ValidateDecisionHourExitPolicy(zeroImpact, capped));
 
         var open = new DateTimeOffset(2026, 6, 1, 13, 30, 0, TimeSpan.Zero);
         var session = new DateOnly(2026, 6, 1);

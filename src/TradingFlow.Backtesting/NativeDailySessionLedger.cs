@@ -37,7 +37,7 @@ public static class NativeDailySessionLedger
             ? DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(execution, NewYork).DateTime)
             : SourceSessionDate(execution);
 
-    // A fill's source session: a fill on sub-daily bars (fillTimeframe set, decision-hour timing) belongs to the New York
+    // A fill's source session: a fill on sub-daily bars (fillTimeframe set) belongs to the New York
     // session it executed in, as its slice ends inside or at the close of that session; any other fill keeps the convention
     // of the valuation basis above.
     public static DateOnly FillSessionDate(DateTimeOffset fillTime, string? fillTimeframe, string valuationBasis) =>

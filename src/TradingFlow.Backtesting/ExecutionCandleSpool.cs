@@ -15,9 +15,6 @@ internal sealed class ExecutionCandleSpool : IReadOnlyCollection<OhlcvBar>, IExe
     internal int InvalidOhlc { get; private set; }
     internal int NegativeVolume { get; private set; }
     internal int ZeroVolume { get; private set; }
-    public IReadOnlyDictionary<(string Symbol, DateTimeOffset Start), string> WindowKinds { get; } =
-        new Dictionary<(string Symbol, DateTimeOffset Start), string>();
-
     private ExecutionCandleSpool(SqliteConnection connection)
     {
         db = connection;
