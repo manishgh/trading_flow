@@ -17,8 +17,8 @@ This map links every solution project, major module, CLI command, Web surface, a
 | **Backtesting** | `src/TradingFlow.Backtesting` | Deterministic portfolio simulator (`BacktestRunner`), chronological `5m`/SIP execution replay, and live/paper loop (`LiveRunner`). | `BacktestRunner.cs`, `BacktestRunner.Simulation.cs`, `ChronologicalBacktestExecutionCoordinator.cs`, `LiveRunner.ProcessTicker.cs`, `LiveRunner.Exits.cs` |
 | **Data** | `src/TradingFlow.Data` | SQLite persistence (jobs, order intents, wishlists, news, earnings, strategy authorizations), local candle cache, and immutable research evidence catalog (`catalog.db` + content-addressed objects). | `Evidence/SqliteEvidenceCatalog.cs`, `Evidence/Governance/SqliteResearchTrialRegistry.cs`, `Evidence/Governance/SqliteStrategyPromotionRegistry.cs`, `Orders/SqliteOrderIntentRepository.cs` |
 | **Alpaca** | `src/TradingFlow.Alpaca` | Alpaca SIP market data, REST/WebSocket streams, historical/live news, and paper/live broker routing. | `AlpacaEndpointResolver.cs`, `AlpacaMarketDataProvider.cs`, `AlpacaBrokerClient.cs`, `AlpacaMarketStateStreamService.cs` |
-| **Finviz** | `src/TradingFlow.Finviz` | Finviz Elite screener capture and optional news enrichment (discovery only; never historical membership). | `FinvizScreenerProvider.cs`, `FinvizEarningsClient.cs` |
-| **Earnings** | `src/TradingFlow.Earnings` | Advisory earnings calendar ingestion, reaction monitor, and completed-bar reaction analysis. | `EarningsCalendarMonitor.cs`, `EarningsReactionAnalyzer.cs` |
+| **Finviz** | `src/TradingFlow.Finviz` | Finviz Elite screener capture and optional news enrichment (discovery only; never historical membership). | `FinvizClient.Capture.cs`, `FinvizClient.Earnings.cs` |
+| **Earnings** | `src/TradingFlow.Earnings` | Advisory earnings calendar ingestion, reaction monitor, and completed-bar reaction analysis. | `EarningsMonitor.cs`, `EarningsAnalyzer.cs` |
 | **Research / Orchestration / Workflows** | `src/TradingFlow.Research*` | Compiler-isolated signal studies, partition boundaries, holdout consumption ledger, and evidence packagers. | `CatalogResearchWorkflow.cs`, `CrossSectionalMomentumResearchAnalyzer.cs` |
 | **Cli** | `src/TradingFlow.Cli` | Command-line runner for official backtests, offline daily screens, news collection/import, evidence normalization, and input cleanup. | `Program.cs`, `DailyScreenCommand.cs`, `NewsCollectionPlanCommand.cs`, `SharedNewsImportCommand.cs`, `BacktestInputCleanupCommand.cs` |
 | **Web** | `src/TradingFlow.Web` | ASP.NET Core Razor Pages UI, `/api/v1` mobile & workspace APIs, SSE live streams, local auth, Market Predictor cohort/guardrail integration, and hosted services. | `Program.cs`, `TradingApiV1Endpoints.cs`, `Services/MarketPredictorHttpClient.Cohorts.cs`, `Services/MarketPredictorGuardrails.cs`, `Pages/`, `wwwroot/` |
@@ -60,5 +60,5 @@ This map links every solution project, major module, CLI command, Web surface, a
 |---|---|
 | `docs/spec/automated_trading_production_spec_v1.md` | `ProductionParameterRegistryTests`, `RejectCodeContractTests` |
 | `docs/research/catalyst-human-labeling-v1.md` | `TradingFlow.Cli` packaging & `NewsAssessmentWorkflowTests` |
-| `src/TradingFlow.Tests/Fixtures/RetiredStrategies/` | `KeptStrategyIdentityTests`, `StrategyArtifactCatalogTests`, `DecisionHourBacktestTests` |
-| `docs/research/active-swing-baseline.md` | Current 5-strategy swing baseline & holdout status |
+| `src/TradingFlow.Tests/Fixtures/TestStrategies/` | `TestStrategies` and the tests of the shared engine |
+| `docs/research/active-swing-baseline.md` | Monthly baselines of 19 December 2026 for five swing strategies & holdout status |
