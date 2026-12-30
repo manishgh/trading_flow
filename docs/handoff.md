@@ -8,7 +8,7 @@ unverified results as done. Dated handoff and review notes are not kept; the lon
 
 ## Current state
 
-- **Branch `main`.** Everything is committed and pushed to GitHub (30 December, user order).
+- **Branch `main`.** Everything is committed and pushed to GitHub (30 December, user order). The 43 old program copies in the site folder were deleted the same day (user order, 2.4 GB); one earlier copy of the site and of each service remains.
 - **Site** `http://127.0.0.1:10088`, **news service** `10090`, **candle service** `10091`. Site installed on 30 December at 19:50 Berlin with the removal of the strategies (copy from before: `bin-before-strategy-removal-20261230`); news service at 18:32 and candle service at 18:22 the same day.
   Both services run on code from before the removal; their own code did not change.
 - **Paper trading is on, real-money trading is off** (user, 23 December).
@@ -99,7 +99,7 @@ Results of the runs of 2026, and the rule for choosing between the Minervini and
 
 ## Next actions, in order
 
-1. Old program copies in `C:/project/tradingflow-site` (`*-before-*`, `*-old`): delete all but the newest of each program only after the user agrees. In `.tmp`, `run-2026` and `audit-2026` stay for the owed backtests; the older folders there belong to earlier sessions and hold database copies and run inputs.
+1. Older folders in `.tmp` belong to earlier sessions and hold database copies and run inputs; they stay until the user decides. `run-2026` and `audit-2026` there stay for the owed backtests.
 2. After 22:30 Berlin: check that all evening lists are saved, among them the new ones for O'Neil, rubber band, 21-EMA and parabolic short 1.1.0, and that both services follow their stocks.
 3. When the user allows backtests again: the owed runs above, one at a time with `worker_count: 1`, then the monthly tables.
 4. Codex: moves Market Predictor to the read-only addresses and counts three clean nights; the count is at zero.
