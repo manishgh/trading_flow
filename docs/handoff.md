@@ -112,6 +112,23 @@ What it does: [signals-first-design.md](signals-first-design.md), "Stage 7 as bu
   minutes. Now it starts with the flags of the asked stocks: 0.01 seconds, the same 12 rows. 165 news tests pass. News service installed at 11:15, programs before it in `news-service-bin-before-fast-bad-news-20261230`.
 - **Files:** `V:/trading_flow/data/research/next-day-setups-2026`; they stay until a quant reviewer approves the cleanup. Six earlier starts have no result: Claude stopped two after the first review, and four ended at once because two copies had the same version number.
 
+## Check of the strategy audit written by another assistant (30 December 2026, read only)
+
+The user asked to verify `strategy-configuration-audit.md`. No strategy, setting or list was changed.
+
+- **Right:** Bollinger short 1.0.0 has no earnings rule, no check of the stop on the entry day and no limits for an opening gap; its trades in 2026 were 7 of 7 losses. Calm breakout sells at 3.5 ATR above the 10-day average, mostly before its
+  following stop starts. The monthly numbers copied from this repository are right.
+- **Wrong:** its new "Minervini 2.0.0" (market traffic light, contraction rules, 1.25 volume) is almost the 2.0.0 and 2.1.0 trials that ran on 2020, 2023 and 2026 and were removed. O'Neil 1.1.0 is called the best version, but never completed a backtest.
+  The rule "price below the 50-day average" for shorts exists already (`require_price_below_sma50_for_short`). The published opening-range recipe was tested on QQQ and TQQQ on 29 December (2.0.0, 2.1.0) and lost in most months; the paper asks for at least 100%
+  relative volume, not 200%, and on QQQ/TQQQ it buys at the opening of the second candle, not with a stop order. For calm breakout the settings refuse "no sale at a distance" and "sell before earnings", so that is not a settings-only change.
+- **Not proven:** that the VIX limit of 22 costs gains. The versions without it lost on average in 2020 (O'Neil 1.0.0: 10 trades, -0.80R; Minervini trial C: 7 trades, -0.62R), but these are few trades.
+- **1R target:** at 1R more trades win than with a far target, so the audit's 45% does not apply; about 51% wins are needed. Without a completed backtest nobody knows. The user keeps all versions for signals; versions 1.0.0, 1.1.0 and 1.2.0 have the
+  same entry rules, so they mark the same stocks.
+- **Parabolic short 1.0.0, cautious run:** 29 of 48 won, average gain 0.81R, average loss 0.95R; 54% wins were needed. Borrowing cost is not included.
+
+**Computer restart at 13:55 on 30 December:** the three backtests in progress were lost and started again from the beginning (`.tmp/run-2026/run3.sh`, then the Minervini comparison). The site stopped itself at 13:57, because its database stayed locked for about half a
+minute while all programs started; it was started again at 13:59. Cause of the lock not found.
+
 ## 2026 backtests with the user's costs (requested 30 December 2026)
 
 Window 2 January to 30 October 2026, 100,000 dollars, 0.5% risk per trade, at most 3 new trades a day and 10 open positions, candles already stored. Costs: 0.001 dollar per share on each purchase and sale and 1 dollar per order.
