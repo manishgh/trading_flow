@@ -115,6 +115,14 @@ public sealed partial class SqliteJobRepository : IDurableJobRepository, IPaperR
             .ToArrayAsync(cancellationToken);
     }
 
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<PersistedJob>> GetFailedJobsAsync(string jobType, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(jobType);
+        await using var context = await _contextFactory.CreateDbContextAsync(cancellationToken);
+        return await context.Jobs.AsNoTracking().Where(job => job.JobType == jobType && job.Status == "failed").ToArrayAsync(cancellationToken);
+    }
+
     /// <summary>
     /// Projects only Id and RequestJson first to locate jobs for <paramref name="planId"/> without reading unrelated
     /// multi-megabyte SnapshotJson payloads, then fetches full PersistedJob rows only for matching IDs.

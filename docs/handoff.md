@@ -4,7 +4,7 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; their history is in git.
 
-**Last updated:** 30 December 2026, 14:45 Europe/Berlin.
+**Last updated:** 30 December 2026, 15:05 Europe/Berlin.
 
 ## Current state
 
@@ -135,9 +135,9 @@ and USO keep calm breakout 1.0.0. New general settings: `min_first_target_r` (ne
 decision code instead of the backtest alone. 1.0.0 is unchanged (content hashes pinned in `KeptStrategyIdentityTests`). The parabolic list is a new saved Finviz screen ("..., above 15 dollars (short)"), first read on 30 December at 22:30 Berlin; the old screen stays saved until the user deletes it.
 **Installed 30 December, 14:36 Berlin** (programs before it: `bin-before-setups-1-1-20261230`). 255 affected tests passed. The site checked 41 stocks with calm breakout 1.1.0 and the 3 funds with 1.0.0 for 29 December: no signals. The market rule of 1.1.0 is not met on that day: SPY closed at 736.27,
 below its 50-day average of 737.41, and that average is falling. While that stays so, no stock can give a calm breakout signal.
-**Seen after the restart:** the news service gave no answer from 14:36 to 14:43, because the site and the running backtest read drive V: at the same time (about 150 MB per second). It answered again as soon as the backtest was paused, and stopped again when the backtest continued at 14:47. The calm breakout backtest (process 22620) is therefore **paused since 14:48**, not ended.
-**Cause, not fixed yet:** the comparison of our records with Alpaca runs about four times a minute and searches its whole table each time (149,226 rows of about 2.3 KB; no usable index), several times per comparison. That is 70 to 130 MB per second from drive V: all day, and it grows with every comparison. One of these searches came with the
-automatic closing of differences of 30 December. Repair: `SqliteReconciliationRepository.cs`, ask for `requires_acknowledgement = 1` (then the existing index is used; checked with the query plan) and take the newest row by `started_at_utc` (has an index; same order as `completed_at_utc` in the last 6,000 rows). Waits for the user's yes, because the site must be restarted.
+**Repaired 30 December, 15:01 Berlin (user: "Repair and restart"): the site no longer reads drive V: all day.** It read 70 to 130 MB per second without a pause, now about 0.4 MB, and uses about 360 MB of memory instead of 850. Two causes: the comparison of our records with Alpaca searched its whole table of 149,000 rows
+several times a minute (`SqliteReconciliationRepository.cs`, now through its two indexes; a test asks SQLite for its steps), and once a second the check for failed preparations loaded all finished ones too, among them one of 13 November with a result of 73 MB (`GetFailedJobsAsync`, now only failed ones). The second cause was found after the
+first repair and was not in the question to the user. Both together with a backtest had stopped the news service from 14:36 to 14:43 and from 14:47 to 14:48. 150 affected tests passed, one independent reviewer without open findings. Programs before it: `bin-before-reconciliation-20261230`.
 **Not backtested.** Of the 48 trades of parabolic short 1.0.0 (2026, cautious), 18 meet the new smallest first target; 11 of these won.
 Two independent reviews: eight findings, all changed (refusals counted per number, limit of short sales only in the backtest, the nearer target, the saved screen, 1.0.0 not pinned, three texts).
 

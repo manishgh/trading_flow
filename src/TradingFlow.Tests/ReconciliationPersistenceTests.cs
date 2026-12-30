@@ -1,5 +1,7 @@
+using System.Data.Common;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using TradingFlow.Data.Context;
 using TradingFlow.Data.Orders;
 using TradingFlow.Domain.Persistence;
@@ -179,6 +181,26 @@ public sealed class ReconciliationPersistenceTests
         Assert.NotEqual(recurrence.ReconciliationId, again.ReconciliationId);
     }
 
+    /// <summary>
+    /// The comparison with the broker runs several times a minute, so none of its searches may read the whole table: in December 2026 that kept the data drive busy
+    /// all day. SQLite itself is asked how it answers every search that was really sent.
+    /// </summary>
+    [Fact]
+    public async Task EveryComparison_FindsEarlierOnes_ThroughAnIndex()
+    {
+        await using var database = await TestDatabase.CreateAsync();
+        var repository = new SqliteReconciliationRepository(database.Factory);
+        var run = CreateRun();
+        await repository.RecordAsync(new(run, Guid.NewGuid(), run.StartedAtUtc, run.StartedAtUtc.AddSeconds(1), "clean", "{}", "{}", "[]", new string('d', 64), false));
+        Assert.Null(await repository.GetOutstandingAsync());
+
+        // Saving looks for the newest comparison and for one that still waits for a decision; the last call looks for the waiting one again.
+        var searches = database.Reads.Where(sql => sql.Contains("FROM reconciliations") || sql.Contains("FROM \"reconciliations\"")).ToArray();
+        string[] expected = ["SCAN reconciliations USING INDEX IX_reconciliations_started_at_utc", "SEARCH reconciliations USING INDEX IX_reconciliations_requires_acknowledgement", "SEARCH reconciliations USING INDEX IX_reconciliations_requires_acknowledgement"];
+        Assert.Equal(expected.Length, searches.Length);
+        for (var i = 0; i < expected.Length; i++) Assert.Contains(await database.ExplainAsync(searches[i]), step => step.StartsWith(expected[i]));
+    }
+
     private static PositionFillAppendRequest CreatePositionRequest(
         ProductionRun run,
         string executionId,
@@ -213,10 +235,25 @@ public sealed class ReconciliationPersistenceTests
     {
         private readonly SqliteConnection connection;
 
-        private TestDatabase(SqliteConnection connection, TestContextFactory factory)
+        private TestDatabase(SqliteConnection connection, TestContextFactory factory, ReadRecorder recorder)
         {
             this.connection = connection;
             Factory = factory;
+            Reads = recorder.Reads;
+        }
+
+        /// <summary>The text of every search sent to the database since it was made.</summary>
+        public IReadOnlyList<string> Reads { get; }
+
+        /// <summary>SQLite's own steps for one search, for example which index it uses.</summary>
+        public async Task<IReadOnlyList<string>> ExplainAsync(string sql)
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = "EXPLAIN QUERY PLAN " + sql;
+            await using var reader = await command.ExecuteReaderAsync();
+            var steps = new List<string>();
+            while (await reader.ReadAsync()) steps.Add(reader.GetString(3));
+            return steps;
         }
 
         public TestContextFactory Factory { get; }
@@ -225,16 +262,32 @@ public sealed class ReconciliationPersistenceTests
         {
             var connection = new SqliteConnection("Data Source=:memory:");
             await connection.OpenAsync();
+            var recorder = new ReadRecorder();
             var options = new DbContextOptionsBuilder<TradingFlowDbContext>()
                 .UseSqlite(connection)
+                .AddInterceptors(recorder)
                 .Options;
             var factory = new TestContextFactory(options);
             await using var context = factory.CreateDbContext();
             await context.Database.MigrateAsync();
-            return new TestDatabase(connection, factory);
+            return new TestDatabase(connection, factory, recorder);
         }
 
         public async ValueTask DisposeAsync() => await connection.DisposeAsync();
+    }
+
+    /// <summary>Keeps the text of every search that Entity Framework sends.</summary>
+    private sealed class ReadRecorder : DbCommandInterceptor
+    {
+        public List<string> Reads { get; } = [];
+
+        /// <summary>Notes the text and lets the search run unchanged.</summary>
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(DbCommand command, CommandEventData eventData,
+            InterceptionResult<DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            Reads.Add(command.CommandText);
+            return ValueTask.FromResult(result);
+        }
     }
 
     public sealed class TestContextFactory(DbContextOptions<TradingFlowDbContext> options)

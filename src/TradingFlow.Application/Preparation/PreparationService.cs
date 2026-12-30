@@ -26,8 +26,9 @@ public sealed class PreparationService(IPreparationRepository repository, IDurab
         var result=Unavailable(row.Id,job.ErrorMessage ?? "Discovery failed.","failed");
         await repository.PublishFailureAsync(job.Id,PreparationJson.Write(result),settings.NotifyFailed?PreparationJson.Write(new { workflowId=row.WorkflowId,occurrenceId=row.Id,revisionId=result.RevisionId,readiness="failed" }):null,token);
     }
+    // Runs every second: publishes the result of failed preparations that the job itself could not publish. Finished ones are not read, their saved result is large.
     public async Task RefreshProjectionAsync(CancellationToken token)
-    { foreach(var job in await jobs.GetJobsAsync(JobType,token)) if(job.Status=="failed") await OnTerminalPublishedAsync(job,token); }
+    { foreach(var job in await jobs.GetFailedJobsAsync(JobType,token)) await OnTerminalPublishedAsync(job,token); }
 
     public async Task<PreparationDefinition[]> ListAsync(string owner,CancellationToken token) =>
         (await repository.DefinitionsAsync(token)).Where(x=>x.OwnerId==owner).GroupBy(x=>x.WorkflowId)

@@ -193,6 +193,25 @@ public sealed class DurableJobRepositoryTests : IAsyncLifetime
         Assert.Equal(now, stored.FinishedAt);
     }
 
+    /// <summary>The list for repeating work holds the failed jobs of one kind only: no finished ones with large results and no other kinds.</summary>
+    [Fact]
+    public async Task GetFailedJobsAsync_ReturnsOnlyFailedJobsOfTheKind()
+    {
+        var repository = new SqliteJobRepository(factory);
+        var failed = CreateJob();
+        await using (var context = factory.CreateDbContext())
+        {
+            foreach (var (job, kind, status) in new[] { (failed, "backtest", "failed"), (CreateJob(), "backtest", "completed"), (CreateJob(), "paper", "failed") })
+            {
+                (job.JobType, job.Status) = (kind, status);
+                context.Jobs.Add(job);
+            }
+            await context.SaveChangesAsync();
+        }
+
+        Assert.Equal(failed.Id, Assert.Single(await repository.GetFailedJobsAsync("backtest", CancellationToken.None)).Id);
+    }
+
     [Fact]
     public async Task TryEnqueueAsync_ConcurrentAdmission_EnforcesDatabaseCapacity()
     {

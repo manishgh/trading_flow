@@ -24,14 +24,14 @@ public sealed class SqliteReconciliationRepository(
         {
             await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
             await using var transaction = await context.Database.BeginTransactionAsync(cancellationToken);
+            // Sorted by the start alone, so the index on it answers; a second column makes SQLite read and sort the whole table.
             var latest = await context.Reconciliations
                 .FromSqlRaw(
                     "SELECT * FROM reconciliations " +
-                    "ORDER BY completed_at_utc DESC, started_at_utc DESC LIMIT 1")
+                    "ORDER BY started_at_utc DESC LIMIT 1")
                 .AsNoTracking()
                 .FirstOrDefaultAsync(cancellationToken);
-            var outstanding = await context.Reconciliations
-                .SingleOrDefaultAsync(record => record.RequiresAcknowledgement, cancellationToken);
+            var outstanding = await Outstanding(context).SingleOrDefaultAsync(cancellationToken);
             if (request.RequiresAcknowledgement && outstanding is not null)
             {
                 if (outstanding.DiffHash.Equals(request.DiffHash, StringComparison.Ordinal))
@@ -81,10 +81,13 @@ public sealed class SqliteReconciliationRepository(
         CancellationToken cancellationToken = default)
     {
         await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
-        return await context.Reconciliations
-            .AsNoTracking()
-            .SingleOrDefaultAsync(record => record.RequiresAcknowledgement, cancellationToken);
+        return await Outstanding(context).AsNoTracking().SingleOrDefaultAsync(cancellationToken);
     }
+
+    // The comparisons that still wait for a decision. "= 1" is written out, because SQLite only then uses the index that holds just these rows; without it
+    // every comparison with the broker reads the whole table from the disk, several times a minute.
+    private static IQueryable<ReconciliationRecord> Outstanding(TradingFlowDbContext context) =>
+        context.Reconciliations.FromSqlRaw("SELECT * FROM reconciliations WHERE requires_acknowledgement = 1");
 
     public async Task<ReconciliationRecord> AcknowledgeAsync(
         ReconciliationAcknowledgement acknowledgement,
