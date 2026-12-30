@@ -389,7 +389,9 @@ public sealed class BadNewsTests : IDisposable
     {
         var source = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
         string[] allowed = ["TradingFlow.NewsService/", "TradingFlow.Tests/", "TradingFlow.Domain/News/BadNews.cs", "TradingFlow.Web/BadNewsEndpoints.cs", "TradingFlow.Web/DeskEndpoints.cs",
-            "TradingFlow.Web/Services/BadNewsPresenter.cs", "TradingFlow.Web/Services/LocalServices/BadNewsReader.cs", "TradingFlow.Web/Services/RuntimeHostedServiceRegistration.cs"];
+            "TradingFlow.Web/Services/BadNewsPresenter.cs", "TradingFlow.Web/Services/LocalServices/BadNewsReader.cs",
+            // Shows only whether the check itself works.
+            "TradingFlow.Web/Services/LocalServices/LocalServiceStatusReader.cs", "TradingFlow.Web/Services/RuntimeHostedServiceRegistration.cs"];
         var users = Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories).Select(path => (Path: path, Name: Path.GetRelativePath(source, path).Replace('\\', '/')))
             .Where(file => !file.Name.Contains("/obj/") && !file.Name.Contains("/bin/") && !allowed.Any(file.Name.StartsWith) && File.ReadAllText(file.Path).Contains("BadNews")).Select(file => file.Name);
         Assert.True(File.Exists(Path.Combine(source, allowed[2])));

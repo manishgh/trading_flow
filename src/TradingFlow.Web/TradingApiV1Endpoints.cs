@@ -84,7 +84,6 @@ public static class TradingApiV1Endpoints
         group.MapRunWorkflowEndpoints();
         group.MapBacktestPlanEndpoints();
         group.MapWorkspacePulseEndpoints();
-        group.MapWarmupQueueEndpoints();
         group.MapTradingLimitEndpoints();
         group.MapPreparationEndpoints();
 
@@ -531,44 +530,9 @@ public static class TradingApiV1Endpoints
             return Results.Accepted("/api/v1/news/feed");
         });
 
-        group.MapGet("/warmup/watchlist", async (
-            WarmupServiceClient warmup,
-            CancellationToken cancellationToken) =>
-        {
-            return Results.Ok(await warmup.GetWatchlistAsync(cancellationToken) ?? Array.Empty<WarmupTickerIntentDto>());
-        });
-
-        group.MapPost("/warmup/watchlist", async (
-            WarmupWatchRequestDto request,
-            WarmupServiceClient warmup,
-            CancellationToken cancellationToken) =>
-        {
-            return Results.Ok(await warmup.AddWatchlistAsync(request, cancellationToken));
-        });
-
-        group.MapDelete("/warmup/watchlist/{ticker}", async (
-            string ticker,
-            WarmupServiceClient warmup,
-            CancellationToken cancellationToken) =>
-        {
-            await warmup.RemoveAsync(ticker, cancellationToken);
-            return Results.NoContent();
-        });
-
-        group.MapPost("/warmup/run-now", async (
-            WarmupRunNowRequestDto request,
-            WarmupServiceClient warmup,
-            CancellationToken cancellationToken) =>
-        {
-            return Results.Ok(await warmup.RunNowAsync(request, cancellationToken));
-        });
-
-        group.MapGet("/warmup/runs", async (
-            WarmupServiceClient warmup,
-            CancellationToken cancellationToken) =>
-        {
-            return Results.Ok(await warmup.GetRunsAsync(cancellationToken) ?? Array.Empty<WarmupRunRecordDto>());
-        });
+        // How the candle service and the news service are doing; the phone shows it.
+        group.MapGet("/local-services", async (Services.LocalServices.LocalServiceStatusReader services, CancellationToken cancellationToken) =>
+            Results.Ok(await services.ReadAsync(cancellationToken)));
 
         return endpoints;
     }

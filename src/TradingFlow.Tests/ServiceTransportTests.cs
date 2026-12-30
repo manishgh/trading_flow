@@ -77,33 +77,6 @@ public sealed class ServiceTransportTests
         Assert.Equal(permitted ? 1 : 0, transport.Requests);
     }
 
-    /// <summary>The Web proxy supplies its host key; Android never needs the service credential.</summary>
-    [Fact]
-    public async Task WebWarmupClient_SendsHostServiceKey()
-    {
-        string? observedHeader = null;
-        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
-        builder.Logging.ClearProviders();
-        builder.WebHost.UseKestrel().UseUrls("http://127.0.0.1:0");
-        var configured = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> {
-            [WarmupServiceAuthentication.ConfigurationKey] = "test-service-key" }).Build();
-        await using var app = builder.Build();
-        app.MapPost("/api/warmup/run-now", (HttpRequest request) =>
-        {
-            observedHeader = request.Headers[WarmupServiceAuthentication.HeaderName].ToString();
-            return new { runId = "fixture", queued = true };
-        });
-        await app.StartAsync();
-        try
-        {
-            configured["WarmupService:BaseUrl"] = Address(app);
-            var accepted = await new WarmupServiceClient(configured).RunNowAsync(new(null, "fixture", "fixture-key"), default);
-            Assert.Equal("fixture", accepted!.RunId);
-            Assert.Equal("test-service-key", observedHeader);
-        }
-        finally { await app.StopAsync(); }
-    }
-
     /// <summary>Reads the actual ephemeral listener rather than hard-coding a test port.</summary>
     private static string Address(WebApplication app) =>
         app.Services.GetRequiredService<IServer>().Features.Get<IServerAddressesFeature>()!.Addresses.Single();

@@ -41,9 +41,11 @@ public static class RuntimeHostedServiceRegistration
                     service == "news" ? provider.GetRequiredService<Desk.SectorFundList>().Symbols : null)));
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.BadNewsReader>(provider,
             TradingFlow.Domain.News.NewsStreamMessage.Pipe, LocalServices.LocalServicePipe.Candles, configuration.GetValue<bool>("NewsService:FollowOpenedGroups")));
+        var isOn = new LocalServices.BeforeOpenSwitch(configuration.GetValue<bool>("CandleService:CollectOpenedGroups"), configuration.GetValue<bool>("NewsService:FollowOpenedGroups"));
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.BeforeOpenClient>(provider,
-            TradingFlow.Domain.News.NewsStreamMessage.Pipe, LocalServices.LocalServicePipe.Candles,
-            new LocalServices.BeforeOpenSwitch(configuration.GetValue<bool>("CandleService:CollectOpenedGroups"), configuration.GetValue<bool>("NewsService:FollowOpenedGroups"))));
+            TradingFlow.Domain.News.NewsStreamMessage.Pipe, LocalServices.LocalServicePipe.Candles, isOn));
+        services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.LocalServiceStatusReader>(provider,
+            TradingFlow.Domain.News.NewsStreamMessage.Pipe, LocalServices.LocalServicePipe.Candles, isOn));
         services.AddSingleton<Desk.MorningReader>();
         services.AddSingleton<IHostedService>(provider => provider.GetServices<LocalServices.StockListSender>().First());
         services.AddSingleton<IHostedService>(provider => provider.GetServices<LocalServices.StockListSender>().Last());

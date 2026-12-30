@@ -1153,14 +1153,13 @@ public sealed class WorkspacePagesTests
         var auth = WebFile("AuthApiEndpoints.cs");
         var backtestPlans = WebFile("BacktestPlanEndpoints.cs");
         var orders = WebFile("OrderWorkflowEndpoints.cs");
-        var warmupQueue = WebFile("WarmupQueueEndpoints.cs");
         var preparation = WebFile("PreparationEndpoints.cs");
         var candidates = WebFile("CandidateWorkflowEndpoints.cs");
         var operationalStreams = WebFile("OperationalStreamEndpoints.cs");
 
         foreach (var route in new[]
                  {
-                     "/news/company-assessments", "/warmup/watchlist", "/warmup/run-now", "/warmup/runs",
+                     "/news/company-assessments", "/local-services",
                      "/running-trades", "/automation/sessions", "/automation/entry", "/notifications",
                      "/news/latest", "/news/refresh", "/news/feed",
                      "/wishlists/{wishlistId:guid}/desk", "/symbols/{ticker}/intelligence",
@@ -1179,7 +1178,6 @@ public sealed class WorkspacePagesTests
         Assert.Contains("/logout", auth);
         Assert.Contains("/backtests/plans", backtestPlans);
         Assert.Contains("/orders/journal", orders);
-        Assert.Contains("/warmup/jobs", warmupQueue);
         Assert.Contains("/preparation", preparation);
         Assert.Contains("/candidate-runs", candidates);
 

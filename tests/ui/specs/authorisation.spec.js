@@ -19,7 +19,6 @@ const protectedPages = [
   "/Operations",
   "/Paper",
   "/Wishlists",
-  "/Warmup",
   "/Users",
   "/OrderTicket?ticker=MSFT&limitPrice=100"
 ];
@@ -28,6 +27,7 @@ const protectedApis = [
   "/api/v1/catalog",
   "/api/v1/wishlists",
   "/api/v1/paper/jobs",
+  "/api/v1/local-services",
   "/api/v1/wishlists/00000000-0000-0000-0000-000000000000/quotes/stream",
   "/api/v1/wishlists/00000000-0000-0000-0000-000000000000/activity/stream",
   "/api/v1/desk/quotes/stream?tickers=MSFT",

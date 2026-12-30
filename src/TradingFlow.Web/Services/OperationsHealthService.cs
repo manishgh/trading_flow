@@ -1,8 +1,9 @@
 using TradingFlow.Alpaca;
-using System.Text.Json;
+using TradingFlow.Contracts.V1;
 using TradingFlow.Engine.Execution;
 using TradingFlow.Engine.Storage;
 using TradingFlow.Web.Services.CohortPaper;
+using TradingFlow.Web.Services.LocalServices;
 
 namespace TradingFlow.Web.Services;
 
@@ -42,23 +43,11 @@ public sealed record SubsystemHealth(
     string Evidence,
     DateTimeOffset? CheckedAtUtc);
 
-/// <summary>Warm-up cache facts read from the manifest the warmer writes.</summary>
-public sealed record WarmupCacheReport(
-    string CachePath,
-    DateTimeOffset? ManifestWrittenAtUtc,
-    DateTimeOffset? WindowStartUtc,
-    DateTimeOffset? WindowEndUtc,
-    int TickerCount,
-    int TimeframeCount,
-    int BarCount,
-    string Detail);
-
 /// <summary>Everything the operations screen renders.</summary>
 public sealed record OperationsReport(
     OperationalStatusSnapshot Status,
     IReadOnlyList<SubsystemHealth> Subsystems,
-    EntryAdmissionSnapshot Admission,
-    WarmupCacheReport Warmup)
+    EntryAdmissionSnapshot Admission)
 {
     public int AttentionCount => Subsystems.Count(item => item.State == SubsystemState.Failing);
 
@@ -111,6 +100,7 @@ public sealed class OperationsHealthService
     private readonly IHttpClientFactory httpClients;
     private readonly CohortPaperOptions buyerOptions;
     private readonly CohortPaperHostedService buyer;
+    private readonly LocalServiceStatusReader localServices;
 
     /// <summary>Read operational evidence through existing services and HTTP clients without mutating runtime state.</summary>
     public OperationsHealthService(
@@ -127,9 +117,11 @@ public sealed class OperationsHealthService
         IHttpClientFactory httpClients,
         ILogger<OperationsHealthService> logger,
         CohortPaperOptions buyerOptions,
-        CohortPaperHostedService buyer)
+        CohortPaperHostedService buyer,
+        LocalServiceStatusReader localServices)
     {
         this.operationalStatus = operationalStatus;
+        this.localServices = localServices;
         this.synchronization = synchronization;
         this.reconciliation = reconciliation;
         this.dispatchRecovery = dispatchRecovery;
@@ -159,17 +151,17 @@ public sealed class OperationsHealthService
         var sessionTask = operationalStatus.GetTradingSessionAsync(cancellationToken);
         var modelTask = marketPredictor.GetHealthAsync(cancellationToken);
         var sentimentTask = BuildSentimentRowAsync(now, cancellationToken);
-        await Task.WhenAll(statusTask, accountTask, sessionTask, modelTask, sentimentTask);
+        var servicesTask = localServices.ReadAsync(cancellationToken);
+        await Task.WhenAll(statusTask, accountTask, sessionTask, modelTask, sentimentTask, servicesTask);
 
         var status = await statusTask;
         var account = await accountTask;
         var session = await sessionTask;
         var model = await modelTask;
         var admissionSnapshot = admission.GetSnapshot();
-        var warmupReport = ReadWarmupManifest();
 
-        var subsystems = new List<SubsystemHealth>
-        {
+        SubsystemHealth[] subsystems =
+        [
             BuildCredentialRow(account, now),
             BuildCalendarRow(session, now),
             BuildQuoteRow(status, now),
@@ -180,12 +172,12 @@ public sealed class OperationsHealthService
             BuildPredictorRow(model, now),
             BuildAutomaticBuyerRow(AutomaticBuyerState.Describe(buyerOptions, buyer.LatestStatus, now)),
             await sentimentTask,
-            BuildWarmupRow(warmupReport),
+            .. (await servicesTask).Select(BuildLocalServiceRow),
             BuildRawArchiveRow(now),
             BuildBackupRow(now)
-        };
+        ];
 
-        return new OperationsReport(status, subsystems, admissionSnapshot, warmupReport);
+        return new OperationsReport(status, subsystems, admissionSnapshot);
     }
 
     private static SubsystemHealth BuildCredentialRow(
@@ -347,17 +339,14 @@ public sealed class OperationsHealthService
             now);
     }
 
-    private static SubsystemHealth BuildWarmupRow(WarmupCacheReport warmupReport)
-    {
-        var healthy = warmupReport.ManifestWrittenAtUtc is not null;
-        return new SubsystemHealth(
-            "Warm-up service",
-            "WarmupServiceClient",
-            healthy ? SubsystemState.Healthy : SubsystemState.Failing,
-            healthy ? "Written" : "No manifest",
-            warmupReport.Detail,
-            warmupReport.ManifestWrittenAtUtc);
-    }
+    // The candle and news services in their own words. Collecting older candles is normal work, so it is no fault.
+    private static SubsystemHealth BuildLocalServiceRow(LocalServiceStatus service) => new(
+        service.Name,
+        service.Name == "Candle service" ? "TradingFlow.CandleService" : "TradingFlow.NewsService",
+        service.State switch { "Running" or "Preparing" => SubsystemState.Healthy, "Off" => SubsystemState.NotApplicable, _ => SubsystemState.Failing },
+        service.State,
+        service.Detail,
+        service.CheckedAtUtc);
 
     /// <summary>Checks the archive root without walking retained history; provider receipt status is reported separately.</summary>
     private SubsystemHealth BuildRawArchiveRow(DateTimeOffset now)
@@ -453,67 +442,6 @@ public sealed class OperationsHealthService
                 now);
         }
     }
-
-    private WarmupCacheReport ReadWarmupManifest()
-    {
-        var cachePath = Path.Combine(paths.CacheRoot, "warmup");
-        var manifestPath = Path.Combine(cachePath, "_warmup_manifest.json");
-        if (!File.Exists(manifestPath))
-        {
-            return new WarmupCacheReport(
-                cachePath,
-                null,
-                null,
-                null,
-                0,
-                0,
-                0,
-                $"No manifest at {manifestPath}. The warm-up service has not written a cache for this root.");
-        }
-
-        try
-        {
-            using var stream = File.OpenRead(manifestPath);
-            var manifest = JsonSerializer.Deserialize<WarmupManifest>(
-                stream,
-                new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            var written = new DateTimeOffset(File.GetLastWriteTimeUtc(manifestPath), TimeSpan.Zero);
-            return new WarmupCacheReport(
-                manifest?.OutputRoot ?? cachePath,
-                written,
-                manifest?.Start,
-                manifest?.End,
-                manifest?.TickerCount ?? 0,
-                manifest?.TimeframeCount ?? 0,
-                manifest?.BarCount ?? 0,
-                $"Manifest written {written:yyyy-MM-dd HH:mm} UTC covering {manifest?.LookbackDays ?? 0} days, " +
-                $"{manifest?.TickerCount ?? 0} ticker(s) across {manifest?.TimeframeCount ?? 0} timeframe(s), " +
-                $"{manifest?.BarCount ?? 0} bar(s).");
-        }
-        catch (Exception exception) when (exception is IOException or JsonException)
-        {
-            logger.LogWarning(exception, "Unable to read the warm-up manifest for the operations screen.");
-            return new WarmupCacheReport(
-                cachePath,
-                null,
-                null,
-                null,
-                0,
-                0,
-                0,
-                $"Manifest at {manifestPath} could not be read.");
-        }
-    }
-
-    /// <summary>Warm-up manifest projection. Only the fields this screen states.</summary>
-    private sealed record WarmupManifest(
-        string? OutputRoot,
-        DateTimeOffset? Start,
-        DateTimeOffset? End,
-        int LookbackDays,
-        int TickerCount,
-        int TimeframeCount,
-        int BarCount);
 
     private static string Yes(bool value) => value ? "yes" : "no";
 

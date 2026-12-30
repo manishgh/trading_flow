@@ -19,7 +19,7 @@ public partial class AppShell : Shell
         Routing.RegisterRoute(nameof(EarningsPage), typeof(EarningsPage));
         Routing.RegisterRoute(nameof(AutomationPage), typeof(AutomationPage));
         Routing.RegisterRoute(nameof(BacktestsPage), typeof(BacktestsPage));
-        Routing.RegisterRoute(nameof(WarmupPage), typeof(WarmupPage));
+        Routing.RegisterRoute(nameof(ServicesPage), typeof(ServicesPage));
         Routing.RegisterRoute(nameof(SettingsPage), typeof(SettingsPage));
         Routing.RegisterRoute(nameof(PaperPage), typeof(PaperPage));
         Routing.RegisterRoute(nameof(SymbolDetailPage), typeof(SymbolDetailPage));

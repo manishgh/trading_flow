@@ -88,8 +88,11 @@ What it does: [signals-first-design.md](signals-first-design.md), "Stage 7 as bu
   Checks: 177 chart tests and 341 page, desk and quote tests passed; reviewed twice by one reviewer for code and once by another for trading. Installed at 12:39, program before it in `bin-before-averages-20261230`; ABNB, ANET, FTNT, HOG and six others show all three averages on 1m and 5m.
 - **Found by the reviewers, not changed (older faults):** after a split or a dividend above 0.1%, the site keeps its loaded daily and minute candles and reads only the last two days again, so SMA 50 and SMA 200 can be missing or old prices can join new ones until the site restarts;
   an uncorrected live minute wins over Alpaca's later correction in VWAP and volume profile; `SharesBasis` for relative volume still demands identical minutes.
-- **Warm-up service (user's question, 30 December):** the program was removed from the repository earlier (commit `1ca42b9`), but the System page still shows its row, and `WarmupServiceClient`, its `/api/v1/warmup` addresses and the phone page still call port 53120. The candle and news services do its work.
-  Proposed to the user: remove these remains and show the state of the candle and news services (`/v1/health` on their pipes) instead.
+- **Warm-up service removed for good (approved 30 December).** Its program left the repository earlier (commit `1ca42b9`); now its row and panel on the System page, `WarmupServiceClient`, the `/api/v1/warmup` addresses and the phone page are gone too.
+  In their place the System page shows one row each for the candle and the news service, and the phone has the page "Candles and news" (`GET /api/v1/local-services`). `LocalServiceStatusReader` reads `/v1/health` on both pipes, at most ten seconds.
+  Checks: 29 to 192 affected C# tests in parts, 11 browser tests, phone app builds; two reviewers, all findings fixed. Installed at 12:49 and 12:52, program before it in `bin-before-service-rows-20261230`.
+  Seen: for up to a minute after a site restart the news service answers slowly (20 seconds measured), probably because the data disk is busy; the row then says that it runs but did not answer within ten seconds.
+  Still there: the unused cloud files in `deploy/aks/production` describe the removed program. The installed phone app needs a new build to show the new page.
 - **Tests:** 332 C# tests of the desk, quotes, morning view and signals; 24 page tests; browser tests of the desk: 69, then the short-list file again with 1 more. Site installed at 12:18 and 12:24, programs before it in `bin-before-last-trade-20261230`.
 
 ## Backtest of the two setups (requested 30 December 2026: "just 2026")

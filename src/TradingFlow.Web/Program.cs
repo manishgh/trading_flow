@@ -357,7 +357,6 @@ builder.Services.AddScoped<NewsQueryService>();
 builder.Services.AddSingleton<CompanyNewsAssessmentPreviewService>();
 builder.Services.AddSingleton<NewsStockSourceService>();
 builder.Services.AddScoped<EarningsViewService>();
-builder.Services.AddSingleton<WarmupServiceClient>();
 builder.Services.AddSingleton<DeskTicketPlanService>();
 builder.Services.AddSingleton<OrderTicketPlanService>();
 // Prices loaded after the nightly Finviz read (16:30 New York) last until about 04:30, are re-read once so overnight splits are

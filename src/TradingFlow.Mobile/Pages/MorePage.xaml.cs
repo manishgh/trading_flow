@@ -16,7 +16,7 @@ public partial class MorePage : ContentPage
         new("Candidates", "Review exact strategy checks and evidence.", nameof(CandidatesPage)),
         new("Activity", "Candidate alerts and notification history.", nameof(NotificationsPage)),
         new("Automation", "Stock Pulse capture and paper automation sessions.", nameof(AutomationPage)),
-        new("Warmup", "Prepared market-state operations.", nameof(WarmupPage)),
+        new("Candles and news", "State of the candle and news services.", nameof(ServicesPage)),
         new("Settings", "Backend endpoint and application preferences.", nameof(SettingsPage))
     ];
 

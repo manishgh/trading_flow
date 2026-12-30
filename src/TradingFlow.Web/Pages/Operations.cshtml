@@ -162,52 +162,6 @@ else
                 }
             </section>
 
-            <section aria-labelledby="WarmupHeading">
-                <h2 id="WarmupHeading" class="section-heading">Warm-up cache</h2>
-                <dl class="fact-list">
-                    <dt>Window</dt>
-                    <dd>
-                        @if (report.Warmup.WindowStartUtc is { } start && report.Warmup.WindowEndUtc is { } end)
-                        {
-                            @($"{start.UtcDateTime:yyyy-MM-dd} to {end.UtcDateTime:yyyy-MM-dd}")
-                        }
-                        else
-                        {
-                            <span class="unknown">unknown</span>
-                        }
-                        <span class="cell-sub">@report.Warmup.CachePath</span>
-                    </dd>
-                    <dt>Manifest written</dt>
-                    <dd>
-                        @if (report.Warmup.ManifestWrittenAtUtc is { } written)
-                        {
-                            @($"{written.UtcDateTime:yyyy-MM-dd HH:mm} UTC")
-                        }
-                        else
-                        {
-                            <span class="unknown">never</span>
-                        }
-                    </dd>
-                    <dt>Coverage</dt>
-                    <dd>@report.Warmup.TickerCount tickers across @report.Warmup.TimeframeCount timeframes · @report.Warmup.BarCount bars</dd>
-                    <dt>Oldest observation</dt>
-                    <dd>
-                        @if (report.Warmup.WindowStartUtc is { } oldest)
-                        {
-                            @($"{oldest.UtcDateTime:yyyy-MM-dd}")
-                            @if (oldest.Year < 2016)
-                            {
-                                <span class="cell-sub accent-note">Predates the 2016 research boundary.</span>
-                            }
-                        }
-                        else
-                        {
-                            <span class="unknown">unknown</span>
-                        }
-                    </dd>
-                </dl>
-            </section>
-
             <section aria-labelledby="EventsHeading">
                 <h2 id="EventsHeading" class="section-heading">Recent events</h2>
                 @* Only readings that carry their own timestamp appear here. There is
