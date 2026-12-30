@@ -331,7 +331,7 @@ public sealed class EffectiveRunSettingsTests
             {
                 var paths = new ProjectPaths(root);
                 var reader = new SimpleYamlReader();
-                var artifacts = RetiredStrategyFixtures.Catalog(reader); // a daily strategy (retired versions, test-owned copies)
+                var artifacts = TestStrategies.Catalog(reader); // a daily strategy (retired versions, test-owned copies)
                 var store = new StrategyExperimentArtifactStore(Path.Combine(root, "experiments"), artifacts, reader, AtomicFileArtifactWriter.Instance);
                 var authorization = new StrategyAuthorizationTestRegistry();
                 var catalog = new ConfigCatalogService(paths, reader, artifacts, store, authorization);

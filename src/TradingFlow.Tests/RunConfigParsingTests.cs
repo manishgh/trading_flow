@@ -121,7 +121,7 @@ public sealed class RunConfigParsingTests
     public void OpeningGapPolicy_SurvivesGeneratedRunFiles()
     {
         var reader = new SimpleYamlReader();
-        var original = reader.ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
+        var original = reader.ReadStrategy(TestStrategies.Strategy("daily-dip.yaml"));
         var path = Path.Combine(Path.GetTempPath(), $"opening-gap-roundtrip-{Guid.NewGuid():N}.yaml");
         try
         {
@@ -139,10 +139,10 @@ public sealed class RunConfigParsingTests
     {
         var root = FindRepositoryRoot();
         var reader = new SimpleYamlReader();
-        var strategies = Path.Combine(RetiredStrategyFixtures.Root, "configs", "backtest", "strategies");
-        var kept = Path.Combine(strategies, "swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml");
+        var strategies = Path.Combine(TestStrategies.Root, "configs", "backtest", "strategies");
+        var kept = Path.Combine(strategies, "daily-dip.yaml");
         Assert.Equal(ExecutionRules.KeepAndExitNextOpen, reader.ReadStrategy(kept).Execution.OpeningGapPolicy);
-        Assert.Null(reader.ReadStrategy(Path.Combine(strategies, "recovery-sma5-news-avoidance.bt-v1.yaml")).Execution.OpeningGapPolicy);
+        Assert.Null(reader.ReadStrategy(Path.Combine(strategies, "opening-range-breakout.bt-v3.yaml")).Execution.OpeningGapPolicy);
 
         var invalid = Path.Combine(Path.GetTempPath(), $"opening-gap-{Guid.NewGuid():N}.yaml");
         try
@@ -179,8 +179,8 @@ public sealed class RunConfigParsingTests
 
     [Theory]
     [InlineData("src/TradingFlow.Tests/Fixtures/Strategies/daily-trailing-swing.fixture.yaml")]
-    [InlineData("src/TradingFlow.Tests/Fixtures/RetiredStrategies/configs/backtest/strategies/swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml")]
-    [InlineData("src/TradingFlow.Tests/Fixtures/RetiredStrategies/configs/backtest/strategies/recovery-sma5-news-avoidance.bt-v1.yaml")]
+    [InlineData("src/TradingFlow.Tests/Fixtures/TestStrategies/configs/backtest/strategies/daily-dip.yaml")]
+    [InlineData("src/TradingFlow.Tests/Fixtures/TestStrategies/configs/backtest/strategies/daily-dip-no-stop.yaml")]
     public void StrategySerialization_RoundTripsSharedSwingBrain(string strategyFile)
     {
         var root = FindRepositoryRoot();

@@ -85,7 +85,7 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
             .ReturnsAsync(new ResearchWorkerAdmission(DateTimeOffset.UtcNow, new(new string('c', 64), "synthetic review", DateTimeOffset.UtcNow,
                 Guid.NewGuid(), [queued.JobId.ToString("N")])));
         var worker = new BacktestJobService(executor, repository, new SimpleYamlReader(), BacktestJobServiceOptions.Default,
-            RetiredStrategyFixtures.Catalog(), new ResearchQueue(registry.Object, repository, new string('a', 64)));
+            TestStrategies.Catalog(), new ResearchQueue(registry.Object, repository, new string('a', 64)));
         await ProcessOneAsync(worker);
         Assert.Equal(0, executor.ExecutionCount);
         var failed = (await repository.GetJobAsync(queued.JobId, default))!;
@@ -518,7 +518,7 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
     public async Task Completion_PersistsMonthlyResultsBeforeTrimmingAndReloadsThem()
     {
         var fixture = MonthlyRunResultWriterTests.CreateFixture();
-        var rawStrategyPath = RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed-as-traded.bt-v7-1.yaml");
+        var rawStrategyPath = TestStrategies.Strategy("daily-dip-as-traded.yaml");
         var rawStrategyId = new SimpleYamlReader().ReadStrategy(rawStrategyPath).StrategyId;
         var remappedTrades = fixture.Result.CompletedTrades.Select(t => t with { StrategyId = rawStrategyId }).ToArray();
         var remappedResult = fixture.Result with
@@ -627,7 +627,7 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
             stored, null, DateTimeOffset.UtcNow, CancellationToken.None));
         var logger = new RecordingLogger<BacktestJobService>();
         var observer = new BacktestJobService(new ImmediateBacktestExecutor(), repository, new SimpleYamlReader(),
-            BacktestJobServiceOptions.Default, RetiredStrategyFixtures.Catalog(new SimpleYamlReader()),
+            BacktestJobServiceOptions.Default, TestStrategies.Catalog(new SimpleYamlReader()),
             SyntheticResearchQueue.For(repository), logger, paths);
 
         await observer.InitializeAsync(CancellationToken.None);
@@ -644,7 +644,7 @@ public sealed class BacktestJobServiceTests : IAsyncLifetime
         BacktestJobServiceOptions? options = null,
         IDurableJobRepository? durableRepository = null) =>
         new(executor, durableRepository ?? repository, new SimpleYamlReader(), options ?? BacktestJobServiceOptions.Default,
-            RetiredStrategyFixtures.Catalog(new SimpleYamlReader()), SyntheticResearchQueue.For(durableRepository ?? repository));
+            TestStrategies.Catalog(new SimpleYamlReader()), SyntheticResearchQueue.For(durableRepository ?? repository));
 
     private Task<bool> ProcessOneAsync(BacktestJobService service) =>
         new DurableJobProcessor(repository).ProcessNextAsync(

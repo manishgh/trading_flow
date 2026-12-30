@@ -249,7 +249,7 @@ public sealed class CliDiagnosticAdmissionTests
             var repoRoot = TestRepository.FindRoot();
             var reader = new SimpleYamlReader();
             using var catalogDir = new TemporaryFolder();
-            var artifacts = RetiredStrategyFixtures.SetAsideEnabledCatalog(catalogDir.Path, reader);
+            var artifacts = TestStrategies.Catalog(reader);
             var configPath = await CreateFrozenEvidenceCatalogConfigAsync(owner.Path, repoRoot);
 
             var registryPath = Path.Combine(owner.Path, "research", "research-trials.db");
@@ -261,7 +261,7 @@ public sealed class CliDiagnosticAdmissionTests
             Assert.StartsWith("cli-backtest-", preview.StartId, StringComparison.Ordinal);
             Assert.Equal(ResearchStartKind.Portfolio, preview.Kind);
             var previewVariant = Assert.Single(preview.Variants);
-            Assert.Equal("etf.buy-and-hold-control", previewVariant.StrategyId);
+            Assert.Equal("test.daily-hold", previewVariant.StrategyId);
             Assert.True(previewVariant.DatasetEvidenceFrozen);
             Assert.NotEmpty(previewVariant.DatasetIds);
             Assert.Equal("development", Assert.Single(previewVariant.Partitions).Name);
@@ -275,7 +275,7 @@ public sealed class CliDiagnosticAdmissionTests
                 Assert.Equal("Portfolio", root.GetProperty("kind").GetString());
                 Assert.Equal(preview.CodeSha256, root.GetProperty("codeSha256").GetString());
                 var jsonVariant = Assert.Single(root.GetProperty("variants").EnumerateArray());
-                Assert.Equal("etf.buy-and-hold-control", jsonVariant.GetProperty("strategyId").GetString());
+                Assert.Equal("test.daily-hold", jsonVariant.GetProperty("strategyId").GetString());
                 Assert.Equal(previewVariant.RuleSha256, jsonVariant.GetProperty("ruleSha256").GetString());
                 Assert.True(jsonVariant.GetProperty("datasetEvidenceFrozen").GetBoolean());
                 Assert.True(jsonVariant.GetProperty("datasetIds").GetArrayLength() > 0);
@@ -346,8 +346,8 @@ public sealed class CliDiagnosticAdmissionTests
         var repoRoot = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
         using var catalogDir = new TemporaryFolder();
-        var artifacts = RetiredStrategyFixtures.SetAsideEnabledCatalog(catalogDir.Path, reader);
-        var strategyPath = RetiredStrategyFixtures.Strategy("etf-buy-and-hold-control.bt-v1.yaml");
+        var artifacts = TestStrategies.Catalog(reader);
+        var strategyPath = TestStrategies.Strategy("daily-hold.yaml");
 
         var symbolsSha = ResearchStartIdentity.HashText("retrospective-symbols");
         var sourceSha = ResearchStartIdentity.HashText("retrospective-source");
@@ -843,7 +843,7 @@ public sealed class CliDiagnosticAdmissionTests
         var minuteDataset = await CommitBarsAsync(catalog, publisher, plan, source, "1m", rankedListSha, minuteRows);
         var sessionsDataset = await CommitSessionsAsync(catalog, publisher, plan, source, startDay, evalEndExclusiveDay, sessionRows);
 
-        var strategyPath = RetiredStrategyFixtures.Strategy("etf-buy-and-hold-control.bt-v1.yaml");
+        var strategyPath = TestStrategies.Strategy("daily-hold.yaml");
         var rawRoot = Path.Combine(root, "run", "raw");
         var normalizedRoot = Path.Combine(root, "run", "normalized");
         var resultsRoot = Path.Combine(root, "run", "results");

@@ -69,7 +69,7 @@ public sealed class ResearchScreenDailyRunTests
         Assert.Equal(end, ordinaryState.BarsByTimeframe["1d"][0].CoverageVerifiedThroughUtc);
         Assert.Null(rankedState.BarsByTimeframe["1d"][0].CoverageVerifiedThroughUtc);
 
-        var run = new SimpleYamlReader().ReadBacktestRun(RetiredStrategyFixtures.Profile("connors-whole-market-daily-profile.yaml"));
+        var run = new SimpleYamlReader().ReadBacktestRun(TestStrategies.Profile("whole-market-daily-profile.yaml"));
         object ResolveSource(string ticker, string timeframe, DateTimeOffset from, DateTimeOffset through) =>
             new { Ticker = ticker, Timeframe = timeframe, From = from, Through = through, Archive = "same-immutable-fixture" };
         var ordinaryKey = BacktestRunner.ProjectionSourceManifest(run, ordinary, "AAA", "1d", ResolveSource);
@@ -88,12 +88,12 @@ public sealed class ResearchScreenDailyRunTests
         using var root = new TemporaryFolder();
         var repo = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
-        var catalog = RetiredStrategyFixtures.Catalog(reader);
+        var catalog = TestStrategies.Catalog(reader);
         var validated = new StrategyRunArtifactValidator(reader, catalog).ReadAndValidateRuntimeArtifact(
-            RetiredStrategyFixtures.Strategy("swing-connors-rsi2-published-as-traded.bt-v9-1.yaml"),
+            TestStrategies.Strategy("daily-dip-no-stop-as-traded.yaml"),
             TradingFlow.Domain.Strategies.StrategySelectionMode.Backtest);
         var runtime = StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(validated.Definition, catalog);
-        var profile = reader.ReadBacktestRun(RetiredStrategyFixtures.Profile("connors-whole-market-daily-profile.yaml"));
+        var profile = reader.ReadBacktestRun(TestStrategies.Profile("whole-market-daily-profile.yaml"));
         var screen = await PublishEligibleScreenAsync(Path.Combine(root.Path, "screen"));
         var start = Midnight(new(2026, 9, 1));
         var run = profile with

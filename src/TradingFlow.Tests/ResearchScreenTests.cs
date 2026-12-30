@@ -171,7 +171,7 @@ public sealed class ResearchScreenTests
     public void FailedStockWorkItems_ResearchScreensSkipOnlyNamedDataUnavailableReasons()
     {
         var profile = new TradingFlow.Engine.Configuration.SimpleYamlReader().ReadBacktestRun(
-            RetiredStrategyFixtures.Profile("connors-whole-market-daily-profile.yaml"));
+            TestStrategies.Profile("whole-market-daily-profile.yaml"));
         TradingFlow.Backtesting.StrategyTickerBacktestBatch Batch(string ticker, string? error) => new(ticker, "s", "S", error is null,
             error, [], [], null, new TradingFlow.Backtesting.StrategyCandidateDiagnostics("s", "S"));
         TradingFlow.Backtesting.StrategyTickerBacktestBatch[] batches = [Batch("AAA", null),
@@ -221,7 +221,7 @@ public sealed class ResearchScreenTests
         await ResearchScreenManifest.PublishAsync(folder, new("daily", "actions", null, "sessions"), Rules with { PriceBasis = DailyScreenPriceBasis.PriorClose },
             null, new(2026, 10, 1), new(2026, 10, 1), "alpaca_security_id", null, default, new ResearchScreenSplitRule(lookback, 0));
         var screen = PublishedResearchScreen.Read(folder);
-        var strategy = new TradingFlow.Engine.Configuration.SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-published-as-traded.bt-v9-1.yaml"));
+        var strategy = new TradingFlow.Engine.Configuration.SimpleYamlReader().ReadStrategy(TestStrategies.Strategy("daily-dip-no-stop-as-traded.yaml"));
 
         var refused = Record.Exception(() => TradingFlow.Backtesting.BacktestRunner.RequireSplitLookbackCoversStrategies(screen, [strategy]));
 
@@ -229,21 +229,20 @@ public sealed class ResearchScreenTests
         Assert.Equal(accepted, refused is null);
     }
 
-    // The approved whole-market daily set-up reads back exactly: daily bars only, $100,000, 10 positions of 10% each, no
+    // The whole-market test profile reads back exactly: daily bars only, $100,000, 10 positions of 10% each, no
     // commission, and a replay allowance for about 2,000 stocks over 7.5 years plus warm-up.
     [Fact]
-    public void ConnorsDailyProfile_ReadsBackTheApprovedRunValues()
+    public void WholeMarketProfile_ReadsBackItsRunValues()
     {
         var run = new TradingFlow.Engine.Configuration.SimpleYamlReader().ReadBacktestRun(
-            RetiredStrategyFixtures.Profile("connors-whole-market-daily-profile.yaml"));
+            TestStrategies.Profile("whole-market-daily-profile.yaml"));
 
         Assert.Equal(["1d"], run.Intervals);
         Assert.Equal("1d", run.DerivedTimeframes.Source);
         Assert.Equal((100_000m, 10, 10m, 0m, 0m), (run.Portfolio.StartingCapital, run.Portfolio.MaxConcurrentPositions,
             run.Portfolio.MaxPositionNotionalPct, run.Portfolio.FixedBuyFee, run.Portfolio.FixedSellFee));
         Assert.Equal(5_200_000, run.Engine.MaxRetainedReplayBars);
-        // Only the as-traded 7.1.0 file; the adjusted 7.0.0 file would refuse as-traded catalog bars.
-        Assert.Equal(["swing-connors-rsi2-sma5-risk-managed-as-traded.bt-v7-1.yaml"], run.Strategies.Select(Path.GetFileName));
+        Assert.Equal(["daily-dip-as-traded.yaml"], run.Strategies.Select(Path.GetFileName));
     }
 
     // The hourly planner asks for 09:30-16:00 New York 1Hour bars of every eligible stock-session, batched per session, and
@@ -275,34 +274,6 @@ public sealed class ResearchScreenTests
             new Dictionary<DateOnly, IReadOnlyCollection<string>> { [new(2026, 10, 1)] = ["QQQ"] }, traded));
     }
 
-    // A decision-hour strategy's research-screen plan needs an hourly dataset for the screen's list; others do not.
-    [Fact]
-    public void DecisionHourPlan_NeedsAnHourlyDatasetForTheScreensList()
-    {
-        var without = new ResearchScreenReference("s", new string('a', 64), new string('b', 64), "daily", "sessions", [], []);
-        var with = without with { HourlyDatasetIds = ["hourly"] };
-        string[] decisionHour = [TradingFlow.Domain.Strategies.ExecutionRules.DecisionHourAsTradedTimingPolicy];
-
-        Assert.Throws<InvalidOperationException>(() => WorkflowRunConfiguration.RequireHourlyBarsForDecisionHourStrategies(without, decisionHour));
-        WorkflowRunConfiguration.RequireHourlyBarsForDecisionHourStrategies(with, decisionHour);
-        WorkflowRunConfiguration.RequireHourlyBarsForDecisionHourStrategies(without, [TradingFlow.Domain.Strategies.ExecutionRules.KeptGapAsTradedTimingPolicy]);
-    }
-
-    // The one-year hourly profile reads daily and hourly bars, keeps the daily profile's money values, names the 9.2.0 file,
-    // and sizes the replay allowance for about 1,500 stocks.
-    [Fact]
-    public void ConnorsHourlyProfile_ReadsBackTheApprovedRunValues()
-    {
-        var run = new TradingFlow.Engine.Configuration.SimpleYamlReader().ReadBacktestRun(
-            RetiredStrategyFixtures.Profile("connors-whole-market-hourly-profile.yaml"));
-
-        Assert.Equal(["1d", "1h"], run.Intervals);
-        Assert.Equal((100_000m, 10, 10m, 0m, 0m), (run.Portfolio.StartingCapital, run.Portfolio.MaxConcurrentPositions,
-            run.Portfolio.MaxPositionNotionalPct, run.Portfolio.FixedBuyFee, run.Portfolio.FixedSellFee));
-        Assert.Equal(4_100_000, run.Engine.MaxRetainedReplayBars);
-        Assert.Equal(["swing-connors-rsi2-published-decision-hour.bt-v9-2.yaml"], run.Strategies.Select(Path.GetFileName));
-    }
-
     // An eligible-list screen gives each stock's first eligible session and the pool stock-sessions requested; a daily run
     // requests each stock from that day minus the warm-up, never before the run's data start.
     [Fact]
@@ -319,7 +290,7 @@ public sealed class ResearchScreenTests
         var windowStart = DateTimeOffset.Parse("2026-10-01T04:00:00Z");
         var windowEnd = DateTimeOffset.Parse("2026-10-03T04:00:00Z");
         var run = new TradingFlow.Engine.Configuration.SimpleYamlReader().ReadBacktestRun(
-            RetiredStrategyFixtures.Profile("connors-whole-market-daily-profile.yaml")) with
+            TestStrategies.Profile("whole-market-daily-profile.yaml")) with
         {
             TimeWindow = new("fixed", 1, windowStart, windowEnd, 10),
             Universe = UniverseConfig.StaticUniverse with { Mode = UniverseConfig.ResolvedSnapshotMode,

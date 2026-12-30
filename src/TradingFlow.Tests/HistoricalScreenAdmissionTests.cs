@@ -30,7 +30,7 @@ public sealed class HistoricalScreenAdmissionTests
             Assert.True(raw.RequiresHistoricalScreen(), raw.StrategyId);
             Assert.True((raw with { StrategyId = $"{raw.StrategyId}-opt-0" }).RequiresHistoricalScreen());
         }
-        Assert.False(StrategyArtifactIdentity.IsTechnicalStrategyId("etf.buy-and-hold-control"));
+        Assert.False(StrategyArtifactIdentity.IsTechnicalStrategyId("test.daily-hold"));
         Assert.False(StrategyArtifactIdentity.IsTechnicalStrategyId("research.test"));
 
         var bollinger = Assert.Single(active, artifact => artifact.Identity.StrategyId == "technical.bollinger-squeeze-breakout" &&
@@ -59,7 +59,7 @@ public sealed class HistoricalScreenAdmissionTests
     public async Task StaticTechnicalUniverseIsRefusedEvenWithCallerSuppliedMembership()
     {
         var (reader, run, strategy) = ReadSwingFixture();
-        var catalog = RetiredStrategyFixtures.Catalog(reader);
+        var catalog = TestStrategies.Catalog(reader);
         var runtime = StrategyDecisionRequestAssembler.CreateBacktestRuntimeStrategy(strategy, catalog);
         var early = Assert.Throws<InvalidDataException>(() =>
             ResearchFileStart.Portfolio("test", "static", "book", new string('a', 64), new string('b', 64), run, [runtime]));
@@ -119,7 +119,7 @@ public sealed class HistoricalScreenAdmissionTests
         Assert.True(membership.IsMember("ABC", Session));
         Assert.False(membership.IsMember("XYZ", Session));
         await File.WriteAllTextAsync(membershipFile, "session_date,ticker\n2026-09-15,XYZ\n");
-        var catalog = RetiredStrategyFixtures.Catalog(reader);
+        var catalog = TestStrategies.Catalog(reader);
         var runner = new BacktestRunner(reader, catalog);
         var market = new PreparedBacktestMarket(null!, [], Start, Start, Start, End);
         var resultPath = Path.Combine(run.ResultsRoot, "result.json");
@@ -147,8 +147,8 @@ public sealed class HistoricalScreenAdmissionTests
     private static (SimpleYamlReader Reader, BacktestRunConfig Run, StrategyDefinition Strategy) ReadSwingFixture()
     {
         var reader = new SimpleYamlReader();
-        var profile = reader.ReadBacktestRun(RetiredStrategyFixtures.Profile("connors-whole-market-daily-profile.yaml"));
-        var strategy = reader.ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-published-as-traded.bt-v9-1.yaml"));
+        var profile = reader.ReadBacktestRun(TestStrategies.Profile("whole-market-daily-profile.yaml"));
+        var strategy = reader.ReadStrategy(TestStrategies.Strategy("daily-dip-no-stop-as-traded.yaml"));
         return (reader, profile with { Provider = "csv", Tickers = ["ABC"], Universe = UniverseConfig.StaticUniverse,
             TimeWindow = new TimeWindowConfig("fixed", 0, Start, End) }, strategy with { StrategyId = "technical.screen-fixture" });
     }

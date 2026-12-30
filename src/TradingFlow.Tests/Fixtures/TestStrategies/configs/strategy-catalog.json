@@ -1,0 +1,123 @@
+{
+  "schemaVersion": 1,
+  "admissionProfiles": [
+    {
+      "profileId": "causal-market-exits-kept-gaps-v4",
+      "profileVersion": "4.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.1.0",
+      "riskPolicy": "account-risk-budget-v1",
+      "executionTimingPolicy": "prior-close-plan-next-open-fill-kept-gap-exits-v4"
+    },
+    {
+      "profileId": "published-no-stop-kept-gaps-v1",
+      "profileVersion": "1.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.1.0",
+      "riskPolicy": "position-notional-no-stop-v1",
+      "executionTimingPolicy": "prior-close-plan-next-open-fill-kept-gap-exits-v4"
+    },
+    {
+      "profileId": "published-no-stop-kept-gaps-as-traded-v1",
+      "profileVersion": "1.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.1.0",
+      "riskPolicy": "position-notional-no-stop-v1",
+      "executionTimingPolicy": "prior-close-plan-next-open-fill-kept-gap-exits-as-traded-v1"
+    },
+    {
+      "profileId": "causal-market-exits-kept-gaps-as-traded-v1",
+      "profileVersion": "1.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.1.0",
+      "riskPolicy": "account-risk-budget-v1",
+      "executionTimingPolicy": "prior-close-plan-next-open-fill-kept-gap-exits-as-traded-v1"
+    },
+    {
+      "profileId": "opening-range-breakout-next-open-research-v1",
+      "profileVersion": "1.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.3.0",
+      "riskPolicy": "account-risk-budget-v1",
+      "executionTimingPolicy": "completed-bar-next-open-market-session-deadline-v1"
+    }
+  ],
+  "strategies": [
+    {
+      "sourcePath": "configs/backtest/strategies/daily-dip.yaml",
+      "strategyId": "swing.test-daily-dip",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "admissionProfileId": "causal-market-exits-kept-gaps-v4",
+      "reason": "Test strategy for the shared engine."
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/daily-dip-shorter.yaml",
+      "strategyId": "swing.test-daily-dip",
+      "semanticVersion": "1.1.0",
+      "lifecycle": "research",
+      "admissionProfileId": "causal-market-exits-kept-gaps-v4",
+      "reason": "Test strategy for the shared engine.",
+      "derivedFromIdentity": {
+        "strategyId": "swing.test-daily-dip",
+        "semanticVersion": "1.0.0",
+        "contentSha256": "72d2688aee7b37afd42a286b5387eb8926cc0990ca52cbad4963a832c20bc14a"
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/daily-dip-as-traded.yaml",
+      "strategyId": "swing.test-daily-dip-as-traded",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "admissionProfileId": "causal-market-exits-kept-gaps-as-traded-v1",
+      "reason": "Test strategy for the shared engine."
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/daily-dip-no-stop.yaml",
+      "strategyId": "swing.test-daily-dip-no-stop",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "admissionProfileId": "published-no-stop-kept-gaps-v1",
+      "reason": "Test strategy for the shared engine."
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/daily-dip-no-stop-as-traded.yaml",
+      "strategyId": "swing.test-daily-dip-no-stop-as-traded",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "admissionProfileId": "published-no-stop-kept-gaps-as-traded-v1",
+      "reason": "Test strategy for the shared engine."
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/daily-hold.yaml",
+      "strategyId": "test.daily-hold",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "admissionProfileId": "published-no-stop-kept-gaps-as-traded-v1",
+      "reason": "Test strategy for the shared engine."
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v3.yaml",
+      "strategyId": "technical.opening-range-breakout",
+      "semanticVersion": "1.2.0",
+      "lifecycle": "research",
+      "admissionProfileId": "opening-range-breakout-next-open-research-v1",
+      "reason": "Approved stage 2: fifteen-minute range, frozen body direction and twenty-session median opening RVOL > 1. Completed post-range five-minute close strictly beyond outward-valid trigger commits next-opening market entry (earliest 09:50 New York). Stop is completed breakout candle low/high rounded outward without added buffer. Known-close sizing, actual gap fills and 3R, lagged opening liquidity, existing protection/costs/caps/deadline and two filled parents with fresh post-resolution inside rearm. Diagnostic backtest research only."
+    }
+  ]
+}

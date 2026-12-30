@@ -255,7 +255,7 @@ public sealed class PreparedReplayOfflineInputsTests
     {
         using var fixture = new OwnedAlpacaTestArchive();
         var reader = new SimpleYamlReader();
-        var strategy = reader.ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
+        var strategy = reader.ReadStrategy(TestStrategies.Strategy("daily-dip.yaml"));
         var run = BacktestExecutionProfileResolver.Resolve(Profile(reader, fixture.Root), [strategy]) with
         {
             CachePolicy = "cache_only", TimeWindow = new("fixed", 2, OrbOpen, OrbOpen.AddDays(2), 0, 260)
@@ -277,7 +277,7 @@ public sealed class PreparedReplayOfflineInputsTests
     {
         using var fixture = new OwnedAlpacaTestArchive();
         var reader = new SimpleYamlReader();
-        var strategy = reader.ReadStrategy(RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v3.yaml")) with
+        var strategy = reader.ReadStrategy(TestStrategies.Strategy("opening-range-breakout.bt-v3.yaml")) with
         { StrategyId = "synthetic.orb.offline-universe" };
         var run = Profile(reader, fixture.Root) with
         {
@@ -286,7 +286,7 @@ public sealed class PreparedReplayOfflineInputsTests
                 CandidateSource = UniverseConfig.FinvizCandidateSource }
         };
         using var transport = new ThrowingReplayTransport();
-        var runner = new BacktestRunner(reader, RetiredStrategyFixtures.Catalog(reader), dataProviders: Providers(transport.CreateClient));
+        var runner = new BacktestRunner(reader, TestStrategies.Catalog(reader), dataProviders: Providers(transport.CreateClient));
         var reference = new PreparedMarketDataRequestReference(Path.Combine(fixture.Root, "unused-request.json"), new string('a', 64));
         var error = await Assert.ThrowsAsync<InvalidDataException>(() => runner.RunAsync(run, [strategy], OrbOpen,
             Path.Combine(run.ResultsRoot, "book.json"), default, preparedDataReference: reference));

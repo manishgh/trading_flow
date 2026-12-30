@@ -20,7 +20,7 @@ public sealed class WorkflowConfigurationTests
         try
         {
             var reader = new SimpleYamlReader();
-            var artifacts = RetiredStrategyFixtures.Catalog(reader);
+            var artifacts = TestStrategies.Catalog(reader);
             var store = new StrategyExperimentArtifactStore(Path.Combine(temporary, "experiments"), artifacts, reader, AtomicFileArtifactWriter.Instance);
             var catalog = new ConfigCatalogService(new ProjectPaths(repo), reader, artifacts, store, new StrategyAuthorizationTestRegistry());
             var audits = new Moq.Mock<TradingFlow.Domain.Audit.IDecisionAuditRepository>(Moq.MockBehavior.Strict);
@@ -58,7 +58,7 @@ public sealed class WorkflowConfigurationTests
         try
         {
             var reader = new SimpleYamlReader();
-            var artifacts = RetiredStrategyFixtures.Catalog(reader);
+            var artifacts = TestStrategies.Catalog(reader);
             var store = new StrategyExperimentArtifactStore(Path.Combine(temporary, "experiments"), artifacts, reader, AtomicFileArtifactWriter.Instance);
             var authorization = new StrategyAuthorizationTestRegistry();
             var writer = new RunConfigWriter(new ProjectPaths(temporary), reader, AtomicFileArtifactWriter.Instance, artifacts, store, authorization);

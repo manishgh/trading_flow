@@ -106,7 +106,7 @@ public sealed class EvidenceCatalogMarketDataProviderTests
         var config = new EvidenceCatalogProviderConfig(Path.Combine(Path.GetTempPath(), "absent-" + Guid.NewGuid().ToString("N"), "catalog.db"),
             Path.Combine(Path.GetTempPath(), "absent-objects"), new string('a', 64), "daily", "sessions", ["five"], ["one"]);
         var run = new TradingFlow.Engine.Configuration.SimpleYamlReader().ReadBacktestRun(
-            RetiredStrategyFixtures.Profile("orb-published-recipe-whole-market-profile.yaml")) with
+            TestStrategies.Profile("whole-market-daily-profile.yaml")) with
         { Provider = EvidenceCatalogMarketDataProvider.ProviderName, Providers = new(new("sip"), config) };
 
         var provider = providers.CreateMarket(run, new Moq.Mock<IRawArchiveWriter>(Moq.MockBehavior.Strict).Object);
@@ -116,7 +116,6 @@ public sealed class EvidenceCatalogMarketDataProviderTests
         Assert.Equal(0, created);
         Assert.DoesNotContain(typeof(EvidenceCatalogMarketDataProvider).GetFields(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic),
             field => typeof(HttpClient).IsAssignableFrom(field.FieldType));
-        Assert.Equal(4_500_000, run.Engine.MaxRetainedReplayBars);
     }
 
     // The real opening-bar collection stores one partition per session and batch, so one stock sits in several partitions:

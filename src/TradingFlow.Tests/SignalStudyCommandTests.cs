@@ -43,7 +43,7 @@ public sealed class SignalStudyCommandTests
         Assert.Equal(universe, Number(aaa["universe_return"]), 7);
         var manifest = File.ReadAllText(Path.Combine(output.Path, "study", SignalStudyCommand.ManifestFileName));
         Assert.Contains("\"lastBarRead\": \"2018-09-28\"", manifest);
-        Assert.Contains("swing.connors-rsi2@9.1.0", manifest);
+        Assert.Contains("swing.test-daily-dip-no-stop-as-traded@1.0.0", manifest);
     }
 
     // Same-close entry (the declared upper bound): AAA enters at the 10 July close; its one holding day runs from that close
@@ -137,7 +137,7 @@ public sealed class SignalStudyCommandTests
         var actions = await market.SplitsAsync([("EEE", ExDate, 2m)]);
         var sessions = await market.SessionsAsync(new DateOnly(2016, 12, 1), new DateOnly(2019, 1, 31));
         var screen = await PublishScreenAsync(Path.Combine(folder, "screen"), bars.DatasetId, actions.DatasetId, sessions.DatasetId);
-        var strategy = RetiredStrategyFixtures.Strategy("swing-connors-rsi2-published-as-traded.bt-v9-1.yaml");
+        var strategy = TestStrategies.Strategy("daily-dip-no-stop-as-traded.yaml");
         var request = new SignalStudyCommand.Request(market.CatalogPath, market.ObjectRoot, screen.Folder, bars.DatasetId, actions.DatasetId,
             [strategy], entry, 10m, from ?? From, to ?? To, Path.Combine(folder, "study"));
         var provider = market.Provider(new(market.CatalogPath, market.ObjectRoot, screen.RankedListSha256, bars.DatasetId, sessions.DatasetId, [], [],

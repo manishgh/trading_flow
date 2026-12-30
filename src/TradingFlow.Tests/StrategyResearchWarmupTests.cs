@@ -135,7 +135,7 @@ public sealed class StrategyResearchWarmupTests
     [Fact]
     public void IntradayResolution_DoesNotCompareBarCountToSessionCount()
     {
-        var strategy = new SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v3.yaml"));
+        var strategy = new SimpleYamlReader().ReadStrategy(TestStrategies.Strategy("opening-range-breakout.bt-v3.yaml"));
         var start = new DateTimeOffset(2026, 11, 2, 0, 0, 0, TimeSpan.Zero);
         var profile = Profile() with { TimeWindow = new("fixed", 10, start, start.AddDays(8), 0, 20) };
         var resolved = BacktestWarmupResolver.ResolveCalendar(profile, [strategy], start, start.AddDays(8),
@@ -149,7 +149,7 @@ public sealed class StrategyResearchWarmupTests
     [Fact]
     public void OrbMinimumSessions_EnforcesAtrSessionsPlusOne()
     {
-        var baseOrb = new SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v4.yaml"));
+        var baseOrb = new SimpleYamlReader().ReadStrategy(TestStrategies.Strategy("opening-range-breakout.bt-v3.yaml"));
         var reducedRvol = baseOrb with
         {
             Dependencies = new StrategyDependencySettings(null, 14, 10),

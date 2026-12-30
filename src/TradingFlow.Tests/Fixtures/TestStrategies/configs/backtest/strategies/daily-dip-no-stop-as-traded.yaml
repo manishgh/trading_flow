@@ -1,23 +1,16 @@
-# As-traded copy: identical trading rules, bound to an admission profile that accepts Alpaca SIP as-traded (unadjusted) daily bars
-# for whole-market research screens that leave out stock-days with a split in the 200-session look-back.
-# Connors and Alvarez (2008), Short Term Trading Strategies That Work: RSI(2) strategy, published rules.
-# 9.0.0 replaces 8.0.0 (never run): the fill day's own close is the first exit check, as in the book's next-close check.
-# Entry: close above SMA200 and RSI(2) below 5. Exit: close above SMA5. No stop, no target, no time limit,
-# no market filter. Only difference from the book: the order fills at the next open, planned from the signal
-# close, instead of at the signal close (never act on a price not yet known). Sized by position notional
-# (equity / max positions) because there is no stop to size from. Control: swing.connors-rsi2@7.0.0.
-strategy_id: research.swing-connors-rsi2-published-as-traded.bt-v9-1
-strategy_name: RESEARCH Connors RSI2 SMA5 Exit V9.1 (published rules, no stop, as-traded bars)
-source: connors_alvarez_2008_short_term_trading_strategies_rsi2
-version: 9
+# Test strategy for the shared engine; the desk never offers it.
+strategy_id: research.test-daily-dip-no-stop-as-traded.bt-v1
+strategy_name: TEST Daily dip without a stop on bars as traded
+source: test_fixture
+version: 1
 timeframe: 1d
 direction: long
 entry_rules:
-  setup_type: rsi2_oversold
+  setup_type: momentum
   min_volume_spike: 0.0
   volume_confirmation_mode: none
   min_entry_rsi: 0.0
-  max_entry_rsi: 100.0
+  max_entry_rsi: 50.0
   trend_filter: none
   macd_filter: none
   require_price_above_bb_middle: false
@@ -27,8 +20,7 @@ entry_rules:
   require_price_above_ema50: false
   require_ema20_above_ema50: false
   require_price_above_sma200: true
-  max_reversion_rsi2: 5.0
-  portfolio_rank_mode: rsi2_ascending
+  portfolio_rank_mode: rsi14_ascending
   max_vwap_extension_atr:
   recent_high_lookback_bars: 20
   volatility_contraction_lookback_bars: 25
@@ -65,4 +57,3 @@ session:
   quiet_minutes_after_open: 0
   close_buffer_minutes: 30
   friday_close_buffer_minutes: 30
-

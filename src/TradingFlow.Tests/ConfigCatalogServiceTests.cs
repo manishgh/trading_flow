@@ -130,9 +130,9 @@ public sealed class ConfigCatalogServiceTests
         var reader = new SimpleYamlReader();
         // Re-enable the set-aside fixture strategies in a temp copy so an enabled same-day strategy (ORB) is present and must be left out.
         using var folder = new TemporaryFolder();
-        var artifacts = RetiredStrategyFixtures.SetAsideEnabledCatalog(folder.Path, reader);
+        var artifacts = TestStrategies.Catalog(reader);
         var store = new StrategyExperimentArtifactStore(Path.Combine(folder.Path, "experiments"), artifacts, reader, TradingFlow.Engine.Storage.AtomicFileArtifactWriter.Instance);
-        var catalog = new ConfigCatalogService(new ProjectPaths(RetiredStrategyFixtures.Root), reader, artifacts, store, new StrategyAuthorizationTestRegistry());
+        var catalog = new ConfigCatalogService(new ProjectPaths(TestStrategies.Root), reader, artifacts, store, new StrategyAuthorizationTestRegistry());
         var resolver = new StrategyIdentityResolver(catalog);
         var strategies = await catalog.GetStrategiesAsync(StrategySelectionMode.Backtest);
         Assert.NotEmpty(strategies);

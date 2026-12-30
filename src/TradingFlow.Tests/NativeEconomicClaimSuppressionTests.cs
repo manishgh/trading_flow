@@ -16,7 +16,7 @@ public sealed class NativeEconomicClaimSuppressionTests
     public void IndependentNativeBooks_WithholdCashWhenSelectedWorkIsMissing(bool missingWork)
     {
         var start = DateTimeOffset.Parse("2026-06-01T04:00:00Z");
-        var strategy = new SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
+        var strategy = new SimpleYamlReader().ReadStrategy(TestStrategies.Strategy("daily-dip.yaml"));
         var other = strategy with { StrategyId = "synthetic.other", StrategyName = "Other synthetic strategy" };
         var context = new NativeDailyAccountingContext(start, start.AddDays(1),
             new Dictionary<DateOnly, MarketSessionSchedule> { [new(2026,6,1)] = MarketSessionSchedule.RegularDay(new(2026,6,1)) }, true)
@@ -41,7 +41,7 @@ public sealed class NativeEconomicClaimSuppressionTests
     public void NativeAdmissionAudit_DoesNotRelabelAnAdmittedPartialExitFailureAsRejection()
     {
         var time=DateTimeOffset.Parse("2026-06-01T04:00:00Z");
-        var strategy=new SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
+        var strategy=new SimpleYamlReader().ReadStrategy(TestStrategies.Strategy("daily-dip.yaml"));
         var first=new BacktestCandidateTrade("ABC",strategy.StrategyName,"long",time,100,90,120,time.AddDays(1),110,"time_exit",10,
             SelectionScore:2,StrategyId:strategy.StrategyId,CandidateId:"one");
         var second=first with {Ticker="DEF",CandidateId="two",SelectionScore=1};

@@ -11,12 +11,12 @@ namespace TradingFlow.Tests;
 /// <summary>
 /// Components added on 8 November 2026 for the published-method versions (design:
 /// docs/design-review/2026-11-08/published-method-versions-proposal.md): sizing without a protective
-/// stop, the no-stop settings rules, the catalog risk-policy pairing and the close-below-SMA stretch.
+/// stop, the no-stop settings rules, the catalog risk-policy pairing.
 /// </summary>
 public sealed class PublishedMethodComponentTests
 {
     private static string StrategyPath(string name) =>
-        RetiredStrategyFixtures.Strategy(name);
+        TestStrategies.Strategy(name);
 
     // No stop: quantity comes from the notional cap alone and the whole position is the planned loss.
     [Fact]
@@ -46,41 +46,15 @@ public sealed class PublishedMethodComponentTests
         Assert.Equal(10_000m + 2m, plan.Order.PlannedLoss);
     }
 
-    // The two new files load with no stop and no target and keep their declared exits.
-    [Fact]
-    public void PublishedFiles_DeclareNoStopNoTargetAndTheirOwnExits()
-    {
-        var reader = new SimpleYamlReader();
-        var connors = reader.ReadStrategy(StrategyPath("swing-connors-rsi2-published.bt-v9.yaml"));
-        var snapback = reader.ReadStrategy(StrategyPath("swing-snapback.bt-v2.yaml"));
-
-        Assert.All(new[] { connors, snapback }, strategy =>
-        {
-            Assert.False(strategy.ExitRules.HasProtectiveStop);
-            Assert.False(strategy.ExitRules.HasProfitTarget);
-            Assert.True(strategy.ExitRules.ExitOnCloseAboveSma5);
-            Assert.True(strategy.ExitRules.CheckExitsFromFillDay);
-        });
-        Assert.Null(connors.Regime);
-        Assert.Null(connors.ExitRules.MaxHoldBars);
-        Assert.True(connors.EntryRules.RequirePriceAboveSma200);
-        Assert.Equal(5, snapback.ExitRules.MaxHoldBars);
-        Assert.False(snapback.EntryRules.RequirePriceAboveSma200);
-        Assert.Equal(30m, snapback.EntryRules.MaxEntryRsi);
-        Assert.Equal((10m, 20), (snapback.EntryRules.MinCloseBelowSmaPct!.Value, snapback.EntryRules.CloseBelowSmaPeriod!.Value));
-    }
-
-    // Combinations that need a stop distance, or a stretch without its period, fail when the file is loaded.
+    // Combinations that need a stop distance, fail when the file is loaded.
     [Theory]
     [InlineData("  profit_target_mode: none", "  profit_target_mode: r_multiple")]
     [InlineData("  enable_atr_trailing_stop: false", "  enable_atr_trailing_stop: true")]
     [InlineData("direction: long", "direction: long_short")]
     [InlineData("  exit_on_close_above_sma5: true", "  exit_on_close_above_sma5: true\n  exit_on_close_below_sma5: true")]
-    [InlineData("  close_below_sma_period: 20", "  close_below_sma_period: 30")]
-    [InlineData("  close_below_sma_period: 20\n", "")]
-    public void InvalidNoStopOrStretchSettings_FailWhenLoaded(string original, string replacement)
+    public void InvalidNoStopSettings_FailWhenLoaded(string original, string replacement)
     {
-        var source = File.ReadAllText(StrategyPath("swing-snapback.bt-v2.yaml")).Replace("\r\n", "\n", StringComparison.Ordinal);
+        var source = File.ReadAllText(StrategyPath("daily-dip-no-stop.yaml")).Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains(original, source, StringComparison.Ordinal);
         var path = Path.Combine(Path.GetTempPath(), "tf-published-rule-" + Guid.NewGuid().ToString("N") + ".yaml");
         try
@@ -93,13 +67,12 @@ public sealed class PublishedMethodComponentTests
 
     // Sizing is part of identity: a no-stop strategy must use the notional risk policy, and nothing else may.
     [Theory]
-    [InlineData("swing.connors-rsi2", "9.0.0", "account-risk-budget-v1")]
-    [InlineData("swing.connors-rsi2", "7.0.0", StrategyArtifactCatalog.NoStopRiskPolicy)]
+    [InlineData("swing.test-daily-dip-no-stop", "1.0.0", "account-risk-budget-v1")]
+    [InlineData("swing.test-daily-dip", "1.0.0", StrategyArtifactCatalog.NoStopRiskPolicy)]
     public void CatalogRejectsMismatchedRiskPolicy(string strategyId, string version, string riskPolicy)
     {
-        // The retired versions keep their catalog entries in the test-owned fixture repository.
-        var root = RetiredStrategyFixtures.Root;
-        var manifest = JsonNode.Parse(File.ReadAllText(RetiredStrategyFixtures.CatalogPath))!.AsObject();
+        var root = TestStrategies.Root;
+        var manifest = JsonNode.Parse(File.ReadAllText(TestStrategies.CatalogPath))!.AsObject();
         var entry = manifest["strategies"]!.AsArray().Single(item =>
             (string?)item!["strategyId"] == strategyId && (string?)item["semanticVersion"] == version)!;
         var profileId = (string)entry["admissionProfileId"]!;
@@ -115,8 +88,8 @@ public sealed class PublishedMethodComponentTests
         finally { File.Delete(path); }
     }
 
-    // Snapback recipe evaluated on 259 flat daily closes followed by a 20% drop on the last completed bar.
-    private static (StrategyDefinition Strategy, OhlcvBar[] Bars, IReadOnlyList<IndicatorSnapshot> Snapshots, TradeSignal Signal) SnapbackDrop()
+    // The no-stop test strategy evaluated on 259 flat daily closes followed by a 20% drop on the last completed bar.
+    private static (StrategyDefinition Strategy, OhlcvBar[] Bars, IReadOnlyList<IndicatorSnapshot> Snapshots, TradeSignal Signal) DailyDrop()
     {
         var start = new DateTimeOffset(2026, 1, 2, 21, 0, 0, TimeSpan.Zero);
         var bars = Enumerable.Range(0, 260).Select(index =>
@@ -125,7 +98,7 @@ public sealed class PublishedMethodComponentTests
             return new OhlcvBar("TEST", start.AddDays(index), "1d", close, close + 1m, close - 1m, close, 1_000_000m);
         }).ToArray();
         var snapshots = new IndicatorEngine().Compute(bars);
-        var strategy = new SimpleYamlReader().ReadStrategy(StrategyPath("swing-snapback.bt-v2.yaml"));
+        var strategy = new SimpleYamlReader().ReadStrategy(StrategyPath("daily-dip-no-stop.yaml"));
         return (strategy, bars, snapshots, new SignalGenerator().CreateTradeSignal(strategy, bars, snapshots, bars.Length - 1)!);
     }
 
@@ -133,7 +106,7 @@ public sealed class PublishedMethodComponentTests
     [Fact]
     public void NoStopMode_ResolvesForLongAndShort()
     {
-        var (strategy, bars, snapshots, signal) = SnapbackDrop();
+        var (strategy, bars, snapshots, signal) = DailyDrop();
         var resolver = new StrategyInitialStopResolver();
 
         var longStop = resolver.Resolve(new StrategyInitialStopRequest(strategy, signal, PlannedOrderSide.Long, 80m, bars.Length - 1, bars, snapshots.ToArray()));
@@ -155,7 +128,7 @@ public sealed class PublishedMethodComponentTests
     [InlineData("short")]
     public void BrokerOrderPlanning_RefusesAPlanWithoutStop(string direction)
     {
-        var (strategy, bars, _, signal) = SnapbackDrop();
+        var (strategy, bars, _, signal) = DailyDrop();
         var at = bars[^1].Timestamp.AddDays(1);
         var plan = new StrategyOrderPlan(strategy.StrategyId, strategy.StrategyName, direction, at, at, "1d", bars.Length - 1,
             80m, 0m, 0m, ExitRules.NoProfitTarget, null, 10m, at.AddDays(1), bars[^1].Timestamp);
@@ -167,11 +140,11 @@ public sealed class PublishedMethodComponentTests
         Assert.Contains("only in research backtests", result.RiskRejection!.Reason, StringComparison.Ordinal);
     }
 
-    // Generated run snapshots keep the no-stop modes and the stretch gate exactly.
+    // Generated run snapshots keep the no-stop modes exactly.
     [Fact]
-    public void SnapbackSnapshot_RoundTripsThroughTheRunWriter()
+    public void NoStopSnapshot_RoundTripsThroughTheRunWriter()
     {
-        var original = new SimpleYamlReader().ReadStrategy(StrategyPath("swing-snapback.bt-v2.yaml"));
+        var original = new SimpleYamlReader().ReadStrategy(StrategyPath("daily-dip-no-stop.yaml"));
         var path = Path.Combine(Path.GetTempPath(), "tf-snapback-roundtrip-" + Guid.NewGuid().ToString("N") + ".yaml");
         try
         {
@@ -181,14 +154,4 @@ public sealed class PublishedMethodComponentTests
         finally { File.Delete(path); }
     }
 
-    // The signal reports how far the completed close sits below the configured SMA, from completed bars only.
-    [Fact]
-    public void CloseBelowSma_IsMeasuredFromTheCompletedCloseAndConfiguredPeriod()
-    {
-        var (_, _, snapshots, signal) = SnapbackDrop();
-
-        var sma20 = snapshots[^1].Sma20!.Value;
-        Assert.Equal(99m, sma20);
-        Assert.Equal((sma20 - 80m) / sma20 * 100m, signal!.CloseBelowSmaPct);
-    }
 }

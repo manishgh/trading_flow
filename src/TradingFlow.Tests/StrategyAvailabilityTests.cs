@@ -13,9 +13,9 @@ namespace TradingFlow.Tests;
 
 public sealed class StrategyAvailabilityTests
 {
-    private const string RotationId = "etf.rotation-12-1";
-    private const string RotationPath = "configs/backtest/strategies/etf-rotation-12-1.bt-v1.yaml";
-    private const string Reason = "Sector rotation is parked for later standalone research.";
+    private const string ParkedId = "swing.test-daily-dip-no-stop-as-traded";
+    private const string ParkedPath = "configs/backtest/strategies/daily-dip-no-stop-as-traded.yaml";
+    private const string Reason = "Parked for later research.";
 
     // Changing the operational flag in an isolated copy leaves all catalog identity and lifecycle fields intact.
     [Fact]
@@ -23,17 +23,16 @@ public sealed class StrategyAvailabilityTests
     {
         using var fixture = new Fixture();
         var parked = fixture.LoadCatalog();
-        var held = parked.RequireSourcePath(fixture.Rotation);
+        var held = parked.RequireSourcePath(fixture.Parked);
         Assert.Contains(Reason, parked.GetDisabledReason(held), StringComparison.Ordinal);
         Assert.DoesNotContain(parked.GetSelectable(StrategySelectionMode.Backtest), item => item.Identity == held.Identity);
         Assert.Equal(held, parked.RequireExact(held.Identity));
         Assert.Equal(StrategyLifecycleState.Research, held.EffectiveLifecycle);
         Assert.Equal(StrategyArtifactDisposition.Research, held.Disposition);
-        Assert.Contains(parked.GetSelectable(StrategySelectionMode.Backtest), item => item.Identity.StrategyId == "etf.trend-10m");
-        Assert.Contains(parked.GetSelectable(StrategySelectionMode.Backtest), item => item.Identity.StrategyId == "etf.buy-and-hold-control");
-        Assert.Equal(3, parked.GetSelectable(StrategySelectionMode.Backtest).Count(item => item.Identity.StrategyId == "technical.opening-range-breakout"));
+        Assert.Equal(2, parked.GetSelectable(StrategySelectionMode.Backtest).Count(item => item.Identity.StrategyId == "swing.test-daily-dip"));
+        Assert.Contains(parked.GetSelectable(StrategySelectionMode.Backtest), item => item.Identity.StrategyId == "test.daily-hold");
 
-        fixture.SetAvailability(RotationId, "1.0.0", enabled: null);
+        fixture.SetAvailability(ParkedId, "1.0.0", enabled: null);
         var reloaded = fixture.LoadCatalog();
         Assert.Equal(held, reloaded.RequireExact(held.Identity));
         Assert.Contains(Reason, parked.GetDisabledReason(held), StringComparison.Ordinal);
@@ -48,7 +47,7 @@ public sealed class StrategyAvailabilityTests
     public void DisabledManifestEntry_RequiresReason()
     {
         using var fixture = new Fixture();
-        fixture.SetAvailability(RotationId, "1.0.0", enabled: false, reason: " ");
+        fixture.SetAvailability(ParkedId, "1.0.0", enabled: false, reason: " ");
         var error = Assert.Throws<InvalidDataException>(() => fixture.LoadCatalog().GetSnapshot());
         Assert.Contains("disabledReason", error.Message, StringComparison.Ordinal);
     }
@@ -60,27 +59,27 @@ public sealed class StrategyAvailabilityTests
         using var fixture = new Fixture();
         var enabled = fixture.LoadCatalog();
         var latest = Assert.Single(enabled.GetSelectable(StrategySelectionMode.Backtest), item =>
-            item.Identity.StrategyId == "technical.opening-range-breakout" && item.Identity.SemanticVersion == "2.1.0");
-        fixture.SetAvailability("technical.opening-range-breakout", "1.2.0", enabled: false);
+            item.Identity.StrategyId == "swing.test-daily-dip" && item.Identity.SemanticVersion == "1.1.0");
+        fixture.SetAvailability("swing.test-daily-dip", "1.0.0", enabled: false);
         var parked = fixture.LoadCatalog();
 
         Assert.Equal(latest, parked.RequireExact(latest.Identity));
-        Assert.Contains("technical.opening-range-breakout@1.2.0", parked.GetDisabledReason(latest), StringComparison.Ordinal);
+        Assert.Contains("swing.test-daily-dip@1.0.0", parked.GetDisabledReason(latest), StringComparison.Ordinal);
         Assert.DoesNotContain(parked.GetSelectable(StrategySelectionMode.Backtest), item => item.Identity == latest.Identity);
         Assert.Throws<InvalidOperationException>(() =>
-            parked.CreateDerivedArtifact(latest, latest.ResolvedStrategy, "2.2.0"));
+            parked.CreateDerivedArtifact(latest, latest.ResolvedStrategy, "1.2.0"));
     }
 
     // Reproducing an exact canonical identity gives it the same availability even when its immediate source remains enabled.
     [Fact]
     public void SnapshotAndRegistration_WithDisabledExactIdentity_RefuseAnEnabledSource()
     {
-        const string family = "technical.opening-range-breakout";
-        const string disabledVersion = "2.1.0";
+        const string family = "swing.test-daily-dip";
+        const string disabledVersion = "1.1.0";
         using var fixture = new Fixture();
         var enabled = fixture.LoadCatalog();
         var artifacts = enabled.GetSelectable(StrategySelectionMode.Backtest);
-        var source = Assert.Single(artifacts, item => item.Identity.StrategyId == family && item.Identity.SemanticVersion == "2.0.0");
+        var source = Assert.Single(artifacts, item => item.Identity.StrategyId == family && item.Identity.SemanticVersion == "1.0.0");
         var target = Assert.Single(artifacts, item => item.Identity.StrategyId == family && item.Identity.SemanticVersion == disabledVersion);
         var persisted = enabled.CreateDerivedArtifact(source, target.ResolvedStrategy, disabledVersion);
         Assert.Equal(target.Identity, persisted.Identity);
@@ -88,7 +87,7 @@ public sealed class StrategyAvailabilityTests
         var registration = fixture.Store(enabled).Register(source, target.ResolvedStrategy, disabledVersion, "fixture",
             new Dictionary<string, string>(), RunConfigWriter.SerializeStrategyYaml(target.ResolvedStrategy));
 
-        fixture.SetAvailability(family, disabledVersion, enabled: false, reason: "Parking the distinct ORB test version.");
+        fixture.SetAvailability(family, disabledVersion, enabled: false, reason: "Parking the distinct test version.");
         var parked = fixture.LoadCatalog();
         var validator = new StrategyRunArtifactValidator(fixture.Reader, parked);
         Assert.Null(parked.GetDisabledReason(source));
@@ -111,18 +110,18 @@ public sealed class StrategyAvailabilityTests
     public async Task NewRunnerAndDiagnosticRefuseParkedSource_WhileHistoricalSnapshotAndMonthlyRowsRemainReadable()
     {
         using var fixture = new Fixture();
-        fixture.SetAvailability(RotationId, "1.0.0", enabled: true);
+        fixture.SetAvailability(ParkedId, "1.0.0", enabled: true);
         var enabled = fixture.LoadCatalog();
-        var source = enabled.RequireSourcePath(fixture.Rotation);
+        var source = enabled.RequireSourcePath(fixture.Parked);
         var derived = enabled.CreateDerivedArtifact(source, source.ResolvedStrategy, "1.0.1");
         var snapshot = fixture.WriteSnapshot(derived, source, "derived", StrategySelectionMode.Backtest);
         var diagnostic = fixture.WriteSnapshot(derived, source, "diagnostic", StrategySelectionMode.DiagnosticReplay);
 
-        fixture.SetAvailability(RotationId, "1.0.0", enabled: false);
+        fixture.SetAvailability(ParkedId, "1.0.0", enabled: false);
         var parked = fixture.LoadCatalog();
         var validator = new StrategyRunArtifactValidator(fixture.Reader, parked);
         Assert.Contains(Reason, Assert.Throws<InvalidOperationException>(() =>
-            validator.ReadAndAuthorizeRuntimeArtifact(fixture.Rotation, StrategySelectionMode.Backtest)).Message, StringComparison.Ordinal);
+            validator.ReadAndAuthorizeRuntimeArtifact(fixture.Parked, StrategySelectionMode.Backtest)).Message, StringComparison.Ordinal);
         Assert.Contains(Reason, Assert.Throws<InvalidOperationException>(() =>
             validator.ReadAndAuthorizeRuntimeArtifact(diagnostic, StrategySelectionMode.DiagnosticReplay)).Message, StringComparison.Ordinal);
         Assert.Contains(Reason, Assert.Throws<InvalidOperationException>(() =>
@@ -160,9 +159,9 @@ public sealed class StrategyAvailabilityTests
     public async Task RegisteredExperiment_RetainsArtifactAndGrantWhileSelectionAndQueuedPaperStartRefuseIt()
     {
         using var fixture = new Fixture();
-        fixture.SetAvailability(RotationId, "1.0.0", enabled: true);
+        fixture.SetAvailability(ParkedId, "1.0.0", enabled: true);
         var enabled = fixture.LoadCatalog();
-        var source = enabled.RequireSourcePath(fixture.Rotation);
+        var source = enabled.RequireSourcePath(fixture.Parked);
         var overridden = source.ResolvedStrategy with
         {
             EntryRules = source.ResolvedStrategy.EntryRules with
@@ -177,7 +176,7 @@ public sealed class StrategyAvailabilityTests
         var queued = fixture.WriteSnapshot(existing, existing, "paper", StrategySelectionMode.RunPaperExperiment);
         Assert.Single(await fixture.Service(enabled, grants).GetStrategiesAsync(StrategySelectionMode.RunPaperExperiment));
 
-        fixture.SetAvailability(RotationId, "1.0.0", enabled: false);
+        fixture.SetAvailability(ParkedId, "1.0.0", enabled: false);
         var parked = fixture.LoadCatalog();
         var store = fixture.Store(parked);
         var catalog = fixture.Service(parked, grants);
@@ -196,7 +195,7 @@ public sealed class StrategyAvailabilityTests
         Assert.Equal(existing.Identity, catalog.ReadAndValidatePaperSnapshot(queued).Manifest.Identity);
         Assert.Equal(existing.Identity, Assert.Single(await grants.GetActiveGrantsAsync()).Identity);
 
-        fixture.SetAvailability(RotationId, "1.0.0", enabled: true);
+        fixture.SetAvailability(ParkedId, "1.0.0", enabled: true);
         await fixture.Service(fixture.LoadCatalog(), grants).RequireAuthorizedPaperRunSnapshotAsync(queued);
         Assert.Single(await grants.GetActiveGrantsAsync());
     }
@@ -206,21 +205,18 @@ public sealed class StrategyAvailabilityTests
     {
         private readonly TemporaryFolder folder = new();
         public string Root => folder.Path;
-        public string Rotation => Path.Combine(Root, RotationPath);
+        public string Parked => Path.Combine(Root, ParkedPath);
         public SimpleYamlReader Reader { get; } = new();
         private string Manifest => Path.Combine(Root, "configs", "strategy-catalog.json");
 
-        // Mirror the retired/set-aside fixture strategy set so catalog completeness, lineage, and parking rules run in isolation.
+        // Copies the test strategies, with one of them parked, so completeness, lineage and parking rules run in isolation.
         public Fixture()
         {
-            var sourceRoot = RetiredStrategyFixtures.Root;
-            var sourceManifest = RetiredStrategyFixtures.CatalogPath;
+            var sourceRoot = TestStrategies.Root;
+            var sourceManifest = TestStrategies.CatalogPath;
             Directory.CreateDirectory(Path.GetDirectoryName(Manifest)!);
             File.Copy(sourceManifest, Manifest);
-            // These tests park and restore the opening-range and ETF versions; enable the set-aside fixtures in this isolated copy.
-            var copy = JsonNode.Parse(File.ReadAllText(Manifest))!;
-            TestRepository.EnableSetAsideStrategies(copy);
-            File.WriteAllText(Manifest, copy.ToJsonString());
+            SetAvailability(ParkedId, "1.0.0", enabled: false);
             using var contents = JsonDocument.Parse(File.ReadAllText(Manifest));
             foreach (var item in contents.RootElement.GetProperty("strategies").EnumerateArray())
             {

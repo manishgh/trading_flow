@@ -23,7 +23,7 @@ public sealed class StrategyExperimentArtifactStoreTests
         try
         {
             var reader = new SimpleYamlReader();
-            var sourceCatalog = RetiredStrategyFixtures.Catalog(reader);
+            var sourceCatalog = TestStrategies.Catalog(reader);
             var experimentStore = new StrategyExperimentArtifactStore(
                 Path.Combine(tempRoot, "registered-experiments"),
                 sourceCatalog,
@@ -53,22 +53,22 @@ public sealed class StrategyExperimentArtifactStoreTests
                 registry);
             var operationId = Guid.NewGuid();
             var registered = writer.RegisterPaperExperiment(
-                RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"),
-                "7.0.0",
+                TestStrategies.Strategy("daily-dip.yaml"),
+                "1.0.0",
                 "unit-test-operator",
                 operationId,
                 RegistrationTime);
             var replay = writer.RegisterPaperExperiment(
-                RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"),
-                "7.0.0",
+                TestStrategies.Strategy("daily-dip.yaml"),
+                "1.0.0",
                 "unit-test-operator",
                 operationId,
                 RegistrationTime);
             Assert.Equal(registered.Identity, replay.Identity);
             var duplicate = Assert.Throws<InvalidOperationException>(() =>
                 writer.RegisterPaperExperiment(
-                    RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"),
-                    "7.0.0",
+                    TestStrategies.Strategy("daily-dip.yaml"),
+                    "1.0.0",
                     "unit-test-operator",
                     Guid.NewGuid(),
                     RegistrationTime));
@@ -116,7 +116,7 @@ public sealed class StrategyExperimentArtifactStoreTests
     {
         var repositoryRoot = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
-        var sourceCatalog = RetiredStrategyFixtures.Catalog(reader);
+        var sourceCatalog = TestStrategies.Catalog(reader);
         var tempRoot = Path.Combine(
             Path.GetTempPath(),
             "trading-flow-strategy-roundtrip-test",
@@ -164,7 +164,7 @@ public sealed class StrategyExperimentArtifactStoreTests
         try
         {
             var reader = new SimpleYamlReader();
-            var sourceCatalog = RetiredStrategyFixtures.Catalog(reader);
+            var sourceCatalog = TestStrategies.Catalog(reader);
             var storeRoot = Path.Combine(tempRoot, "registered-experiments");
             var authorizations = new StrategyAuthorizationTestRegistry();
             RunConfigWriter Writer() => new(
@@ -178,7 +178,7 @@ public sealed class StrategyExperimentArtifactStoreTests
                     reader,
                     AtomicFileArtifactWriter.Instance),
                 authorizations);
-            var sourcePath = RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml");
+            var sourcePath = TestStrategies.Strategy("daily-dip.yaml");
 
             var operationId = Guid.NewGuid();
             var registered = await Task.WhenAll(
@@ -219,7 +219,7 @@ public sealed class StrategyExperimentArtifactStoreTests
         try
         {
             var reader = new SimpleYamlReader();
-            var sourceCatalog = RetiredStrategyFixtures.Catalog(reader);
+            var sourceCatalog = TestStrategies.Catalog(reader);
             var store = new StrategyExperimentArtifactStore(
                 Path.Combine(tempRoot, "registered-experiments"),
                 sourceCatalog,
@@ -234,7 +234,7 @@ public sealed class StrategyExperimentArtifactStoreTests
                 sourceCatalog,
                 store,
                 failFirst);
-            var sourcePath = RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml");
+            var sourcePath = TestStrategies.Strategy("daily-dip.yaml");
             var operationId = Guid.NewGuid();
 
             Assert.Throws<IOException>(() => writer.RegisterPaperExperiment(
@@ -282,7 +282,7 @@ public sealed class StrategyExperimentArtifactStoreTests
         try
         {
             var reader = new SimpleYamlReader();
-            var sourceCatalog = RetiredStrategyFixtures.Catalog(reader);
+            var sourceCatalog = TestStrategies.Catalog(reader);
             var store = new StrategyExperimentArtifactStore(
                 Path.Combine(tempRoot, "registered-experiments"),
                 sourceCatalog,
@@ -296,7 +296,7 @@ public sealed class StrategyExperimentArtifactStoreTests
                 sourceCatalog,
                 store,
                 authorizations);
-            var sourcePath = RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml");
+            var sourcePath = TestStrategies.Strategy("daily-dip.yaml");
 
             var operationId = Guid.NewGuid();
             var registered = writer.RegisterPaperExperiment(
@@ -373,7 +373,7 @@ public sealed class StrategyExperimentArtifactStoreTests
     }
 
     // A paper experiment whose source strategy is later retired from the catalog no longer breaks the listing: it is skipped
-    // with a reason, left on disk, and still refused when loaded directly (13 Nov 2026, Connors 9.0.0 retirement).
+    // with a reason, left on disk, and still refused when loaded directly.
     [Fact]
     public void ListSkipsExperimentWhoseSourceWasRetired()
     {
@@ -384,10 +384,10 @@ public sealed class StrategyExperimentArtifactStoreTests
         {
             var reader = new SimpleYamlReader();
             var experimentsRoot = Path.Combine(tempRoot, "registered-experiments");
-            var retiredCatalog = RetiredStrategyFixtures.Catalog(reader);
-            var source = retiredCatalog.RequireSourcePath(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-published.bt-v9.yaml"));
+            var retiredCatalog = TestStrategies.Catalog(reader);
+            var source = retiredCatalog.RequireSourcePath(TestStrategies.Strategy("daily-dip-no-stop.yaml"));
             var registered = new StrategyExperimentArtifactStore(experimentsRoot, retiredCatalog, reader, AtomicFileArtifactWriter.Instance)
-                .Register(source, source.ResolvedStrategy, "9.0.0", "operator", new SortedDictionary<string, string>(StringComparer.Ordinal),
+                .Register(source, source.ResolvedStrategy, "1.0.0", "operator", new SortedDictionary<string, string>(StringComparer.Ordinal),
                     RunConfigWriter.SerializeStrategyYaml(source.ResolvedStrategy));
 
             var currentCatalog = new StrategyArtifactCatalog(repositoryRoot, Path.Combine(repositoryRoot, "configs", "strategy-catalog.json"), reader);
@@ -412,7 +412,7 @@ public sealed class StrategyExperimentArtifactStoreTests
         try
         {
             var reader = new SimpleYamlReader();
-            var sourceCatalog = RetiredStrategyFixtures.Catalog(reader);
+            var sourceCatalog = TestStrategies.Catalog(reader);
             var store = new StrategyExperimentArtifactStore(
                 Path.Combine(tempRoot, "registered-experiments"),
                 sourceCatalog,
@@ -426,7 +426,7 @@ public sealed class StrategyExperimentArtifactStoreTests
                 sourceCatalog,
                 store,
                 authorizations);
-            var sourcePath = RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml");
+            var sourcePath = TestStrategies.Strategy("daily-dip.yaml");
             var strategyOverride = new StrategyParameterOverride(
                 sourcePath,
                 2.5m,
@@ -449,7 +449,7 @@ public sealed class StrategyExperimentArtifactStoreTests
 
             Assert.Throws<InvalidOperationException>(() => writer.RegisterPaperExperiment(
                 sourcePath,
-                "7.0.0",
+                "1.0.0",
                 "experiment-author",
                 Guid.NewGuid(),
                 RegistrationTime,

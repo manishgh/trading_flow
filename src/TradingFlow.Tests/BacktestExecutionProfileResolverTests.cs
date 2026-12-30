@@ -13,7 +13,7 @@ public sealed class BacktestExecutionProfileResolverTests
     public void SwingProfile_PreservesExistingSettings()
     {
         var profile = Profile();
-        var strategy = new SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
+        var strategy = new SimpleYamlReader().ReadStrategy(TestStrategies.Strategy("daily-dip.yaml"));
         Assert.Equal(profile, BacktestExecutionProfileResolver.Resolve(profile, [strategy]));
         Assert.Throws<InvalidOperationException>(() => BacktestExecutionProfileResolver.Resolve(profile, [strategy, DayStrategy()]));
         Assert.Throws<InvalidOperationException>(() => BacktestExecutionProfileResolver.Resolve(profile, [strategy], ExecutionReplayPolicy.IntradayRthFiveMinuteV1));
@@ -36,5 +36,5 @@ public sealed class BacktestExecutionProfileResolverTests
 
     /// <summary>Reads one retired same-day recipe to prove it is refused.</summary>
     private static StrategyDefinition DayStrategy() => new SimpleYamlReader().ReadStrategy(
-        RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v3.yaml"));
+        TestStrategies.Strategy("opening-range-breakout.bt-v3.yaml"));
 }

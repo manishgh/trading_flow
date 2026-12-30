@@ -33,13 +33,13 @@ public sealed class BacktestRunnerRefusalTests
         (run, strategy) = choice switch
         {
             "same_day_policy" => (run with { Engine = run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.IntradayRthFiveMinuteV1 } }, strategy),
-            "same_day_strategy" => (run, reader.ReadStrategy(RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v3.yaml")) with { StrategyId = "fixture.refusal" }),
+            "same_day_strategy" => (run, reader.ReadStrategy(TestStrategies.Strategy("opening-range-breakout.bt-v3.yaml")) with { StrategyId = "fixture.refusal" }),
             "commission_per_share" => (run with { Portfolio = run.Portfolio with { CommissionPerShare = 0.0035m } }, strategy),
             "max_gross_exposure" => (run with { Portfolio = run.Portfolio with { MaxGrossExposurePct = 400m } }, strategy),
             _ => (run with { Universe = run.Universe! with { DailyEligibility = new(5m, DailyScreenPriceBasis.PriorClose, 14, MinHistorySessions: 14),
                 DailyRanking = new() } }, strategy)
         };
-        var runner = new BacktestRunner(reader, RetiredStrategyFixtures.Catalog(reader),
+        var runner = new BacktestRunner(reader, TestStrategies.Catalog(reader),
             marketDataProviderFactory: _ => throw new InvalidDataException("Market data was requested."));
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => runner.RunAsync(run, [strategy], DateTimeOffset.UtcNow,

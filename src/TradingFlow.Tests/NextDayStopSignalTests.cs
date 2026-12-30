@@ -194,7 +194,7 @@ public sealed class NextDayStopSignalTests
                 TimeWindow = new("fixed", 1, new(2026, 10, 1, 4, 0, 0, TimeSpan.Zero), new(2026, 10, 2, 4, 0, 0, TimeSpan.Zero), 1),
                 Universe = UniverseConfig.StaticUniverse with { Mode = UniverseConfig.ResolvedSnapshotMode, SelectedSourceTickers = ["ABC"] }
             };
-            var runner = new BacktestRunner(Reader, RetiredStrategyFixtures.Catalog(Reader), marketDataProviderFactory: _ => throw new InvalidDataException("Market data was requested."));
+            var runner = new BacktestRunner(Reader, TestStrategies.Catalog(Reader), marketDataProviderFactory: _ => throw new InvalidDataException("Market data was requested."));
             foreach (var engine in new[] { run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthFiveMinuteV1 }, run.Engine with { PrecommittedLiquidationSourceUtc = run.TimeWindow.End } })
             {
                 var error = await Assert.ThrowsAsync<NotSupportedException>(() => runner.RunAsync(run with { Engine = engine }, [strategy], DateTimeOffset.UtcNow, Path.Combine(folder, "result.json"), default));

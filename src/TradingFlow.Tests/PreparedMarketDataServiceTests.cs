@@ -229,7 +229,7 @@ public sealed partial class PreparedMarketDataServiceTests
         var repository = TestRepository.FindRoot();
         var text = (await File.ReadAllTextAsync(Path.Combine(repository, "configs", "backtest", "swing-backtest-profile.yaml"))).Replace("\r\n", "\n", StringComparison.Ordinal);
         // A fixture ID, because technical.* strategies need a dated research screen that these admission checks do not use.
-        var strategy = new SimpleYamlReader().ReadStrategy(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"));
+        var strategy = new SimpleYamlReader().ReadStrategy(TestStrategies.Strategy("daily-dip.yaml"));
         var strategyPath = Path.Combine(fixture.Root, "admission-strategy-" + Guid.NewGuid().ToString("N") + ".yaml");
         await File.WriteAllTextAsync(strategyPath, TradingFlow.Web.Services.RunConfigWriter.SerializeStrategyYaml(strategy with { StrategyId = "fixture.admission" }));
         var strategyStart = text.IndexOf("\nstrategies:", StringComparison.Ordinal);

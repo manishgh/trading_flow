@@ -37,9 +37,9 @@ public sealed class MonthlyBacktestPresentationTests
     public void DayExitOnOctoberFirst_RemainsInOctoberAndCarriesPriorMonthEquity()
     {
         var reader = new SimpleYamlReader();
-        var catalog = RetiredStrategyFixtures.Catalog(reader);
+        var catalog = TestStrategies.Catalog(reader);
         var runtime = new StrategyRunArtifactValidator(reader, catalog).ReadAndValidateRuntimeArtifact(
-            RetiredStrategyFixtures.Strategy("opening-range-breakout.bt-v3.yaml"), StrategySelectionMode.Backtest);
+            TestStrategies.Strategy("opening-range-breakout.bt-v3.yaml"), StrategySelectionMode.Backtest);
         var start = DateTimeOffset.Parse("2026-09-01T04:00:00Z");
         var end = DateTimeOffset.Parse("2026-11-01T04:00:00Z");
         var exit = DateTimeOffset.Parse("2026-10-01T19:55:00Z");
@@ -76,9 +76,9 @@ public sealed class MonthlyBacktestPresentationTests
     public void SupportedEarlierMonth_RetainsItsClosedTradeCountWhenLaterMarksAreUnavailable()
     {
         var root=TestRepository.FindRoot();var reader=new SimpleYamlReader();
-        var catalog=RetiredStrategyFixtures.Catalog(reader);
+        var catalog=TestStrategies.Catalog(reader);
         var runtime=new StrategyRunArtifactValidator(reader,catalog).ReadAndValidateRuntimeArtifact(
-            RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"),StrategySelectionMode.Backtest);
+            TestStrategies.Strategy("daily-dip.yaml"),StrategySelectionMode.Backtest);
         var start=DateTimeOffset.Parse("2026-06-01T04:00:00Z");var end=DateTimeOffset.Parse("2026-08-01T04:00:00Z");
         var exit=DateTimeOffset.Parse("2026-07-01T04:00:00Z");
         var trade=new BacktestTrade("ABC",runtime.Definition.StrategyName,"long",exit.AddDays(-2),exit,1,100,110,90,120,
@@ -99,8 +99,8 @@ public sealed class MonthlyBacktestPresentationTests
     [Fact]
     public void ExitReceiptOnFebruaryFirstBelongsToJanuarySourceSession_AndNextMonthDenominatorCarries()
     {
-        var root=TestRepository.FindRoot();var reader=new SimpleYamlReader();var catalog=RetiredStrategyFixtures.Catalog(reader);
-        var runtime=new StrategyRunArtifactValidator(reader,catalog).ReadAndValidateRuntimeArtifact(RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"),StrategySelectionMode.Backtest);
+        var root=TestRepository.FindRoot();var reader=new SimpleYamlReader();var catalog=TestStrategies.Catalog(reader);
+        var runtime=new StrategyRunArtifactValidator(reader,catalog).ReadAndValidateRuntimeArtifact(TestStrategies.Strategy("daily-dip.yaml"),StrategySelectionMode.Backtest);
         var t=DateTimeOffset.Parse("2026-02-01T05:00:00Z");
         BacktestTrade Trade(DateTimeOffset exit,decimal pnl)=>new("X","RSI","long",exit.AddDays(-2),exit,10,10,11,9,14,"technical_exit",pnl,0,pnl);
         var strategy=new StrategyBacktestResult(runtime.Definition.StrategyId,"RSI","test",1000,990,-10,-1,0,2,1,2,2,0,1,1,[Trade(t,100),Trade(t.AddDays(1),-110)]);
@@ -113,9 +113,9 @@ public sealed class MonthlyBacktestPresentationTests
     {
         var root = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
-        var catalog = RetiredStrategyFixtures.Catalog(reader);
+        var catalog = TestStrategies.Catalog(reader);
         var runtime = new StrategyRunArtifactValidator(reader, catalog).ReadAndValidateRuntimeArtifact(
-            RetiredStrategyFixtures.Strategy("swing-connors-rsi2-sma5-risk-managed.bt-v7.yaml"), StrategySelectionMode.Backtest);
+            TestStrategies.Strategy("daily-dip.yaml"), StrategySelectionMode.Backtest);
         var summary = new StrategyBacktestResult(runtime.Definition.StrategyId, "RSI", "test", 1000, 1100,
             100, 10, 0, 2, 0, 1, 1, 0, 1, 0, []);
         var error = Assert.Throws<InvalidOperationException>(() => MonthlyBacktestPresentation.FromCompletedTrades(

@@ -93,9 +93,9 @@ public sealed class StrategyArtifactCatalogTests
     [Fact]
     public void ModeFiltering_RequiresExactAuthorizedIdentityAndHonorsSuspension()
     {
-        // Paper selection needs a swing artifact; the retired test-owned copies supply one.
-        var catalog = RetiredStrategyFixtures.Catalog();
-        var identity = catalog.GetSelectable(StrategySelectionMode.Backtest)[0].Identity;
+        // Paper selection needs a swing artifact; the test strategies supply one.
+        var catalog = TestStrategies.Catalog();
+        var identity = catalog.GetSelectable(StrategySelectionMode.Backtest).First(item => item.Identity.StrategyId == "swing.test-daily-dip").Identity;
 
         Assert.Single(catalog.GetSelectable(
             StrategySelectionMode.RunPaperShadow,
@@ -153,9 +153,9 @@ public sealed class StrategyArtifactCatalogTests
     [Fact]
     public void AuthorizationSelection_PreservesExactArtifactIdentity()
     {
-        // Paper selection needs a swing artifact; the retired test-owned copies supply one.
-        var catalog = RetiredStrategyFixtures.Catalog();
-        var source = catalog.GetSelectable(StrategySelectionMode.Backtest)[0];
+        // Paper selection needs a swing artifact; the test strategies supply one.
+        var catalog = TestStrategies.Catalog();
+        var source = catalog.GetSelectable(StrategySelectionMode.Backtest).First(item => item.Identity.StrategyId == "swing.test-daily-dip");
         var authorized = Assert.Single(catalog.GetSelectable(
             StrategySelectionMode.RunPaperShadow,
             authorizedPaperShadow: [source.Identity]));
