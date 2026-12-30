@@ -1274,7 +1274,12 @@ public sealed partial class BacktestRunner(
             run.Engine.ExecutionReplayPolicyId != ExecutionReplayPolicy.DailyRthFiveMinuteV1)
             throw new InvalidOperationException("The next-open entry window requires the daily RTH five-minute causal replay adapter.");
         run.Engine.AccountLossReplay?.Validate(run.Mode, run.Engine.ExecutionReplayPolicyId);
-        foreach (var strategy in strategies) TechnicalExecutionEngine.RequireSupportedExitPolicy(strategy);
+        foreach (var strategy in strategies)
+        {
+            TechnicalExecutionEngine.RequireSupportedExitPolicy(strategy);
+            RequireNextDayStopSupport(run, strategy);
+        }
+
         // Only the removed same-day replay applied these two settings; the daily replays would silently ignore them.
         if (run.Portfolio.CommissionPerShare != 0m || run.Portfolio.MaxGrossExposurePct is not null)
             throw new InvalidOperationException("portfolio.commission_per_share and portfolio.max_gross_exposure_pct are not applied by the daily replays; remove them.");
@@ -1945,6 +1950,7 @@ public sealed partial class BacktestRunner(
             return executionSnapshots[index].AvailableAtUtc is { } available && available > receipt ? available : receipt;
         }).Distinct().Order().ToArray();
 
+        var eveningAverages = strategy.Execution.NextDayStopOrder is null ? null : EveningAveragesBySession(strategy, executionBars, executionSnapshots);
         for (var i = startIndex; i < snapshots.Count; i++)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -2145,6 +2151,12 @@ public sealed partial class BacktestRunner(
                     break;
                 }
 
+                if (IsNextDayShortSaleLimited(strategy, canonicalOrderPlan, executionBars[Math.Max(0, plannedEntryIndex - 1)]))
+                {
+                    lastReason = "next_day_order_below_short_sale_limit";
+                    break;
+                }
+
                 // SEC Rule 201: if the D+1 opening print itself gaps down >= 10% from session D's close, Rule 201 is
                 // immediately active at the open so a next-open market short entry is refused.
                 if (strategy.Execution.EnforceSecRule201 &&
@@ -2169,6 +2181,9 @@ public sealed partial class BacktestRunner(
                     ? CreateFineExecutionCandidate(persistedDecision.Candidate.CandidateId.ToString("D"), run, runtimeStrategy, strategy,
                         signal, canonicalOrderPlan, executionBars, executionSnapshots,
                         barsByTimeframe[ExecutionReplayPolicy.Timeframe], plannedEntryIndex, executionAuditor, catalysts)
+                    : eveningAverages is not null
+                    ? CreateNextDayStopCandidate(persistedDecision.Candidate.CandidateId.ToString("D"), run, strategy, signal, canonicalOrderPlan,
+                        executionBars, plannedEntryIndex, eveningAverages, executionAuditor)
                     : CreateCandidate(
                     persistedDecision.Candidate.CandidateId.ToString("D"),
                     run,

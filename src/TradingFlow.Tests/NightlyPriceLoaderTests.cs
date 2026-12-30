@@ -16,7 +16,7 @@ public sealed class NightlyPriceLoaderTests
 {
     private static readonly DateOnly Session = new(2026, 12, 22);
 
-    // Every stock group and every saved Finviz list is loaded once, a screen without a list is skipped, and nothing is
+    // Every stock group, every saved Finviz list and the fixed stocks of the desk's short list are loaded once, a screen without a list is skipped, and nothing is
     // requested between the close and the nightly read.
     [Theory]
     [InlineData(21, 10, false)]
@@ -45,12 +45,12 @@ public sealed class NightlyPriceLoaderTests
         daily.Setup(x => x.Summarize(It.IsAny<IReadOnlyCollection<string>>()))
             .Returns((IReadOnlyCollection<string> all) => new DailyPriceReadiness(0, all.Count, []));
         var clock = new FixedClock(new DateTimeOffset(Session, new TimeOnly(hourUtc, minute), TimeSpan.Zero));
-        using var loader = new NightlyPriceLoader(new DeskSources(db, groups, presets, screens.Object, cache), daily.Object,
+        using var loader = new NightlyPriceLoader(new DeskSources(db, groups, presets, screens.Object, cache, shortList: new([new DeskGroup { Key = "fixed", Name = "Fixed", Description = "Fixed stocks", Symbols = ["QQQ"] }])), daily.Object,
             new DailyObservationOptions(), Calendar(), clock, NullLogger<NightlyPriceLoader>.Instance);
 
         await loader.RunOnceAsync(default);
 
-        Assert.Equal(loads ? ["AAPL", "NVDA"] : [], requested.Order());
+        Assert.Equal(loads ? ["AAPL", "NVDA", "QQQ"] : [], requested.Order());
     }
 
     // One regular New York session, 9:30 to 16:00.

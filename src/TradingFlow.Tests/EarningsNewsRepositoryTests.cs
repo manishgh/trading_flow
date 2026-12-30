@@ -1,3 +1,4 @@
+using TradingFlow.Alpaca;
 using Moq;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;

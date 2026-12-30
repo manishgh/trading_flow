@@ -137,6 +137,7 @@ public static class TradingApiV1Endpoints
             int? newsHours,
             IWishlistRepository wishlists,
             WishlistDeskService desk,
+            IEnumerable<TradingFlow.Web.Services.LocalServices.StockListSender> senders,
             CancellationToken cancellationToken) =>
         {
             var wishlist = await wishlists.GetByIdAsync(wishlistId, cancellationToken);
@@ -145,6 +146,7 @@ public static class TradingApiV1Endpoints
                 return Results.NotFound();
             }
 
+            foreach (var sender in senders) sender.Opened("wishlist:" + wishlistId);
             var snapshot = await desk.BuildAsync(
                 wishlist,
                 String.IsNullOrWhiteSpace(feed) ? "sip" : feed,

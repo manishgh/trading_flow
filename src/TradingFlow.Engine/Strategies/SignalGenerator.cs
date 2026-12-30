@@ -358,7 +358,8 @@ public sealed partial class SignalGenerator
             OneilBasePattern: oneilBaseContext.Pattern,
             OneilBaseRejectionDetail: oneilBaseContext.RejectionDetail,
             SetupPivotPrice: vcpContractionContext.PivotPrice ?? oneilBaseContext.PivotPrice,
-            SetupPivotExtensionPct: vcpContractionContext.PivotExtensionPct ?? oneilBaseContext.PivotExtensionPct);
+            SetupPivotExtensionPct: vcpContractionContext.PivotExtensionPct ?? oneilBaseContext.PivotExtensionPct,
+            DailyShape: strategy.EntryRules.DailyShape is { } shape ? MeasureDailyShape(shape, bars, snapshot, index) : null);
     }
 
     /// <summary>

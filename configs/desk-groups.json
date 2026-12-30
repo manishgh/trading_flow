@@ -1,0 +1,55 @@
+{
+  "groups": [
+    {
+      "key": "market-predictor",
+      "name": "Market Predictor",
+      "description": "Market Predictor's nightly mid-cap list, and its S&P 500 picks among the stocks of your saved lists and groups. Each stock names its list. Research only, not an order signal.",
+      "marketPredictor": true,
+      "noStrategyCheck": "Market Predictor's lists are research lists. Add a stock to one of your groups, or select a stock group or strategy list, to run strategy checks."
+    },
+    {
+      "key": "bollinger-squeeze",
+      "name": "Swing 1 · Bollinger squeeze",
+      "description": "Large companies near their 20-day high (long) or 20-day low (short), saved from Finviz each evening.",
+      "screens": [
+        { "name": "Bollinger - near 20-day high (long)", "tag": "long", "strategy": "technical.bollinger-squeeze-breakout@1.2.0" },
+        { "name": "Bollinger - near 20-day low (short)", "tag": "short", "strategy": "technical.bollinger-squeeze-breakdown@1.0.0" }
+      ]
+    },
+    {
+      "key": "minervini",
+      "name": "Swing 2 · Minervini",
+      "description": "Strong rising stocks near their yearly high, saved from Finviz each evening.",
+      "screens": [
+        { "name": "Minervini - price trend", "tag": "price trend", "strategy": "technical.minervini-vcp@1.0.0" },
+        { "name": "Minervini - growing companies", "tag": "growing company", "strategy": "technical.minervini-vcp@1.0.0" }
+      ]
+    },
+    {
+      "key": "calm-and-parabolic",
+      "name": "Swing 3 · Calm breakout and parabolic short",
+      "description": "Quiet large companies near their 20-day high (long) and stocks after a steep rise (short), saved from Finviz each evening, and the funds GLD, SLV and USO. Signals only, never backtested.",
+      "noStrategyCheck": "The rules of this list run by themselves every night. Select a stock group or another swing list to run other checks.",
+      "screens": [
+        { "name": "Calm breakout - quiet near the high (long)", "tag": "long", "strategy": "technical.calm-breakout@1.0.0" },
+        { "name": "Parabolic - up over 20% in a week (short)", "tag": "short", "strategy": "technical.parabolic-short@1.0.0" }
+      ],
+      "symbols": [ "GLD", "SLV", "USO" ]
+    },
+    {
+      "key": "opening-range",
+      "name": "Intraday 1 · Opening range",
+      "description": "The two funds on which the opening-range breakout was tested. From 09:50 New York its rules are checked after every five-minute candle. Signals only, no orders.",
+      "symbols": [ "QQQ", "TQQQ" ],
+      "strategy": "technical.opening-range-breakout@1.2.0",
+      "noStrategyCheck": "The opening-range rules run here by themselves during the trading day. Select a stock group or a swing list to run other checks."
+    },
+    {
+      "key": "busiest",
+      "name": "Intraday 2 · Busiest stocks",
+      "description": "All stocks of your groups and of the swing lists together. Sorted by volume, the busiest of the day come first. No entry signals.",
+      "combinesOthers": true,
+      "noStrategyCheck": "This list shows no strategy checks. Select a stock group or a swing list to run them."
+    }
+  ]
+}

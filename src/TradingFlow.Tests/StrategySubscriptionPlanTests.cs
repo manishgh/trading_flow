@@ -77,9 +77,11 @@ public sealed class StrategySubscriptionPlanTests
         var catalog = new StrategyArtifactCatalog(root, Path.Combine(root, "configs", "strategy-catalog.json"), reader);
         var curatedArtifacts = catalog.GetSnapshot().ExecutableArtifacts
             .Where(artifact => !artifact.Identity.SemanticVersion.Contains("-gate-", StringComparison.Ordinal))
+            // The opening-range rules read five-minute candles and only give signals; no run plans them.
+            .Where(artifact => artifact.Identity.StrategyId != "technical.opening-range-breakout")
             .ToArray();
 
-        Assert.Equal(10, curatedArtifacts.Length);
+        Assert.Equal(12, curatedArtifacts.Length);
 
         var runtimes = curatedArtifacts.Select(artifact => new AuthorizedRuntimeStrategy(
             artifact.Identity, StrategySelectionMode.Backtest, artifact.ResolvedStrategy, artifact.AdmissionProfile)).ToArray();
@@ -90,7 +92,7 @@ public sealed class StrategySubscriptionPlanTests
             StringComparer.Ordinal);
 
         // Parity Guards 1 & 2: every kept swing variant keeps Atr14 + DailyRvol and never requires 5m snapshots.
-        Assert.Equal(10, byKey.Count);
+        Assert.Equal(12, byKey.Count);
         foreach (var (_, sub) in byKey)
         {
             Assert.True(sub.Features.Flags.HasFlag(IndicatorFeatureFlags.Atr14));
@@ -103,6 +105,11 @@ public sealed class StrategySubscriptionPlanTests
         Assert.Null(bsb.Strategy.EntryRules.MinAverageRangePct);
         Assert.Null(bsb.Strategy.EntryRules.MinAverageDollarVolume);
         Assert.Equal(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.DailyRvol | IndicatorFeatureFlags.Bollinger20, bsb.Features.Flags);
+
+        // A next-day stop order names both 10-day averages as targets, also when no entry rule reads them.
+        const IndicatorFeatureFlags targets = IndicatorFeatureFlags.Ema10 | IndicatorFeatureFlags.Sma10;
+        Assert.Equal(IndicatorFeatureFlags.Atr14 | IndicatorFeatureFlags.DailyRvol | targets, byKey["technical.parabolic-short@1.0.0"].Features.Flags);
+        Assert.Equal(targets, byKey["technical.calm-breakout@1.0.0"].Features.Flags & targets);
 
         // Rubber Band 2.0.0 and EMA21 3.1.0 declare catalyst windows; pure-bar Bollinger Short declares none.
         Assert.True(byKey["technical.rubber-band-reclaim@2.0.0"].Features.MaxCatalystLookback >= TimeSpan.FromHours(72));

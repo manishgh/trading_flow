@@ -26,24 +26,16 @@ window.createDeskMarketView = ({ el, getSnapshot, isConnected }) => {
             Number.isFinite(readAt)&&Number.isFinite(asOf)&&Number.isFinite(barAt)&&barAt<=asOf&&asOf<=readAt&&
             validDate&&today&&date<=today&&date===exchangeDate(value.barTimestamp)&&String(value.feed||'').toLowerCase()==='sip'?value:null;
     }
-    // Retain SIP volume and receipt time in the selected stock's daily detail when that element is present.
-    function showSessionVolume(row){
-        const node=el('sip-volume');
-        if(!node)return;
-        const value=sessionVolume(row);
-        node.textContent=value
-            ? new Intl.NumberFormat().format(value.volume)+' SIP shares · '+value.sessionDate+' NY · observed '+when(value.asOfUtc)
-            : 'SIP session volume unavailable.';
-        node.title='Daily aggregate includes regular and extended hours; excludes overnight-feed trades.';
-    }
-    // Display completed 1d values independently of quote freshness, and keep SIP daily volume separate.
+    // Shows today's volume as a share of a normal full day and the ATR; the completed day's relative volume stays in the tooltip.
     function renderDailyCells(node,row){
         const technical=dailyTechnical(row), detail=dailyTechnicalDetail(row), rvol=node.querySelector('.watch-rvol');
-        const relative=technical?.relativeVolume, atr=technical?.atr;
-        rvol.querySelector('strong').textContent=Number.isFinite(relative)&&relative>=0?number(relative)+'×':'—';
-        // The column header says "RVOL · ATR", so the cell shows the ATR dollar value without repeating the label.
+        const relative=technical?.relativeVolume, atr=technical?.atr, today=sessionVolume(row), share=today?row.volumeAgainstNormal:null;
+        const known=Number.isFinite(share)&&share>=0;
+        rvol.querySelector('strong').textContent=known?Math.round(share*100)+'%':'—';
+        // The column header says "Volume · ATR", so the cell shows the ATR dollar value without repeating the label.
         rvol.querySelector('small').textContent=Number.isFinite(atr)&&atr>=0?money(atr):'—';
-        rvol.title='RVOL '+(Number.isFinite(relative)?number(relative)+'×':'—')+' · ATR '+money(atr)+' · '+detail;
+        rvol.title=(today?'Volume '+new Intl.NumberFormat().format(today.volume)+' shares on '+today.sessionDate+(known?', '+Math.round(share*100)+'% of a normal full day':', not compared: no trade in the newest session or no normal day known'):'Volume today is not known')+
+            ' · RVOL of the last completed day '+(Number.isFinite(relative)&&relative>=0?number(relative)+'×':'—')+' · ATR '+money(atr)+' · '+detail;
     }
 
     // True when the quote is more than two minutes old, the age at which the Desk marks prices as stale.
@@ -67,6 +59,36 @@ window.createDeskMarketView = ({ el, getSnapshot, isConnected }) => {
             chip.title=known?name+' (day) '+money(value)+' · '+priceName+' is '+number(Math.abs(price/value-1)*100)+'% '+(above?'above':'below')+(smaShort?' · '+smaShort:'')+warming+' · '+dailyTechnicalDetail(row)
                 :name+' (day) has no value yet'+(smaShort?' · '+smaShort:'')+' · '+dailyTechnicalDetail(row);
         });
+    }
+
+    // Names the columns of the view before the open; the other views keep the names from the page.
+    const pageHeads=['trend-head','volume-head'].map(id=>({node:el(id),text:el(id)?.textContent,title:el(id)?.title}));
+    const morningHeads=[['News · sector fund','The newest clearly good or bad headline about the company, and the move of its sector fund since the last close'],
+        ['Volume before open','Volume before the open against the average of the last 20 trading days until the same time']];
+    // Switches the table between the view before the open and the normal one.
+    function showMorningView(isMorning){
+        const table=document.querySelector('.watch-table');
+        if(table)table.dataset.view=isMorning?'morning':'day';
+        pageHeads.forEach(({node,text,title},index)=>{if(node)[node.textContent,node.title]=isMorning?morningHeads[index]:[text,title];});
+    }
+    // One row of the view before the open. The server wrote every word; a stock without news says so.
+    function renderMorningCells(node,row){
+        const morning=row.morning, volume=node.querySelector('.watch-rvol'), cell=node.querySelector('.watch-row-trend');
+        volume.querySelector('strong').textContent=morning?.volume??'—';
+        volume.querySelector('small').textContent='';
+        if(volume.title!==(morning?.volumeDetail??''))volume.title=morning?.volumeDetail??'';
+        const signature=JSON.stringify(morning??null);
+        if(cell.dataset.signature===signature)return;
+        cell.dataset.signature=signature;
+        const news=document.createElement('span'), foot=document.createElement('small'), fund=document.createElement('span');
+        news.className='watch-morning-news';news.dataset.tone=morning?.news?.tone??'muted';
+        news.textContent=morning?.news?.headline??morning?.noNews??'News unknown';
+        foot.className='watch-morning-foot';foot.textContent=morning?.news?morning.news.tone+' · '+morning.news.when:'';
+        news.title=morning?.news?morning.news.headline+' · '+morning.news.detail:morning?.noNews==='No clear news'?'No clearly good or bad headline about this company in the last three trading days.':'It is not known whether there is news about this company. The line above the list says why.';
+        fund.className='watch-morning-fund';fund.dataset.tone=morning?.fund?.tone??'muted';
+        fund.textContent=morning?.fund?.label??'';fund.title=morning?.fund?.detail??'';
+        foot.append(fund);
+        cell.replaceChildren(news,foot);
     }
 
     // True only during the regular New York session, when "mid vs previous close" really is today's change.
@@ -121,5 +143,5 @@ window.createDeskMarketView = ({ el, getSnapshot, isConnected }) => {
             :'Latest bid/ask midpoint and its percent change since the previous completed session\u2019s close; outside regular hours this includes every move since that close';
     }
 
-    return { dailyTechnical, dailyTechnicalDetail, showSessionVolume, renderDailyCells, renderTrendCell, formatRowDayChange, renderChangeHeader };
+    return { dailyTechnical, dailyTechnicalDetail, renderDailyCells, renderTrendCell, showMorningView, renderMorningCells, formatRowDayChange, renderChangeHeader };
 };

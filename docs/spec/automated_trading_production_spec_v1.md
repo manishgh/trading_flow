@@ -239,7 +239,7 @@ Manual buy entry uses `manual_entry_policy`. `strategy_gated` requires a freshly
 
 ### 6.4 Reconciliation and recovery
 
-**EXE-08 (MUST):** On startup and every `reconcile_interval_s` (default 60 s): fetch broker positions and open orders; diff against the internal ledger. Any mismatch → state `RECONCILE_MISMATCH`: new entries blocked globally, protective handling of the mismatched symbol (EXE-09 backstops remain), alert with the full diff. Automatic resolution is permitted only for the case "broker has fills the ledger missed" (apply fills); every other case requires manual acknowledgment (`ops ack` command) to clear.
+**EXE-08 (MUST):** On startup and every `reconcile_interval_s` (default 60 s): fetch broker positions and open orders; diff against the internal ledger. Any mismatch → state `RECONCILE_MISMATCH`: new entries blocked globally, protective handling of the mismatched symbol (EXE-09 backstops remain), alert with the full diff. Automatic resolution is permitted only for the case "broker has fills the ledger missed" (apply fills); every other case blocks until a later comparison finds no difference, which closes it automatically (user decision, 30 December 2026: the broker is the source of truth), or until a manual acknowledgment (`ops ack` command).
 
 **EXE-09 (MUST):** Protective-order invariant: **every open swing position MUST have a broker-resting protective stop order at all times**, including during engine downtime. A hard backstop stop (at the structural stop or `backstop_atr_mult` × ATR beyond it, default 1.5) MUST rest at the broker from fill confirmation until exit. An open position detected without a resting protective order → immediate alert + auto-place backstop + RECONCILE_MISMATCH review.
 

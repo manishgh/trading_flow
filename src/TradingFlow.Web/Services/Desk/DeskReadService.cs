@@ -3,6 +3,8 @@ using TradingFlow.Data.News;
 using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.News;
+using TradingFlow.Web.Services.CohortPaper;
+using TradingFlow.Web.Services.Signals;
 using TradingFlow.Web.Services.Wishlists;
 
 namespace TradingFlow.Web.Services.Desk;
@@ -15,17 +17,19 @@ public sealed record DeskNewsSentiment(int Positive, int Negative, int Neutral, 
 public sealed record DeskRow(DeskMembership Membership, AlpacaLatestQuote? Quote, string QuoteFreshness,
     IndicatorSnapshot? Technical, DeskHolding? Holding, bool HoldingsKnown, IReadOnlyList<DeskArticle> News, DailyObservationResult Observation, AlpacaPreviousClose? PreviousClose = null,
     StockStrategyAssessment? StrategyAssessment = null, DeskNewsSentiment? NewsSentiment = null, AlpacaSessionVolume? SessionVolume = null,
-    TickerGuardrail? Guardrail = null);
+    TickerGuardrail? Guardrail = null, decimal? VolumeAgainstNormal = null, MorningRow? Morning = null, IReadOnlyList<SignalView>? Signals = null);
 /// <param name="Prices">How many stocks in the whole selected list have their daily prices loaded.</param>
+/// <param name="AutomaticBuyer">Last check of the automatic paper buyer; null when it is switched off.</param>
+/// <param name="Morning">The line above the view before the open; null in every other view.</param>
 /// <param name="MacroPosture">Market Predictor's Macro 2-of-3 banner; null when Market Predictor is not configured.</param>
 public sealed record DeskSnapshot(DeskSelection Selection, IReadOnlyList<DeskRow> Rows, DeskAccount Account,
     IReadOnlyList<DeskArticle> News, string NewsCoverage, string Session, DateTimeOffset ReadAtUtc, string Feed,
-    MacroPosture? MacroPosture = null, DailyPriceReadiness? Prices = null);
+    MacroPosture? MacroPosture = null, DailyPriceReadiness? Prices = null, AutomaticBuyerState? AutomaticBuyer = null, MorningStatus? Morning = null);
 
 public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReader account,
     IDailyObservationService daily, NewsFeedService newsFeed, OperationalStatusService operations,
     IMemoryCache cache, TimeProvider clock, ILogger<DeskReadService> logger,
-    MarketPredictorGuardrailService? guardrails = null)
+    MarketPredictorGuardrailService? guardrails = null, CohortPaperOptions? buyerOptions = null, CohortPaperHostedService? buyer = null, StockSignals? signals = null)
 {
     /// <summary>Joins observations and account facts with separately dated provider volume; daily indicators never substitute for session volume.</summary>
     public async Task<DeskSnapshot> ReadAsync(DeskSelection selection, CancellationToken ct)
@@ -33,12 +37,12 @@ public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReade
         var symbols = selection.Members.Select(x => x.Symbol).ToArray();
         var quoteTask = quotes.GetNewestQuotesAsync(symbols, ct);
         var accountTask = account.ReadAsync(ct);
-        var displayTask = quotes.GetDisplaySnapshotsAsync(symbols, "sip", clock.GetUtcNow(), ct);
+        var displayTask = quotes.GetDisplaySnapshotsAsync([.. symbols, DeskStockOrder.SessionStock], "sip", clock.GetUtcNow(), ct);
         var sessionTask = operations.GetTradingSessionAsync(ct);
         var newsTask = ReadNewsAsync(symbols, ct);
         var guardrailTask = ReadGuardrailsAsync(selection.Source.Key, symbols, accountTask, ct);
         await Task.WhenAll(quoteTask, accountTask, sessionTask, newsTask, displayTask, guardrailTask);
-        var holdings = (await accountTask).Holdings.ToDictionary(x => x.Symbol, StringComparer.OrdinalIgnoreCase);
+        var holdings = (await accountTask).Holdings.ToDictionary(x => DeskSources.SameStock(x.Symbol), StringComparer.Ordinal);
         var quoteMap = await quoteTask;
         var displayMap = await displayTask;
         var newsResult = await newsTask;
@@ -55,15 +59,20 @@ public sealed class DeskReadService(AlpacaQuoteService quotes, IDeskAccountReade
             var quote = quoteMap.GetValueOrDefault(member.Symbol);
             var observation = await daily.GetAsync(member.Symbol, ct);
             var technical = observation.Snapshot;
+            // The share of a normal day is only shown for the newest session, as the sorting counts it.
+            var today = display?.SessionVolume is { } volume && DeskStockOrder.IsNewestSession(volume, displayMap) ? volume : null;
             rows.Add(new(member, quote, Freshness(quote?.Timestamp, clock.GetUtcNow()), technical,
-                holdings.GetValueOrDefault(member.Symbol), (await accountTask).Available,
+                holdings.GetValueOrDefault(DeskSources.SameStock(member.Symbol)), (await accountTask).Available,
                 newsBySymbol[member.Symbol].Take(5).ToArray(), observation, display?.PreviousClose,
                 NewsSentiment: sentiments[member.Symbol], SessionVolume: display?.SessionVolume,
-                Guardrail: guardrailView.ByTicker.GetValueOrDefault(member.Symbol)));
+                Guardrail: guardrailView.ByTicker.GetValueOrDefault(member.Symbol),
+                VolumeAgainstNormal: DeskStockOrder.VolumeAgainstNormal(today, technical),
+                Signals: signals?.Find(member.Symbol).Select(listed => SignalPresenter.Present(listed, quote?.MidPrice)).ToArray()));
         }
         return new(selection, rows, await accountTask, newsResult.Items.Where(article => article.PublishedAtUtc <= readAt).Take(40).ToArray(), newsResult.Detail,
             (await sessionTask)?.Session.ToString() ?? "Unknown", readAt, "SIP", guardrailView.Posture,
-            selection.AllSymbols.Count == 0 ? null : daily.Summarize(selection.AllSymbols));
+            selection.AllSymbols.Count == 0 ? null : daily.Summarize(selection.AllSymbols),
+            AutomaticBuyerState.Describe(buyerOptions, buyer?.LatestStatus, readAt));
     }
 
     /// <summary>

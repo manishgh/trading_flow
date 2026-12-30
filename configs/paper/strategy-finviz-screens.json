@@ -28,5 +28,15 @@
     "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1106",
     "name": "Bollinger - near 20-day low (short)",
     "filters": "ind_stocksonly,cap_largeover,sh_price_o20,sh_avgvol_o1000,ta_volatility_mo3,ta_highlow20d_a0to3h"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1107",
+    "name": "Calm breakout - quiet near the high (long)",
+    "filters": "ind_stocksonly,cap_largeover,sh_price_o20,sh_avgvol_o1000,ta_volatility_mo3,ta_highlow20d_b0to3h,ta_sma20_pa,ta_sma50_pa"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1108",
+    "name": "Parabolic - up over 20% in a week (short)",
+    "filters": "ind_stocksonly,sh_price_o5,sh_avgvol_o1000,sh_relvol_o2,ta_perf_1w20o,ta_sma20_pa"
   }
 ]

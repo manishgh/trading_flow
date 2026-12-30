@@ -85,6 +85,8 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
     internal const string StartupBlockSource = "account_reconciliation_startup";
     internal const string MismatchBlockSource = "account_reconciliation";
     internal const string ProtectionBlockSource = "broker_side_protection";
+    /// <summary>Named as the one who closed a difference when a later clean comparison closed it.</summary>
+    public const string AutomaticActor = "TradingFlow (automatic)";
     internal const string PositionExitHandoffBlockSource = "position_exit_handoff";
 
     private static readonly JsonSerializerOptions JsonOptions = new()
@@ -106,6 +108,7 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
     private const string AccountLossSupervisionBlockSource = "account_loss_supervision";
     private readonly AccountLossGuard? lossGuard;
     private readonly IOrderCommandService? orderCommands;
+    private readonly IIsolatedSleeveSymbolLedger? isolatedSleeves;
     private readonly SemaphoreSlim reconcileLock = new(1, 1);
     private volatile bool initialCompleted;
     private long lastCompletedUnixMilliseconds = -1;
@@ -127,8 +130,10 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
         IProtectiveStopReplacementRepository? stopReplacements = null,
         IOrderIntentRepository? orderIntents = null,
         AccountLossGuard? lossGuard = null,
-        IOrderCommandService? orderCommands = null)
+        IOrderCommandService? orderCommands = null,
+        IIsolatedSleeveSymbolLedger? isolatedSleeves = null)
     {
+        this.isolatedSleeves = isolatedSleeves;
         this.orderEvents = orderEvents;
         this.positions = positions;
         this.reconciliations = reconciliations;
@@ -173,11 +178,24 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
                 "BROKER_SIDE_PROTECTION_NOT_READY",
                 "Broker-side position protection is being verified.",
                 startedAt);
+            // A sleeve records a stock before it orders it and drops it after it is sold. Reading its list on both
+            // sides of the position read keeps a purchase or sale in between from looking unexplained.
+            var selfChecked = new HashSet<string>(ReadSelfCheckedSymbols(), StringComparer.OrdinalIgnoreCase);
             var account = await broker.GetAccountSnapshotAsync(cancellationToken);
             var brokerPositions = await broker.GetOpenPositionsAsync(cancellationToken);
+            selfChecked.UnionWith(ReadSelfCheckedSymbols());
             var localPositions = await positions.ListCurrentAsync(
                 account.AccountId,
                 cancellationToken);
+            if (await RecordAttachedOrderFillsAsync(broker, account.AccountId, brokerPositions, localPositions, cancellationToken))
+            {
+                // A stop can go on filling, so compare the new record with a new look at the account. The orders come first:
+                // a stop that ends in between is then still listed, and nobody places another one for shares already sold.
+                openOrders = await broker.GetOpenOrdersAsync(cancellationToken);
+                brokerPositions = await broker.GetOpenPositionsAsync(cancellationToken);
+                selfChecked.UnionWith(ReadSelfCheckedSymbols());
+                localPositions = await positions.ListCurrentAsync(account.AccountId, cancellationToken);
+            }
             var localOrders = (await orderEvents.ListReconcilableAsync(
                 account.AccountId,
                 cancellationToken)).ToList();
@@ -200,13 +218,10 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
                     localOrders.Add(parent);
                 }
             }
-            var differences = BuildDifferences(
-                brokerPositions,
-                ownedOpenOrders,
-                localPositions,
-                localOrders,
-                startedAt,
-                options.OrphanTimeout);
+            selfChecked.ExceptWith(localPositions.Where(item => item.Quantity != 0m).Select(item => NormalizeSymbol(item.Symbol)));
+            var checkedPositions = brokerPositions.Where(item => !selfChecked.Contains(NormalizeSymbol(item.Ticker))).ToArray();
+            var checkedOrders = ownedOpenOrders.Where(order => !IsCheckedBySleeve(order, selfChecked, localOrders)).ToArray();
+            var differences = BuildDifferences(checkedPositions, checkedOrders, localPositions, localOrders, startedAt, options.OrphanTimeout);
             var brokerSnapshotJson = JsonSerializer.Serialize(new
             {
                 positions = brokerPositions.OrderBy(item => item.Ticker, StringComparer.Ordinal),
@@ -260,23 +275,11 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
             }
             else
             {
-                var outstanding = await reconciliations.GetOutstandingAsync(cancellationToken);
-                if (outstanding is null)
-                {
-                    status = "clean";
-                    outstandingId = null;
-                    admission.Clear(MismatchBlockSource);
-                }
-                else
-                {
-                    status = "acknowledgement_required";
-                    outstandingId = outstanding.ReconciliationId;
-                    admission.Block(
-                        MismatchBlockSource,
-                        "RECONCILE_ACK_REQUIRED",
-                        $"Reconciliation {outstanding.ReconciliationId:N} still requires operator acknowledgement.",
-                        completedAt);
-                }
+                status = "clean";
+                // An order that Alpaca does not list yet is only left out for its first seconds. It could be the earlier difference, so nothing is closed until it is settled.
+                var isEveryOrderSettled = BuildDifferences(checkedPositions, checkedOrders, localPositions, localOrders, startedAt, TimeSpan.MinValue).Count == 0;
+                outstandingId = await CloseEarlierDifferenceAsync(isEveryOrderSettled, completedAt, cancellationToken);
+                if (outstandingId is null) admission.Clear(MismatchBlockSource);
             }
 
             // Run the invariant on every reconciliation. It deliberately merges the
@@ -288,7 +291,7 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
                 repairs = await protectiveOrders.EnsureAsync(
                     broker,
                     account.AccountId,
-                    brokerPositions,
+                    SelectPositionsToProtect(brokerPositions, selfChecked),
                     openOrders,
                     cancellationToken);
             }
@@ -359,7 +362,6 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
             admission.Clear(StartupBlockSource);
             Volatile.Write(ref differenceCount, differences.Count);
 
-            // A clean broker read does not acknowledge the outstanding durable mismatch.
             return new AccountReconciliationResult(
                 recorded.ReconciliationId,
                 status,
@@ -373,6 +375,30 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
         finally
         {
             reconcileLock.Release();
+        }
+    }
+
+    // Closes an earlier difference once the broker and our records agree again (user, 30 December 2026: the broker is always right, and nobody has to
+    // confirm what is already gone). The row stays with its list. The clean comparison is saved after it, so the same difference blocks again if it returns.
+    // Returns the difference that stays open, because an order is not settled or the closing could not be saved: buying waits for the next comparison, while the
+    // check of the stops goes on.
+    private async Task<Guid?> CloseEarlierDifferenceAsync(bool isEveryOrderSettled, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        ReconciliationRecord? earlier = null;
+        try
+        {
+            earlier = await reconciliations.GetOutstandingAsync(cancellationToken);
+            if (earlier is null) return null;
+            if (!isEveryOrderSettled) return earlier.ReconciliationId;
+            await reconciliations.AcknowledgeAsync(new ReconciliationAcknowledgement(earlier.ReconciliationId, AutomaticActor,
+                "A later comparison found no difference between the broker and our records.", now, IsResolved: true), cancellationToken);
+            logger.LogWarning("The account difference {ReconciliationId} is closed: a later comparison found none. Differences={Differences}", earlier.ReconciliationId, earlier.DiffJson);
+            return null;
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            logger.LogError(exception, "The earlier account difference could not be closed; the next comparison tries again.");
+            return earlier?.ReconciliationId ?? Guid.Empty;
         }
     }
 
@@ -398,6 +424,101 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
         {
             reconcileLock.Release();
         }
+    }
+
+    // A stop or target attached to a buy carries Alpaca's own order ID, so its sale never reaches the position ledger through the
+    // order stream. When Alpaca holds less than the ledger, read the entry's attached orders and record their new fills, but only
+    // if they explain the whole gap; otherwise the difference stays visible. Returns whether something was recorded.
+    private async Task<bool> RecordAttachedOrderFillsAsync(IBrokerClient broker, string accountId,
+        IReadOnlyList<BrokerPosition> brokerPositions, IReadOnlyList<PositionLedgerSnapshot> localPositions, CancellationToken cancellationToken)
+    {
+        var recorded = false;
+        foreach (var local in localPositions.Where(item => item.Quantity != 0m))
+        {
+            try
+            {
+                recorded |= await RecordPositionFillsAsync(broker, accountId, brokerPositions, local, cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The difference then stays visible, and the stop-loss check of every position still runs.
+                logger.LogWarning(exception, "The fills of the orders attached to {Symbol} could not be recorded.", local.Symbol);
+            }
+        }
+
+        return recorded;
+    }
+
+    // Record the attached orders' fills of one position; true when something was recorded.
+    private async Task<bool> RecordPositionFillsAsync(IBrokerClient broker, string accountId,
+        IReadOnlyList<BrokerPosition> brokerPositions, PositionLedgerSnapshot local, CancellationToken cancellationToken)
+    {
+        var direction = Math.Sign(local.Quantity);
+        var missing = MissingShares(brokerPositions, local);
+        if (missing <= 0m || missing > Math.Abs(local.Quantity))
+            return false;
+        var fills = await ReadAttachedOrderFillsAsync(broker, accountId, local, cancellationToken);
+        var filled = fills.Sum(fill => fill.NewQuantity);
+        if (filled > missing)
+            missing = MissingShares(await broker.GetOpenPositionsAsync(cancellationToken), local);
+        if (filled != missing)
+            return false;
+        var remaining = local.Quantity;
+        foreach (var (order, quantity) in fills)
+        {
+            remaining -= quantity * direction;
+            await positions.AppendFillAsync(new PositionFillAppendRequest(runContext.Run, accountId, local.Symbol, local.StrategyId,
+                remaining, quantity, order.FilledAveragePrice!.Value, order.Side, order.OrderId, order.ClientOrderId,
+                FormattableString.Invariant($"rest:{order.OrderId}:{order.FilledQuantity}"), "broker_rest",
+                order.UpdatedAt, timeProvider.GetUtcNow(), JsonSerializer.Serialize(order, JsonOptions)), cancellationToken);
+            logger.LogInformation("Recorded the fill of attached order {BrokerOrderId}: {Quantity} {Symbol}, {Remaining} remain.",
+                order.OrderId, quantity, local.Symbol, remaining);
+        }
+        return true;
+    }
+
+    // How many of the recorded shares Alpaca no longer holds; more than recorded when the position turned around.
+    private static decimal MissingShares(IReadOnlyList<BrokerPosition> brokerPositions, PositionLedgerSnapshot local) =>
+        (local.Quantity - brokerPositions.Where(item => NormalizeSymbol(item.Ticker) == NormalizeSymbol(local.Symbol)).Sum(SignedBrokerQuantity)) *
+        Math.Sign(local.Quantity);
+
+    // Read the closing orders attached to the entry of this position, and the last order that replaced a moved stop, and return
+    // the filled shares of each that the ledger does not contain yet.
+    private async Task<IReadOnlyList<(ActiveBrokerOrder Order, decimal NewQuantity)>> ReadAttachedOrderFillsAsync(
+        IBrokerClient broker, string accountId, PositionLedgerSnapshot local, CancellationToken cancellationToken)
+    {
+        var entry = String.IsNullOrWhiteSpace(local.PositionGenerationClientOrderId)
+            ? null
+            : await broker.GetOrderByClientOrderIdAsync(local.PositionGenerationClientOrderId, cancellationToken);
+        var fills = new List<(ActiveBrokerOrder, decimal)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var leg in entry?.Legs ?? [])
+        {
+            foreach (var order in new[] { leg, await FindMovedStopAsync(broker, accountId, leg, cancellationToken) }.OfType<ActiveBrokerOrder>())
+            {
+                if (!seen.Add(order.OrderId) || order.FilledQuantity <= 0m || order.FilledAveragePrice is not > 0m ||
+                    order.Side != (local.Quantity > 0m ? "sell" : "buy") || NormalizeSymbol(order.Ticker) != NormalizeSymbol(local.Symbol))
+                    continue;
+                var added = order.FilledQuantity - await positions.GetAccountedFillQuantityAsync(accountId, order.OrderId, cancellationToken);
+                if (added > 0m)
+                    fills.Add((order, added));
+            }
+        }
+
+        return fills;
+    }
+
+    // Moving a stop creates a new order at Alpaca. Its verified replacement record leads from the first order to the present one.
+    private async Task<ActiveBrokerOrder?> FindMovedStopAsync(
+        IBrokerClient broker, string accountId, ActiveBrokerOrder leg, CancellationToken cancellationToken)
+    {
+        if (stopReplacements is null)
+            return null;
+        var current = await stopReplacements.ResolveCurrentBrokerOrderIdAsync(accountId, leg.OrderId, cancellationToken);
+        var replacement = current == leg.OrderId
+            ? null
+            : await stopReplacements.GetVerifiedBySuccessorBrokerOrderIdAsync(accountId, current, cancellationToken);
+        return replacement is null ? null : await broker.GetOrderByClientOrderIdAsync(replacement.ReplacementClientOrderId, cancellationToken);
     }
 
     // Monitor loss even when there is no entry candidate. Loss evidence failure
@@ -803,6 +924,29 @@ public sealed class AccountReconciliationService : IAccountReconciliationService
             .ThenBy(item => item.Key, StringComparer.Ordinal)
             .ToArray();
     }
+
+    // Stocks an isolated sleeve checks itself; empty when no sleeve automation is running.
+    private IReadOnlySet<string> ReadSelfCheckedSymbols() =>
+        isolatedSleeves?.GetSelfCheckedSymbols() ?? new HashSet<string>();
+
+    // Everything except the stocks a sleeve protects itself; stocks it reports without a stop are included.
+    private BrokerPosition[] SelectPositionsToProtect(IReadOnlyList<BrokerPosition> brokerPositions, IReadOnlySet<string> selfChecked)
+    {
+        var withoutSleeveStop = isolatedSleeves?.GetSymbolsWithoutSleeveStop();
+        return brokerPositions.Where(item => NormalizeSymbol(item.Ticker) is var symbol &&
+            (!selfChecked.Contains(symbol) || withoutSleeveStop?.Contains(symbol) == true)).ToArray();
+    }
+
+    // True for a sleeve's own order, or a sell of a sleeve-checked stock that no TradingFlow order explains. The sleeve
+    // compares every open sell of its stocks with its own records and blocks entries when one does not fit.
+    private bool IsCheckedBySleeve(
+        ActiveBrokerOrder order,
+        IReadOnlySet<string> selfChecked,
+        IReadOnlyList<OrderStateSnapshot> localOrders) =>
+        selfChecked.Contains(NormalizeSymbol(order.Ticker)) &&
+        (isolatedSleeves!.IsIsolatedOrder(order.OrderId, order.ParentClientOrderId ?? order.ClientOrderId) ||
+         (order.Side.Equals("sell", StringComparison.OrdinalIgnoreCase) &&
+          !localOrders.Any(local => OrdersMatch(local, order))));
 
     private static bool OrdersMatch(OrderStateSnapshot local, ActiveBrokerOrder broker) =>
         (!String.IsNullOrWhiteSpace(local.BrokerOrderId) &&

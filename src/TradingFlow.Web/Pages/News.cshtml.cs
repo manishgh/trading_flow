@@ -15,7 +15,7 @@ namespace TradingFlow.Web.Pages;
 public sealed class NewsModel(
     NewsQueryService news,
     NewsStockSourceService stockSources,
-    NewsSentimentAnalyzer sentiment) : PageModel
+    NewsFeedService feed) : PageModel
 {
     /// <summary>Sentiment bands. Thresholds match the labels the feed already emits.</summary>
     public static IReadOnlyList<(string Key, string Label)> SentimentBands { get; } =
@@ -41,7 +41,7 @@ public sealed class NewsModel(
     public DateTimeOffset? NewestMatchingUtc { get; private set; }
 
     /// <summary>Why new scores use VADER on this host, or null while FinBERT is ready.</summary>
-    public string? SentimentProblem => sentiment.Problem;
+    public string? SentimentProblem => feed.ScoringProblem;
 
     /// <summary>True when the three-day window would show something the current window does not.</summary>
     public bool CanWidenWindow => Hours < MaximumHours && NewestMatchingUtc >= DateTimeOffset.UtcNow.AddHours(-MaximumHours);

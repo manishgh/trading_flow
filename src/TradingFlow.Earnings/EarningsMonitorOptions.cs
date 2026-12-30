@@ -13,7 +13,10 @@ public sealed record EarningsMonitorOptions(
     int SubDailyLookbackDays,
     int ReferenceBarCount,
     int MaximumParallelAnalyses,
-    int MaximumParallelBarFileReads)
+    int MaximumParallelBarFileReads,
+    // The strategies refuse a stock for some days before its report, so its date must be known long before the analysis begins.
+    int UpcomingDays,
+    TimeSpan UpcomingRefreshInterval)
 {
     public static EarningsMonitorOptions Default { get; } = new(
         CalendarRefreshInterval: TimeSpan.FromMinutes(15),
@@ -38,5 +41,7 @@ public sealed record EarningsMonitorOptions(
         // After a restart each tracked stock's stored bars are read back from about 70 day files. On
         // 4 Nov 2026, files not yet in the Windows file cache took 1.2 s per stock read one at a time and
         // 141 ms per stock read eight at a time, so 900 stocks take about 2 minutes instead of 18.
-        MaximumParallelBarFileReads: 8);
+        MaximumParallelBarFileReads: 8,
+        UpcomingDays: 28,
+        UpcomingRefreshInterval: TimeSpan.FromHours(12));
 }

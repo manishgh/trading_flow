@@ -6,7 +6,7 @@ using TradingFlow.Web.Services.Wishlists;
 namespace TradingFlow.Web.Services.ScreenCaptures;
 
 /// <summary>
-/// Loads completed daily Alpaca prices for every stock in the saved Finviz lists and the operator's stock groups.
+/// Loads completed daily Alpaca prices for every stock in the saved Finviz lists, the operator's stock groups and the desk's short list.
 /// It starts after the nightly lists are due and runs again after a restart, because loaded prices live in memory.
 /// It creates no candidates and places no orders.
 /// </summary>
@@ -39,7 +39,7 @@ public sealed class NightlyPriceLoader(DeskSources desk, IDailyObservationServic
             return;
         var saved = await desk.ReadSavedScreensAsync(token);
         var symbols = DeskSources.Merge(await desk.FollowedListsAsync(token)).Select(member => member.Symbol)
-            .Union(saved.Symbols, StringComparer.Ordinal).ToArray();
+            .Union(saved.Symbols, StringComparer.Ordinal).Union(await desk.ShortListStocksAsync(token), StringComparer.Ordinal).ToArray();
         if (symbols.Length > options.CachedSymbols)
             logger.LogWarning("Prices are loaded for {Limit} of {Total} listed stocks; the rest load when they are opened on the desk.",
                 options.CachedSymbols, symbols.Length);

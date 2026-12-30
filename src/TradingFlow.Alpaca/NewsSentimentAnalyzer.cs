@@ -1,8 +1,7 @@
-using TradingFlow.Alpaca;
 using TradingFlow.Domain.Market;
 using TradingFlow.Engine.Abstractions;
 
-namespace TradingFlow.Web.Services;
+namespace TradingFlow.Alpaca;
 
 /// <summary>
 /// The scorer for stored news: the local FinBERT sidecar when FINBERT_SENTIMENT_URL is set, otherwise (or while FinBERT does
@@ -10,7 +9,7 @@ namespace TradingFlow.Web.Services;
 /// </summary>
 public sealed class NewsSentimentAnalyzer : ISentimentAnalyzer, IDisposable
 {
-    public const string FallbackName = TradingFlow.Data.News.SqliteNewsFeedRepository.FallbackScorer;
+    public const string FallbackName = "vader";
 
     // The sidecar rejects longer text; the separators between headline, summary and content also count.
     internal const int MaximumTextLength = 8000;

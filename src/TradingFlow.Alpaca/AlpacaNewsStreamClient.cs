@@ -62,6 +62,7 @@ public sealed class AlpacaNewsStreamClient : IDisposable
         };
         await SendMessageAsync(subPayload, cancellationToken);
         var subResponse = await ReceiveMessageAsync(cancellationToken);
+        if (subResponse.Contains("\"T\":\"error\"", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Alpaca refused the live news.");
         _logger?.LogInformation("Subscribed to Alpaca news stream. Response: {Response}", subResponse);
     }
 
@@ -131,12 +132,17 @@ public sealed class AlpacaNewsStreamClient : IDisposable
         return Encoding.UTF8.GetString(ms.ToArray());
     }
 
+    /// <summary>Says goodbye for at most two seconds, so a dead connection cannot hold up the next one.</summary>
     public void Dispose()
     {
         if (_webSocket.State == WebSocketState.Open)
-        {
-            _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Disposing", CancellationToken.None).GetAwaiter().GetResult();
-        }
+            try
+            {
+                using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                _webSocket.CloseAsync(WebSocketCloseStatus.NormalClosure, "Disposing", limit.Token).GetAwaiter().GetResult();
+            }
+            catch (Exception error) when (error is OperationCanceledException or WebSocketException or IOException) { }
+
         _webSocket.Dispose();
         _sendLock.Dispose();
     }

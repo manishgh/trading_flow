@@ -11,8 +11,7 @@
     const planPicker = form.querySelector('[data-saved-backtest-plan]');
     const savedPlansDrawer = form.querySelector('[data-saved-plans-drawer]');
     const startPlanButton = form.querySelector('[data-start-backtest-plan]');
-    const savePlanButton = form.querySelector('[data-backtest-action="save"], [data-backtest-action="save-and-run"]');
-    const saveRequiresPreview = savePlanButton?.dataset.backtestAction === 'save';
+    const savePlanButton = form.querySelector('[data-backtest-action="save"]');
     const paperStockReview = form.querySelector('[data-paper-stock-review]');
     const paperStart = form.querySelector('[data-paper-action="start"]');
     let previewed = false;
@@ -128,7 +127,7 @@
         if (event?.target === planPicker) return;
         pending = undefined; savedPlan = undefined; previewed = false;
         if (startPlanButton) startPlanButton.disabled = true;
-        if (savePlanButton && saveRequiresPreview) savePlanButton.disabled = true;
+        if (savePlanButton) savePlanButton.disabled = true;
         if (planPicker && planPicker.value) {
             planPicker.value = '';
             matrix.showCurrentPlan();
@@ -419,14 +418,32 @@
             matrix.hide();
         }
     });
-    // A stable retry key prevents transport retries from creating duplicate portfolios.
+    // Starts a saved plan. Until an answer arrives, a repeated start sends the same key, so a lost answer cannot start the plan twice.
+    async function startPlan(id) {
+        if (!startKeys.has(id)) startKeys.set(id, crypto.randomUUID());
+        return api(`backtests/plans/${id}/start`, { contractVersion: '1.0', idempotencyKey: startKeys.get(id) });
+    }
+    // Starts the plan that "Run Backtest" saved and links its first job. The plan stays chosen until it has started, so a retry does not save another one.
+    async function runSavedPlan() {
+        status.textContent = 'Starting backtest…';
+        const id = savedPlan.planId;
+        const started = await startPlan(id);
+        startKeys.delete(id);
+        savedPlan = undefined;
+        status.textContent = `Started ${started.jobs?.length ?? 0} backtest job(s).`;
+        const firstJob = started.jobs?.[0]?.jobId;
+        if (!firstJob) return;
+        const link = document.createElement('a');
+        link.href = '/Backtests?jobId=' + encodeURIComponent(firstJob);
+        link.textContent = ' Open live run ↗';
+        status.append(link);
+    }
     startPlanButton?.addEventListener('click', async () => {
         if (!savedPlan || busy) return;
         busy = true; startPlanButton.disabled = true;
         try {
             const id = savedPlan.planId;
-            if (!startKeys.has(id)) startKeys.set(id, crypto.randomUUID());
-            const response = await api(`backtests/plans/${id}/start`, { contractVersion: '1.0', idempotencyKey: startKeys.get(id) });
+            const response = await startPlan(id);
             status.textContent = `${response.jobs.length} independent strategy/group runs accepted.`;
             for (const job of response.jobs) {
                 const link = document.createElement('a'); link.href = '/Backtests?jobId=' + job.jobId;
@@ -552,6 +569,7 @@
                 const parsedGroupSize = Number(data.get('GroupSize'));
                 const effectiveGroupSize = Number.isFinite(parsedGroupSize) && parsedGroupSize > 0 ? parsedGroupSize : 1000;
                 const actionKind = button?.dataset.backtestAction || 'preview';
+                if (actionKind === 'save-and-run' && savedPlan) { await runSavedPlan(); return; }
                 const saving = actionKind === 'save' || actionKind === 'save-and-run';
                 const buildPayload = runPayload => ({
                     run: runPayload,
@@ -584,21 +602,7 @@
                     await loadPlans();
                     if (planPicker) planPicker.value = String(plan.planId);
                     if (startPlanButton) startPlanButton.disabled = false;
-                    if (actionKind === 'save-and-run') {
-                        status.textContent = 'Starting backtest…';
-                        const started = await api(`backtests/plans/${plan.planId}/start`, {
-                            contractVersion: "1.0",
-                            idempotencyKey: crypto.randomUUID()
-                        });
-                        const firstJob = started.jobs?.[0]?.jobId;
-                        status.textContent = `Started ${started.jobs?.length ?? 0} backtest job(s).`;
-                        if (firstJob) {
-                            const link = document.createElement("a");
-                            link.href = "/Backtests?jobId=" + encodeURIComponent(firstJob);
-                            link.textContent = " Open live run ↗";
-                            status.append(link);
-                        }
-                    }
+                    if (actionKind === 'save-and-run') await runSavedPlan();
                 }
                 return;
             }
@@ -621,6 +625,6 @@
             form.inert = false;
             if (kind === 'backtest') showValidation([['', status.textContent]]);
         }
-        finally { busy = false; form.inert = false; if (button) button.disabled = false; if (savePlanButton && saveRequiresPreview) savePlanButton.disabled = !previewed; }
+        finally { busy = false; form.inert = false; if (button) button.disabled = false; if (savePlanButton) savePlanButton.disabled = !previewed; }
     });
 })();

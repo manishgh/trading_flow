@@ -900,23 +900,7 @@ public sealed partial class LiveRunner
 
         try
         {
-            var (decisionDate, resolvedAsOfUtc) = EarningsProximityCalculator.ResolveEntryDecisionClock(
-                strategy,
-                setupBarTimestamp,
-                asOfUtc,
-                schedules,
-                isLive: true);
-            var lookupEndDate = EarningsProximityCalculator.ResolveLookupEndDate(
-                decisionDate,
-                strategy.EntryRules.ExcludeDaysBeforeEarnings,
-                strategy.ExitRules.ExitBeforeEarningsClose);
-            var events = pollEarningsLookup.GetKnownUpcomingEarnings(ticker, resolvedAsOfUtc, decisionDate, lookupEndDate);
-            var proximity = EarningsProximityCalculator.FindNearestKnownUpcoming(decisionDate, resolvedAsOfUtc, events, schedules);
-            return new StrategyEarningsContext(
-                proximity?.TradingSessionsAway,
-                proximity?.ReportDateExchange,
-                proximity?.ReleaseWindow,
-                ScheduleUnavailable: false);
+            return EarningsContextResolver.Resolve(strategy, ticker, setupBarTimestamp, asOfUtc, pollEarningsLookup, schedules, isLive: true);
         }
         catch (Exception ex)
         {

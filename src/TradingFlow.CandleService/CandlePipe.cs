@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Connections.Features;
+using Microsoft.AspNetCore.Mvc;
 
 namespace TradingFlow.CandleService;
 
@@ -12,10 +13,11 @@ public static class CandlePipe
     /// <summary>Programs open \\.\pipe\ followed by this name.</summary>
     public const string Name = "tradingflow-candles";
 
-    /// <summary>Adds the health page and the requests for files and datasets.</summary>
-    public static void MapCandleRequests(this WebApplication app)
+    /// <summary>Adds the health page and the requests for files and datasets. Returns the pipe's group, so more requests can follow the same rules.</summary>
+    public static RouteGroupBuilder MapCandleRequests(this WebApplication app)
     {
-        app.MapGet("/v1/health", (FileInventory inventory) => Results.Json(ServiceHealth.Read(inventory), CandleFiles.Json));
+        app.MapGet("/v1/health", (FileInventory inventory, [FromServices] CollectionState? collection) =>
+            Results.Json(ServiceHealth.Read(inventory, collection?.Read()), CandleFiles.Json));
         var pipe = app.MapGroup("/v1").AddEndpointFilter(AnswerOnPipeAsync);
         pipe.MapGet("/layouts", () => Results.File(Path.Combine(AppContext.BaseDirectory, "layouts.json"), "application/json"));
         pipe.MapGet("/files", (HttpContext context, CandleFiles files, string symbol, string timeframe, int year, string? adjustment) =>
@@ -24,6 +26,7 @@ public static class CandlePipe
             await JsonSerializer.DeserializeAsync<DatasetRequest>(context.Request.Body, CandleFiles.Json, context.RequestAborted)
                 ?? throw new RequestRefused(400, "The request is empty."), context.RequestAborted), "application/json"));
         pipe.MapGet("/datasets/{id}", (HttpContext context, CandleFiles files, string id) => Results.Text(files.ReadDataset(ReaderOf(context), id), "application/json"));
+        return pipe;
     }
 
     // Refuses the browser port and turns a refusal into its status and a plain sentence.
@@ -49,8 +52,8 @@ public static class CandlePipe
         }
     }
 
-    // The program that asks names itself in every request.
-    private static Reader ReaderOf(HttpContext context) => Reader.Find(context.Request.Headers[Reader.Header])
+    /// <summary>The program that asks; it names itself in every request.</summary>
+    public static Reader ReaderOf(HttpContext context) => Reader.Find(context.Request.Headers[Reader.Header])
         ?? throw new RequestRefused(401, $"Name the program in the {Reader.Header} header: {String.Join(" or ", Reader.All.Select(reader => reader.Name))}.");
 
     private static IResult Refusal(int status, string error) => Results.Json(new { error }, CandleFiles.Json, statusCode: status);

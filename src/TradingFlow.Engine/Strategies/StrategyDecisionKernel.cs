@@ -408,11 +408,24 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
         }
 
         var triggerSnapshot = executionSnapshots[confirmationIndex];
+        // A strategy with a stop order for the next day plans from that order's price, all others from the close.
+        var stopOrder = request.Strategy.Execution.NextDayStopOrder;
+        var isShort = side == PlannedOrderSide.Short;
+        var entryPrice = stopOrder?.EntryPrice(isShort, executionBars[confirmationIndex]) ?? triggerSnapshot.CurrentPrice;
+        var targets = stopOrder?.Targets(triggerSnapshot.Ema10, triggerSnapshot.Sma10, signal.CurrentAtr);
+        if (stopOrder is not null && (targets is not { } planned || (isShort ? Math.Max(planned.First, planned.Last) >= entryPrice : Math.Min(planned.First, planned.Last) <= entryPrice)))
+        {
+            // The price would already be past a target when the order fills, so the plan has no gain to aim for.
+            const string reason = "a_target_lies_before_the_entry";
+            AddRule(rules, "trigger", reason, false, "next_day_stop_order", new { entryPrice, targets });
+            return Finish(StrategyCandidateState.Armed, direction, signal, noEntryReason: reason);
+        }
+
         var initialStop = stopResolver.Resolve(new StrategyInitialStopRequest(
             request.Strategy,
             signal,
             side,
-            triggerSnapshot.CurrentPrice,
+            entryPrice,
             stopContextIndex,
             executionBars,
             executionSnapshots));
@@ -453,13 +466,13 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
             triggeredAtUtc,
             request.Strategy.Execution.Timeframe,
             canonicalStopContextIndex,
-            triggerSnapshot.CurrentPrice,
+            entryPrice,
             invalidationPrice,
             request.Strategy.ExitRules.TargetRMultiple,
             request.Strategy.ExitRules.ProfitTargetMode,
             request.Strategy.ExitRules.ProfitTargetMode.Equals("vwap", StringComparison.OrdinalIgnoreCase)
                 ? triggerSnapshot.Vwap
-                : null,
+                : targets?.First,
             request.Strategy.Execution.SlippageBps,
             request.Candidate.Discovery.ExpiresAtUtc,
             executionSnapshots[stopContextIndex].Timestamp.ToUniversalTime());

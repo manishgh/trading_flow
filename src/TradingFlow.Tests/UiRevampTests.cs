@@ -41,7 +41,7 @@ public sealed class UiRevampTests
 
             var view = await service.ReadAsync();
             Assert.Equal(10, view.TotalActiveCount);
-            Assert.Equal(0, view.DisabledCount);
+            Assert.Equal(3, view.DisabledCount); // Opening range, calm breakout and parabolic short, which only give signals.
             Assert.Contains(view.PaperSleeves, sleeve =>
                 sleeve.FileName.Equals("swing-core-paper-v1.yaml", StringComparison.OrdinalIgnoreCase) &&
                 !sleeve.DryRun &&

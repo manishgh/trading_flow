@@ -460,7 +460,9 @@ public sealed record EntryRules(
     // Clean Minervini VCP progressive volatility/volume contraction breakout rules (setup_type: vcp_contraction_breakout). Omitted when null.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] VcpContractionRules? VcpContraction = null,
     // William O'Neil CAN SLIM base breakout rules (setup_type: oneil_base_breakout: Cup-with-Handle, Saucer, Double Bottom "W", Flat Base). Omitted when null.
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] OneilBaseBreakoutRules? OneilBase = null);
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] OneilBaseBreakoutRules? OneilBase = null,
+    // Volume in shares, distance from the 10-day average, rising closes, day range and distance from the 20-day high. Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] DailyShapeRules? DailyShape = null);
 
 /// <summary>O'Neil / Minervini Market Gate (M) traffic-light state evaluated causally from completed benchmark daily bars.</summary>
 public enum MarketTrafficLightState
@@ -926,7 +928,9 @@ public sealed record ExecutionRules(
     // Optional opening-gap entry guard thresholds expressed in multiples of planned 1R (|planningPrice - initialStopPrice|).
     // Omitted when null so existing strategy content hashes and legacy behavior remain unchanged.
     [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxChaseOpenGapR = null,
-    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxAdverseOpenGapR = null)
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MaxAdverseOpenGapR = null,
+    // Entry by a stop order on the next day with its own targets; the daily backtest applies it, paper and live refuse it. Omitted when null.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] NextDayStopOrderRules? NextDayStopOrder = null)
 {
     /// <summary>Validates optional opening-gap entry guard thresholds (must be strictly positive when specified).</summary>
     public void ValidateOpeningGapGuards()

@@ -73,12 +73,22 @@ internal sealed class ChartHistorySource(
     internal static bool IsWeeklyCursorBoundary(DateTimeOffset cutoff) =>
         cutoff == ChartBarProjector.At(ChartBarProjector.NewYorkDate(cutoff), TimeOnly.MinValue);
 
+    // The minutes of the latest session, or of the one before it until the next has minutes: two provider reads instead of fifteen.
+    // An intraday chart's loaded history is used when there is one.
+    public Task<ChartHistoryBatch> ReadLatestMinutesAsync(string symbol, DateOnly anchor, CancellationToken cancellationToken)
+    {
+        bool full;
+        lock (gate) full = cache.TryGetValue(new ChartHistoryKey(symbol, false, anchor), out var hit) &&
+            hit.Load.IsCompletedSuccessfully && clock.GetUtcNow() < hit.Expires;
+        return ReadAsync(symbol, false, anchor, cancellationToken, latestOnly: !full);
+    }
+
     // Share underlying daily or minute work across display intervals and contexts.
     // Pending loads own a bounded deadline independent of any one subscriber.
     public Task<ChartHistoryBatch> ReadAsync(string symbol, bool daily, DateOnly anchor, CancellationToken cancellationToken,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? partialCalendar = null)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? partialCalendar = null, bool latestOnly = false)
     {
-        var key = new ChartHistoryKey(symbol, daily, anchor, partialCalendar is not null);
+        var key = new ChartHistoryKey(symbol, daily, anchor, partialCalendar is not null, latestOnly);
         var now = clock.GetUtcNow();
         Task<ChartHistoryBatch> load;
         lock (gate)
@@ -103,7 +113,7 @@ internal sealed class ChartHistorySource(
                     cache.Remove(oldest.Key);
                 }
 
-                load = LoadAsync(symbol, daily, anchor, previous, partialCalendar);
+                load = LoadAsync(symbol, daily, anchor, previous, partialCalendar, latestOnly ? 2 : 15);
                 var recent = anchor >= ChartBarProjector.NewYorkDate(now).AddDays(-1);
                 var expires = now.Add(recent ? TimeSpan.FromMinutes(2) : TimeSpan.FromMinutes(15));
                 cache.Add(key, new Entry(load, expires, now));
@@ -135,6 +145,7 @@ internal sealed class ChartHistorySource(
     // A forward calendar rollover can reuse a recent completed seed. Never seed an older page from a newer anchor.
     private ChartHistoryBatch? MostRecentSeed(ChartHistoryKey key) =>
         cache.Where(pair => pair.Key.Symbol == key.Symbol && pair.Key.Daily == key.Daily && pair.Key.PartialCalendar == key.PartialCalendar &&
+                pair.Key.LatestOnly == key.LatestOnly &&
                 pair.Key.Anchor < key.Anchor && pair.Key.Anchor >= key.Anchor.AddDays(-7) && pair.Value.Load.IsCompletedSuccessfully)
             .OrderByDescending(pair => pair.Key.Anchor)
             .Select(pair => pair.Value.Load.Result)
@@ -142,7 +153,7 @@ internal sealed class ChartHistorySource(
 
     // Load one bounded history batch and retain its retrieval clock when there is no new work.
     private async Task<ChartHistoryBatch> LoadAsync(string symbol, bool daily, DateOnly anchor, ChartHistoryBatch? previous,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? partialCalendar)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule>? partialCalendar, int minuteSessions)
     {
         using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         await permits.WaitAsync(budget.Token);
@@ -154,7 +165,7 @@ internal sealed class ChartHistorySource(
             var calendarRevision = ChartInputRevision.Calendar(calendar);
             var eligible = partialCalendar is null
                 ? calendar.Where(pair => pair.Key <= anchor && pair.Value.IsTradingDay)
-                    .Select(pair => pair.Key).Order().TakeLast(daily ? MaximumDaily : 15).ToArray()
+                    .Select(pair => pair.Key).Order().TakeLast(daily ? MaximumDaily : minuteSessions).ToArray()
                 : SelectPartialCalendarDates(partialCalendar, anchor);
             if (eligible.Length == 0)
             {

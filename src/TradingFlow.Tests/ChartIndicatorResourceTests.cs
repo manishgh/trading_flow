@@ -120,7 +120,16 @@ public sealed class ChartIndicatorResourceTests
         return new ChartSeriesSnapshot(key, now, "history_only", null,
             new ChartSeriesEvidence("alpaca", "sip", "all", "complete", now, now, null, null, true, [], []),
             bars, [], [], [new ChartMarker("event", "news", now, now, "Fixture · 📰", null, "stored")],
-            Indicators: selected);
+            Indicators: selected, SessionVolumes: Enumerable.Range(0, 7).Select(SessionVolume).ToArray());
+    }
+
+    // A full session of five-minute candles with the most price rows that a profile can have.
+    private static ChartSessionVolume SessionVolume(int day)
+    {
+        var open = new DateTimeOffset(2026, 11, 2 + day, 14, 30, 0, TimeSpan.Zero);
+        return new(DateOnly.FromDateTime(open.UtcDateTime), open, open.AddMinutes(390), true, 301.2345m, 302.345m, 287.12m, 0.51m,
+            Enumerable.Repeat(12_345_678L, 26).ToArray(), Enumerable.Repeat(12_345_678L, 26).ToArray(), 8, 17, Enumerable.Range(1, 78).Select(candle => candle * 5).ToArray(),
+            Enumerable.Repeat(301.2345m, 78).ToArray());
     }
 
     // Create dense typed values with observable receipt runs and realistic short display numbers.

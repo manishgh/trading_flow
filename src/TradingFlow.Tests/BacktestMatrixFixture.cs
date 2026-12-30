@@ -67,7 +67,7 @@ internal sealed class BacktestMatrixFixture : IAsyncDisposable
             TimeWindow = new("fixed", 0, sourceSessions[270], sourceSessions[^1].AddDays(1), 400),
             Engine = run.Engine with { ExecutionReplayPolicyId = ExecutionReplayPolicy.DailyRthFiveMinuteV1,
                 PrecommittedLiquidationSourceUtc = null, MaxRetainedReplayBars = 2_000_000,
-                MaxStrategyWorkItems = 1000, TickerTimeoutSeconds = 120 } };
+                MaxStrategyWorkItems = 1000, TickerTimeoutSeconds = 900 } }; // The two-year run takes longer than two minutes when all tests run together.
         var logical = run with { RawRoot = Path.Combine(logicalRoot, "raw"), NormalizedRoot = Path.Combine(logicalRoot, "normalized"),
             ResultsRoot = Path.Combine(logicalRoot, "results") };
         // Seed only the newly created synthetic workspace. A real provider or operator news cache is never opened.

@@ -14,6 +14,7 @@
     };
     const clock = new Intl.DateTimeFormat(undefined, { ...clockFormat, timeZone: 'America/New_York' });
     const berlinClock = new Intl.DateTimeFormat(undefined, { ...clockFormat, timeZone: 'Europe/Berlin' });
+    const hourMinute = new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'America/New_York' });
     const sessionDate = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric', timeZone: 'UTC' });
     const statusLabels = {
         streaming: 'Streaming completed candles', delayed: 'Delayed candles', repairing: 'Repairing data',
@@ -108,6 +109,18 @@
             .sort((a, b) => a.startMs - b.startMs);
     }
 
+    // Join each session's VWAP across pages, oldest session first. The newest page knows the most of a session, so its profile counts.
+    function joinedSessionVolumes(current, older) {
+        const sessions = new Map();
+        for (const page of [current, ...older]) for (const session of page.sessionVolumes || []) {
+            const newer = sessions.get(session.sessionDate);
+            const added = session.vwapMinutes.filter(minutes => !newer || minutes < (newer.vwapMinutes[0] ?? Infinity));
+            sessions.set(session.sessionDate, newer ? { ...newer, vwapMinutes: [...added, ...newer.vwapMinutes],
+                vwapPrices: [...session.vwapPrices.slice(0, added.length), ...newer.vwapPrices] } : session);
+        }
+        return [...sessions.values()].sort((a, b) => a.sessionDate.localeCompare(b.sessionDate));
+    }
+
     // Summarize the age of the completed bar without confusing it with provider health.
     function readAge(value) {
         const minutes = Math.max(0, Math.floor((Date.now() - Date.parse(value)) / 60_000));
@@ -156,13 +169,15 @@
             if (prepend) destination.prepend(node);
             else destination.append(node);
         }
-        // Moves Desk readout into the chart stage overlay and tucks secondary controls/navigation inside Studies & settings while keeping Retry chart visible.
+        // Moves Desk readout into the chart stage overlay, puts VWAP and POC below the chart and tucks secondary controls/navigation inside Studies & settings while keeping Retry chart visible.
         function applyCompactDeskLayout() {
             if (!compactDesk) return;
             root.dataset.compactDesk = 'true';
             const stage = root.querySelector('.stock-chart-stage');
             const readout = root.querySelector('[data-chart-readout]');
             relocateNode(readout, stage);
+            // Below the chart, so that the one-line readout keeps room for the candle's prices.
+            relocateNode(root.querySelector('[data-chart-session-volume]'), root.querySelector('.stock-chart-footer'), true);
             const more = root.querySelector('.stock-chart-more');
             const moreBody = more?.querySelector('.stock-chart-more-body');
             if (moreBody) {
@@ -197,7 +212,7 @@
         const hiddenZones = new Set();
         let plot, selected, active, snapshot, key;
         let stop = () => Promise.resolve();
-        let currentBars = [], currentLevels = [], olderPages = [];
+        let currentBars = [], currentLevels = [], currentSessions = [], olderPages = [];
         let paging = false;
         let historyExpired = false;
         let earlierStudiesChanged = false;
@@ -208,7 +223,7 @@
         let preservedSession;
         let forming;
         let drawnForming;
-        let pendingTradePlan = null;
+        let pendingTradePlan = null, pendingSignalMarks = null;
         let pendingLiveQuote = null;
         let highlightedOverlay = null;
         let studyLegendHost = null;
@@ -346,6 +361,7 @@
             const time = get('candle-time');
             if (time.textContent !== title) time.textContent = title;
             fields(get('values'), values, true);
+            renderSessionVolume(bar);
             const indicators = studies.readouts(start).map(([label, value, available, anchor, revision, reconstructedStudy, observed, historical, formula, slot, token]) =>
                 ({ label, value, available, anchor, revision, reconstructedStudy, observed, historical, formula, slot, token }));
             const studyReadout = get('study-values');
@@ -365,6 +381,24 @@
             get('readout').hidden = false;
             if (announce) get('inspection').textContent = title + '. ' + fullValues
                 .map(([label, value]) => label + ' ' + value).join(', ');
+        }
+
+        // Name the VWAP at the inspected candle's close and the point of control of its session; daily and weekly charts name the latest session's.
+        function renderSessionVolume(bar) {
+            const wide = ['1d', '1w'].includes(key.interval);
+            const session = wide ? currentSessions.at(-1) : currentSessions.find(item => item.sessionDate === bar.sessionDate);
+            const host = get('session-volume');
+            if (!session) {
+                host.replaceChildren(element('span', 'VWAP and POC: waiting for one-minute candles'));
+                return;
+            }
+            const point = wide ? -1 : session.vwapMinutes.indexOf((bar.endMs - Date.parse(session.openUtc)) / 60_000);
+            const vwap = wide ? session.vwap : session.vwapPrices[point];
+            const until = session.isComplete ? '' : ' until ' + hourMinute.format(Date.parse(session.throughUtc)) + ' NY';
+            host.replaceChildren(
+                element('span', 'VWAP ' + (vwap === undefined ? '–' : prices.format(vwap)), 'stock-chart-vwap'),
+                element('span', 'POC ' + prices.format(session.pointOfControl), 'stock-chart-poc'),
+                element('span', wide ? sessionDate.format(Date.parse(session.sessionDate)) + until : 'POC of the' + (until ? ' session' + until : ' whole session')));
         }
 
         // Renders clickable colored study legend chips inside the on-chart readout so study colors and hovered values stay visible on the chart.
@@ -478,6 +512,7 @@
             get('study-values').hidden = true;
             get('study-history').replaceChildren();
             get('study-history').hidden = true;
+            get('session-volume').replaceChildren();
             renderSelectedEvidence(null, [], false);
         }
 
@@ -527,7 +562,7 @@
         // Label visible bands concisely with 2-decimal bounds, keeping pivot/timestamp evidence in tooltips and notifying hosts.
         function renderZoneKey(zones) {
             const keyList = get('zone-key');
-            const visible = (zones || []).filter(zone => (layers[zone.type] ?? true) && !hiddenZones.has(zone.id));
+            const visible = (zones || []).filter(zone => !hiddenZones.has(zone.id));
             keyList.replaceChildren(...visible.map(zone => {
                 const item = element('li');
                 item.dataset.zoneType = zone.type;
@@ -655,6 +690,7 @@
             }));
             const events = byId(recent.flatMap(page => page.markers), event => event.id)
                 .sort((a, b) => Date.parse(b.eventAtUtc) - Date.parse(a.eventAtUtc));
+            currentSessions = joinedSessionVolumes(snapshot, olderPages);
             const selectedStudies = indicatorLibrary.joinedStudies(snapshot, olderPages.slice().reverse(), studies.tokens());
             earlierStudiesChanged = selectedStudies.some(study => study.earlierUnavailable);
             studies.update(selectedStudies);
@@ -662,7 +698,7 @@
             pointerMoved = false;
             plot.setData({ bars: currentBars, zones, levels: currentLevels, events, interval: key.interval,
                 basisBreaks: recent.flatMap(page => page.evidence.basisBreaks || []),
-                reconstructed, studies: selectedStudies, shownPane }, retainPosition);
+                reconstructed, studies: selectedStudies, sessionVolumes: currentSessions, shownPane }, retainPosition);
             updatePrivateWindow(plot.visibleBounds());
             const hasBars = currentBars.length > 0;
             get('empty').hidden = hasBars;
@@ -695,6 +731,7 @@
             selected = null;
             currentBars = [];
             currentLevels = [];
+            currentSessions = [];
             olderPages = [];
             paging = false;
             historyExpired = false;
@@ -818,6 +855,7 @@
                     if (!paging && !historyExpired) void loadEarlier();
                 });
                 if (pendingTradePlan) plot.setTradePlanLevels(pendingTradePlan);
+                if (pendingSignalMarks) plot.setSignalMarks(pendingSignalMarks);
                 if (pendingLiveQuote) plot.setLiveQuote(pendingLiveQuote);
                 if (highlightedOverlay) plot.setHighlightedOverlay(highlightedOverlay);
             }
@@ -908,7 +946,6 @@
                 const prior = currentBars.length;
                 paint(true);
                 const count = currentBars.length - prior;
-                if (count === 0) historyExpired = true;
                 const unit = key.interval === '1w' ? 'weeks' : 'candles';
                 get('history-status').textContent = count > 0 ? count + ' earlier ' + unit + ' loaded' : 'No earlier ' + unit + ' in this page';
                 if (olderPages.length >= historyPageLimit && page.historyCursor) {
@@ -934,6 +971,12 @@
             plot?.setTradePlanLevels(pendingTradePlan);
         }
 
+        // Forwards the server's signal days to the active plot, or keeps them until it exists.
+        function setSignalMarks(answer) {
+            pendingSignalMarks = answer || null;
+            plot?.setSignalMarks(pendingSignalMarks);
+        }
+
         // Forwards the live display quote midpoint to the active plot (or queues it until plot creation) and clears on null.
         function setLiveQuote(quote) {
             pendingLiveQuote = quote || null;
@@ -946,6 +989,7 @@
             if (root.dataset.symbol === normalized && active) return;
             details.close();
             setTradePlanLevels(null);
+            setSignalMarks(null);
             setLiveQuote(null);
             setHighlightedOverlay(null, true);
             if (privateLayer && normalized !== privateContext.symbol) {
@@ -1057,7 +1101,7 @@
 
         if (acceptance) {
             root.dataset.symbol = 'AAPL';
-            restorePreferences({ interval: '1m', session: 'regular', indicators: [], preset: 'custom', layers: { forming: true } });
+            restorePreferences({ interval: '1m', session: 'regular', sessionDefaultOptIn: true, indicators: [], preset: 'custom', layers: { forming: true }, formingLayerOptIn: true });
             // A diagnostic observes one fixed watch. Normal chart preferences remain untouched.
             for (const node of root.querySelectorAll('.stock-chart-controls select, .stock-chart-study-toolbar button, .stock-chart-study-toolbar select, [data-chart-layer="forming"], [data-chart-reset], [data-chart-retry]')) node.disabled = true;
         } else restorePreferences(indicatorLibrary.preferences(), new URLSearchParams(root.closest('.stock-chart-page') ? location.search : ''));
@@ -1168,12 +1212,14 @@
         return {
             setSymbol,
             setTradePlanLevels,
+            setSignalMarks,
             setLiveQuote,
             setHighlightedOverlay,
             // Close the details and release network work and canvases when the chart host is absent.
             dispose() {
                 details.close();
                 pendingTradePlan = null;
+                pendingSignalMarks = null;
                 pendingLiveQuote = null;
                 highlightedOverlay = null;
                 studyLegendHost?.remove();

@@ -1,7 +1,10 @@
+using TradingFlow.Alpaca;
 using TradingFlow.Backtesting;
 using TradingFlow.Domain.Backtesting;
 using TradingFlow.Domain.Market;
+using TradingFlow.Domain.Earnings;
 using TradingFlow.Domain.Strategies;
+using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Execution;
 using TradingFlow.Engine.Indicators;
@@ -17,10 +20,21 @@ public sealed record StockStrategyEvidence(TickerMarketState? Market, IReadOnlyL
     IReadOnlyList<DateOnly>? ReferenceSessions, DrawdownDecisionContext? DrawdownContext, string? Missing,
     CatalystQueryResult? NewsCoverage = null, IReadOnlyList<OhlcvBar>? RegimeBars = null,
     // Nasdaq home-market rule: the stock's listing exchange (broker asset record) and the home-market fund's bars (QQQ).
-    IReadOnlyList<OhlcvBar>? HomeMarketBars = null, string? ListingExchange = null);
+    IReadOnlyList<OhlcvBar>? HomeMarketBars = null, string? ListingExchange = null, AssetTradingEligibility? Eligibility = null)
+{
+    /// <summary>The first days on a new share basis after a split. Empty for strategies that read prices adjusted for splits.</summary>
+    public IReadOnlyList<DateOnly> SplitDays { get; init; } = [];
+}
 public sealed record StockStrategyEvidenceBatch(DateTimeOffset AsOfUtc,
     IReadOnlyDictionary<string, StockStrategyEvidence> Stocks,
-    IReadOnlyDictionary<DateOnly, MarketSessionSchedule> Calendar);
+    IReadOnlyDictionary<DateOnly, MarketSessionSchedule> Calendar)
+{
+    /// <summary>The closes of the VIX the market rule read, for decisions about earlier days.</summary>
+    public VixCloseSeries? Vix { get; init; }
+
+    /// <summary>The known earnings dates of the stocks; null when they could not be read, and a strategy with an earnings rule then refuses every entry.</summary>
+    public IEarningsScheduleLookup? Earnings { get; init; }
+}
 
 public interface IStockStrategyEvidenceLoader
 {
@@ -30,7 +44,7 @@ public interface IStockStrategyEvidenceLoader
 
 /// <summary>Collects existing provider/pipeline evidence; strategy conditions remain entirely in the shared kernel.</summary>
 public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICandleStore candles, TimeProvider clock,
-    IVixCloseSource? vixCloses = null)
+    IVixCloseSource? vixCloses = null, IEarningsScheduleLookup? earnings = null, ILogger<StockStrategyEvidenceLoader>? logger = null)
     : IStockStrategyEvidenceLoader
 {
     /// <summary>Uses the profile's bounded pipeline and collection timeout; classification receipts precede the decision cutoff.</summary>
@@ -46,18 +60,25 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         var start = end.AddDays(-lookback);
         var required = StrategyDecisionRequestAssembler.ResolveRequiredTimeframes(strategy);
         var download = RunConfigWriter.ResolveDownloadTimeframes(profile, [strategy]);
-        var provider = factory.CreateProvider(profile);
+        // The strategy's own contract names the price basis; the decision code refuses every other one.
+        var rules = MarketEvidenceOperationalRules.ForExecutionTimingPolicy(runtime.AdmissionProfile.ExecutionTimingPolicy);
+        var adjustment = rules.RequiredAdjustmentPolicy;
+        var provider = factory.CreateProvider(profile, adjustment);
         var newsProvider = StrategyCapabilityInspector.UsesNews(strategy) ? factory.CreateNewsProvider(profile) : null;
         try
         {
             if (provider is not IMarketSessionScheduleProvider schedules)
                 throw new InvalidOperationException("Current strategy assessment requires the provider's complete exchange calendar.");
-            var calendar = await schedules.LoadMarketSessionSchedulesAsync(DateOnly.FromDateTime(start.UtcDateTime),
-                DateOnly.FromDateTime(end.UtcDateTime).AddDays(1), deadline.Token);
+            // The days ahead count the sessions until the next earnings report.
+            var lastDay = EarningsProximityCalculator.ResolveLookupEndDate(DateOnly.FromDateTime(end.UtcDateTime), strategy.EntryRules.ExcludeDaysBeforeEarnings, strategy.ExitRules.ExitBeforeEarningsClose);
+            var calendar = await schedules.LoadMarketSessionSchedulesAsync(DateOnly.FromDateTime(start.UtcDateTime), lastDay, deadline.Token);
             var market = await new CandlePipelineEngine(candles).RunAsync(new(symbols, download, required,
                 profile.DerivedTimeframes.Source, start, end, profile.Engine.BoundedCapacity, profile.Engine.WorkerCount,
                 profile.Execution.AllowExtendedHoursTrading, strategy.Session.ExchangeTimezone,
-                new("strategy_assessment", profile.RunName, profile.Provider), profile.Engine.MaxRetainedReplayBars), provider, deadline.Token);
+                new("strategy_assessment", profile.RunName, profile.Provider), profile.Engine.MaxRetainedReplayBars, rules,
+                // Nothing reads these candles again, and one file per stock and day would be tens of thousands a night.
+                PersistCandleArchive: false), provider, deadline.Token);
+            var splits = adjustment == "raw" ? await LoadSplitDaysAsync(profile, market.TickerStates, start, end, deadline.Token) : [];
             var benchmarks = await LoadBenchmarksAsync(strategy, provider, download, start, end, deadline.Token);
             var needsBrokerEligibility = strategy.Regime is { IsActive: true, UsesNasdaqHomeMarket: true } ||
                 strategy.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
@@ -66,7 +87,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
                 : null;
             var news = await LoadNewsAsync(strategy, symbols, newsProvider, clock.GetUtcNow(), deadline.Token);
             var vix = strategy.Regime is { IsActive: true, UsesVix: true }
-                ? await VixRegime.TryLoadLatestAsync(vixCloses, deadline.Token)
+                ? await VixRegime.TryLoadLatestAsync(vixCloses, deadline.Token, DateOnly.FromDateTime(start.UtcDateTime))
                 : null;
             var asOf = clock.GetUtcNow();
             var result = new Dictionary<string, StockStrategyEvidence>(StringComparer.Ordinal);
@@ -80,7 +101,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
                     : default;
                 var listing = lookup.LookupFailed ? ListingLookupFailed : lookup.Eligibility?.Exchange;
                 var regime = ResolveRegime(strategy, benchmarks, calendar, asOf, listing, vix, out var regimeMissing,
-                    lookup.Eligibility, lookup.LookupFailed);
+                    lookup.Eligibility, lookup.LookupFailed, adjustment);
                 missing ??= regimeMissing;
                 var query = news.GetValueOrDefault(symbol);
                 var factor = strategy.EntryRules.TechnicalFactor;
@@ -93,9 +114,9 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
                     state.BarsByTimeframe, "diagnostic_replay", deadline.Token);
                 result[symbol] = new(state, query?.Events ?? [], regime, reference, sessions, context, missing,
                     query, strategy.Regime is { IsActive: true } rule ? benchmarks.GetValueOrDefault(rule.BenchmarkSymbol) : null,
-                    strategy.Regime is { UsesNasdaqHomeMarket: true } home ? benchmarks.GetValueOrDefault(home.NasdaqListingBenchmark!) : null, listing);
+                    strategy.Regime is { UsesNasdaqHomeMarket: true } home ? benchmarks.GetValueOrDefault(home.NasdaqListingBenchmark!) : null, listing, lookup.Eligibility) { SplitDays = splits.GetValueOrDefault(symbol) ?? [] };
             }
-            return new(asOf, result, calendar);
+            return new(asOf, result, calendar) { Vix = vix, Earnings = await LoadEarningsAsync(strategy, symbols, start, end, deadline.Token) };
         }
         catch (OperationCanceledException) when (!token.IsCancellationRequested)
         {
@@ -105,6 +126,72 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         {
             (newsProvider as IDisposable)?.Dispose();
             (provider as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Finds splits by comparing the traded prices with the same days as Alpaca adjusts them: the ratio jumps only where the shares themselves changed.
+    /// </summary>
+    private async Task<Dictionary<string, IReadOnlyList<DateOnly>>> LoadSplitDaysAsync(BacktestRunConfig profile, IReadOnlyDictionary<string, TickerMarketState> states,
+        DateTimeOffset start, DateTimeOffset end, CancellationToken token)
+    {
+        var provider = factory.CreateProvider(profile, "all");
+        try
+        {
+            var adjusted = new Dictionary<string, Dictionary<DateTimeOffset, decimal>>(StringComparer.Ordinal);
+            await foreach (var bar in provider.GetBarsAsync(states.Keys.ToArray(), ["1d"], start, end, token))
+            {
+                if (!adjusted.TryGetValue(bar.Ticker, out var closes)) adjusted[bar.Ticker] = closes = [];
+                closes[bar.Timestamp] = bar.Close;
+            }
+
+            return states.ToDictionary(pair => pair.Key, pair => SplitDays(pair.Value.BarsByTimeframe.GetValueOrDefault("1d") ?? [], adjusted.GetValueOrDefault(pair.Key) ?? []), StringComparer.Ordinal);
+        }
+        finally
+        {
+            (provider as IDisposable)?.Dispose();
+        }
+    }
+
+    /// <summary>The first days on a new share basis: the ratio between traded and adjusted close moved by more than 15%. The smallest usual split moves it by 20%, a dividend by much less.</summary>
+    internal static IReadOnlyList<DateOnly> SplitDays(IReadOnlyList<OhlcvBar> traded, IReadOnlyDictionary<DateTimeOffset, decimal> adjusted)
+    {
+        var days = new List<DateOnly>();
+        decimal? before = null;
+        foreach (var bar in traded.OrderBy(bar => bar.Timestamp))
+        {
+            if (!adjusted.TryGetValue(bar.Timestamp, out var close) || close <= 0m) continue;
+            var ratio = bar.Close / close;
+            if (before is { } known && Math.Abs(ratio / known - 1m) > 0.15m) days.Add(DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(bar.Timestamp, PreparationCalendarAdapter.Exchange).DateTime));
+            before = ratio;
+        }
+
+        return days;
+    }
+
+    // Traded prices before and after a split cannot be compared, so a strategy cannot be checked while one lies inside its longest look-back. Backtests leave these days out too.
+    private static string? MissingShareBasis(StrategyDefinition strategy, StockStrategyEvidence stock, IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset cutoff)
+    {
+        if (stock.SplitDays.Count == 0) return null;
+        // The newest finished day: a split that takes effect after it changes none of the prices read.
+        var last = DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(cutoff.AddDays(-1), TimeZoneInfo.FindSystemTimeZoneById(strategy.Session.ExchangeTimezone)).DateTime);
+        var sessions = BacktestRunner.LongestIndicatorLookback(strategy);
+        var first = calendar.Values.Where(session => session.IsTradingDay && session.TradeDate <= last).Select(session => session.TradeDate).OrderDescending().Take(sessions + 1).LastOrDefault();
+        var split = stock.SplitDays.Where(day => day > first && day <= last).ToArray();
+        return split.Length == 0 ? null : $"The shares were split (or a part of the company was split off) on {split[^1]:d MMM yyyy}. The rules read {sessions} trading days of traded prices, and prices before and after a split cannot be compared.";
+    }
+
+    /// <summary>Reads the stocks' earnings dates once for the whole check. A failure is logged and leaves them unknown, so no entry passes the earnings rule.</summary>
+    private async Task<IEarningsScheduleLookup?> LoadEarningsAsync(StrategyDefinition strategy, IReadOnlyList<string> symbols, DateTimeOffset start, DateTimeOffset end, CancellationToken token)
+    {
+        try
+        {
+            return await EarningsContextResolver.ReadDatesAsync(strategy, symbols, DateOnly.FromDateTime(start.UtcDateTime), DateOnly.FromDateTime(end.UtcDateTime), earnings, token);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            logger?.LogWarning(error, "Earnings dates could not be read for the strategy check.");
+            return null;
         }
     }
 
@@ -172,7 +259,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
             {
                 try
                 {
-                    var eligibility = await broker.GetEligibilityAsync(symbol, token);
+                    var eligibility = await ReadListingAsync(broker, symbol, token);
                     if (eligibility is null) continue;
                     results[symbol] = (eligibility, false);
                     eligibilityCache[symbol] = (eligibility, now);
@@ -191,6 +278,10 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         }
         return results;
     }
+
+    /// <summary>Asks Alpaca for one stock under the name Alpaca uses: class shares such as BRK-B are listed there as BRK.B.</summary>
+    internal static Task<AssetTradingEligibility?> ReadListingAsync(IAssetTradingEligibilityProvider broker, string symbol, CancellationToken token) =>
+        broker.GetEligibilityAsync(AlpacaSymbolMapper.ToProviderSymbol(symbol), token);
 
     // Broker asset records kept for an hour across Desk refreshes so each refresh does not repeat one request per stock.
     // Only successful lookups are cached.
@@ -228,13 +319,14 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
     /// the Desk surfaces missing data rather than a market-off refusal); otherwise SPY, Nasdaq/QQQ, VIX sizing, and
     /// live short easy-to-borrow checks use the exact same fail-closed decision rules as backtests and paper trading.
     /// </summary>
+    /// <param name="checkBorrow">False for a past day: only today's borrow status is known, and backtests do not check it either.</param>
     internal static StrategyEligibilityEvidence? ResolveRegime(StrategyDefinition strategy,
         IReadOnlyDictionary<string, IReadOnlyList<OhlcvBar>> benchmarks,
         IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset asOf, string? listing, VixCloseSeries? vix,
-        out string? missing, AssetTradingEligibility? brokerEligibility = null, bool eligibilityLookupFailed = false)
+        out string? missing, AssetTradingEligibility? brokerEligibility = null, bool eligibilityLookupFailed = false, string adjustment = "all", bool checkBorrow = true)
     {
         missing = null;
-        var shortBorrowRejection = GetShortBorrowRejection(strategy, brokerEligibility, eligibilityLookupFailed);
+        var shortBorrowRejection = checkBorrow ? GetShortBorrowRejection(strategy, brokerEligibility, eligibilityLookupFailed) : null;
         if (strategy.Regime is not { IsActive: true } rule)
         {
             return shortBorrowRejection is null
@@ -244,7 +336,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         }
         var bars = benchmarks.GetValueOrDefault(rule.BenchmarkSymbol) ?? [];
         missing = MissingBenchmark(rule.BenchmarkSymbol, bars, rule.RequiredCloses, calendar, asOf, strategy.Session.ExchangeTimezone,
-            allowRevisions: rule.IsMarketTrafficLightRule);
+            allowRevisions: rule.IsMarketTrafficLightRule, adjustment);
         if (missing is not null) return null;
         var knownBars = rule.IsMarketTrafficLightRule ? MarketTrafficLightEvaluator.SelectKnownSessionBars(bars, asOf, calendar) : bars;
         var available = knownBars.Where(bar => bar.Timestamp.AddDays(1) <= asOf && (bar.KnownAtUtc is null || bar.KnownAtUtc <= asOf))
@@ -263,7 +355,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         {
             homeBars = benchmarks.GetValueOrDefault(rule.NasdaqListingBenchmark!) ?? [];
             missing = MissingBenchmark(rule.NasdaqListingBenchmark!, homeBars, rule.RequiredCloses, calendar, asOf, strategy.Session.ExchangeTimezone,
-                allowRevisions: rule.IsMarketTrafficLightRule);
+                allowRevisions: rule.IsMarketTrafficLightRule, adjustment);
             if (missing is not null) return null;
         }
 
@@ -279,23 +371,23 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
 
     /// <summary>Checks the complete prepared evidence at the actual decision time after source refresh, without inventing newer coverage.</summary>
     public static string? MissingAtDecision(StrategyDefinition strategy, StockStrategyEvidence stock,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset cutoff)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset cutoff, string adjustment = "all")
     {
         if (stock.Market is null) return "Prepared stock candles are missing.";
         var missing = MissingCurrentMarket(stock.Market, StrategyDecisionRequestAssembler.ResolveRequiredTimeframes(strategy),
-            calendar, cutoff, strategy.Session.ExchangeTimezone);
+            calendar, cutoff, strategy.Session.ExchangeTimezone) ?? MissingShareBasis(strategy, stock, calendar, cutoff);
         if (missing is not null) return missing;
         if (strategy.Regime is { IsActive: true } regime)
             missing = MissingBenchmark(regime.BenchmarkSymbol, stock.RegimeBars, regime.RequiredCloses, calendar, cutoff, strategy.Session.ExchangeTimezone,
-                allowRevisions: regime.IsMarketTrafficLightRule);
+                allowRevisions: regime.IsMarketTrafficLightRule, adjustment);
         // A Nasdaq-listed stock under the home-market rule also needs current home-market fund bars at the decision time.
         if (missing is null && strategy.Regime is { IsActive: true, UsesNasdaqHomeMarket: true } homeRule &&
             RegimeRules.NasdaqExchange.Equals(stock.ListingExchange, StringComparison.OrdinalIgnoreCase))
             missing = MissingBenchmark(homeRule.NasdaqListingBenchmark!, stock.HomeMarketBars, homeRule.RequiredCloses, calendar, cutoff,
-                strategy.Session.ExchangeTimezone, allowRevisions: homeRule.IsMarketTrafficLightRule);
+                strategy.Session.ExchangeTimezone, allowRevisions: homeRule.IsMarketTrafficLightRule, adjustment);
         if (missing is not null) return missing;
         if (strategy.EntryRules.TechnicalFactor is { Metric: TechnicalFactorRules.RelativeRoc } factor)
-            missing = MissingBenchmark(factor.BenchmarkSymbol, stock.ReferenceBars, factor.LookbackBars + 1, calendar, cutoff, strategy.Session.ExchangeTimezone);
+            missing = MissingBenchmark(factor.BenchmarkSymbol, stock.ReferenceBars, factor.LookbackBars + 1, calendar, cutoff, strategy.Session.ExchangeTimezone, adjustment: adjustment);
         return missing ?? MissingNewsCoverage(strategy, stock.NewsCoverage, stock.News, cutoff);
     }
 
@@ -324,7 +416,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
 
     /// <summary>Requires actual benchmark candles for the latest authoritative completed sessions. Traffic-light rules select revisions at the decision clock using the same evaluator as execution.</summary>
     internal static string? MissingBenchmark(string symbol, IReadOnlyList<OhlcvBar>? bars, int requiredBars,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset cutoff, string timezone, bool allowRevisions = false)
+        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset cutoff, string timezone, bool allowRevisions = false, string adjustment = "all")
     {
         if (bars is null || bars.Count == 0) return $"No completed daily benchmark candles were collected for {symbol}.";
         if (allowRevisions)
@@ -343,8 +435,8 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         var missing = expected.Where(date => !completed.ContainsKey(date)).ToArray();
         if (missing.Length > 0) return $"{symbol} requires {requiredBars} latest completed daily benchmark sessions; missing {String.Join(", ", missing)}.";
         if (expected.Any(date => completed[date].Length != 1 || completed[date][0].Ticker != symbol ||
-            completed[date][0].DataFeed != "sip" || completed[date][0].AdjustmentPolicy != "all"))
-            return $"{symbol} benchmark candles have ambiguous revisions or do not match the required Alpaca SIP/all evidence.";
+            completed[date][0].DataFeed != "sip" || completed[date][0].AdjustmentPolicy != adjustment))
+            return $"{symbol} benchmark candles have ambiguous revisions or do not match the required Alpaca SIP/{adjustment} evidence.";
         return null;
     }
 

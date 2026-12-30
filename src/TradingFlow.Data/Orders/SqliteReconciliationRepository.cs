@@ -5,7 +5,7 @@ using TradingFlow.Domain.Persistence;
 namespace TradingFlow.Data.Orders;
 
 /// <summary>
-/// Stores the current reconciliation mismatch and its explicit operator acknowledgement.
+/// Stores the current reconciliation mismatch and how it was closed: accepted by the operator, or resolved by a later comparison.
 /// Repeated identical mismatches are idempotent; a changed diff supersedes the prior snapshot.
 /// </summary>
 public sealed class SqliteReconciliationRepository(
@@ -109,7 +109,7 @@ public sealed class SqliteReconciliationRepository(
             }
 
             record.RequiresAcknowledgement = false;
-            record.Status = "acknowledged";
+            record.Status = acknowledgement.IsResolved ? "resolved" : "acknowledged";
             record.AcknowledgedAtUtc = acknowledgement.AcknowledgedAtUtc.ToUniversalTime();
             record.AcknowledgedBy = actor;
             record.AcknowledgementReason = reason;

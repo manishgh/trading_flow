@@ -136,7 +136,7 @@ test.describe("earnings calendar", () => {
   test("exposes date presets, result, and essential refinement controls", async ({ page }) => {
     await page.goto("/Earnings");
     await expect(page.locator("#earnings-assessment-filters")).toBeVisible();
-    await expect(page.locator("#earnings-date-scope button")).toHaveText(["Today", "Next reporting day", "This week · NY"]);
+    await expect(page.locator("#earnings-date-scope button")).toHaveText(["Yesterday · Post-market", "Today", "Next reporting day", "This week · NY"]);
     await expect(page.locator("#earnings-from, #earnings-to, #earnings-advanced")).toHaveCount(0);
     await page.locator(".market-more-filters > summary").click();
     await expect(page.locator("#earnings-from, #earnings-to, #earnings-advanced")).toHaveCount(0);
@@ -185,7 +185,7 @@ test.describe("backtest audit", () => {
 
   test("offers a decision funnel and a CSV export", async ({ page }) => {
     await page.goto("/Audit/ui-release-audit");
-    await expect(page.getByRole("link", { name: "Export CSV" })).toBeVisible();
+    await expect(page.getByRole("link", { name: "CSV", exact: true })).toBeVisible();
     // The funnel only renders when the run produced decisions.
     const funnel = page.locator(".audit-funnel");
     if (await funnel.isVisible()) {
@@ -208,7 +208,6 @@ test.describe("order ticket breadth", () => {
 
   test("an entry stays a protected limit while an exit offers the wider set", async ({ page }) => {
     await page.goto("/OrderTicket?ticker=AAPL&side=buy");
-    await page.getByText("Strategy & protection",{exact:true}).click();
     // A bracketed entry must not offer market or stop: that would drop the protection.
     await expect(page.locator("[name=orderType] option")).toHaveCount(1);
     await expect(page.locator("[name=stop]")).toBeVisible();
@@ -273,50 +272,22 @@ test.describe("strategy lab", () => {
     await signIn(page);
   });
 
-  test("configure is one phase of one screen, not a separate page", async ({ page }) => {
+  test("the page says that every listed strategy is research only", async ({ page }) => {
     await page.goto("/Backtests");
-    await expect(page.getByRole("heading", { name: "Strategy Lab", level: 1 })).toBeVisible();
-
-    // Three phases, one screen. The phase is derived from the run status, so
-    // Running and Results are not selectable controls.
-    const phases = page.locator(".lab-phases .seg-opt");
-    await expect(phases).toHaveCount(3);
-    await expect(phases.nth(0)).toHaveAttribute("aria-current", "true");
-  });
-
-  test("the run is marked research-only because the universe is a current list", async ({ page }) => {
-    await page.goto("/Backtests");
-    // The sentence that explains why the promotion gate fails. It must not be
-    // dropped: without it a research-only run reads as a promotable one.
-    await expect(page.locator(".lab-rail")).toContainText("Point-in-time membership is required");
-    await expect(page.locator(".lab-rail")).toContainText("research-only");
+    await expect(page.getByRole("heading", { name: "Backtest Studio", level: 1 })).toBeVisible();
+    await expect(page.locator(".lab-studio-title")).toContainText("All listed strategies are research only.");
+    await expect(page.getByRole("button", { name: "Run Backtest", exact: true })).toBeEnabled();
   });
 
   test("an unselected or missing job does not acquire an integrated decision", async ({ page }) => {
     await page.goto("/Backtests");
-    await expect(page.locator(".lab-head-tail")).toContainText("Research only");
-    await expect(page.locator(".lab-head-tail")).not.toContainText(/RETAIN_RESEARCH|FAILED_GATE/);
+    await expect(page.locator(".lab-studio-title .tag")).toHaveText("Research only");
+    await expect(page.locator(".lab-studio-title")).not.toContainText(/RETAIN_RESEARCH|FAILED_GATE/);
     const missing = "190e84bf-1509-43c4-94b1-53d97d2e4cca";
     await page.goto("/Backtests?jobId=" + missing);
     await expect(page.getByRole("heading", { name: "Result unavailable", exact: true })).toBeVisible();
     await expect(page.getByText("No execution record was found for job " + missing, { exact: false })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Research snapshots", exact: true })).toBeVisible();
-    await expect(page.locator(".lab-head-tail")).not.toContainText(/RETAIN_RESEARCH|FAILED_GATE/);
-  });
-
-  test("a promoted strategy is distinguishable from a research-only one", async ({ page }) => {
-    await page.goto("/Backtests");
-    const labels = await page.locator(".lab-strategy .tag").allTextContents();
-    if (labels.length > 0) {
-      // Research-only strategies must never reach paper or live, so the screen
-      // labels which is which rather than leaving it to the file path.
-      expect(labels.every(label => /PROMOTED|RESEARCH ONLY/.test(label))).toBe(true);
-    }
-  });
-
-  test("the legacy run route forwards into the lab", async ({ page }) => {
-    await page.goto("/Job/00000000-0000-0000-0000-000000000000");
-    await expect(page).toHaveURL(/\/Backtests\?jobId=/);
+    await expect(page.locator(".lab-studio-title")).not.toContainText(/RETAIN_RESEARCH|FAILED_GATE/);
   });
 });
 
@@ -327,6 +298,7 @@ test.describe("audit depth", () => {
 
   test("offers run comparison", async ({ page }) => {
     await page.goto("/Audit/ui-release-audit");
+    await page.getByText("Compare against another run").click();
     await expect(page.locator("#CompareWith")).toBeVisible();
     await page.goto("/Audit/ui-release-audit?compareWith=does-not-exist");
     await expect(page.locator("#CompareWith")).toHaveValue("does-not-exist");

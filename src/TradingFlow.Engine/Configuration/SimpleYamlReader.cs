@@ -210,7 +210,8 @@ public sealed class SimpleYamlReader
                 VetoContradictoryGuidance: OptionalBool(map, "entry_rules.veto_contradictory_guidance", false),
                 ExcludeDaysBeforeEarnings: OptionalNullableInt(map, "entry_rules.exclude_days_before_earnings"),
                 VcpContraction: ReadVcpContraction(map),
-                OneilBase: ReadOneilBase(map)),
+                OneilBase: ReadOneilBase(map),
+                DailyShape: ReadDailyShape(map)),
             new ConfluenceRules(
                 OptionalBool(map, "confluence.enabled", false),
                 OptionalString(map, "confluence.timeframe", RequireString(map, "timeframe")),
@@ -287,7 +288,8 @@ public sealed class SimpleYamlReader
                 OptionalDecimal(map, "execution.short_borrow_apr_pct"),
                 OptionalBool(map, "execution.enforce_sec_rule_201", false),
                 OptionalDecimal(map, "execution.max_chase_open_gap_r"),
-                OptionalDecimal(map, "execution.max_adverse_open_gap_r")),
+                OptionalDecimal(map, "execution.max_adverse_open_gap_r"),
+                ReadNextDayStopOrder(map)),
             new SessionRules(
                 RequireString(map, "session.exchange_timezone"),
                 RequireInt(map, "session.quiet_minutes_after_open"),
@@ -337,6 +339,8 @@ public sealed class SimpleYamlReader
         strategy.ExitRules.ValidateAdverseNewsReversal();
         strategy.ExitRules.ValidateWinnerHoldExits(strategy.AllowsShortEntries());
         strategy.Execution.ValidateOpeningGapGuards();
+        strategy.EntryRules.DailyShape?.Validate(strategy);
+        strategy.Execution.NextDayStopOrder?.Validate(strategy);
         ValidateStretchAndShortThresholds(strategy.EntryRules);
         ValidateDailyOpeningRangeAndTierOneCatalyst(strategy);
         ValidateShortCoverExit(strategy);
@@ -1004,6 +1008,29 @@ public sealed class SimpleYamlReader
         ValidateCombinedReversionStretch(rules);
     }
 
+    /// <summary>Reads the optional entry_rules.daily_shape mapping; null when absent, so existing strategies keep their identity.</summary>
+    private static DailyShapeRules? ReadDailyShape(IReadOnlyDictionary<string, List<string>> map)
+    {
+        const string section = "entry_rules.daily_shape";
+        if (!HasSection(map, section)) return null;
+        return new(OptionalDecimal(map, section + ".min_average_volume"), OptionalDecimal(map, section + ".min_volume_vs_average"),
+            OptionalString(map, section + ".extension_from", DailyShapeRules.Close), OptionalDecimal(map, section + ".min_extension_atr"), OptionalDecimal(map, section + ".max_extension_atr"),
+            OptionalNullableInt(map, section + ".min_rising_closes"), OptionalDecimal(map, section + ".max_range_atr"), OptionalDecimal(map, section + ".min_close_vs_high_pct"));
+    }
+
+    /// <summary>Reads the optional execution.next_day_stop_order mapping; null when absent, so existing strategies keep their identity.</summary>
+    private static NextDayStopOrderRules? ReadNextDayStopOrder(IReadOnlyDictionary<string, List<string>> map)
+    {
+        const string section = "execution.next_day_stop_order";
+        if (!HasSection(map, section)) return null;
+        return new(RequireInt(map, section + ".ticks_beyond_range"), OptionalNullableString(map, section + ".half_at"), OptionalNullableString(map, section + ".rest_at"),
+            OptionalDecimal(map, section + ".sell_all_atr_above_sma10"), OptionalDecimal(map, section + ".trail_ema10_after_r"));
+    }
+
+    // Whether the file has the block itself or any key inside it.
+    private static bool HasSection(IReadOnlyDictionary<string, List<string>> map, string section) =>
+        map.ContainsKey(section) || map.Keys.Any(key => key.StartsWith(section + ".", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>Reads the optional entry_rules.vcp_contraction mapping; omitted when absent to preserve existing strategy hashes.</summary>
     private static VcpContractionRules? ReadVcpContraction(IReadOnlyDictionary<string, List<string>> map)
     {
@@ -1361,8 +1388,9 @@ public sealed class SimpleYamlReader
                 throw new InvalidOperationException("check_exits_from_fill_day requires initial_stop_mode: none.");
             // Without a target-aware broker path a target-less daily position would still get a broker target in paper
             // trading; the published opening-range recipe holds to its stop or the close and is backtest-only.
-            if (!exits.HasProfitTarget && strategy.EntryRules.OpeningRangeBreakout is not { IsPublishedRecipe: true })
-                throw new InvalidOperationException("profit_target_mode: none requires initial_stop_mode: none, except for the published opening-range recipe.");
+            // A next-day stop order names its own targets and is never sent.
+            if (!exits.HasProfitTarget && strategy.EntryRules.OpeningRangeBreakout is not { IsPublishedRecipe: true } && strategy.Execution.NextDayStopOrder is null)
+                throw new InvalidOperationException("profit_target_mode: none requires initial_stop_mode: none, except for the published opening-range recipe and a next-day stop order.");
             return;
         }
         if (strategy.Direction.ToLowerInvariant() is not ("long" or "short") ||

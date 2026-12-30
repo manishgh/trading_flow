@@ -5,7 +5,8 @@ public sealed record FinvizScreenerRow(
     decimal? RelativeVolume,
     string? Company = null,
     string? Sector = null,
-    decimal? MarketCapMillions = null);
+    decimal? MarketCapMillions = null,
+    string? Industry = null);
 
 /// <summary>
 /// One archived Finviz screener response with the provider rows and immutable

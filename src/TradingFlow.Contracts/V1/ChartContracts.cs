@@ -124,6 +124,28 @@ public sealed record ChartIndicatorSeries(
     int? BaselineSessions = null,
     int? BaselineSampleCount = null);
 
+/// <summary>
+/// VWAP and volume by price of one regular session, calculated from its one-minute candles up to ThroughUtc. Rows start at LowestPrice and rise by RowSize.
+/// RowBuyVolumes is the part of each row traded in rising minutes and half of that in unchanged ones, the usual estimate of buying; the rest of the row counts as selling.
+/// Rows FirstValueRow to LastValueRow hold 70% of the volume around the point of control.
+/// VwapMinutes gives, for each VWAP price, the minutes from the open to the end of its candle; daily and weekly charts get only the last value.
+/// </summary>
+public sealed record ChartSessionVolume(
+    DateOnly SessionDate,
+    DateTimeOffset OpenUtc,
+    DateTimeOffset ThroughUtc,
+    bool IsComplete,
+    decimal Vwap,
+    decimal PointOfControl,
+    decimal LowestPrice,
+    decimal RowSize,
+    IReadOnlyList<long> RowVolumes,
+    IReadOnlyList<long> RowBuyVolumes,
+    int FirstValueRow,
+    int LastValueRow,
+    IReadOnlyList<int> VwapMinutes,
+    IReadOnlyList<decimal> VwapPrices);
+
 public sealed record ChartSeriesSnapshot(
     ChartSeriesKey SeriesKey,
     DateTimeOffset AsOfUtc,
@@ -138,4 +160,5 @@ public sealed record ChartSeriesSnapshot(
     string? Epoch = null,
     long Sequence = 0,
     string? HistoryCursor = null,
-    IReadOnlyList<ChartIndicatorSeries>? Indicators = null);
+    IReadOnlyList<ChartIndicatorSeries>? Indicators = null,
+    IReadOnlyList<ChartSessionVolume>? SessionVolumes = null);

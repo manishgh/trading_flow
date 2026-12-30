@@ -392,10 +392,10 @@ public sealed class NewsServiceTests : IDisposable
     private SecFilingsSource SecSource(Func<string, string> feedForForm) => SecSource((form, _) => feedForForm(form));
 
     // Answers the company list and one feed per form, as the SEC does.
-    private SecFilingsSource SecSource(Func<string, string, string> feedForForm) => new(new HttpClient(new Handler(url => Json(
-        url == SecFilingsSource.CompanyListUrl
-            ? """{"0":{"cik_str":1045810,"ticker":"NVDA"},"1":{"cik_str":1835632,"ticker":"MRVL"},"2":{"cik_str":1835632,"ticker":"MRVL-B"}}"""
-            : feedForForm(Uri.UnescapeDataString(url.Split("type=")[1]), url)))), () => "Test contact", clock);
+    private SecFilingsSource SecSource(Func<string, string, string> feedForForm) => new(new SecCompanies(new HttpClient(new Handler(url => Json(
+        url == SecCompanies.Url
+            ? """{"0":{"cik_str":1045810,"ticker":"NVDA","title":"NVIDIA CORP"},"1":{"cik_str":1835632,"ticker":"MRVL","title":"Marvell Technology, Inc."},"2":{"cik_str":1835632,"ticker":"MRVL-B","title":"Marvell Technology, Inc."}}"""
+            : feedForForm(Uri.UnescapeDataString(url.Split("type=")[1]), url)))), () => "Test contact", clock), clock);
 
     private static string Feed(params string[] entries) => $"""<feed xmlns="http://www.w3.org/2005/Atom">{String.Concat(entries)}</feed>""";
 

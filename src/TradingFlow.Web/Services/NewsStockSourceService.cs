@@ -21,7 +21,9 @@ public sealed class NewsStockSourceService(DeskSources desk)
             new DeskSource("wishlists-finviz", "All wishlist + Finviz stocks", "", "All wishlist stocks plus all stocks in your saved Finviz lists.")
         }.Concat((await desk.CatalogAsync(token)).Where(x => x.Key != "all" &&
             // Market Predictor shortlists are Desk-only research lists; news scopes stay wishlist/Finviz/earnings based.
-            !x.Key.StartsWith(DeskSources.MarketPredictorKeyPrefix, StringComparison.Ordinal))).ToArray();
+            !x.Key.StartsWith(DeskSources.MarketPredictorKeyPrefix, StringComparison.Ordinal) &&
+            // The desk's strategy lists are joined from groups and screens that are listed here themselves.
+            !x.Key.StartsWith(DeskSources.GroupKeyPrefix, StringComparison.Ordinal))).ToArray();
 
     public async Task<NewsStockSelection> ResolveAsync(string key, CancellationToken token)
     {

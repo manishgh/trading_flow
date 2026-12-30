@@ -6,8 +6,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>@ViewData["Title"] - TradingFlow</title>
     <link rel="stylesheet" href="~/css/base.css" asp-append-version="true" />
+    @* The colours of the themes; without them the ticket was red and blue where the page around it is not. *@
+    <link rel="stylesheet" href="~/css/tokens.css" asp-append-version="true" />
     <script src="~/js/theme.js" asp-append-version="true"></script>
-    <style>html.embedded body{margin:0;background:transparent}html.embedded main{padding:0}</style>
+    <style>html:root.embedded body{margin:0;background:transparent}html.embedded main{padding:0}</style>
 </head>
 <body class="workspace-app">
     <main id="main-content">@RenderBody()</main>

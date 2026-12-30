@@ -45,7 +45,7 @@ public sealed class PaperJobRecoveryService(
                     ? String.Empty
                     : $" Reconciliation also could not restore protection for {reconciliation.ProtectionRepairFailureCount} position(s).";
                 throw new InvalidOperationException(
-                    $"Broker reconciliation {outstanding:N} requires operator acknowledgement.{protectionFailure}");
+                    $"Broker reconciliation {outstanding:N} is still open: Alpaca and our records must match again, or you confirm it under Operations.{protectionFailure}");
             }
 
             if (!reconciliation.BrokerProtectionReady)

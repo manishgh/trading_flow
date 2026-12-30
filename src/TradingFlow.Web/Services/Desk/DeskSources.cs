@@ -4,6 +4,7 @@ using Microsoft.Extensions.Caching.Memory;
 using TradingFlow.Data.Context;
 using TradingFlow.Domain.Earnings;
 using TradingFlow.Earnings;
+using TradingFlow.Finviz;
 using TradingFlow.Domain.Wishlists;
 using TradingFlow.Web.Services.Wishlists;
 
@@ -13,6 +14,12 @@ public sealed record DeskSource(string Key, string Name, string Group, string De
 {
     /// <summary>The Finviz page showing the same filters, so the stocks stay reachable when the nightly save failed.</summary>
     public string? FinvizUrl => Query is null ? null : TradingFlow.Finviz.FinvizClient.ScreenerPageUrl(Query);
+
+    /// <summary>Whether the desk's group list shows it at once, and its candles and news are collected without anyone opening it.</summary>
+    public bool IsOnShortList { get; init; }
+
+    /// <summary>Why no strategy can be checked on this list, or null when one can.</summary>
+    public string? NoStrategyCheck { get; init; }
 }
 
 /// <summary>Every stock in the saved nightly Finviz lists together.</summary>
@@ -31,7 +38,11 @@ public sealed record SavedScreenStocks(IReadOnlyList<string> Symbols, int Screen
 /// </param>
 /// <param name="MarketPredictorTopK">How many ranked candidates a Market Predictor cohort source lists (1..100).</param>
 public sealed record DeskOptions(bool ShowBuiltInFinvizSignals = false, int MarketPredictorTopK = 25);
-public sealed record DeskMembership(string Symbol, string? Name, IReadOnlyList<DeskWishlist> Wishlists);
+public sealed record DeskMembership(string Symbol, string? Name, IReadOnlyList<DeskWishlist> Wishlists)
+{
+    /// <summary>Short words the row shows: the list a stock of a joined entry comes from, and "held".</summary>
+    public IReadOnlyList<string> Tags { get; init; } = [];
+}
 public sealed record DeskWishlist(Guid Id, string Name, bool Observed);
 public enum DeskStockAddStatus { Added, AlreadyInGroup, Refused, Unavailable }
 public sealed record DeskStockAddResult(DeskStockAddStatus Status, string Symbol, string Message);
@@ -45,7 +56,15 @@ public sealed record DeskSelection(DeskSource Source, IReadOnlyList<DeskMembersh
     public string? ListNotice { get; init; }
     /// <summary>Every stock in the source, not only this page, for counting how many have their prices loaded.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public IReadOnlyList<string> AllSymbols { get; init; } = [];
+    public IReadOnlyList<string> AllSymbols => AllMembers.Select(member => member.Symbol).ToArray();
+    /// <summary>Every stock in the source with its names, before the page was cut out.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<DeskMembership> AllMembers { get; init; } = [];
+    /// <summary>The operator's own stocks with their groups, for a held stock that is on no part of this list.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<DeskMembership> Followed { get; init; } = [];
+    /// <summary>When the order of the whole list was made; pages keep it until the list is opened or sorted again.</summary>
+    public DateTimeOffset? SortedAtUtc { get; init; }
 }
 
 /// <summary>Resolves observational membership without creating universes, candidates or orders.</summary>
@@ -54,7 +73,7 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
     IMemoryCache cache, EarningsMonitor? earnings = null, ResearchScreenSources? researchScreens = null,
     TradingFlow.Engine.Execution.IAssetTradingEligibilityProvider? assets = null, ILogger<DeskSources>? logger = null,
     AlpacaCredentialProvider? alpacaCredentials = null, MarketPredictorHttpClient? marketPredictor = null,
-    DeskOptions? options = null)
+    DeskOptions? options = null, DeskGroupList? shortList = null)
 {
     private readonly DeskOptions deskOptions = options ?? new DeskOptions();
 
@@ -106,13 +125,13 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
     {
         var lists = await FollowedListsAsync(ct);
         var saved = await presets.ListAsync(ScreenerScope.Swing, ct);
-        return (marketPredictor is { IsConfigured: true } ? MarketPredictorSources : [])
+        return WithShortList((marketPredictor is { IsConfigured: true } ? MarketPredictorSources : [])
             .Append(new DeskSource("all", "All followed stocks", "Overview", "All active stocks across your stock groups, without duplicates."))
             .Concat(lists.Select(x => new DeskSource("wishlist:" + x.Id, x.Name, "My groups", "Stock group stocks. Select a strategy to collect and evaluate its conditions.")))
             .Concat(earnings is null ? [] : EarningsSources)
             .Concat(saved.Select(x => new DeskSource("saved:" + x.Id, x.Name, "Saved screens", "Saved Finviz filters, read from Finviz once a night after the close.", x.FilterQuery)))
             .Concat(deskOptions.ShowBuiltInFinvizSignals ? BuiltInFinvizSources() : [])
-            .ToArray();
+            .ToArray());
     }
 
     /// <summary>The generic built-in presets plus the Finviz signal catalogue; kept in code, listed only when enabled.</summary>
@@ -145,10 +164,23 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
     /// <summary>Resolves one paginated, searched Desk source page from Market Predictor, earnings, wishlists or Finviz.</summary>
     public async Task<DeskSelection> ResolveAsync(string key, CancellationToken ct, int page = 0, string search = "")
     {
-        var source = (await CatalogAsync(ct)).SingleOrDefault(x => x.Key == key)
+        var catalog = await CatalogAsync(ct);
+        var source = catalog.SingleOrDefault(x => x.Key == key)
             ?? throw new ArgumentException("This source no longer exists. Select another source.");
         var lists = await FollowedListsAsync(ct);
-        var all = Merge(lists);
+        var known = new Known(catalog, lists, Merge(lists));
+        return await ResolveKnownAsync(source, known, page, search, ct) with { Followed = known.Followed };
+    }
+
+    /// <summary>The catalogue and the operator's groups, read once for all lists of one request.</summary>
+    private sealed record Known(IReadOnlyList<DeskSource> Catalog, IReadOnlyList<Wishlist> Lists, IReadOnlyList<DeskMembership> Followed);
+
+    // Reads one source's stocks. An entry of the short list calls this again for each list it is made of.
+    private async Task<DeskSelection> ResolveKnownAsync(DeskSource source, Known known, int page, string search, CancellationToken ct)
+    {
+        var (key, lists, all) = (source.Key, known.Lists, known.Followed);
+        if (key.StartsWith(GroupKeyPrefix, StringComparison.Ordinal))
+            return await ResolveGroupAsync(source, known, page, search, ct);
         if (key.StartsWith(MarketPredictorKeyPrefix, StringComparison.Ordinal))
             return await ResolveMarketPredictorAsync(source, all, page, search, ct);
         if (key.StartsWith("earnings:", StringComparison.Ordinal))
@@ -163,9 +195,8 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
         }
         // Membership comes from the nightly saved list; quotes remain independent.
         var screen = await ReadScreenAsync(source.Query, ct);
-        var bySymbol = all.ToDictionary(x => x.Symbol, StringComparer.OrdinalIgnoreCase);
         var membersForScreen = (screen!.AllSymbols.Count > 0 ? screen.AllSymbols : screen.Symbols)
-            .Select(x => bySymbol.GetValueOrDefault(x) ?? new DeskMembership(x, null, [])).ToArray();
+            .Select(x => Member(x, all) with { Symbol = x }).ToArray();
         return Window(source, membersForScreen, screen.TotalCount, screen.Succeeded ? screen.SyncedAtUtc : null,
             screen.Error is null ? null : screen.Notice ?? "The saved Finviz list could not be read. The site log has the details.", page, search)
             with { ListNotice = screen.Succeeded ? screen.Notice : null };
@@ -315,6 +346,15 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
         return new SavedScreenStocks(symbols.ToArray(), saved.Count, missing, oldest);
     }
 
+    /// <summary>The Finviz row of each stock on any saved list, for its sector and industry; a list that cannot be read is left out.</summary>
+    public async Task<IReadOnlyDictionary<string, FinvizScreenerRow>> ReadSavedRowsAsync(CancellationToken ct)
+    {
+        var rows = new Dictionary<string, FinvizScreenerRow>(StringComparer.Ordinal);
+        foreach (var preset in await presets.ListAsync(ScreenerScope.Swing, ct))
+            foreach (var row in (await ReadScreenAsync(preset.FilterQuery, ct)).Rows) rows.TryAdd(SameStock(row.Ticker), row);
+        return rows;
+    }
+
     /// <summary>One saved list shared by desk and news, including its full membership; the file is re-read once a minute.</summary>
     public async Task<ScreenerSyncResult> ReadScreenAsync(string query, CancellationToken ct)
     {
@@ -462,7 +502,7 @@ public sealed partial class DeskSources(IDbContextFactory<TradingFlowDbContext> 
         return new(source, matches.Skip(page * DisplayLimit).Take(DisplayLimit).ToArray(), total, screenedAt, error)
         {
             MatchedCount = matches.Length, Page = page, PageCount = pages,
-            AllSymbols = members.Select(member => member.Symbol).ToArray()
+            AllMembers = members
         };
     }
 

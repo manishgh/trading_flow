@@ -693,7 +693,10 @@ public sealed partial class AlpacaBrokerClient :
             }
 
             using var document = JsonDocument.Parse(response.Payload);
-            return ParseOrder(document.RootElement, "order-by-client-ID query");
+            var order = ParseOrder(document.RootElement, "order-by-client-ID query");
+            return document.RootElement.TryGetProperty("legs", out var legs) && legs.ValueKind == JsonValueKind.Array
+                ? order with { Legs = legs.EnumerateArray().Select(leg => ParseOrder(leg, "order-by-client-ID leg query", order.ClientOrderId, order.OrderId)).ToArray() }
+                : order;
         });
     }
 

@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Microsoft.Extensions.Logging.Abstractions;
 using TradingFlow.Web.Services;
+using TradingFlow.Web.Services.CohortPaper;
 
 namespace TradingFlow.Tests;
 
@@ -26,7 +27,8 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
 
     public bool? MacroStress { get; set; } = false;
     public bool? VixBackwardation { get; set; }
-    public bool? BundleScorerParity { get; set; } = true;
+    /// <summary>The model package the lists name; the approved one unless a test says otherwise.</summary>
+    public string ModelSha { get; set; } = CohortPaperOptions.ModelOf14December2026;
     public bool ServeCohortCatalog { get; set; } = true;
     public string? FailingCatalogCohort { get; set; }
     public HttpStatusCode LegacyHealthStatus { get; set; } = HttpStatusCode.ServiceUnavailable;
@@ -84,7 +86,7 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
         var tickers = Shortlists.GetValueOrDefault(cohort) ?? [];
         var specs = Cohorts.GetValueOrDefault(cohort);
         return ShortlistJson(cohort, tickers.Select(ticker => (ticker, specs?.GetValueOrDefault(ticker) ?? new MonitorSpec())).ToArray(),
-            MacroStress, VixBackwardation, BundleScorerParity, NullAuditSubfields);
+            MacroStress, VixBackwardation, NullAuditSubfields, ModelSha);
     }
 
     /// <summary>Builds a simulated <c>/v1/research/cohorts</c> catalog payload, optionally marking one cohort failed or altering the boundary.</summary>
@@ -131,7 +133,7 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
 
     /// <summary>A verified latest-shadow body for <paramref name="cohort"/>.</summary>
     public static string ShortlistJson(string cohort, params (string Ticker, MonitorSpec Spec)[] candidates) =>
-        ShortlistJson(cohort, candidates, macroStress: false, vixBackwardation: null, bundleScorerParity: true);
+        ShortlistJson(cohort, candidates, macroStress: false, vixBackwardation: null);
 
     /// <summary>A verified latest-shadow body for <paramref name="cohort"/> with explicit macro and feed audit fields.</summary>
     public static string ShortlistJson(
@@ -139,8 +141,8 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
         IReadOnlyList<(string Ticker, MonitorSpec Spec)> candidates,
         bool? macroStress,
         bool? vixBackwardation,
-        bool? bundleScorerParity,
-        bool nullAuditSubfields = false) => new JsonObject
+        bool nullAuditSubfields = false,
+        string modelSha = CohortPaperOptions.ModelOf14December2026) => new JsonObject
     {
         ["boundary"] = "research_only",
         ["cohort"] = cohort,
@@ -151,7 +153,7 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
         ["observation_mode"] = "prospective_shadow_only",
         ["research_only"] = true,
         ["actionable"] = false,
-        ["bundle_manifest_sha256"] = SnapshotSha,
+        ["bundle_manifest_sha256"] = modelSha,
         ["snapshot_manifest_sha256"] = SnapshotSha,
         ["macro_regime_summary"] = new JsonObject
         {
@@ -160,7 +162,6 @@ internal sealed class FakeMarketPredictor : HttpMessageHandler
             ["vix_backwardation"] = vixBackwardation,
             ["available"] = true,
             ["reason"] = null,
-            ["bundle_scorer_parity"] = bundleScorerParity,
             ["finra_dtc_covered_symbols"] = nullAuditSubfields ? null : 482,
             ["finra_dtc_veto_count"] = nullAuditSubfields ? null : 9,
             ["active_exclusions_count"] = nullAuditSubfields ? null : 14,

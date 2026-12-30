@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using TradingFlow.Domain.Execution;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
@@ -66,7 +67,8 @@ public sealed class ProtectiveOrderInvariantService(
     ReconciliationRunContext runContext,
     TimeProvider timeProvider,
     ILogger<ProtectiveOrderInvariantService> logger,
-    IProtectiveStopReplacementRepository? stopReplacements = null) : IProtectiveOrderInvariantService
+    IProtectiveStopReplacementRepository? stopReplacements = null,
+    IIsolatedSleeveSymbolLedger? isolatedSleeves = null) : IProtectiveOrderInvariantService
 {
     private const int AtrWarmupCalendarDays = 120;
     private static readonly string ExchangeTimezone = "America/New_York";
@@ -126,9 +128,18 @@ public sealed class ProtectiveOrderInvariantService(
                 0m);
         }
 
+        // A running isolated sleeve keeps its own stops; a second stop here would compete for the same shares.
+        // Stocks it reports as having no stop are protected here.
+        var withoutSleeveStop = isolatedSleeves?.GetSymbolsWithoutSleeveStop();
+        var selfChecked = isolatedSleeves?.GetSelfCheckedSymbols();
         foreach (var position in effectivePositions.Values.OrderBy(item => item.Ticker, StringComparer.Ordinal))
         {
             var symbol = NormalizeSymbol(position.Ticker);
+            if (selfChecked?.Contains(symbol) == true && withoutSleeveStop?.Contains(symbol) != true)
+            {
+                continue;
+            }
+
             var localPosition = await positions.GetCurrentAsync(
                 accountId,
                 symbol,

@@ -53,9 +53,9 @@
     // tooltip spells out the server's labels, the session and the observation time.
     function vixChip(v, checkedAt) {
         if (v && !v.available && v.latestPublishedClose != null) {
-            // FRED has not posted the previous session's close yet: show the newest close it has, with its date.
+            // Neither FRED nor Cboe has posted the previous session's close yet: show the newest close it has, with its date.
             return chip("VIX " + Number(v.latestPublishedClose).toFixed(2), v.latestPublishedDate + " · newer close pending", "warn",
-                ["FRED has not published the " + v.sessionDate + " close yet; the latest published close is " +
+                ["The " + v.sessionDate + " close is not published yet; the latest published close is " +
                     Number(v.latestPublishedClose).toFixed(2) + " on " + v.latestPublishedDate + ".",
                  "Strategies that size by VIX wait for the " + v.sessionDate + " close before new entries.", checkedAt].join(" · "));
         }
@@ -63,7 +63,7 @@
         const tone = v.longRiskScale >= 1 ? "good" : v.longRiskScale > 0 ? "warn" : "bad";
         const glyph = v.longRiskScale >= 1 ? "✓" : v.longRiskScale > 0 ? "◐" : "✕";
         return chip("VIX " + Number(v.close).toFixed(2), glyph + " longs " + scaleWord(v.longRiskScale) + " · shorts " + scaleWord(v.shortRiskScale), tone,
-            ["Size for new trades: " + v.longLabel + " · " + v.shortLabel, "Previous session close " + v.sessionDate + " from FRED VIXCLS", checkedAt].join(" · "));
+            ["Size for new trades: " + v.longLabel + " · " + v.shortLabel, "Previous session close " + v.sessionDate, checkedAt].join(" · "));
     }
 
     // Lists the top six sector funds by symbol; the tooltip names each sector with its 12-1 month return and the session.

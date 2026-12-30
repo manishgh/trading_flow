@@ -19,6 +19,8 @@ public sealed class StrategyArtifactCatalogTests
                 // Focused swing catalog (pruned 19 December 2026) plus the Minervini and O'Neil exit tests (22 December 2026).
                 "technical.bollinger-squeeze-breakdown@1.0.0",
                 "technical.bollinger-squeeze-breakout@1.2.0",
+                // Evening signals only (30 December 2026); disabled for everything else, as the parabolic short below.
+                "technical.calm-breakout@1.0.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.minervini-vcp@1.0.0",
                 "technical.minervini-vcp@1.1.0",
@@ -26,6 +28,9 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.oneil-canslim@1.0.0",
                 "technical.oneil-canslim@1.1.0",
                 "technical.oneil-canslim@1.2.0",
+                // Signals on QQQ and TQQQ only (29 December 2026); disabled for everything else.
+                "technical.opening-range-breakout@1.2.0",
+                "technical.parabolic-short@1.0.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             snapshot.ExecutableArtifacts
@@ -35,7 +40,7 @@ public sealed class StrategyArtifactCatalogTests
         Assert.Empty(snapshot.ArchivedArtifacts);
         Assert.DoesNotContain(
             snapshot.ExecutableArtifacts,
-            artifact => !IsTemporaryVariant(artifact.Identity) && catalog.GetDisabledReason(artifact) is not null);
+            artifact => !IsTemporaryVariant(artifact.Identity) && artifact.Identity.StrategyId is not ("technical.opening-range-breakout" or "technical.calm-breakout" or "technical.parabolic-short") && catalog.GetDisabledReason(artifact) is not null);
         Assert.All(
             snapshot.ExecutableArtifacts,
             artifact =>

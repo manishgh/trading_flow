@@ -309,6 +309,8 @@
 }
 /* Scoped 40px touch/click height (WCAG 2.5.8): never bare `button`, so compact pills/tabs stay compact. */
 .btn:not(.btn-sm), .btn-md, select.input, input.input { min-height: 40px; }
+/* Phones need targets that a finger can hit. */
+@media (max-width: 700px) { .btn:not(.btn-sm), .btn-md, select.input, input.input { min-height: 44px; } }
 .environment-rail { z-index: 40; }
 
 /* Distinct chart overlay study palette (Blue SMA20, Amber SMA50, Violet SMA200 — never blending into teal/rose candles). */
@@ -316,4 +318,11 @@
   --stock-chart-study-0: #3b82f6;
   --stock-chart-study-1: #f59e0b;
   --stock-chart-study-2: #a855f7;
+  --stock-chart-vwap: #0e7490;
+  --stock-chart-poc: var(--color-text);
+  --stock-chart-buy-volume: #14a3b8;
+  --stock-chart-sell-volume: #db3d7c;
 }
+:root[data-theme="dark"] { --stock-chart-vwap: #22d3ee; }
+:root[data-theme="cvd"] { --stock-chart-vwap: #f3b5d6; --stock-chart-buy-volume: #56b4e9; --stock-chart-sell-volume: #e69f00; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme]) { --stock-chart-vwap: #22d3ee; } }

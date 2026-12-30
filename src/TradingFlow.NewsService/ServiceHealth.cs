@@ -11,14 +11,22 @@ public sealed record ServiceHealth(
     IReadOnlyList<ProviderTotals> Stored,
     IReadOnlyList<CoveredPeriod> Covered,
     IReadOnlyList<NewsGap> Gaps,
+    ListedStockState? ListedStocks,
+    bool IsLiveConnected,
+    string? ScoringProblem,
+    int WaitingForScore,
+    string? BadNewsProblem,
+    OlderNewsState? OlderNews,
     long MemoryMegabytes)
 {
     private static readonly TimeSpan Period = TimeSpan.FromDays(7);
+    private const int MostCounted = 1000;
 
     /// <summary>Reads the current state. While the news file cannot be read, only the sources' states are shown.</summary>
-    public static ServiceHealth Read(NewsCollector collector, ArticleStore store, DateTimeOffset nowUtc)
+    public static ServiceHealth Read(NewsCollector collector, ArticleStore store, DateTimeOffset nowUtc,
+        ListedStockNews? listed = null, AlpacaLiveNews? live = null, ArticleScorer? scorer = null, BadNewsFlagger? flagger = null, OlderNews? older = null)
     {
-        var state = new ServiceHealth("the news file is not available", nowUtc, collector.Statuses, [], [], [], Environment.WorkingSet / (1024 * 1024));
+        var state = new ServiceHealth("the news file is not available", nowUtc, collector.Statuses, [], [], [], null, live?.IsConnected == true, scorer?.Problem, 0, flagger?.Problem, older?.State, Environment.WorkingSet / (1024 * 1024));
         if (!collector.StoreReady) return state;
         try
         {
@@ -28,6 +36,8 @@ public sealed record ServiceHealth(
                 Status = state.Sources.All(source => source.State == "ok") ? "ok" : "attention",
                 Stored = store.ListTotals(),
                 Covered = covered,
+                ListedStocks = listed?.Read(),
+                WaitingForScore = store.ListUnscored(nowUtc - ArticleScorer.Period, null, MostCounted).Count,
                 Gaps = [.. FindGaps(covered), .. FindOpenGaps(collector, covered, nowUtc)]
             };
         }

@@ -16,9 +16,9 @@ public sealed partial class AfterCloseStrategyScreenService
         {
             EnsureCapturePermissions();
             var bounds = await ResolveSessionWindowAsync(asOfUtc, nextSessionForReview, cancellationToken);
-            var catalog = LoadCatalog();
+            var (catalog, paused) = LoadCatalog();
             var snapshot = await store.LoadForSessionAsync(bounds.Target.Date, cancellationToken);
-            return CheckCurrentScreen(snapshot, bounds, catalog, asOfUtc);
+            return CheckCurrentScreen(snapshot, bounds, catalog, asOfUtc) with { PausedProfiles = paused };
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -121,7 +121,7 @@ public sealed partial class AfterCloseStrategyScreenService
             if (!stored.IsUsable)
                 refusals.Add(stored.ProfileId, stored.FailureReason ?? $"Profile {stored.ProfileId} did not verify.");
             else if (!configured.TryGetValue(stored.ProfileId, out var current) || stored.ProfileHash != current.ComputeProfileHash())
-                refusals.Add(stored.ProfileId, $"The approved rules or bindings for profile {stored.ProfileId} have changed.");
+                refusals.Add(stored.ProfileId, $"The approved rules or bindings for profile {stored.ProfileId} have changed, or the list is paused.");
             else
             {
                 var (expected, rejection) = ResolveBindings(current, available);
@@ -133,9 +133,13 @@ public sealed partial class AfterCloseStrategyScreenService
         return refusals;
     }
 
-    // Re-reads the reviewed screen rules so a changed rule requires a fresh capture and review.
-    private StrategyScreeningCatalog LoadCatalog() => StrategyScreeningCatalog.Load(
-        paths.ResolveRepositoryPath(DefaultCatalogRelativePath));
+    // Re-reads the reviewed screen rules so a changed rule requires a fresh capture and review. Paused screens are not run.
+    private (StrategyScreeningCatalog Active, IReadOnlyList<StrategyScreeningProfile> Paused) LoadCatalog()
+    {
+        var catalog = StrategyScreeningCatalog.Load(paths.ResolveRepositoryPath(DefaultCatalogRelativePath));
+        var profiles = catalog.Profiles.ToLookup(profile => profile.PausedReason is null);
+        return (catalog with { Profiles = profiles[true].ToArray() }, profiles[false].ToArray());
+    }
 
     // Converts storage and provider clocks to the New York exchange's civil session date.
     private static DateOnly ToNewYorkDate(DateTimeOffset utcTimestamp) =>

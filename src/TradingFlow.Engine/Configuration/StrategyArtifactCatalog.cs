@@ -110,12 +110,15 @@ public sealed class StrategyArtifactCatalog
     }
 
     // Research news diagnostics remain backtest-only even if an unrelated authorization grant names their identity.
+    // "Signals only" strategies are disabled ones: they are returned in their own mode and in no other.
     public IReadOnlyList<StrategyArtifact> GetSelectable(
         StrategySelectionMode mode,
         IReadOnlyCollection<StrategyArtifactIdentity>? authorizedPaperShadow = null,
         IReadOnlyCollection<StrategyArtifactIdentity>? authorizedValidated = null,
         IReadOnlyCollection<StrategyArtifactIdentity>? suspended = null)
     {
+        if (mode == StrategySelectionMode.SignalsOnly)
+            return GetSnapshot().ExecutableArtifacts.Where(artifact => state.Value.SignalsOnly.Contains(artifact.Identity)).ToArray();
         var blocked = (suspended ?? [])
             .Select(IdentityKey)
             .ToHashSet(StringComparer.Ordinal);
@@ -257,6 +260,7 @@ public sealed class StrategyArtifactCatalog
         var archived = new List<ArchivedStrategyArtifact>();
         var identityHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         var disabledReasons = new Dictionary<StrategyArtifactIdentity, string>();
+        var signalsOnly = new HashSet<StrategyArtifactIdentity>();
 
         foreach (var item in manifest.Strategies)
         {
@@ -325,6 +329,10 @@ public sealed class StrategyArtifactCatalog
                     $"Bootstrap artifact '{relativePath}' cannot start in lifecycle '{lifecycle}'.");
             }
 
+            // Being disabled is what every run and order route refuses, so a strategy for display alone must be disabled too.
+            if (item.SignalsOnly && item.Enabled)
+                throw new InvalidDataException($"Strategy '{stableId}@{semanticVersion}' is marked signalsOnly and must also be disabled.");
+            if (item.SignalsOnly) signalsOnly.Add(identity);
             if (!item.Enabled)
             {
                 if (String.IsNullOrWhiteSpace(item.DisabledReason))
@@ -346,7 +354,7 @@ public sealed class StrategyArtifactCatalog
 
         return new CatalogState(new StrategyCatalogSnapshot(executable, archived),
             executable.GroupBy(artifact => artifact.Identity).ToDictionary(group => group.Key, group => group.First()),
-            disabledReasons);
+            disabledReasons, signalsOnly);
     }
 
     /// <summary>Risk policy label for strategies with no protective stop, sized by position notional.</summary>
@@ -484,7 +492,8 @@ public sealed class StrategyArtifactCatalog
     private sealed record CatalogState(
         StrategyCatalogSnapshot Snapshot,
         IReadOnlyDictionary<StrategyArtifactIdentity, StrategyArtifact> ByIdentity,
-        IReadOnlyDictionary<StrategyArtifactIdentity, string> DisabledReasons);
+        IReadOnlyDictionary<StrategyArtifactIdentity, string> DisabledReasons,
+        IReadOnlySet<StrategyArtifactIdentity> SignalsOnly);
 
     private sealed class Manifest
     {
@@ -520,6 +529,7 @@ public sealed class StrategyArtifactCatalog
         public StrategyArtifactIdentity? DerivedFromIdentity { get; init; }
         public bool Enabled { get; init; } = true;
         public string? DisabledReason { get; init; }
+        public bool SignalsOnly { get; init; }
         public StrategyResearchSettings? Research { get; init; }
     }
 }

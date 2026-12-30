@@ -60,7 +60,7 @@ public sealed partial class AfterCloseStrategyScreenService(
             {
                 EnsureCapturePermissions();
                 bounds = await ResolveCaptureWindowAsync(startedAt, explicitTargetSessionDate, cancellationToken);
-                catalog = LoadCatalog();
+                catalog = LoadCatalog().Active;
             }
             catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
@@ -251,13 +251,16 @@ public sealed partial class AfterCloseStrategyScreenService(
         return catalog.Profiles.Select(profile =>
         {
             var binding = ResolveBindings(profile, available);
-            var issue = binding.Rejection ?? GetFinvizProfileRejection(profile, candidates);
+            var unknown = candidates.Where(row => HasRequiredFinvizValueMissing(row, profile.FinvizPreFilter)).ToArray();
+            var issue = binding.Rejection ?? GetFinvizProfileRejection(profile, unknown);
             var shortlist = issue is null
-                ? AfterCloseScreenEvaluator.ApplyFinvizPreFilter(candidates, catalog.BreadthBase, profile.FinvizPreFilter)
+                ? AfterCloseScreenEvaluator.ApplyFinvizPreFilter(unknown.Length == 0 ? candidates : candidates.Except(unknown).ToArray(), catalog.BreadthBase, profile.FinvizPreFilter)
                 : [];
+            // A display-only watchlist leaves out and names a few stocks that Finviz has no value for; many of them still fail it.
+            if (issue is null && unknown.Length > MaxLeftOut(shortlist.Count)) (issue, shortlist) = (DescribeMissingValue(unknown[0]), []);
             var retryable = issue is not null && binding.Rejection is null && !profile.IsWatchlist &&
                 profile.FinvizPreFilter.MinRsProxyPercentile is null && profile.AlpacaScreen.MinBroadPercentile is null;
-            return new ProfileInput(profile, binding.Identities, shortlist, issue, retryable);
+            return new ProfileInput(profile, binding.Identities, shortlist, issue, retryable, issue is null ? unknown.Select(row => $"Finviz has no complete values for {row.Ticker}.").ToArray() : []);
         }).ToArray();
     }
 
@@ -277,13 +280,15 @@ public sealed partial class AfterCloseStrategyScreenService(
     }
 
     // Matching formula coefficients alone cannot establish equivalence across Finviz performance periods and raw SIP sessions.
-    private static string? GetFinvizProfileRejection(StrategyScreeningProfile profile, BroadSnapshotCandidate[] candidates)
+    private static string? GetFinvizProfileRejection(StrategyScreeningProfile profile, BroadSnapshotCandidate[] unknown)
     {
         if (profile.FinvizPreFilter.MinRsProxyPercentile is not null || profile.AlpacaScreen.MinBroadPercentile is not null)
             return "The exact relative-strength reference population is unverified. Finviz quarter, half-year and year returns do not establish the same raw SIP session windows, price adjustment or population as the strategy.";
-        var unknown = candidates.FirstOrDefault(row => HasRequiredFinvizValueMissing(row, profile.FinvizPreFilter));
-        return unknown is null ? null : $"Finviz is missing a required pre-filter field for {unknown.Ticker}; this profile's selection coverage is unverified.";
+        return unknown.Length == 0 || profile.IsWatchlist ? null : DescribeMissingValue(unknown[0]);
     }
+
+    private static string DescribeMissingValue(BroadSnapshotCandidate row) =>
+        $"Finviz is missing a required pre-filter field for {row.Ticker}; this profile's selection coverage is unverified.";
 
     // A missing value matters only if available Finviz values have not already ruled out this stock. Blank fundamentals
     // and industries are deliberately absent here: they drop that one stock in the pre-filter instead of the profile.
@@ -304,8 +309,12 @@ public sealed partial class AfterCloseStrategyScreenService(
             rules.MaxWeeklyVolatilityPct is not null && row.VolatilityWeekPct is null;
     }
 
-    // Withholds a profile if any shortlisted stock has missing/invalid SIP data or if zero shortlisted stocks meet the
-    // required history depth; excludes individual recent IPOs/relistings with clean contiguous bars through sourceSession.
+    // A watchlist leaves out this many stocks with incomplete Finviz values or daily prices (5%, at least one) before the whole list fails.
+    private static int MaxLeftOut(int candidates) => Math.Max(1, candidates / 20);
+
+    // Withholds a strategy profile if any shortlisted stock has missing/invalid SIP data; a display-only watchlist leaves out
+    // and names that stock instead. Excludes individual recent IPOs/relistings with clean contiguous bars through sourceSession,
+    // and withholds the profile if no shortlisted stock remains.
     private ProfileScreenOutcome EvaluateProfile(ProfileInput input, AlpacaScreenInput market)
     {
         var profile = input.Profile;
@@ -314,13 +323,22 @@ public sealed partial class AfterCloseStrategyScreenService(
         var issue = input.Rejection;
         var eligibleTickers = new List<string>(input.Candidates.Count);
         var excludedShortHistory = new List<string>();
+        var leftOut = new List<string>(input.LeftOut);
         string? firstShortHistoryIssue = null;
         foreach (var candidate in input.Candidates)
         {
             if (issue is not null) break;
-            if (market.Rejections.TryGetValue(candidate.Ticker, out issue)) break;
+            var problem = market.Rejections.GetValueOrDefault(candidate.Ticker);
             if (!market.Bars.TryGetValue(candidate.Ticker, out var bars))
-                issue = $"Alpaca SIP returned no raw daily bars for {candidate.Ticker}; this is missing evidence, not proof of short listing history.";
+                problem ??= $"Alpaca SIP returned no raw daily bars for {candidate.Ticker}; this is missing evidence, not proof of short listing history.";
+            if (problem is not null || bars is null)
+            {
+                if (profile.IsWatchlist && leftOut.Count < MaxLeftOut(input.Candidates.Count))
+                    leftOut.Add(problem!);
+                else
+                    issue = leftOut.Count == 0 ? problem
+                        : $"More than {leftOut.Count} of {input.Candidates.Count} stocks have incomplete values at Finviz or daily prices at Alpaca. {String.Join(" ", leftOut.Take(3))}";
+            }
             else if (bars.Count < required)
             {
                 firstShortHistoryIssue ??= $"Alpaca SIP raw daily bars for {candidate.Ticker} cover {bars.Count} consecutive New York sessions through {ToNewYorkDate(bars[^1].Timestamp):yyyy-MM-dd}; this profile requires {required}. The capture has no listing-date evidence to account for the missing earlier sessions.";
@@ -329,8 +347,8 @@ public sealed partial class AfterCloseStrategyScreenService(
             else
                 eligibleTickers.Add(candidate.Ticker);
         }
-        if (issue is null && input.Candidates.Count > 0 && eligibleTickers.Count == 0 && firstShortHistoryIssue is not null)
-            issue = firstShortHistoryIssue;
+        if (issue is null && input.Candidates.Count > 0 && eligibleTickers.Count == 0)
+            issue = firstShortHistoryIssue ?? leftOut.FirstOrDefault();
         if (issue is not null)
             return new ProfileScreenOutcome(profile.ProfileId, profile.Strategies, input.Candidates.Count, 0,
                 [], "failed", issue, profileHash, input.Identities,
@@ -343,7 +361,8 @@ public sealed partial class AfterCloseStrategyScreenService(
         var verified = AfterCloseScreenEvaluator.VerifyOnAlpacaBars(profile.AlpacaScreen, eligibleTickers, market.Bars);
         return new ProfileScreenOutcome(profile.ProfileId, profile.Strategies, input.Candidates.Count, verified.Count,
             verified, ProfileHash: profileHash, StrategyIdentities: input.Identities,
-            MembershipHash: ProfileScreenOutcome.ComputeMembershipHash(verified));
+            MembershipHash: ProfileScreenOutcome.ComputeMembershipHash(verified),
+            LeftOut: leftOut.Count == 0 ? null : String.Join(" ", leftOut));
     }
 
     // Keeps a successful same-catalog strategy profile visible if a later transient retry cannot reproduce it.
@@ -354,10 +373,10 @@ public sealed partial class AfterCloseStrategyScreenService(
             previousRefusals?.ContainsKey(profile.ProfileId) != true &&
             replacement.Profiles.All(candidate => candidate.ProfileId != profile.ProfileId || !candidate.IsUsable));
 
-    // Reuses a settled result with current rule hashes, including profiles conclusively withheld because no exact rank was
+    // Reuses a settled result that covers every current profile with its rule hash, including profiles conclusively withheld because no exact rank was
     // proved and failed display-only watchlists, which are never retried on their own.
     private static bool CanReuseAttempt(SealedAfterCloseScreen previous, StrategyScreeningCatalog catalog,
-        IReadOnlyDictionary<string, string>? refusals) => previous.Profiles.Count == catalog.Profiles.Count &&
+        IReadOnlyDictionary<string, string>? refusals) =>
         catalog.Profiles.All(current => previous.Profiles.Any(profile => profile.ProfileId == current.ProfileId &&
             current.ComputeProfileHash() == profile.ProfileHash && !profile.RetryableFailure &&
             (profile.IsUsable ? refusals?.ContainsKey(profile.ProfileId) != true
@@ -455,7 +474,7 @@ public sealed partial class AfterCloseStrategyScreenService(
         IReadOnlyDictionary<string, string> Rejections);
 
     private sealed record ProfileInput(StrategyScreeningProfile Profile, StrategyArtifactIdentity[] Identities,
-        IReadOnlyList<RankedScreenCandidate> Candidates, string? Rejection, bool RetryableFailure);
+        IReadOnlyList<RankedScreenCandidate> Candidates, string? Rejection, bool RetryableFailure, IReadOnlyList<string> LeftOut);
 
     private sealed record CaptureResult(SealedAfterCloseScreen Screen, bool PerformedCapture);
 }

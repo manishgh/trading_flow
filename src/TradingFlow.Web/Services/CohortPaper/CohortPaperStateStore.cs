@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using TradingFlow.Alpaca;
 using TradingFlow.Domain.Execution;
 
 namespace TradingFlow.Web.Services.CohortPaper;
@@ -15,6 +16,7 @@ public sealed class CohortPaperStateStore
 
     private readonly string statePath;
     private readonly object gate = new();
+    private volatile IReadOnlyCollection<string> symbolsWithoutStop = [];
 
     public CohortPaperStateStore(string stateDirectory)
     {
@@ -51,11 +53,20 @@ public sealed class CohortPaperStateStore
         }
     }
 
-    public IReadOnlySet<string> GetOwnedSymbols()
+    // Recorded stocks this automation could not protect with a stop, so the main check must place one.
+    public IReadOnlyCollection<string> SymbolsWithoutStop => symbolsWithoutStop;
+
+    // Replace that list after each check; it is not kept over a restart because the first checks rebuild it.
+    public void SetSymbolsWithoutStop(IReadOnlyCollection<string> symbols) => symbolsWithoutStop = symbols;
+
+    public IReadOnlySet<string> GetOwnedSymbols() => GetOwnedSymbols(_ => true);
+
+    // Lists the recorded stocks of the sleeves that match, by cohort name.
+    public IReadOnlySet<string> GetOwnedSymbols(Func<string, bool> includesCohort)
     {
         var doc = Load();
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var sleeve in doc.Sleeves.Values)
+        foreach (var sleeve in doc.Sleeves.Values.Where(sleeve => includesCohort(sleeve.Cohort)))
         {
             foreach (var lot in sleeve.Lots)
             {
@@ -118,9 +129,20 @@ public sealed class CohortPaperStateStore
 }
 
 /// <summary>Exposes ML CohortPaper-owned symbols and orders to technical execution gates for bidirectional isolation.</summary>
-public sealed class CohortPaperIsolatedSleeveLedger(CohortPaperStateStore store) : IIsolatedSleeveSymbolLedger
+public sealed class CohortPaperIsolatedSleeveLedger(CohortPaperStateStore store, CohortPaperOptions options) : IIsolatedSleeveSymbolLedger
 {
-    public IReadOnlySet<string> GetOwnedSymbols() => store.GetOwnedSymbols();
+    public IReadOnlySet<string> GetOwnedSymbols() => InBothSpellings(store.GetOwnedSymbols());
+
+    // Without running automation nobody else checks these stocks, so none are reported.
+    public IReadOnlySet<string> GetSelfCheckedSymbols() => InBothSpellings(store.GetOwnedSymbols(options.ChecksOwnHoldings));
+
+    // Found by the automation's last two checks.
+    public IReadOnlySet<string> GetSymbolsWithoutSleeveStop() => InBothSpellings(store.SymbolsWithoutStop);
+
+    // Alpaca writes a class share as BRK.B and the recorded lots as BRK-B; callers compare with either.
+    private static HashSet<string> InBothSpellings(IEnumerable<string> symbols) =>
+        symbols.SelectMany(symbol => new[] { symbol, AlpacaSymbolMapper.ToProviderSymbol(symbol), AlpacaSymbolMapper.ToCanonicalSymbol(symbol) })
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     public bool IsIsolatedOrder(string? brokerOrderId, string? clientOrderId) =>
         CohortPaperStateStore.IsCohortOrderId(clientOrderId) ||

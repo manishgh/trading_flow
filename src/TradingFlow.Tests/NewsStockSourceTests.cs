@@ -181,7 +181,7 @@ public sealed class NewsStockSourceTests
     public async Task NewsPageRejectsMalformedBoundGuidButDoesNotRejectUnboundResultValidation()
     {
         await using var f = await Fixture.CreateAsync();
-        var model = new TradingFlow.Web.Pages.NewsModel(f.Query, f.Sources, new(new TradingFlow.Alpaca.VaderSentimentAnalyzer())) {
+        var model = new TradingFlow.Web.Pages.NewsModel(f.Query, f.Sources, null!) {
             PageContext = new Microsoft.AspNetCore.Mvc.RazorPages.PageContext { HttpContext = new Microsoft.AspNetCore.Http.DefaultHttpContext() }
         };
         model.ModelState.AddModelError("groupId", "Invalid GUID");

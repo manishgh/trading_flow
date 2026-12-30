@@ -3,7 +3,7 @@ using System.Collections.Concurrent;
 namespace TradingFlow.NewsService;
 
 /// <summary>What one source did last. Problem is null after a read without trouble.</summary>
-public sealed record SourceStatus(string Source, string State, DateTimeOffset? LastReadUtc, string? Problem);
+public sealed record SourceStatus(string Source, string State, DateTimeOffset? LastReadUtc, string? Problem, int Received = 0);
 
 /// <summary>
 /// Reads every source at its own pace and stores what arrives. Sources are independent: one failing provider never
@@ -29,6 +29,10 @@ public sealed class NewsCollector(
     public IReadOnlyList<SourceStatus> Statuses => Sources
         .Select(source => statuses.GetValueOrDefault(source.Name) ?? new SourceStatus(source.Name, "starting", null, null))
         .OrderBy(status => status.Source, StringComparer.Ordinal).ToArray();
+
+    /// <summary>Why news of one of these sources is not arriving, or null. Missing news must not look like the absence of news.</summary>
+    public string? ProblemOf(IReadOnlyCollection<string> names) => Statuses.FirstOrDefault(status => names.Contains(status.Source) && status.State != "ok") is { } failed
+        ? $"New {failed.Source} news is not arriving. {failed.Problem}".TrimEnd() : null;
 
     /// <summary>Waits for the drive, then runs all sources until the service stops.</summary>
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -91,7 +95,7 @@ public sealed class NewsCollector(
             var isRefill = coveredUntil is null || clock.GetUtcNow() - coveredUntil > LongestPause(source);
             var read = await source.ReadAsync(coveredUntil, cancellationToken);
             var added = store.Save(source.Name, read, isRefill, GapReason(source.Name));
-            statuses[source.Name] = new(source.Name, read.Problem is null ? "ok" : "partial", clock.GetUtcNow(), read.Problem);
+            statuses[source.Name] = new(source.Name, read.Problem is null ? "ok" : "partial", clock.GetUtcNow(), read.Problem, read.Articles.Count);
             if (added > 0) logger.LogInformation("Stored {Added} new article version(s) from {Source}. Refill={Refill}", added, source.Name, isRefill);
             if (read.SkippedArticles > 0) logger.LogWarning("{Source} returned {Skipped} article(s) without an id, headline or time.", source.Name, read.SkippedArticles);
         }

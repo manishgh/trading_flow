@@ -128,6 +128,19 @@ public sealed class CurrentStockStrategyAssessmentTests
         Assert.Equal(2, (await db.Jobs.Select(job => job.RunName).ToArrayAsync()).Distinct().Count());
     }
 
+    /// <summary>A strategy entry of the desk's short list is checked through its saved Finviz screens; an entry without checks says why.</summary>
+    [Fact]
+    public async Task ShortListEntry_IsCheckedThroughItsScreens_OrRefusedWithItsReason()
+    {
+        await using var h = await Harness.CreateAsync();
+        var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => h.Service.StartAsync("operator", h.Request("research", ["QQQ"]) with { Source = "group:research" }, default));
+        Assert.Equal("No checks on research lists.", refused.Message);
+        var accepted = await h.Service.StartAsync("operator", h.Request("swing", ["RGTI"]) with { Source = "group:swing" }, default);
+        await h.ProcessAsync();
+        Assert.Equal("completed", (await h.Service.ReadAsync("operator", accepted.JobId, default)).Status);
+        Assert.Equal("finviz", h.LastSourceKind);
+    }
+
     /// <summary>A long strategy ID is shortened so the job ID, which makes the name unique, always survives whole.</summary>
     [Fact]
     public void RunName_StaysWithinTheColumnForLongStrategyIds()
@@ -262,7 +275,9 @@ public sealed class CurrentStockStrategyAssessmentTests
                 var presets = new ScreenerPresetService(h.Database, h.Clock);
                 var preset = await presets.SaveAsync("Fixture Finviz", ScreenerScope.Swing, "sh_price_o10", default);
                 h.FinvizSource = "saved:" + preset.Id;
-                var sources = new DeskSources(h.Database, lists, presets, null!, h.cache);
+                var sources = new DeskSources(h.Database, lists, presets, null!, h.cache, shortList: new([
+                    new DeskGroup { Key = "swing", Name = "Swing", Description = "Strategy list", Screens = [new() { Name = "Fixture Finviz", Tag = "long" }] },
+                    new DeskGroup { Key = "research", Name = "Research", Description = "Research list", Symbols = ["QQQ"], NoStrategyCheck = "No checks on research lists." }]));
                 var source = new Mock<IUniverseSourceResolver>();
                 source.Setup(item => item.ResolveAsync(It.IsAny<UniverseSourceSelectionRequest>(), "swing", It.IsAny<CancellationToken>()))
                     .Returns((UniverseSourceSelectionRequest request, string _, CancellationToken _) => {

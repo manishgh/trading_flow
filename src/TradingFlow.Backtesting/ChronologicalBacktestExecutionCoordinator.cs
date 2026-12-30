@@ -14,7 +14,7 @@ namespace TradingFlow.Backtesting;
 /// decisions are submitted at their point-in-time entry timestamps; fills then
 /// consume the real volume of each chronological market bar exactly once.
 /// </summary>
-internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
+internal sealed partial class ChronologicalBacktestExecutionCoordinator : IDisposable
 {
     private readonly PortfolioConfig _portfolio;
     private readonly IDeterministicExecutionSimulator _simulator;
@@ -584,6 +584,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
             var consumedQuantity = step.Events.Sum(e => e.LastFillQuantity);
             FinalizeTerminalTrackers();
             CheckFillBarProtection(symbol, trackers, timelineBar, consumedQuantity);
+            CloseNextDayStopSlice(symbol, trackers, timelineBar);
             foreach (var tracker in fineTrackers.Where(t => !t.IsTerminal))
             {
                 if (tracker.EntrySubmitted && tracker.EntryFilledQuantity == 0)
@@ -596,7 +597,8 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
 
     // Holdings whose entry first filled on this bar: for decision-hour runs (FillTimeframe != null) both stop and target
     // are placed just after the fill; for native daily runs (ExecutionReplay is null) with CheckProtectiveStopsOnFillDay
-    // (and not already gapped through the stop at the open), ONLY the initial protective stop is placed on the fill bar.
+    // (and not already gapped through the stop at the open), ONLY the initial protective stop is placed on the fill bar;
+    // next-day stop orders follow AddNextDayStopExits instead.
     // Restricts the simulator sub-pass exclusively to the newly submitted protective order IDs (so pre-existing working
     // entry/sibling orders cannot re-execute or zombie-reopen) and caps fills to the bar's exact remaining participation budget.
     private void CheckFillBarProtection(string symbol, IReadOnlyCollection<ExecutionTracker> trackers, ExecutionTimelineBar bar, int consumedQuantity)
@@ -610,7 +612,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
             t.EntryFilledQuantity > t.ExitFilledQuantity &&
             ((t.Plan.Candidate.FillTimeframe is not null && !hasSymbolMarketOrder) ||
              (t.Plan.Candidate.ExecutionReplay is null &&
-              t.Plan.Strategy.ExitRules.CheckProtectiveStopsOnFillDay &&
+              (t.Plan.Strategy.ExitRules.CheckProtectiveStopsOnFillDay || t.Plan.Candidate.NextDayStop is not null) &&
               !t.Plan.Candidate.ExitReason.Equals("gap_fill_through_structural_stop", StringComparison.OrdinalIgnoreCase)))).ToArray();
         if (filled.Length == 0) return;
         var policy = SlicePolicy(symbol, filled);
@@ -631,41 +633,38 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         foreach (var tracker in filled)
         {
             var includeTarget = tracker.Plan.Candidate.FillTimeframe is not null;
-            AddProtectiveOrderCommands(start, tracker, commands, includeTarget);
+            if (tracker.Plan.Candidate.NextDayStop is { } nextDayStop) AddNextDayStopExits(start, tracker, nextDayStop, commands, bar.Bar);
+            else AddProtectiveOrderCommands(start, tracker, commands, includeTarget);
         }
         if (commands.Count == 0) return;
         var protectiveOrderIds = new HashSet<string>(commands.Select(c => c.ClientOrderId), StringComparer.Ordinal);
         var sequence = _sourceSequences.TryGetValue(symbol, out var prior) ? prior + 1 : 0;
         _sourceSequences[symbol] = sequence;
         var step = _simulator.Advance(new ExecutionStepRequest(_state, new ExecutionMarketSlice(symbol, start, bar.EndUtc,
-            bar.AvailableAtUtc, sequence, IsCompleted: true, bar.Bar.Open, bar.Bar.High, bar.Bar.Low, bar.Bar.Close, bar.Bar.Volume),
+            bar.AvailableAtUtc, sequence, IsCompleted: true, FillDayOpen(filled, bar.Bar.Open), bar.Bar.High, bar.Bar.Low, bar.Bar.Close, bar.Bar.Volume),
             commands, policy, remainingSliceFillQuantity, protectiveOrderIds));
         _state = step.State;
         ApplyEvents(step.Events, bar.Bar, bar.AvailableAtUtc);
         CountProtectiveFills(step.Events, "fill_bar", null);
         // If a partially filled native daily entry hit its fill-day protective stop (even partially), cancel any unfilled entry remainder immediately.
-        var cancelStart = bar.EndUtc.AddTicks(-1);
-        var cancelRemainders = new List<SimulatedOrderCommand>();
-        foreach (var tracker in filled)
-        {
-            if (tracker.Plan.Candidate.FillTimeframe is null &&
-                tracker.ExitFilledQuantity > 0 &&
-                _state.WorkingOrders.TryGetValue(tracker.EntryClientOrderId, out var workingEntry))
-            {
-                cancelRemainders.Add(CancelCommand(workingEntry, cancelStart));
-            }
-        }
-        if (cancelRemainders.Count > 0)
-        {
-            var cancelSeq = _sourceSequences[symbol] + 1;
-            _sourceSequences[symbol] = cancelSeq;
-            var cancelStep = _simulator.Advance(new ExecutionStepRequest(_state, new ExecutionMarketSlice(symbol, cancelStart, bar.EndUtc,
-                bar.AvailableAtUtc, cancelSeq, IsCompleted: true, bar.Bar.Close, bar.Bar.Close, bar.Bar.Close, bar.Bar.Close, 0m),
-                cancelRemainders, policy, MaximumSliceFillQuantity: 0, RestrictToClientOrderIds: new HashSet<string>(StringComparer.Ordinal)));
-            _state = cancelStep.State;
-            ApplyEvents(cancelStep.Events, bar.Bar, bar.AvailableAtUtc);
-        }
+        CancelAtSliceEnd(symbol, bar, filled, filled
+            .Where(tracker => tracker.Plan.Candidate.FillTimeframe is null && tracker.ExitFilledQuantity > 0)
+            .Select(tracker => _state.WorkingOrders.GetValueOrDefault(tracker.EntryClientOrderId)).OfType<SimulatedWorkingOrder>().ToArray());
         FinalizeTerminalTrackers();
+    }
+
+    // Cancels working orders in the last instant of a completed bar, in a step without volume so that nothing can fill.
+    private void CancelAtSliceEnd(string symbol, ExecutionTimelineBar bar, IReadOnlyCollection<ExecutionTracker> trackers, IReadOnlyCollection<SimulatedWorkingOrder> orders)
+    {
+        if (orders.Count == 0) return;
+        var start = bar.EndUtc.AddTicks(-1);
+        var sequence = _sourceSequences[symbol] + 1;
+        _sourceSequences[symbol] = sequence;
+        var close = bar.Bar.Close;
+        var step = _simulator.Advance(new ExecutionStepRequest(_state, new ExecutionMarketSlice(symbol, start, bar.EndUtc, bar.AvailableAtUtc, sequence, IsCompleted: true, close, close, close, close, 0m),
+            orders.Select(order => CancelCommand(order, start)).ToArray(), SlicePolicy(symbol, trackers), MaximumSliceFillQuantity: 0, RestrictToClientOrderIds: new HashSet<string>(StringComparer.Ordinal)));
+        _state = step.State;
+        ApplyEvents(step.Events, bar.Bar, bar.AvailableAtUtc);
     }
 
     // Counts the stop and target fills of decision-hour holdings in one step as "{kind}_stop" / "{kind}_target"; when the
@@ -897,18 +896,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
                     continue;
                 }
                 tracker.EntrySubmitted = true;
-                commands.Add(new SimulatedOrderCommand(
-                    ExecutionCommandKind.Submit,
-                    tracker.EntryClientOrderId,
-                    tracker.Plan.Candidate.Ticker,
-                    tracker.IsShort ? SimulatedOrderSide.Sell : SimulatedOrderSide.Buy,
-                    SimulatedOrderType.Market,
-                    tracker.Plan.RequestedQuantity,
-                    tracker.Plan.Candidate.EntryTimestamp.ToUniversalTime(),
-                    _nextCommandSequence++,
-                    IsRiskReducing: false,
-                    tracker.Plan.Candidate.ExecutionReplay is null ? SimulatedTimeInForce.Day : SimulatedTimeInForce.ImmediateOrCancel,
-                    FixedFeeGroupId: $"entry-fee-{tracker.Identity}"));
+                commands.Add(EntryCommand(tracker));
             }
 
             var priceTriggeredExitIsDue = IsPriceTriggeredExit(tracker.Plan.Candidate.ExitReason) &&
@@ -1051,6 +1039,12 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
             return;
         }
 
+        if (tracker.Plan.Candidate.NextDayStop is { } nextDayStop)
+        {
+            AddNextDayStopExits(timestamp, tracker, nextDayStop, commands);
+            return;
+        }
+
         var exitSide = tracker.IsShort ? SimulatedOrderSide.Buy : SimulatedOrderSide.Sell;
         // A price of 0 means the strategy declares no protective order of that kind (published no-stop rules).
         if (tracker.Plan.Candidate.StopLossPrice > 0m)
@@ -1120,7 +1114,9 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
             LimitPrice: limitPrice,
             StopPrice: stopPrice,
             TargetClientOrderId: commandKind == ExecutionCommandKind.Replace ? currentOrderId : null,
-            FixedFeeGroupId: $"exit-fee-{tracker.Identity}", OcoGroupId: tracker.Identity));
+            // The order for one half is charged on its own, and filling it must not cancel the stop or the order for the rest.
+            FixedFeeGroupId: kind == ProtectiveOrderKind.Half ? $"exit-half-fee-{tracker.Identity}" : $"exit-fee-{tracker.Identity}",
+            OcoGroupId: tracker.Plan.Candidate.NextDayStop is null ? tracker.Identity : null));
         tracker.SetProtectiveOrderId(kind, nextOrderId);
         if (kind == ProtectiveOrderKind.Stop && stopPrice != tracker.Plan.Candidate.StopLossPrice)
         {
@@ -1226,7 +1222,7 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
             }
             else
             {
-                tracker.RecordExitFill(executionEvent.ClientOrderId);
+                tracker.RecordExitFill(executionEvent.ClientOrderId, executionEvent.LastFillQuantity);
                 tracker.ExitSubmitted = true;
                 tracker.ExitFilledQuantity += executionEvent.LastFillQuantity;
                 tracker.ExitFilledNotional += executionEvent.LastFillQuantity * executionEvent.FillPrice!.Value;
@@ -1675,13 +1671,8 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         // The client order ID of a forced exit, which names its reason so the filled trade carries it.
         public string ForcedExitClientOrderId(string reason) =>
             reason == SplitExitReason ? SplitExitClientOrderId : DataEndedClientOrderId;
-        public string? StopClientOrderId { get; private set; }
-        public string? TargetClientOrderId { get; private set; }
-        public int StopOrderVersion { get; private set; }
-        public int TargetOrderVersion { get; private set; }
+        private readonly ProtectiveOrderSlot stop = new("stop"), target = new("target"), half = new("half");
         private HashSet<string> TrailingStopOrderIds { get; } = new(StringComparer.Ordinal);
-        private HashSet<string> StopOrderIds { get; } = new(StringComparer.Ordinal);
-        private HashSet<string> TargetOrderIds { get; } = new(StringComparer.Ordinal);
         public bool IsShort => Plan.Candidate.Direction.Equals("short", StringComparison.OrdinalIgnoreCase);
         public decimal ActiveProtectiveStopPrice { get; set; } = plan.Candidate.StopLossPrice;
         public bool EntrySubmitted { get; set; }
@@ -1704,21 +1695,12 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         public DateTimeOffset? LastExitFillUtc { get; set; }
         public string? FilledExitReason { get; private set; }
 
-        public IEnumerable<string> ProtectiveOrderIds
-        {
-            get
-            {
-                if (StopClientOrderId is not null)
-                {
-                    yield return StopClientOrderId;
-                }
+        // Shares already closed by the order for one half, and the highest price since the entry day (next-day stop orders only).
+        public int HalfFilledQuantity { get; private set; }
+        public decimal HighestHigh { get; set; }
 
-                if (TargetClientOrderId is not null)
-                {
-                    yield return TargetClientOrderId;
-                }
-            }
-        }
+        // The newest order of each kind that was ever placed.
+        public IEnumerable<string> ProtectiveOrderIds => new[] { stop.CurrentId, target.CurrentId, half.CurrentId }.OfType<string>();
 
         public bool OwnsOrder(string clientOrderId)
         {
@@ -1730,52 +1712,40 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
                 return true;
             }
 
-            return StopOrderIds.Contains(clientOrderId) ||
-                TargetOrderIds.Contains(clientOrderId);
+            return ProtectiveKindOf(clientOrderId) is not null;
         }
 
         // "stop" or "target" for one of this holding's protective orders; null for any other order.
         public string? ProtectiveKindOf(string clientOrderId) =>
-            StopOrderIds.Contains(clientOrderId) ? "stop" : TargetOrderIds.Contains(clientOrderId) ? "target" : null;
+            stop.Owns(clientOrderId) ? "stop" : target.Owns(clientOrderId) || half.Owns(clientOrderId) ? "target" : null;
 
-        public string? GetProtectiveOrderId(ProtectiveOrderKind kind) =>
-            kind == ProtectiveOrderKind.Stop ? StopClientOrderId : TargetClientOrderId;
+        public string? GetProtectiveOrderId(ProtectiveOrderKind kind) => Slot(kind).CurrentId;
 
-        public string NextProtectiveOrderId(ProtectiveOrderKind kind)
+        public string NextProtectiveOrderId(ProtectiveOrderKind kind) => Slot(kind).NextId(Identity);
+
+        public void SetProtectiveOrderId(ProtectiveOrderKind kind, string orderId) => Slot(kind).Use(orderId);
+
+        // The bookkeeping of one kind of exit order.
+        private ProtectiveOrderSlot Slot(ProtectiveOrderKind kind) => kind switch
         {
-            if (kind == ProtectiveOrderKind.Stop)
-            {
-                return $"stop-{Identity}-{++StopOrderVersion}";
-            }
-
-            return $"target-{Identity}-{++TargetOrderVersion}";
-        }
-
-        public void SetProtectiveOrderId(ProtectiveOrderKind kind, string orderId)
-        {
-            if (kind == ProtectiveOrderKind.Stop)
-            {
-                StopClientOrderId = orderId;
-                StopOrderIds.Add(orderId);
-            }
-            else
-            {
-                TargetClientOrderId = orderId;
-                TargetOrderIds.Add(orderId);
-            }
-        }
+            ProtectiveOrderKind.Stop => stop,
+            ProtectiveOrderKind.Half => half,
+            _ => target
+        };
 
         public void MarkTrailingStop(string orderId) => TrailingStopOrderIds.Add(orderId);
 
-        public void RecordExitFill(string clientOrderId)
+        // Keeps why the position was closed (the last exit counts) and how much the order for one half has closed.
+        public void RecordExitFill(string clientOrderId, int quantity)
         {
-            if (StopOrderIds.Contains(clientOrderId))
+            if (half.Owns(clientOrderId)) HalfFilledQuantity += quantity;
+            if (stop.Owns(clientOrderId))
             {
                 FilledExitReason = TrailingStopOrderIds.Contains(clientOrderId)
                     ? "trailing_stop"
                     : "stop_loss";
             }
-            else if (TargetOrderIds.Contains(clientOrderId))
+            else if (ProtectiveKindOf(clientOrderId) is not null)
             {
                 FilledExitReason = "take_profit";
             }
@@ -1790,10 +1760,28 @@ internal sealed class ChronologicalBacktestExecutionCoordinator : IDisposable
         }
     }
 
+    // The orders of one kind that a position has placed: each replacement gets a new number, and older ones stay recognisable.
+    private sealed class ProtectiveOrderSlot(string prefix)
+    {
+        private readonly HashSet<string> ids = new(StringComparer.Ordinal);
+        private int version;
+        public string? CurrentId { get; private set; }
+
+        public bool Owns(string orderId) => ids.Contains(orderId);
+        public string NextId(string identity) => $"{prefix}-{identity}-{++version}";
+        public void Use(string orderId)
+        {
+            CurrentId = orderId;
+            ids.Add(orderId);
+        }
+    }
+
     private enum ProtectiveOrderKind
     {
         Stop,
-        Target
+        Target,
+        // One half of the position at its own price.
+        Half
     }
 }
 

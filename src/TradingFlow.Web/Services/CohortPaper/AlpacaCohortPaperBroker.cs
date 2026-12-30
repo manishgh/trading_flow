@@ -102,6 +102,18 @@ public sealed class AlpacaCohortPaperBroker : ICohortPaperBroker, IDisposable
         return e.HasValue ? ParseOrder(e.Value) : null;
     }
 
+    // Read every finished order of one stock sent after the given time, with its attached orders listed separately.
+    public async Task<IReadOnlyList<CohortOrderSnapshot>> GetClosedOrdersAsync(
+        string symbol, DateTimeOffset submittedAfterUtc, CancellationToken ct)
+    {
+        var after = Uri.EscapeDataString(submittedAfterUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
+        var path = $"/v2/orders?status=closed&limit=500&nested=true&after={after}&symbols={Uri.EscapeDataString(AlpacaSymbolMapper.ToProviderSymbol(symbol))}";
+        var e = (await SendAsync(HttpMethod.Get, path, null, false, ct))!.Value;
+        if (e.ValueKind != JsonValueKind.Array || e.GetArrayLength() >= 500)
+            throw new InvalidDataException($"The finished orders of {symbol} are malformed or fill Alpaca's largest page.");
+        return e.EnumerateArray().SelectMany(ParseOpenOrderGroup).ToArray();
+    }
+
     public async Task<CohortQuoteSnapshot> GetLatestQuoteAsync(string symbol, CancellationToken ct)
     {
         var canonical = AlpacaSymbolMapper.ToCanonicalSymbol(symbol);

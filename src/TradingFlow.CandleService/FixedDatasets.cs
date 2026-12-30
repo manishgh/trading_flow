@@ -11,7 +11,12 @@ public sealed partial class FixedDatasets(CandleServiceSettings settings)
     /// <summary>Stores a dataset once; the same id always keeps its first content.</summary>
     public void Save(string id, string content)
     {
-        var path = PathOf(id);
+        SaveOnce(PathOf(id), content);
+    }
+
+    /// <summary>Writes a small file that is never changed afterwards; when it exists already nothing happens.</summary>
+    internal static void SaveOnce(string path, string content)
+    {
         if (File.Exists(path)) return;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = $"{path}.{Guid.NewGuid():N}.writing";
@@ -21,7 +26,7 @@ public sealed partial class FixedDatasets(CandleServiceSettings settings)
             stream.Flush(flushToDisk: true);
         }
 
-        // Two requests for the same new dataset write the same content, so it does not matter which one wins.
+        // Two requests for the same new file write the same content, so it does not matter which one wins.
         try
         {
             File.Move(temporary, path);

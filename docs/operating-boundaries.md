@@ -129,6 +129,10 @@ retention, holdout, execution-calibration or promotion requirements.
 
 On 27 October 2026 the user also approved the fifteen-minute opening-range breakout research baseline described in `docs/design-review/2026-10-19/12-opening-range-breakout-2026-10-27.md`: completed opening range, relative opening volume and opening direction, stop-market entry, opposite-range protective stop, 3R initial target and shared continuation protection. The limit is two filled parent entries per stock per session, with no overlap and a completed return inside the range before a second breakout. It remains an OHLC diagnostic through the existing shared saved-plan workflow, without paper/live authorization.
 
+On 29 December 2026 the user approved version 1.2.0 of these rules as signals on QQQ and TQQQ only. The strategy catalogue lists it as disabled and "signals only": the desk shows its breakouts and keeps them in the signal record, and every backtest, paper run and order route refuses it. The result behind it is one year on two funds; it is no proof and no authorization to trade.
+
+On 30 December 2026 the user approved two more setups from their own specification as evening signals only: calm breakout (long) and parabolic short, each version 1.0.0. The strategy catalogue lists both as disabled and "signals only". Their entry is a stop order for the next day and one of them closes in halves; paper and live runs refuse that. Since the user's request of 30 December 2026 the daily backtest can fill it, for copies under their own name. A backtest result authorizes no trade.
+
 Generic sentiment, present-day universes projected backward, and parameter searches
 remain diagnostic and cannot promote. A result can promote only when the number of
 variants tried is known from the trial registry. New saved-plan starts are now registered

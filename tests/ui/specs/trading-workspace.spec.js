@@ -25,8 +25,8 @@ test.describe('unified trading workspace', () => {
         await expect(page.locator('[data-position-symbol="MSFT"]')).toContainText('Working broker stop');
         await expect(page.locator('[data-orders-portfolio]')).toContainText('Portfolio · 1 open');
         await expect(page.locator('[data-orders-portfolio] .metric-value')).toHaveText('$420.00');
-        await expect(page.locator('[data-position-symbol="MSFT"] td').nth(4)).toHaveText('+$20.00');
-        await expect(page.locator('[data-position-symbol="MSFT"] td').nth(4)).toHaveClass(/value-signed up/);
+        await expect(page.locator('[data-position-symbol="MSFT"] td').nth(6)).toHaveText('+$20.00');
+        await expect(page.locator('[data-position-symbol="MSFT"] td').nth(6)).toHaveClass(/value-signed up/);
         await expect(page.locator('[data-position-status]')).toContainText('refreshes every 10 s');
         await expect(page.locator('#OrderPopup')).toBeHidden();
         await page.locator('#OrdersNewTicker').fill('MSFT');
@@ -50,7 +50,7 @@ test.describe('unified trading workspace', () => {
         value = snapshot([{ ...holding(), holding: { costBasis: 400, marketValue: null } }]);
         await page.locator('[data-trading-positions]').evaluate(root => root.dispatchEvent(new Event('tradingflow:refresh')));
         await expect(page.locator('[data-orders-portfolio]')).toContainText('Portfolio · 1 open');
-        await expect(page.locator('[data-orders-portfolio] .metric-value')).toHaveText('Unknown');
+        await expect(page.locator('[data-orders-portfolio] .metric-value')).toHaveText('Unavailable');
         value = snapshot([holding('SHORT', -3)]);
         await page.locator('[data-trading-positions]').evaluate(root => root.dispatchEvent(new Event('tradingflow:refresh')));
         await expect(page.locator('[data-orders-portfolio] .metric-detail')).toContainText('+$20.00 (−6.67%)');
@@ -110,9 +110,9 @@ test.describe('unified trading workspace', () => {
         await page.locator('[data-trading-positions]').evaluate(root => root.dispatchEvent(new Event('tradingflow:refresh')));
         await expect(page.locator('[data-position-symbol="MSFT"]')).toContainText('Broker protection could not be read');
         await expect(review).toBeFocused();
-        await expect(page.locator('[data-position-symbol="MSFT"] td').nth(4)).toHaveText('Unknown');
+        await expect(page.locator('[data-position-symbol="MSFT"] td').nth(6)).toHaveText('Unavailable');
         await expect(page.locator('[data-orders-portfolio] .metric-value')).toHaveText('$630.00');
-        await expect(page.locator('[data-orders-portfolio] .metric-detail')).toContainText('cost $600.00 · Unknown');
+        await expect(page.locator('[data-orders-portfolio] .metric-detail')).toContainText('cost $600.00 · Unavailable');
         fail = true;
         await page.locator('[data-trading-positions]').evaluate(root => root.dispatchEvent(new Event('tradingflow:refresh')));
         await expect(page.locator('[data-position-status]')).toContainText('Displayed values may be stale');

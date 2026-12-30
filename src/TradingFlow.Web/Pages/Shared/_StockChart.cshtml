@@ -36,7 +36,7 @@
         <div class="stock-chart-study-toolbar">
             <div class="stock-chart-preset-pills" role="group" aria-label="Grouped default indicators" data-chart-quick-presets>
                 <button type="button" class="btn btn-secondary btn-sm" data-quick-preset="intraday_open" aria-pressed="false"
-                        title="Load 5m Intraday Group: RTH VWAP, EMA 9, EMA 20, Same-time RVOL, ATR%">Intraday Group</button>
+                        title="Load 5m Intraday Group: EMA 9, EMA 20, Same-time RVOL, ATR%">Intraday Group</button>
                 <button type="button" class="btn btn-secondary btn-sm" data-quick-preset="swing_squeeze" aria-pressed="false"
                         title="Load 1d Swing Group: EMA 21, SMA 50, Bollinger 20/2, RSI 14, ATR%">Swing Group</button>
                 <span class="stock-chart-marker-key" title="Blue circles above candles mark News articles; amber squares mark Earnings releases.">
@@ -122,6 +122,8 @@
         </div>
         <p class="visually-hidden" data-chart-inspection role="status"></p>
         <dl class="stock-chart-values" data-chart-values></dl>
+        <p class="stock-chart-session-volume" data-chart-session-volume
+           title="From one-minute candles, 9:30 to the close in New York. VWAP: average price weighted by volume, at the selected candle; on daily and weekly charts that of the latest session. POC: the price with the most volume in the whole session so far. The bars at the right show volume by price: blue-green for buying, pink for selling (blue and orange in the colour-blind theme), stronger where 70% of the volume lies. All are estimates: each candle's volume is spread evenly between its low and high, a rising minute counts as buying and a falling one as selling."></p>
     </div>
     <dialog class="stock-chart-details" data-chart-details aria-labelledby="@detailsTitleId">
         <header class="stock-chart-details-head">

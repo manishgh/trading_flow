@@ -2,6 +2,7 @@ using System.Text.Json;
 using TradingFlow.Domain.Discovery;
 using TradingFlow.Contracts.V1;
 using TradingFlow.Web.Services.Desk;
+using TradingFlow.Web.Services.Signals;
 using TradingFlow.Web.Services.Wishlists;
 
 namespace TradingFlow.Web;
@@ -43,6 +44,21 @@ public static class DeskEndpoints
         group.MapGet("/stream", StreamAsync);
         app.MapGroup("/api/v1/desk").RequireAuthorization().MapStockStrategyEndpoints();
         app.MapStockPredictionEndpoints();
+        // Marks for the chart: moments at which a strategy of the desk's settings had all rules met. Reading them starts no strategy and no order.
+        group.MapGet("/signals/{symbol}", async (string symbol, string strategy, StockSignals signals, CancellationToken ct) =>
+        {
+            var stock = DeskSources.SameStock(symbol.Trim().ToUpperInvariant());
+            if (stock.Length is 0 or > 12 || !stock.All(character => Char.IsAsciiLetterOrDigit(character) || character == '.')) return Results.BadRequest(new { message = "This is not a stock symbol." });
+            try
+            {
+                return await signals.ReadMarksAsync(stock, strategy, ct) is { } found ? Results.Ok(found) : Results.NotFound(new { message = "The desk's settings do not name this strategy, or it was not checked yet." });
+            }
+            catch (Exception error) when (error is TimeoutException or HttpRequestException or InvalidOperationException)
+            {
+                return Results.Json(new { message = "The marks could not be calculated now." }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+        });
+        app.MapBadNewsEndpoints();
         // Display quotes for the visible stocks travel on their own socket, so a slow snapshot cannot delay them.
         app.MapHub<DeskQuoteHub>(DeskQuoteHub.Path, options =>
         {
@@ -70,7 +86,7 @@ public static class DeskEndpoints
     /// Each cycle first renews this stream's quote view from the freshly resolved stocks, then reads the full snapshot.
     /// </summary>
     private static async Task StreamAsync(HttpContext context, DeskSources sources, DeskReadService reader,
-        DeskStrategyAssessmentService assessments, DeskQuoteViews quoteViews,
+        DeskStrategyAssessmentService assessments, DeskQuoteViews quoteViews, DeskStockOrder order, MorningReader morning,
         ILoggerFactory logs, TradingFlow.Web.Services.Charts.ChartAccessPolicy charts,
         TradingFlow.Application.Preparation.PreparationService preparation)
     {
@@ -78,6 +94,9 @@ public static class DeskEndpoints
         var search = context.Request.Query["search"].ToString();
         if (search.Length > 80) search = search[..80];
         var page = Int32.TryParse(context.Request.Query["page"], out var requestedPage) ? Math.Max(0, requestedPage) : 0;
+        var sort = DeskStockOrder.KnownSort(context.Request.Query["sort"].FirstOrDefault());
+        // The browser names each opened list, so a reconnected stream keeps the same order.
+        var view = new DeskListView(Guid.TryParse(context.Request.Query["view"], out var viewId) ? viewId : Guid.NewGuid(), sort, page, search);
         var strategyId = context.Request.Query["strategyId"].ToString();
         var strategyVersion = context.Request.Query["semanticVersion"].ToString();
         var strategyHash = context.Request.Query["contentSha256"].ToString();
@@ -111,6 +130,9 @@ public static class DeskEndpoints
                 return;
             }
         }
+        // Opening a list outside the short list makes the candle and news services follow its stocks.
+        if (prepared is null)
+            foreach (var sender in context.RequestServices.GetServices<TradingFlow.Web.Services.LocalServices.StockListSender>()) sender.Opened(key);
         context.Response.ContentType = "text/event-stream";
         context.Response.Headers.CacheControl = "no-store";
         context.Response.Headers["X-Accel-Buffering"] = "no";
@@ -125,8 +147,10 @@ public static class DeskEndpoints
             // Reconnect bounds lifetime and refreshes authentication.
             for (var i = 0; i < 60 && !ct.IsCancellationRequested; i++)
             {
-                var selection = prepared is null ? await sources.ResolveAsync(key, ct, page, search) :
+                var list = prepared is null ? await sources.ResolveAsync(key, ct) :
                     await sources.ResolvePreparedAsync(prepared, ct, page, search);
+                // A reviewed list is frozen, so held stocks are not added to it.
+                var selection = await order.ArrangeAsync(list, view, addHeld: prepared is null, ct);
                 var offer = await quoteViews.RenewAsync(quoteView, user,
                     selection.Members.Select(member => member.Symbol), ct);
                 // A signed-out view ends this stream; the browser's reconnect then needs a valid sign-in.
@@ -142,6 +166,12 @@ public static class DeskEndpoints
                     await context.Response.Body.FlushAsync(ct);
                 }
                 var snapshot = await reader.ReadAsync(selection, ct);
+                if (sort == DeskStockOrder.BeforeOpen)
+                {
+                    // Sorting read the whole list a moment ago, so this normally comes from memory.
+                    var early = await morning.TryReadAsync(selection.AllSymbols, ct);
+                    snapshot = snapshot with { Morning = early.Status, Rows = snapshot.Rows.Select(row => row with { Morning = early.Stocks.GetValueOrDefault(row.Membership.Symbol) }).ToArray() };
+                }
                 if (strategy is not null && runId is not null && snapshot.Rows.Count > 0)
                 {
                     var recorded = await assessments.ReadAsync(runId, strategy,

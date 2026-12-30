@@ -8,7 +8,8 @@ namespace TradingFlow.Web.Services.CohortPaper;
 public sealed class CohortPaperHostedService(
     CohortPaperOptions options,
     CohortPaperExecutionEngine engine,
-    ILogger<CohortPaperHostedService> logger) : BackgroundService
+    ILogger<CohortPaperHostedService> logger,
+    Signals.BuyerNotes? notes = null) : BackgroundService
 {
     private volatile CohortPaperStatus? latestStatus;
 
@@ -44,6 +45,8 @@ public sealed class CohortPaperHostedService(
             options.PollIntervalSeconds,
             options.OpeningBufferMinutes);
 
+        engine.BlockEntriesUntilHoldingsChecked();
+
         // Give Market Predictor / Alpaca clients a brief warmup before first cycle.
         await Task.Delay(TimeSpan.FromSeconds(5), stoppingToken);
 
@@ -52,6 +55,7 @@ public sealed class CohortPaperHostedService(
             try
             {
                 latestStatus = await engine.RunCycleAsync(stoppingToken);
+                _ = notes?.Queue(latestStatus, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -68,7 +72,11 @@ public sealed class CohortPaperHostedService(
                     AccountId: options.ExpectedAccountId,
                     BuyingPowerUsd: 0m,
                     Sleeves: latestStatus?.Sleeves ?? [],
-                    Summary: $"Last cycle error: {ex.Message}");
+                    Summary: $"Last cycle error: {ex.Message}")
+                {
+                    LastCompletedCheckUtc = latestStatus?.LastCompletedCheckUtc,
+                    Problems = latestStatus?.Problems ?? []
+                };
             }
 
             await Task.Delay(TimeSpan.FromSeconds(options.PollIntervalSeconds), stoppingToken);

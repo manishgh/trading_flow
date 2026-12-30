@@ -212,7 +212,7 @@ public sealed class AfterCloseStrategyScreenTests
             var clock = new FakeTimeProvider(CaptureStart);
             using var service = CreateScreenService(store, clock);
             var created = await service.RunAfterCloseAsync();
-            Assert.Equal("partial", created.Status);
+            Assert.Equal("succeeded", created.Status);
             var retained = Assert.IsType<SealedAfterCloseScreen>(await store.LoadForSessionAsync(target));
             Assert.Equal(created.RunId, retained.RunId);
             Assert.Equal(created.EvidenceHash, retained.EvidenceHash);
@@ -359,7 +359,7 @@ public sealed class AfterCloseStrategyScreenTests
                 new Dictionary<string, string>(StringComparer.Ordinal))));
 
         var result = await mixed.RunAfterCloseAsync();
-        Assert.Equal("partial", result.Status);
+        Assert.Equal("succeeded", result.Status);
         var longProfile = result.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long");
         Assert.True(longProfile.IsUsable);
         Assert.Equal(2, longProfile.FinvizPreFilterCount);
@@ -395,7 +395,7 @@ public sealed class AfterCloseStrategyScreenTests
             alpaca: (_, source, _, _) => Task.FromResult(Sip(clock,
                 SessionBars("AAPL", source, 260).Select(bar => bar with { Volume = 1m }).ToArray())));
         var valid = await complete.RunAfterCloseAsync();
-        Assert.Equal("partial", valid.Status);
+        Assert.Equal("succeeded", valid.Status);
         Assert.True(valid.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsVerifiedEmpty);
 
         var review = await complete.LoadAsync(CaptureStart, true);
@@ -444,7 +444,7 @@ public sealed class AfterCloseStrategyScreenTests
         var review = await service.LoadAsync(CaptureStart, true);
         Assert.Null(review.RefusalReason);
         Assert.Null(review.GetProfileRefusal(pure));
-        Assert.Equal("partial", result.Status); // Decided by strategy profiles: only highbeta's RS withholding is partial.
+        Assert.Equal("succeeded", result.Status);
         Assert.DoesNotContain(result.AllVerifiedTickers(), ticker => ticker != "AAPL");
         // Every configured strategy binding resolves to its own strategy profile, never to a watchlist.
         foreach (var owner in result.Profiles.Where(profile => !profile.IsWatchlist))
@@ -454,6 +454,69 @@ public sealed class AfterCloseStrategyScreenTests
                 Assert.True(result.TryGetProfileForStrategy(id, version, out var found));
                 Assert.Same(owner, found);
             }
+    }
+
+    // One stock without a closing price is left out of a watchlist and named; more than 5% of the stocks fail the list,
+    // and a strategy's list still needs every stock.
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public async Task Capture_WatchlistLeavesOutAStockWithoutAClosingPrice(int withoutClose, bool usable)
+    {
+        var clock = new FakeTimeProvider(CaptureStart);
+        string[] tickers = ["AAPL", "MSFT", "NVDA", "VRNS"];
+        var store = new InMemoryAfterCloseStore();
+        using var service = CreateScreenService(store, clock, finviz: (query, _) => Task.FromResult(Finviz(query, clock, tickers)),
+            alpaca: (_, source, _, _) => Task.FromResult(new AfterCloseStrategyScreenService.AlpacaScreenInput(
+                tickers.Select((ticker, index) => (ticker, HasClose: index < tickers.Length - withoutClose)).ToDictionary(item => item.ticker,
+                    item => (IReadOnlyList<OhlcvBar>)SessionBars(item.ticker, source, 260).SkipLast(item.HasClose ? 0 : 1).ToArray(), StringComparer.Ordinal),
+                [new AfterCloseProviderPage("raw-archive:sip-fixture", Hash('b'), clock.GetUtcNow(), clock.GetUtcNow(), 200)],
+                new Dictionary<string, string>(StringComparer.Ordinal))));
+
+        var result = await service.RunAfterCloseAsync();
+
+        var pure = result.Profiles.Single(profile => profile.ProfileId == "minervini-stage2-pure");
+        Assert.Equal(usable, pure.IsUsable);
+        if (usable)
+            Assert.StartsWith("Alpaca SIP raw daily bars for VRNS do not include the 2026-12-14 New York close", pure.LeftOut);
+        if (usable)
+            Assert.Equal(["AAPL", "MSFT", "NVDA"], pure.VerifiedMembers.Select(member => member.Ticker).Order());
+        else
+            Assert.Contains("More than 1 of 4 stocks", pure.FailureReason);
+        Assert.False(result.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsUsable);
+        Assert.Null(result.GetEvidenceRejection());
+        if (usable)
+            Assert.NotNull((result with { Profiles = result.Profiles.Select(profile => profile with { LeftOut = null }).ToArray() }).GetEvidenceRejection());
+    }
+
+    // On 29 December 2026 one new stock without a 50-day average emptied all four watchlists. It is left out and named; a strategy's list still needs every stock.
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(2, false)]
+    public async Task Capture_WatchlistLeavesOutAStockFinvizHasNoValueFor(int incomplete, bool usable)
+    {
+        var clock = new FakeTimeProvider(CaptureStart);
+        string[] tickers = ["AAPL", "MSFT", "MICC", "ANT"];
+        using var service = CreateScreenService(new InMemoryAfterCloseStore(), clock, finviz: (query, _) =>
+        {
+            var snapshot = Finviz(query, clock, tickers);
+            return Task.FromResult(snapshot with { Rows = snapshot.Rows.Select(row => Array.IndexOf(tickers, row.Ticker) is var index && index is >= 2 && index < 2 + incomplete ? row with { Sma50Pct = null } : row).ToArray() });
+        }, alpaca: (_, source, _, _) => Task.FromResult(new AfterCloseStrategyScreenService.AlpacaScreenInput(
+            tickers.ToDictionary(ticker => ticker, ticker => (IReadOnlyList<OhlcvBar>)SessionBars(ticker, source, 260).ToArray(), StringComparer.Ordinal),
+            [new AfterCloseProviderPage("raw-archive:sip-fixture", Hash('b'), clock.GetUtcNow(), clock.GetUtcNow(), 200)], new Dictionary<string, string>(StringComparer.Ordinal))));
+
+        var result = await service.RunAfterCloseAsync();
+
+        var pure = result.Profiles.Single(profile => profile.ProfileId == "minervini-stage2-pure");
+        Assert.Equal(usable, pure.IsUsable);
+        if (usable)
+        {
+            Assert.Equal("Finviz has no complete values for MICC.", pure.LeftOut);
+            Assert.DoesNotContain(pure.VerifiedMembers, member => member.Ticker == "MICC");
+            Assert.NotEmpty(pure.VerifiedMembers);
+        }
+        else Assert.Contains("MICC", pure.FailureReason);
+        Assert.Null(result.GetEvidenceRejection());
     }
 
     [Fact]
@@ -540,7 +603,7 @@ public sealed class AfterCloseStrategyScreenTests
 
     [Fact]
     // Failed attempts cannot poison later capture. Concurrent clicks share the settled evidence and permanent RS withholding does not cause reruns.
-    public async Task Capture_RechecksUnderLockAndReusesPartialWithPermanentRsWithholding()
+    public async Task Capture_RechecksUnderLockAndLeavesOutThePausedScreen()
     {
         var clock = new FakeTimeProvider(CaptureStart.AddSeconds(-1));
         var store = new InMemoryAfterCloseStore();
@@ -573,9 +636,12 @@ public sealed class AfterCloseStrategyScreenTests
         release.TrySetResult();
         var verified = await first;
         Assert.Equal(verified.RunId, (await second).RunId);
-        Assert.Equal("partial", verified.Status);
-        Assert.Contains("exact relative-strength", verified.Profiles.Single(profile => profile.ProfileId == "highbeta-stage2-leaders").FailureReason);
+        Assert.Equal("succeeded", verified.Status);
+        Assert.DoesNotContain(verified.Profiles, profile => profile.ProfileId == "highbeta-stage2-leaders"); // Paused: its strength rule cannot be calculated yet.
         Assert.True(verified.Profiles.Single(profile => profile.ProfileId == "largecap-squeeze-long").IsUsable);
+        var review = await service.LoadAsync(clock.GetUtcNow(), nextSessionForReview: true);
+        Assert.False(review.TryGetProfile(new StrategyArtifactIdentity("technical.minervini-vcp", "1.0.0", Hash('a')), out _, out var pausedReason));
+        Assert.Contains("highbeta-stage2-leaders is paused. Relative strength", pausedReason);
 
         clock.SetUtcNow(CaptureStart.AddHours(1));
         Assert.False(await hosted.TryRunIfDueAsync(default));
@@ -693,14 +759,14 @@ public sealed class AfterCloseStrategyScreenTests
 
     // Profiles that shortlisted a defective symbol must be withheld and the screen fails, because strategy profiles alone
     // decide its status. Only watchlists whose Finviz pre-filter selected nobody (the fixture row has no fundamentals)
-    // may stay usable, and then empty.
+    // may stay usable, and then empty, or a watchlist that names the stock it left out.
     private static void AssertEveryShortlistedProfileWithheld(SealedAfterCloseScreen result)
     {
         Assert.Equal("failed", result.Status);
         Assert.False(result.IsUsable);
         Assert.Contains(result.Profiles, profile => profile.FinvizPreFilterCount > 0);
-        Assert.All(result.Profiles.Where(profile => profile.FinvizPreFilterCount > 0), profile => Assert.False(profile.IsUsable));
-        Assert.All(result.Profiles.Where(profile => profile.IsUsable), profile => Assert.True(profile.IsVerifiedEmpty));
+        Assert.All(result.Profiles.Where(profile => profile.FinvizPreFilterCount > 0 && profile.LeftOut is null), profile => Assert.False(profile.IsUsable));
+        Assert.All(result.Profiles.Where(profile => profile.IsUsable && profile.LeftOut is null), profile => Assert.True(profile.IsVerifiedEmpty));
     }
 
     // A stable fake digest is sufficient for in-memory provider fixtures and exact-identity mismatch tests.

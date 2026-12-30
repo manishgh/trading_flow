@@ -225,10 +225,7 @@
         cells[7].textContent = signedPercent(trade.unrealizedPlPct);
         cells[7].className = `num ${signedClass(trade.unrealizedPl)}`;
         const cohortSleeve = lookupCohortSleeve(trade.ticker);
-        const sourceTag = cells[1].querySelector('[data-trade-source]');
-        if (sourceTag && cohortSleeve) {
-            sourceTag.textContent = 'ML Cohort';
-        }
+        if (cohortSleeve) sourceTag.textContent = 'ML Cohort';
         if (trade.strategyName) {
             cells[8].textContent = trade.strategyName;
         } else if (cohortSleeve) {

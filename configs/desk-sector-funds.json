@@ -1,0 +1,19 @@
+{
+  "industries": {
+    "Semiconductors": { "symbol": "SMH", "name": "chip fund" },
+    "Semiconductor Equipment & Materials": { "symbol": "SMH", "name": "chip fund" }
+  },
+  "sectors": {
+    "Basic Materials": { "symbol": "XLB", "name": "materials fund" },
+    "Communication Services": { "symbol": "XLC", "name": "communication fund" },
+    "Consumer Cyclical": { "symbol": "XLY", "name": "consumer goods and retail fund" },
+    "Consumer Defensive": { "symbol": "XLP", "name": "everyday goods fund" },
+    "Energy": { "symbol": "XLE", "name": "energy fund" },
+    "Financial": { "symbol": "XLF", "name": "financial fund" },
+    "Healthcare": { "symbol": "XLV", "name": "health care fund" },
+    "Industrials": { "symbol": "XLI", "name": "industrial fund" },
+    "Real Estate": { "symbol": "XLRE", "name": "real estate fund" },
+    "Technology": { "symbol": "XLK", "name": "technology fund" },
+    "Utilities": { "symbol": "XLU", "name": "utilities fund" }
+  }
+}

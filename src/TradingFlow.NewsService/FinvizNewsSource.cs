@@ -7,7 +7,7 @@ namespace TradingFlow.NewsService;
 /// Reads Finviz's two current news lists, one for the market and one for stocks. Finviz offers no history, so news that
 /// left a list while nobody read it cannot be recovered and shows as a hole in the coverage.
 /// </summary>
-public sealed class FinvizNewsSource(HttpClient httpClient, string? key, TimeProvider clock) : INewsSource
+public sealed class FinvizNewsSource(HttpClient httpClient, string? key, TimeProvider clock, bool isOnlyReader = false) : INewsSource
 {
     private const int MarketView = 1;
     private const int StocksView = 3;
@@ -15,8 +15,8 @@ public sealed class FinvizNewsSource(HttpClient httpClient, string? key, TimePro
 
     public string Name => "finviz";
 
-    // Slower than the site, which reads the same lists every minute until it is switched to this service.
-    public TimeSpan Interval => TimeSpan.FromMinutes(2);
+    // Slower while the site still reads the same lists every minute.
+    public TimeSpan Interval => TimeSpan.FromMinutes(isOnlyReader ? 1 : 2);
 
     public string? MissingSetting => !String.IsNullOrWhiteSpace(key) ? null : "FINVIZ_API_KEY";
 

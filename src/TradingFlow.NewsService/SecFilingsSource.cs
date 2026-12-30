@@ -1,5 +1,4 @@
 using System.Net;
-using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using TradingFlow.Domain.Market;
@@ -10,13 +9,11 @@ namespace TradingFlow.NewsService;
 /// Reads the SEC's list of newest filings, one request per form type, for every company with a US ticker. The list
 /// reaches back a few business days, so a short downtime can be refilled by reading further pages.
 /// </summary>
-public sealed partial class SecFilingsSource(HttpClient httpClient, Func<string?> readContact, TimeProvider clock) : INewsSource
+public sealed partial class SecFilingsSource(SecCompanies sec, TimeProvider clock) : INewsSource
 {
-    internal const string CompanyListUrl = "https://www.sec.gov/files/company_tickers.json";
     private const int PageSize = 100;
     private const int MaximumPages = 10;
     private static readonly XNamespace Atom = "http://www.w3.org/2005/Atom";
-    private static readonly TimeSpan CompanyListLifetime = TimeSpan.FromHours(24);
     private static readonly TimeSpan PauseBetweenRequests = TimeSpan.FromMilliseconds(150);
     private static readonly TimeSpan EveningRelease = TimeSpan.FromHours(6);
     private static readonly TimeSpan EveningReleaseTakesUpTo = TimeSpan.FromHours(1);
@@ -29,9 +26,6 @@ public sealed partial class SecFilingsSource(HttpClient httpClient, Func<string?
     // Companies file these every business day, so an empty list for one of them is an SEC fault and not a quiet day.
     private static readonly string[] DailyForms = ["8-K", "6-K"];
 
-    private IReadOnlyDictionary<long, string> tickers = new Dictionary<long, string>();
-    private DateTimeOffset tickersExpireAtUtc;
-
     /// <summary>One company's line on a filing: a stake report has one for the owner and one for the company owned.</summary>
     private sealed record FilingLine(string Id, string Form, string Company, long CompanyNumber, string Role,
         string? Link, string? Details, DateTimeOffset AcceptedAtUtc, DateTimeOffset ReceivedAtUtc);
@@ -43,18 +37,18 @@ public sealed partial class SecFilingsSource(HttpClient httpClient, Func<string?
 
     public TimeSpan Interval => TimeSpan.FromMinutes(1);
 
-    public string? MissingSetting => String.IsNullOrWhiteSpace(readContact()) ? "SEC_USER_AGENT" : null;
+    public string? MissingSetting => sec.HasContact ? null : "SEC_USER_AGENT";
 
     /// <summary>Reads each form back to the last covered moment and joins the lines of the same filing.</summary>
     public async Task<SourceRead> ReadAsync(DateTimeOffset? coveredUntilUtc, CancellationToken cancellationToken)
     {
         var until = clock.GetUtcNow();
         var from = ReadFrom(coveredUntilUtc, until);
-        await RefreshTickersAsync(cancellationToken);
+        var tickers = await sec.ReadTickersAsync(cancellationToken);
         var forms = new List<FormRead>();
         foreach (var form in Forms) forms.Add(await ReadFormAsync(form, from, cancellationToken));
         var articles = forms.SelectMany(form => form.Lines).GroupBy(line => line.Id, StringComparer.Ordinal)
-            .Select(ToArticle).OfType<ReceivedArticle>().ToArray();
+            .Select(filing => ToArticle(filing, tickers)).OfType<ReceivedArticle>().ToArray();
         var skipped = forms.Sum(form => form.Skipped);
         return ReachedBackTo(forms) is { } reached
             ? new(articles, reached, until, skipped, ListsStocksInParts: true)
@@ -82,7 +76,7 @@ public sealed partial class SecFilingsSource(HttpClient httpClient, Func<string?
             await Task.Delay(PauseBetweenRequests, clock, cancellationToken);
             var url = $"https://www.sec.gov/cgi-bin/browse-edgar?action=getcurrent&owner=include&count={PageSize}&output=atom" +
                 $"&start={page * PageSize}&type={Uri.EscapeDataString(form)}";
-            var entries = ParseLines(await GetTextAsync(url, cancellationToken), clock.GetUtcNow());
+            var entries = ParseLines(await sec.GetTextAsync(url, cancellationToken), clock.GetUtcNow());
             lines.AddRange(entries.OfType<FilingLine>());
             skipped += entries.Count(line => line is null);
             if (entries.Length == 0 && (page > 0 || DailyForms.Contains(form))) break;
@@ -105,7 +99,7 @@ public sealed partial class SecFilingsSource(HttpClient httpClient, Func<string?
     }
 
     // Builds one article per filing, received when its last line arrived; a filing where no company has a ticker, such as a loan trust's, is left out.
-    private ReceivedArticle? ToArticle(IGrouping<string, FilingLine> filing)
+    private static ReceivedArticle? ToArticle(IGrouping<string, FilingLine> filing, IReadOnlyDictionary<long, string> tickers)
     {
         var lines = filing.DistinctBy(line => (line.CompanyNumber, line.Role))
             .OrderBy(line => line.Role == "Subject" ? 0 : 1).ThenBy(line => line.CompanyNumber).ToArray();
@@ -133,38 +127,6 @@ public sealed partial class SecFilingsSource(HttpClient httpClient, Func<string?
                 DateTimeOffset.Parse(entry.Element(Atom + "updated")!.Value, System.Globalization.CultureInfo.InvariantCulture).ToUniversalTime(),
                 receivedAtUtc);
         }).ToArray();
-    }
-
-    // Loads which company number has which ticker once a day; an older list keeps working when a refresh fails.
-    private async Task RefreshTickersAsync(CancellationToken cancellationToken)
-    {
-        if (tickersExpireAtUtc > clock.GetUtcNow()) return;
-        try
-        {
-            tickers = ParseTickers(await GetTextAsync(CompanyListUrl, cancellationToken));
-            tickersExpireAtUtc = clock.GetUtcNow() + CompanyListLifetime;
-        }
-        catch (Exception) when (tickers.Count > 0 && !cancellationToken.IsCancellationRequested) { }
-    }
-
-    // A company can have several share classes; the SEC lists its main one first.
-    internal static IReadOnlyDictionary<long, string> ParseTickers(string json)
-    {
-        using var document = JsonDocument.Parse(json);
-        var result = new Dictionary<long, string>();
-        foreach (var company in document.RootElement.EnumerateObject())
-            result.TryAdd(company.Value.GetProperty("cik_str").GetInt64(), company.Value.GetProperty("ticker").GetString()!.ToUpperInvariant());
-        return result.Count > 0 ? result : throw new InvalidDataException("The SEC's company list was empty.");
-    }
-
-    // Sends the contact the SEC requires with every request.
-    private async Task<string> GetTextAsync(string url, CancellationToken cancellationToken)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        request.Headers.TryAddWithoutValidation("User-Agent", readContact()?.Trim());
-        using var response = await httpClient.SendAsync(request, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        return await response.Content.ReadAsStringAsync(cancellationToken);
     }
 
     // Turns the SEC's formatted summary, which names the reported items, into one line of text.

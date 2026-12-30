@@ -49,6 +49,8 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 // Azure Monitor, Logstash, and Elastic. The ASP.NET Windows default includes
 // Event Log, which requires machine-level privileges and must not be able to
 // crash a background service merely because it cannot write an event.
+if (Environment.GetEnvironmentVariable("TRADINGFLOW_LOG_DIRECTORY") is { Length: > 0 } logDirectory)
+    Console.SetOut(new DailyLogFile(logDirectory, TimeProvider.System));
 builder.Logging.ClearProviders();
 builder.Logging.AddJsonConsole(options =>
 {
@@ -60,6 +62,9 @@ builder.Logging.AddJsonConsole(options =>
 // each SQL command it runs at Information: on 5 Nov 2026 that was 136 MB of a 141 MB log in 18 minutes
 // (about 74,000 lines). Failed commands are logged at Error and still appear.
 builder.Logging.AddFilter("Microsoft.EntityFrameworkCore.Database.Command", LogLevel.Warning);
+// Four lines per outgoing web request and several per page request filled 3.1 GB by 29 Dec 2026; only their warnings are kept.
+builder.Logging.AddFilter("System.Net.Http.HttpClient", LogLevel.Warning);
+builder.Logging.AddFilter("Microsoft.AspNetCore", LogLevel.Warning);
 // SignalR writes invocation arguments (including one-use Desk quote capabilities) only at Debug; never log below Information.
 builder.Logging.AddFilter("Microsoft.AspNetCore.SignalR", LogLevel.Information);
 builder.Logging.AddFilter("Microsoft.AspNetCore.Http.Connections", LogLevel.Information);
@@ -279,7 +284,7 @@ builder.Services.AddSingleton(new PaperJobServiceOptions(
             ?? Environment.GetEnvironmentVariable("TRADINGFLOW_PAPER_RECOVERY_READY_TIMEOUT_S"),
         (int)PaperJobServiceOptions.Default.RecoveryReadinessTimeout.TotalSeconds))));
 builder.Services.AddSingleton<IPaperJobRecoveryService, PaperJobRecoveryService>();
-// FRED's latest VIX closes for paper trading and the Desk (strategies with VIX sizing); one cached reader per host.
+// The latest VIX closes for paper trading and the Desk (strategies with VIX sizing), from FRED and for days it does not have yet from Cboe; one cached reader per host.
 builder.Services.AddHttpClient(FredVixCloseSource.HttpClientName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(20);
@@ -291,12 +296,14 @@ builder.Services.AddHttpClient(FredVixCloseSource.HttpClientName, client =>
 builder.Services.AddSingleton<IVixCloseSource>(serviceProvider =>
 {
     var clients = serviceProvider.GetRequiredService<IHttpClientFactory>();
-    return new FredVixCloseSource(
+    var clock = serviceProvider.GetRequiredService<TimeProvider>();
+    var fred = new FredVixCloseSource(
         () => clients.CreateClient(FredVixCloseSource.HttpClientName),
-        serviceProvider.GetRequiredService<TimeProvider>(),
+        clock,
         serviceProvider.GetRequiredService<ILogger<FredVixCloseSource>>(),
         // Windows .NET TLS to FRED can hang past its timeout; Windows' curl.exe answers in about half a second.
         preferSystemCurl: OperatingSystem.IsWindows());
+    return new VixCloseSourceWithCboe(fred, () => clients.CreateClient(FredVixCloseSource.HttpClientName), clock, serviceProvider.GetRequiredService<ILogger<VixCloseSourceWithCboe>>());
 });
 // Read-only Alpaca paid OPRA options sentiment context for Desk display.
 builder.Services.AddHttpClient(TradingFlow.Alpaca.AlpacaOptionsSnapshotClient.HttpClientName, client =>
@@ -333,8 +340,8 @@ builder.Services.AddSingleton<SqliteNewsFeedRepository>();
 builder.Services.AddSingleton<INewsFeedRepository>(serviceProvider =>
     serviceProvider.GetRequiredService<SqliteNewsFeedRepository>());
 builder.Services.AddSingleton<TradingFlow.Domain.Wishlists.IWishlistRepository, SqliteWishlistRepository>();
-builder.Services.AddSingleton<ArticleTextFetcher>();
-builder.Services.AddSingleton<TradingFlow.Web.Services.NewsSentimentAnalyzer>();
+builder.Services.AddSingleton<TradingFlow.Alpaca.ArticleTextFetcher>();
+builder.Services.AddSingleton<TradingFlow.Alpaca.NewsSentimentAnalyzer>();
 builder.Services.AddHttpClient<OfficialMarketNewsProvider>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(20);
@@ -345,6 +352,7 @@ builder.Services.AddHttpClient<OfficialMarketNewsProvider>(client =>
     AutomaticDecompression = System.Net.DecompressionMethods.All
 });
 builder.Services.AddSingleton<NewsFeedService>();
+builder.Services.AddSingleton<HeadlineEarnings>();
 builder.Services.AddScoped<NewsQueryService>();
 builder.Services.AddSingleton<CompanyNewsAssessmentPreviewService>();
 builder.Services.AddSingleton<NewsStockSourceService>();
@@ -378,7 +386,13 @@ builder.Services.AddSingleton<TradingFlow.Web.Services.Charts.ChartSeriesService
 builder.Services.AddSingleton<TradingFlow.Web.Services.Charts.IChartSeriesReader>(services =>
     services.GetRequiredService<TradingFlow.Web.Services.Charts.ChartSeriesService>());
 builder.Services.AddSingleton<ResearchScreenSources>();
+builder.Services.AddSingleton(sp => TradingFlow.Web.Services.Desk.DeskGroupList.Load(
+    sp.GetRequiredService<ProjectPaths>().ResolveRepositoryPath(TradingFlow.Web.Services.Desk.DeskGroupList.RelativePath)));
+builder.Services.AddSingleton(sp => TradingFlow.Web.Services.Desk.SectorFundList.Load(
+    sp.GetRequiredService<ProjectPaths>().ResolveRepositoryPath(TradingFlow.Web.Services.Desk.SectorFundList.RelativePath)));
 builder.Services.AddSingleton<TradingFlow.Web.Services.Desk.DeskSources>();
+builder.Services.AddSingleton<TradingFlow.Web.Services.Desk.DeskStockOrder>();
+builder.Services.AddStockListSenders(builder.Configuration);
 builder.Services.AddSingleton<TradingFlow.Web.Services.Desk.IDeskAccountReader, TradingFlow.Web.Services.Desk.DeskAccountReader>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.Desk.DeskReadService>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.Desk.DeskQuoteViews>();
@@ -408,6 +422,7 @@ builder.Services.AddSingleton(serviceProvider => new FinvizClient(
     serviceProvider.GetRequiredService<IRawArchiveWriter>()));
 builder.Services.AddSingleton<FinvizSectorDirectory>();
 builder.Services.AddSingleton<EarningsMonitor>();
+builder.Services.AddSingleton<TradingFlow.Domain.Earnings.IUpcomingEarningsDates>(services => services.GetRequiredService<EarningsMonitor>());
 static string? FirstNonBlank(params string?[] candidates) =>
     candidates.FirstOrDefault(value => !String.IsNullOrWhiteSpace(value));
 
@@ -462,9 +477,14 @@ builder.Services.AddSingleton(serviceProvider =>
         serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperOptions>().StateDirectory));
 builder.Services.AddSingleton<TradingFlow.Domain.Execution.IIsolatedSleeveSymbolLedger>(serviceProvider =>
     new TradingFlow.Web.Services.CohortPaper.CohortPaperIsolatedSleeveLedger(
-        serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperStateStore>()));
+        serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperStateStore>(),
+        serviceProvider.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperOptions>()));
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortPaperBroker, TradingFlow.Web.Services.CohortPaper.AlpacaCohortPaperBroker>();
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortSignalSource, TradingFlow.Web.Services.CohortPaper.MarketPredictorCohortSignalSource>();
+builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.ICohortEntryLossCheck, TradingFlow.Web.Services.CohortPaper.CohortEntryLossCheck>();
+builder.Services.AddSingleton(services => new TradingFlow.Web.Services.CohortPaper.CohortDecisionLog(
+    Path.Combine(services.GetRequiredService<TradingFlow.Web.Services.CohortPaper.CohortPaperOptions>().StateDirectory, "decisions"),
+    services.GetRequiredService<ILogger<TradingFlow.Web.Services.CohortPaper.CohortDecisionLog>>()));
 builder.Services.AddSingleton<TradingFlow.Web.Services.CohortPaper.CohortPaperExecutionEngine>();
 builder.Services.AddCohortPaperHosting();
 // Desk picker: generic built-in Finviz presets stay hidden unless Desk:ShowBuiltInFinvizSignals is true.
@@ -779,7 +799,8 @@ builder.Services.AddTradingFlowRuntimeHostedServices(new RuntimeHostedServiceOpt
     EnableEarningsMonitor: !String.IsNullOrWhiteSpace(finvizApiKey),
     EnableMarketFeeds: marketFeedsEnabled,
     EnableStrategyAssessments: !uiTestMode,
-    MutationPause: runtimePaused));
+    MutationPause: runtimePaused,
+    ReceiveNewsFromService: builder.Configuration.GetValue<bool>("NewsService:Receive")));
 builder.Services.AddSingleton<TradingFlow.Engine.Universe.IAfterCloseScreenStore>(
     new TradingFlow.Data.ScreenCaptures.SqliteAfterCloseScreenStore(dbPath));
 builder.Services.AddSingleton<TradingFlow.Web.Services.ScreenCaptures.AfterCloseStrategyScreenService>();
@@ -788,8 +809,10 @@ builder.Services.AddSingleton<TradingFlow.Engine.Universe.IAfterCloseScreenVerif
 builder.Services.AddSingleton<PaperScreenReviewService>();
 builder.Services.AddSingleton<TradingFlow.Application.Candidates.IPaperScreenReviewProvider>(services =>
     services.GetRequiredService<PaperScreenReviewService>());
-builder.Services.AddFinvizScreenCapture(new TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions(
-    finvizCaptureRequested, marketFeedsEnabled, !String.IsNullOrWhiteSpace(finvizApiKey), uiTestMode));
+var screenCapture = new TradingFlow.Web.Services.ScreenCaptures.FinvizScreenCaptureOptions(
+    finvizCaptureRequested, marketFeedsEnabled, !String.IsNullOrWhiteSpace(finvizApiKey), uiTestMode);
+builder.Services.AddFinvizScreenCapture(screenCapture);
+builder.Services.AddStrategySignals(dbPath, screenCapture.Enabled);
 // Sealed daily options readings (vix-and-options-plan.md step 4): off unless the host asks for them.
 builder.Services.AddOptionsDailyCollection(new OptionsDailyCollectionOptions(
     String.Equals(Environment.GetEnvironmentVariable("TRADINGFLOW_ENABLE_OPTIONS_DAILY"), "true", StringComparison.OrdinalIgnoreCase),

@@ -85,7 +85,9 @@ public sealed class BollingerSqueezeRecipeTests
         Assert.Empty(catalog.GetSelectable(TradingFlow.Domain.Strategies.StrategySelectionMode.RunPaperShadow));
         Assert.Empty(catalog.GetSelectable(TradingFlow.Domain.Strategies.StrategySelectionMode.RunLive));
 
-        Assert.DoesNotContain(artifacts, artifact => artifact.Identity.StrategyId == "technical.opening-range-breakout");
+        // The opening-range rules came back on 29 December 2026 for signals only; no run may use them.
+        Assert.All(artifacts.Where(artifact => artifact.Identity.StrategyId == "technical.opening-range-breakout"), artifact => Assert.NotNull(catalog.GetDisabledReason(artifact)));
+        Assert.DoesNotContain(selectable, item => item.Identity.StrategyId == "technical.opening-range-breakout");
     }
 
     // A completed daily snapshot whose Bollinger bands have the given width in percent of the middle band (middle 100).

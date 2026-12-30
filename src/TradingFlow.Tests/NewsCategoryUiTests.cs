@@ -1,3 +1,4 @@
+using TradingFlow.Alpaca;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.RazorPages;
@@ -219,7 +220,7 @@ public sealed class NewsCategoryUiTests
     private static NewsModel Page(INewsFeedRepository records) => new(
         new NewsQueryService(records, Mock.Of<IWishlistRepository>(MockBehavior.Strict),
             Mock.Of<IDeskAccountReader>(MockBehavior.Strict), TimeProvider.System),
-        new NewsStockSourceService(null!), new TradingFlow.Web.Services.NewsSentimentAnalyzer(new TradingFlow.Alpaca.VaderSentimentAnalyzer()))
+        new NewsStockSourceService(null!), null!)
         { PageContext = new PageContext { HttpContext = new DefaultHttpContext() } };
 
     private static string Source(string path) => File.ReadAllText(Path.Combine(TestRepository.FindRoot(), "src", "TradingFlow.Web", path));

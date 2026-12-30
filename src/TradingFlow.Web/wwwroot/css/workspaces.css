@@ -284,6 +284,23 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
 .workspace-app .watch-desk .watch-table .watch-row-trade[data-row-side][data-stale="true"] { border-color: var(--line); color: var(--muted); }
 .workspace-app .watch-desk .watch-table .watch-row-trade[data-row-side][data-stale="true"] b { color: #aa6d19; font-weight: 600; }
 .workspace-app .watch-desk .watch-table .watch-row-trade:hover { background: var(--panel); }
+/* The view before the open: news needs the room of the indicators and the trade buttons, which stay in the chart header. */
+.workspace-app .watch-desk .watch-table[data-view="morning"] .watch-col-trade { display: none; }
+.workspace-app .watch-desk .watch-table[data-view="morning"] .watch-col-stock { width: 13%; }
+.workspace-app .watch-desk .watch-table[data-view="morning"] .watch-col-price { width: 25%; }
+.workspace-app .watch-desk .watch-table[data-view="morning"] .watch-col-trend { width: 46%; }
+.workspace-app .watch-desk .watch-table[data-view="morning"] .watch-col-rvol { width: 16%; }
+.workspace-app .watch-desk .watch-table[data-view="morning"][data-has-strategy="true"] .watch-col-trend { width: 34%; }
+.workspace-app .watch-desk .watch-table[data-view="morning"][data-has-strategy="true"] .watch-col-strategy { width: 13%; }
+.watch-morning-news, .watch-morning-foot { display: block; overflow: hidden; text-overflow: ellipsis; line-height: 17px; }
+.watch-morning-news { font-size: 0.75rem; }
+.watch-morning-foot { font-size: 0.68rem; color: var(--muted); }
+.watch-morning-news[data-tone="muted"] { color: var(--muted); }
+.watch-morning-news[data-tone="good"]::before { content: "▲ "; color: var(--color-gain); }
+.watch-morning-news[data-tone="bad"]::before { content: "▼ "; color: var(--color-loss); }
+.watch-morning-fund { margin-left: 6px; }
+.watch-morning-fund[data-tone="good"] { color: var(--color-gain); }
+.watch-morning-fund[data-tone="bad"] { color: var(--color-loss); }
 /* Narrower than the three-column Desk: each row is two lines, so the indicators stand under the price. */
 @media (max-width: 1439px) {
   .workspace-app .watch-desk .watch-table, .workspace-app .watch-desk .watch-table tbody { display: block; }
@@ -300,6 +317,8 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
   .workspace-app .watch-desk .watch-table td.watch-col-strategy { grid-column: 2; grid-row: 3; }
   .workspace-app .watch-desk .watch-table td.watch-col-rvol { grid-column: 3; grid-row: 3; }
   .workspace-app .watch-desk .watch-table[data-has-strategy="false"] td.watch-col-rvol { grid-column: 2; text-align: left; }
+  .workspace-app .watch-desk .watch-table[data-view="morning"] td.watch-col-trend { grid-column: 2 / span 2; }
+  .workspace-app .watch-desk .watch-table[data-view="morning"] td.watch-col-rvol { grid-column: 3; grid-row: 1; text-align: right; }
 }
 @media (max-width: 719px) {
   .workspace-app .watch-desk .watch-table .watch-row-trade { height: 44px; min-height: 44px; }
@@ -400,7 +419,7 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
   display: none;
 }
 .watch-chart-window .stock-chart[data-compact-desk="true"] .stock-chart-footer {
-  margin: 0; padding: 2px 8px; font-size: 0.65rem;
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 10px; margin: 0; padding: 2px 8px; font-size: 0.65rem;
 }
 .watch-chart-window .stock-chart-stage .stock-chart-readout {
   position: absolute; top: 6px; left: 8px; right: 56px; z-index: 6;
@@ -554,7 +573,7 @@ html body.workspace-app .watch-desk .watch-detail #watch-focus-content {
 }
 .workspace-app .watch-desk .watch-toolbar #watch-search { width: 100%; max-width: 100%; }
 .workspace-app .watch-desk .watch-toolbar .watch-sort-label {
-  flex: 0 0 auto; width: 125px; min-width: 110px;
+  flex: 0 0 auto; width: 185px; min-width: 150px;
 }
 .workspace-app .watch-desk .watch-toolbar #watch-sort { width: 100%; max-width: 100%; }
 .workspace-app .watch-desk .watch-toolbar select,

@@ -94,7 +94,6 @@ test('pending confirmation survives close and refuses a different ticket',async(
     const ticket=page.frameLocator('#OrderPopupFrame');
     await expect(ticket.locator('#OrderWorkflowForm')).not.toHaveAttribute('inert');
     await ticket.locator('[name=limit]').fill('100');
-    await ticket.getByText('Strategy & protection',{exact:true}).click();
     await ticket.locator('[name=stop]').fill('98');await ticket.locator('[name=target]').fill('106');
     await ticket.getByRole('button',{name:'Review order',exact:true}).click();
     await expect(ticket.locator('[data-order-review]')).toBeVisible();
@@ -149,7 +148,6 @@ test('invalid collapsed protection reveals its field before review',async({page}
     const ticket=page.frameLocator('#OrderPopupFrame');
     await expect(ticket.locator('#OrderWorkflowForm')).not.toHaveAttribute('inert');
     await ticket.locator('[name=limit]').fill('100');
-    await ticket.getByText('Strategy & protection',{exact:true}).click();
     await ticket.locator('[name=stop]').fill('-1');
     await ticket.getByText('Strategy & protection',{exact:true}).click();
     await ticket.getByRole('button',{name:'Review order',exact:true}).click();

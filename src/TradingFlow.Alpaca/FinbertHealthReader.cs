@@ -1,9 +1,8 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Serialization;
-using TradingFlow.Alpaca;
 
-namespace TradingFlow.Web.Services;
+namespace TradingFlow.Alpaca;
 
 public sealed record FinbertHealthResult(bool IsReady, string Detail);
 

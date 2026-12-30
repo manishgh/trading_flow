@@ -22,6 +22,17 @@
       "derivedIndicatorProfileVersion": "2.5.0",
       "riskPolicy": "account-risk-budget-v1",
       "executionTimingPolicy": "prior-close-plan-next-open-fill-kept-gap-exits-as-traded-v1"
+    },
+    {
+      "profileId": "opening-range-breakout-next-open-research-v1",
+      "profileVersion": "1.0.0",
+      "parserProfile": "simple-yaml-strict-v2",
+      "standardIndicatorLibrary": "Skender.Stock.Indicators",
+      "standardIndicatorLibraryVersion": "2.7.1",
+      "derivedIndicatorProfile": "TradingFlow.DerivedIndicators",
+      "derivedIndicatorProfileVersion": "2.3.0",
+      "riskPolicy": "account-risk-budget-v1",
+      "executionTimingPolicy": "completed-bar-next-open-market-session-deadline-v1"
     }
   ],
   "strategies": [
@@ -169,6 +180,52 @@
       "research": {
         "horizon": "swing",
         "warmupSessions": 260
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/opening-range-breakout.bt-v3.yaml",
+      "strategyId": "technical.opening-range-breakout",
+      "semanticVersion": "1.2.0",
+      "lifecycle": "research",
+      "enabled": false,
+      "disabledReason": "Signals only: shown on the desk for QQQ and TQQQ. No backtest, paper run or order may use it.",
+      "signalsOnly": true,
+      "admissionProfileId": "opening-range-breakout-next-open-research-v1",
+      "reason": "Approved 29 December 2026: signals on QQQ and TQQQ only, from the unchanged version 1.2.0 that was retired on 21 November 2026. One year of tests on two funds does not prove it.",
+      "research": {
+        "horizon": "intraday",
+        "warmupSessions": 20,
+        "legacyContentSha256": "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4"
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/parabolic-short.bt-v1.yaml",
+      "strategyId": "technical.parabolic-short",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "enabled": false,
+      "disabledReason": "Signals only: paper and live trading refuse a stop order for the next day that sells in parts. Backtests use a copy under its own name.",
+      "signalsOnly": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 30 December 2026: the parabolic short from the user's specification of 29 December 2026, shown as evening signals.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 100
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/calm-breakout.bt-v1.yaml",
+      "strategyId": "technical.calm-breakout",
+      "semanticVersion": "1.0.0",
+      "lifecycle": "research",
+      "enabled": false,
+      "disabledReason": "Signals only: paper and live trading refuse a stop order for the next day that sells in parts. Backtests use a copy under its own name.",
+      "signalsOnly": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 30 December 2026: the calm breakout from the user's specification of 29 December 2026, shown as evening signals.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 100
       }
     }
   ]

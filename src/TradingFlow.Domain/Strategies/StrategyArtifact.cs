@@ -32,7 +32,9 @@ public enum StrategySelectionMode
     RunPaperExperiment = 3,
     RunPaperShadow = 4,
     RunLive = 5,
-    DiagnosticReplay = 6
+    DiagnosticReplay = 6,
+    /// <summary>Only strategies marked "signalsOnly" in the catalogue: they are shown on the desk and refused by every backtest, paper run and order.</summary>
+    SignalsOnly = 7
 }
 
 public sealed record StrategyArtifactIdentity

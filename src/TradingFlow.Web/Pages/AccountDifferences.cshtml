@@ -1,0 +1,29 @@
+@page
+@model TradingFlow.Web.Pages.AccountDifferencesModel
+@{ ViewData["Title"] = "Account differences"; }
+<div class="page-head"><div><span class="eyebrow">Operator check</span><h1>Account differences</h1>
+<p>Where Alpaca's paper account and TradingFlow's own records did not match. New buys wait until both match again, or until you confirm that you checked them. Confirming sends no order and changes no position.</p></div></div>
+@if (Model.Message is not null) { <div class="status-banner" role="status">@Model.Message</div> }
+@if (Model.FoundAtUtc is { } foundAt)
+{
+    <p class="muted">Found @TradingFlow.Web.Services.UiDisplayFormatter.FormatAuditInstant(foundAt)</p>
+    <div class="table-scroll">
+        <table class="grid-table">
+            <caption class="visually-hidden">Differences between the broker account and TradingFlow's records</caption>
+            <thead><tr><th scope="col">Stock or order</th><th scope="col">Difference</th></tr></thead>
+            <tbody>
+                @foreach (var difference in Model.Differences)
+                {
+                    <tr><td>@difference.Key</td><td>@difference.Detail</td></tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <form method="post" class="panel" style="padding: 16px; margin-top: 14px; display: flex; flex-direction: column; gap: 10px; max-width: 720px;">
+        <input type="hidden" asp-for="ReconciliationId" />
+        <label asp-for="Reason">What did you check?</label>
+        <textarea class="input" asp-for="Reason" maxlength="1000" required rows="3"></textarea>
+        <button type="submit" class="btn btn-primary btn-md" style="align-self: flex-start;">Confirm these differences</button>
+    </form>
+}
+else { <p class="empty-state">Nothing to confirm.</p> }

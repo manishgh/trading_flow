@@ -41,6 +41,10 @@ public sealed record ScreenerSyncResult(
     [System.Text.Json.Serialization.JsonIgnore]
     public IReadOnlyList<string> AllSymbols { get; init; } = [];
 
+    /// <summary>The list's rows as Finviz saved them, for example with each stock's sector and industry.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public IReadOnlyList<FinvizScreenerRow> Rows { get; init; } = [];
+
     /// <summary>
     /// Provider values retained for discovery display and audit only. Strategy
     /// admission must calculate RVOL from Alpaca market evidence.
@@ -137,6 +141,7 @@ public sealed class ScreenerSyncService(IDbContextFactory<TradingFlowDbContext> 
             symbols.Where(symbol => !existing.Contains(symbol)).ToArray(), list.ReceivedAtUtc, null, null)
         {
             AllSymbols = details.Select(row => row.Symbol).ToArray(),
+            Rows = list.Rows,
             TotalCount = details.Length,
             SymbolDetails = details.Take(MembershipLimit).ToArray(),
             ProviderTimestampUtc = list.ReceivedAtUtc,

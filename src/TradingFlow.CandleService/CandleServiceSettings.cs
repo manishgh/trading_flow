@@ -48,6 +48,24 @@ public sealed record CandleServiceSettings
 
     public int Port { get; init; } = 10091;
 
+    /// <summary>The pipe programs connect to; only a trial copy beside the installed service uses another name.</summary>
+    public string Pipe { get; init; } = CandlePipe.Name;
+
+    /// <summary>How many calendar days of one-minute candles a newly registered stock gets; the same as TradingFlow's live calculations.</summary>
+    public int HistoryDays { get; init; } = 45;
+
+    /// <summary>The most stocks that are collected minute by minute.</summary>
+    public int MaximumStocks { get; init; } = 1_000;
+
+    /// <summary>
+    /// Whether a reader may get daily candles of days that are sealed for it when it names live scoring as the purpose. Off until the user allows it; it is
+    /// read from the settings file at each request, so allowing it needs no restart.
+    /// </summary>
+    public bool LiveScoringMayReadSealedDays { get; init; }
+
+    /// <summary>Loading history waits while more of the computer's memory than this is in use.</summary>
+    public int PauseAtMemoryPercent { get; init; } = 88;
+
     public string EvidenceRoot => Path.Combine(DataRoot, "research", "evidence");
 
     public string ServiceRoot => Path.Combine(DataRoot, "candle-service");

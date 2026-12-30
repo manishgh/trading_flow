@@ -31,6 +31,12 @@ public interface IEarningsScheduleLookup
     EarningsScheduleCoverage? Coverage { get; }
 
     /// <summary>
+    /// Whether all report dates through this day were read, so that a stock without a date has no report by then. If not, entries are refused, but the dates
+    /// that are there still count for sales before a report.
+    /// </summary>
+    bool IsCompleteThrough(DateOnly reportDate) => true;
+
+    /// <summary>
     /// Returns all known upcoming earnings schedule entries for <paramref name="ticker"/> whose report date falls
     /// in [<paramref name="fromExchangeDate"/>, <paramref name="toExchangeDate"/>] and whose
     /// <see cref="EarningsScheduleEntry.FirstSeenAtUtc"/> is at or before <paramref name="asOfUtc"/>.
@@ -40,6 +46,13 @@ public interface IEarningsScheduleLookup
         DateTimeOffset asOfUtc,
         DateOnly fromExchangeDate,
         DateOnly toExchangeDate);
+}
+
+/// <summary>Says whether the stored earnings dates are complete, because a stock without a stored date looks the same as one whose date was never read.</summary>
+public interface IUpcomingEarningsDates
+{
+    /// <summary>Whether all dates from today through this one were read from the provider not long ago.</summary>
+    bool AreKnownThrough(DateOnly reportDate);
 }
 
 /// <summary>

@@ -89,6 +89,11 @@ window.TradingFlowPredictions = (() => {
     // All four predictions of one stock with their trust notes, or the reason there are none.
     function renderLines(host, ticker) {
         const lines = get(ticker)?.lines ?? (problem() ? [{ title: 'Predictions unavailable', headline: '', detail: problem(), trust: '' }] : []);
+        showLines(host, lines);
+    }
+
+    // Shows titled lines with their notes; also used for the bad-news flags.
+    function showLines(host, lines) {
         replaceWhenChanged(host, lines, () => lines.map(line => {
             const block = element('p', '', 'prediction-line');
             block.append(element('strong', line.headline ? `${line.title}: ${line.headline}` : line.title));
@@ -97,5 +102,5 @@ window.TradingFlowPredictions = (() => {
         }));
     }
 
-    return { load, get, problem, renderBadges, renderLines };
+    return { load, get, problem, renderBadges, renderLines, showLines };
 })();

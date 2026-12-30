@@ -31,14 +31,15 @@
   },
   "candle-service": {
     "symbol": "symbol: today's and older names of the same company can both hold the same history, so \"all\" counts it twice",
-    "security_id": "security_id: belongs to the symbol; an older name of the same company has another one",
+    "security_id": "security_id: belongs to the symbol; an older name of the same company has another one; empty in files the service collected itself",
     "start": "start_utc_us: whole microseconds since 1970, UTC",
-    "end": "end_utc_us: the same; the real exchange close, also on half days",
+    "end": "end_utc_us: the same; for daily candles the real exchange close, also on half days",
     "prices": "open, high, low, close, average_price: dollars, as traded",
     "volume": "volume",
     "trade_count": "trade_count",
     "received": "received_utc_us: the same; when this computer downloaded the candle",
-    "available": "Not stored: add the dataset's known_after_seconds to end_utc_us",
-    "arrival": "arrival: history means downloaded afterwards"
+    "arrival": "arrival: live (shortly after it ended), correction (a later answer changed it), refill or history (downloaded afterwards)",
+    "sequence": "sequence: a corrected candle has several rows with the same symbol and start; the row with the highest received_utc_us is the newest. A daily file also holds corrections of the three days before it, so look in the files of the next three trading days too",
+    "available": "Not stored: add the dataset's known_after_seconds to end_utc_us; for live and correction rows take received_utc_us when that is later"
   }
 }

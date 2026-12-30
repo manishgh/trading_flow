@@ -17,7 +17,9 @@ public sealed record ProfileScreenOutcome(
     string? ProfileHash = null,
     IReadOnlyList<StrategyArtifactIdentity>? StrategyIdentities = null,
     string? MembershipHash = null,
-    bool RetryableFailure = false)
+    bool RetryableFailure = false,
+    // The stocks a watchlist left out because Alpaca's daily prices for them are incomplete, each with its reason.
+    string? LeftOut = null)
 {
     /// <summary>True when this profile completed verification without input or baseline failures.</summary>
     public bool IsUsable => Status == "succeeded" && MembershipHash is not null;
@@ -110,8 +112,17 @@ public sealed record SealedAfterCloseScreen(
             .OrderBy(t => t, StringComparer.Ordinal)
             .ToArray();
 
-    // Includes capture identity, evidence clocks, exact strategy bindings and per-profile membership fingerprints in one seal.
-    public string ComputeEvidenceHash() => EvidenceCanonicalJson.ComputeSha256(new
+    // Seals the capture. Left-out stocks join the seal only when there are any, so screens stored earlier keep their fingerprint.
+    public string ComputeEvidenceHash()
+    {
+        var leftOut = Profiles.Where(profile => profile.LeftOut is not null)
+            .OrderBy(profile => profile.ProfileId, StringComparer.Ordinal).Select(profile => new { profile.ProfileId, profile.LeftOut }).ToArray();
+        var capture = ComputeCaptureHash();
+        return leftOut.Length == 0 ? capture : EvidenceCanonicalJson.ComputeSha256(new { capture, leftOut });
+    }
+
+    // Includes capture identity, evidence clocks, exact strategy bindings and per-profile membership fingerprints.
+    private string ComputeCaptureHash() => EvidenceCanonicalJson.ComputeSha256(new
     {
         RunId, SourceSessionDate, TargetSessionDate, CapturedAtUtc, CompletedAtUtc,
         Status, FailureReason, FinvizArchiveRef, FinvizPayloadSha256, FinvizTotalRows, Breadth, Evidence,
@@ -175,7 +186,7 @@ public sealed record SealedAfterCloseScreen(
             profile.StrategyIdentities.Any(item => item is null) ||
             !profile.StrategyIdentities.Select(item => $"{item.StrategyId}@{item.SemanticVersion}")
                 .ToHashSet(StringComparer.Ordinal).SetEquals(profile.Strategies) ||
-            profile.FinvizPreFilterCount < 0 || profile.FinvizPreFilterCount > totalRows ||
+            profile.LeftOut is not null && !profile.IsWatchlist || profile.FinvizPreFilterCount < 0 || profile.FinvizPreFilterCount > totalRows ||
             profile.FinvizPreFilterCount > 0 && alpacaPageCount == 0 ||
             profile.AlpacaVerifiedCount != profile.VerifiedMembers.Count ||
             profile.AlpacaVerifiedCount > profile.FinvizPreFilterCount ||
@@ -202,6 +213,10 @@ public sealed record VerifiedAfterCloseScreen(
     DateTimeOffset? CaptureStartUtc = null,
     DateTimeOffset? TargetOpenUtc = null)
 {
+    /// <summary>Screens that are switched off for now, each with its reason; no list is made for them.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<StrategyScreeningProfile> PausedProfiles { get; init; } = [];
+
     // Gives the profile's current refusal to both the Paper page and the exact-strategy verifier.
     public string? GetProfileRefusal(ProfileScreenOutcome profile) =>
         RefusalReason ?? (Screen is null ? "No screen was verified for the reviewed session."
@@ -212,8 +227,10 @@ public sealed record VerifiedAfterCloseScreen(
     public bool TryGetProfile(StrategyArtifactIdentity strategy, out ProfileScreenOutcome? profile, out string? refusalReason)
     {
         profile = null;
-        refusalReason = RefusalReason;
-        if (RefusalReason is not null || Screen is null) return false;
+        refusalReason = PausedProfiles.FirstOrDefault(item => item.Strategies.Contains($"{strategy.StrategyId}@{strategy.SemanticVersion}")) is { } paused
+            ? $"The nightly list {paused.ProfileId} is paused. {paused.PausedReason}"
+            : RefusalReason;
+        if (refusalReason is not null || Screen is null) return false;
         if (!Screen.TryGetProfileForStrategy(strategy.StrategyId, strategy.SemanticVersion, out profile) || profile is null)
         {
             refusalReason = $"No approved after-close profile is bound to {strategy.StrategyId}@{strategy.SemanticVersion}.";

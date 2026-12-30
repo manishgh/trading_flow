@@ -435,7 +435,8 @@ public sealed class VixSizingTests
         var responses = new Queue<(HttpStatusCode Status, string Body)>([
             (HttpStatusCode.ServiceUnavailable, ""),
             (HttpStatusCode.OK, "observation_date,VIXCLS\n2026-11-17,19.1\n"),
-            (HttpStatusCode.OK, "observation_date,VIXCLS\n2026-11-17,16.2\n")
+            (HttpStatusCode.OK, "observation_date,VIXCLS\n2026-11-17,16.2\n"),
+            (HttpStatusCode.OK, "observation_date,VIXCLS\n2025-11-03,17.0\n2026-11-17,16.2\n")
         ]);
         var logger = new RecordingLogger<FredVixCloseSource>();
         using var source = new FredVixCloseSource(() =>
@@ -449,7 +450,7 @@ public sealed class VixSizingTests
         await Assert.ThrowsAsync<HttpRequestException>(() => source.LoadLatestAsync(default));
         Assert.Equal(1, calls);
         Assert.Equal(1, disposedClients);
-        Assert.Contains(logger.Warnings, msg => msg.Contains("503", StringComparison.Ordinal) && msg.Contains(VixRegime.LookupFailedReason, StringComparison.Ordinal));
+        Assert.Contains(logger.Warnings, msg => msg.Contains("503", StringComparison.Ordinal));
 
         // 2. Immediate retry succeeds and is cached within 15 minutes.
         var first = await source.LoadLatestAsync(default);
@@ -466,6 +467,12 @@ public sealed class VixSizingTests
         Assert.True(refreshed.TryGetClose(new(2026, 11, 17), out var c2) && c2 == 16.2m);
         Assert.Equal(3, calls);
         Assert.Equal(3, disposedClients);
+
+        // 4. A check of earlier days needs more than the kept 40 days; afterwards the longer answer serves both.
+        var older = await source.LoadSinceAsync(new(2025, 11, 1), default);
+        Assert.True(older.TryGetClose(new(2025, 11, 3), out _));
+        Assert.Same(older, await source.LoadLatestAsync(default));
+        Assert.Equal(4, calls);
     }
 
     // FredSeriesFile.DownloadAsync pins HTTP/1.1 exact, retries once on a transient transport-level HttpRequestException

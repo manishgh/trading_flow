@@ -3,7 +3,7 @@
     'use strict';
     const el = id => document.getElementById('watch-' + id);
     if (!el('source')) return;
-    let page = 0, searchTimer, strategyChoices = [], strategyCheckSignature = '', strategyLoadError = '';
+    let page = 0, listView = crypto.randomUUID(), showAllLists = false, openSource = '', searchTimer, strategyChoices = [], strategyCheckSignature = '', strategyLoadError = '';
     let currentJob = null, currentStocks = new Map(), currentSignature = '', currentSubmitting = false, currentFailure = '';
     const assessmentSubmissions = new Map();
     const desk = document.querySelector(".watch-desk");
@@ -20,7 +20,7 @@
         getGeneration: () => generation, getSnapshot: () => snapshot, getSelected: () => selected,
         patchRow: row => patchRow(row), renderFocus: () => renderFocus(), updateHealth: () => updateHealth()
     });
-    const { dailyTechnical, dailyTechnicalDetail, showSessionVolume, renderDailyCells, renderTrendCell, formatRowDayChange, renderChangeHeader } =
+    const { dailyTechnical, dailyTechnicalDetail, renderDailyCells, renderTrendCell, showMorningView, renderMorningCells, formatRowDayChange, renderChangeHeader } =
         window.createDeskMarketView({ el, getSnapshot: () => snapshot, isConnected: () => connected });
     const { renderStudyPills, renderAtrPill, renderVolatilityPill, toggleDeskHighlight,
         updateFocusInfoTooltip, syncChart, syncChartLiveQuote, clearChartTradePlan, syncChartTradePlan, disposeChart } = window.createDeskChartPanel({
@@ -28,6 +28,7 @@
         selectedStrategyChoice: () => selectedStrategyChoice(), spreadDetail: row => spreadDetail(row)
     });
     const returnKey = 'tradingflow.desk.return';
+    const allLists = 'show-all-lists';
     const incoming = new URLSearchParams(location.search);
     const environment = (incoming.get('env') || 'paper').toLowerCase();
     const strategyKeys = ['strategyId','semanticVersion','contentSha256','runId'];
@@ -59,6 +60,7 @@
                 const limit=key==='page'?10000:10000000;
                 if(Number.isFinite(value[key])&&value[key]>=0&&value[key]<=limit)state[key]=Math.floor(value[key]);
             }
+            if(/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(value.listView))state.listView=value.listView;
             state.newsForAll=value.newsForAll!==false;
             state.evidenceOpen=value.evidenceOpen===true;
             return state;
@@ -69,7 +71,7 @@
     function captureDeskReturn(){
         const choice=selectedStrategyChoice(), table=document.querySelector('.watch-table-scroll');
         const url='/Desk'+(incoming.has('env')?'?env='+encodeURIComponent(environment):'');
-        return {url,operator,environment,source:el('source').value,search:el('search').value,sort:el('sort').value,view,page,selected,newsForAll,
+        return {url,operator,environment,source:el('source').value,search:el('search').value,sort:el('sort').value,view,page,listView,selected,newsForAll,
             strategyId:choice?.strategy.strategyId,semanticVersion:choice?.strategy.semanticVersion,
             contentSha256:choice?.strategy.contentSha256,runId:choice?.candidateRunId,
             preparationKey:el('source').value==='prepared'?reviewKey:undefined,evidenceOpen:el('evidence')?.open,
@@ -123,27 +125,28 @@
         if (!response.ok) { let message; try { message=(await response.json()).message; } catch {} throw new Error(message || 'Unable to complete this request. Sign in again or retry.'); }
         return response.json();
     }
-    // Load normal sources with an explicit optgroup for every item, including any owner-verified prepared list.
+    // Load the short group list with an explicit optgroup for every item. The last entry shows all other lists; a chosen one stays listed.
     async function sources(chosen, strictPrepared = true) {
         catalog = await api('sources');
-        el('source').replaceChildren();el('add-list').replaceChildren();
         const prepared=await readPreparedOption();
+        el('source').replaceChildren();el('add-list').replaceChildren();
         if(prepared) catalog.push(prepared);
-        const groups=[...new Set(catalog.map(x=>x.group||'Overview'))];
+        for(const item of catalog)if(item.key.startsWith('wishlist:'))el('add-list').add(new Option(item.name,item.key.slice(9)));
+        const isShort=!showAllLists&&catalog.some(x=>x.isOnShortList);
+        const shown=isShort?catalog.filter(x=>x.isOnShortList||x.key===chosen||x.key==='prepared'):catalog;
+        const groups=[...new Set(shown.map(x=>x.group||'Overview'))];
         for (const group of groups) {
             const optgroup=document.createElement('optgroup');
             optgroup.label=group;
-            for (const item of catalog.filter(x=>(x.group||'Overview')===group)) {
-                optgroup.append(new Option(item.name,item.key));
-                if(item.key.startsWith('wishlist:'))el('add-list').add(new Option(item.name,item.key.slice(9)));
-            }
+            for (const item of shown.filter(x=>(x.group||'Overview')===group)) optgroup.append(new Option(item.name,item.key));
             el('source').append(optgroup);
         }
+        if(isShort)el('source').add(new Option('Show all lists…',allLists));
         if(chosen==='prepared'&&!prepared&&strictPrepared){
             el('source').selectedIndex=-1;
             throw new Error('This preparation review could not be read. Retry or choose another source.');
         }
-        el('source').value=catalog.some(x=>x.key===chosen)?chosen:'all';
+        el('source').value=shown.some(x=>x.key===chosen)?chosen:isShort?shown[0].key:'all';
     }
     // A review key from the address is only a lookup token; the server verifies its owner.
     async function readPreparedOption(){
@@ -217,6 +220,8 @@
     }
     // Reconnect observations with the selected exact strategy; old rows are cleared before a new response arrives.
     function connect(restore = null, readOnlyReturn = !!restore) {
+        // Every request already carries the typed search, so a search still waiting must not reset the page afterwards.
+        clearTimeout(searchTimer);
         restoredView=readOnlyReturn;
         if(!restoredView&&currentJob&&['queued','running'].includes(currentJob.status))cancelAssessment(currentJob.jobId).catch(()=>{});
         currentJob=null;currentStocks=new Map();currentSignature='';currentSubmitting=false;currentFailure='';el('strategy-refresh').disabled=false;
@@ -224,14 +229,17 @@
         clearChartTradePlan();
         syncChart(null);
         el('focus-content').hidden=true;if(el('focus-info'))el('focus-info').hidden=true;if(el('focus-trade'))el('focus-trade').hidden=true;if(el('focus-controls'))el('focus-controls').hidden=true;if(el('inspector-body'))el('inspector-body').hidden=true;if(el('inspector-empty'))el('inspector-empty').hidden=false;text('symbol','Choose a stock');text('name','Select a row to inspect its news, technicals and holding.');
-        el('list-status').hidden=true;el('retry').hidden=true;text('connection','Connecting · live quotes');el('warning').hidden=true;renderMacroPosture(null);el('empty').hidden=false;el('empty').querySelector('strong').textContent='Loading stocks…';
+        el('list-status').hidden=true;el('retry').hidden=true;text('connection','Connecting · live quotes');el('warning').hidden=true;renderStatusLine('macro-posture',null);renderStatusLine('automatic-buyer',null);el('empty').hidden=false;el('empty').querySelector('strong').textContent='Loading stocks…';
         text('count','— stocks');el('news-list').replaceChildren();
+        openSource=el('source').value;
+        const isMorning=el('sort').value==='morning';
+        showMorningView(isMorning);el('morning').setAttribute('aria-pressed',String(isMorning));renderStatusLine('morning-status',null);
         const source=catalog.find(x=>x.key===el('source').value);text('title',source?.name||'All followed stocks');text('description',source?.description||'');
         const url=new URL(location.href);
         url.searchParams.set('source',el('source').value);
         strategyQuery(url.searchParams);
         history.replaceState({...history.state,deskObserved:!pendingOrder,deskOperator:operator},'',url);
-        const streamQuery = strategyQuery(new URLSearchParams({source:el('source').value,page:String(page),search:el('search').value}));
+        const streamQuery = strategyQuery(new URLSearchParams({source:el('source').value,page:String(page),search:el('search').value,sort:el('sort').value,view:listView}));
         if(el('source').value==='prepared'&&reviewKey)streamQuery.set('preparationKey',reviewKey);
         const prepared=el('source').value==='prepared'?source:null;
         el('prepared-source').hidden=!prepared;
@@ -255,9 +263,13 @@
             el('prev').disabled=page===0;el('next').disabled=page+1>=pageCount;
             if(!snapshot.account.available)warnings.push(snapshot.account.detail);
             text('warning',warnings.join(' '));el('warning').hidden=!warnings.length;
-            renderMacroPosture(snapshot.macroPosture);
+            renderStatusLine('macro-posture',snapshot.macroPosture);renderStatusLine('automatic-buyer',snapshot.automaticBuyer);renderStatusLine('morning-status',snapshot.morning);
             text('description',snapshot.selection.source.description);
             renderListStatus(snapshot);
+            const sorted=snapshot.selection.sortedAtUtc;
+            el('sort-again').hidden=!sorted;
+            if(sorted)el('sort-again').textContent='↻ '+new Date(sorted).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+            if(sorted)el('sort-again').title='Sorted '+when(sorted)+'. Stocks stay on their page until you sort again.';
             if(selected&&!snapshot.rows.some(x=>x.membership.symbol===selected)) selected=null;
             applyCurrentAssessments();
             const returned=restore;
@@ -272,6 +284,7 @@
             }
             render();observeCurrentStrategy(version);
             void window.TradingFlowPredictions.load(snapshot.rows.map(x=>x.membership.symbol));
+            window.TradingFlowBadNews.watch(snapshot.rows);
             if(returned&&!restore)restoreDeskScroll(returned,version);
             if(openPendingSide){openOrder(openPendingSide);}
         });
@@ -289,6 +302,7 @@
         el('list-status').hidden=!saved&&!prices&&!link;
     }
     window.addEventListener('tradingflow:predictions-changed',render);
+    window.addEventListener('tradingflow:bad-news-changed',render);
     function patchRow(row){const node=rowNodes.get(row.membership.symbol);if(node){updateStockRow(node,row);ageStockRow(node,row);}}
     // Keep API errors and durable progress explicit; all decision calculations stay on the server.
     async function assessmentApi(path, body) {
@@ -306,16 +320,22 @@
         const sourceKey=el('source').value;
         const prepared=sourceKey==='prepared';
         const predictorList=sourceKey.startsWith('mp:');
-        const current=choice&&!choice.candidateRunId&&!prepared&&!predictorList;
+        const listNote=catalog.find(x=>x.key===sourceKey)?.noStrategyCheck;
+        const current=choice&&!choice.candidateRunId&&!prepared&&!predictorList&&!listNote;
         if(prepared&&choice&&!choice.candidateRunId)
             text('strategy-status','Select a recorded run to review strategy checks for this frozen list.');
         if(predictorList&&choice&&!choice.candidateRunId)
             text('strategy-status','Market Predictor shortlists are research lists. Follow a stock into one of your groups, or select a stock group or saved screen, to run strategy checks.');
+        if(listNote&&choice&&!choice.candidateRunId)text('strategy-status',listNote);
         el('strategy-refresh').hidden=!current;el('strategy-cancel').hidden=!current||!currentJob||!['queued','running'].includes(currentJob.status);
         if(!current||restoredView||!snapshot?.rows.length||currentSubmitting)return;
         const symbols=snapshot.rows.map(row=>row.membership.symbol).sort();
         const signature=JSON.stringify({source:el('source').value,strategy:choice.strategy,symbols});
         currentSubmitting=true;
+        // The page now holds other stocks, so the checks of the earlier ones are no longer needed.
+        if(currentSignature&&currentSignature!==signature&&currentJob&&['queued','running'].includes(currentJob.status)){
+            cancelAssessment(currentJob.jobId).catch(()=>{});assessmentSubmissions.delete(currentSignature);
+        }
         try {
             currentSignature=signature;
             let submission=assessmentSubmissions.get(signature);
@@ -424,7 +444,9 @@
     for(const button of document.querySelectorAll('[data-view]'))button.onclick=()=>{setView(button.dataset.view);render();};
     function isSignal(row){const a=row.strategyAssessment;return !!a&&['recorded','evaluated'].includes(a.state)&&!a.expired&&a.checks.length>0&&a.checks.every(c=>c.passed);}
     function isRejected(row){const a=row.strategyAssessment;return !!a&&['recorded','evaluated'].includes(a.state)&&a.checks.some(c=>!c.passed);}
-    const inView=row=>view==='signals'?isSignal(row):view==='held'?!!row.holding:view==='rejected'?isRejected(row):true;
+    // The Signals view also lists the nightly checks' signals. Order buttons keep asking isSignal, which only the chosen strategy's own check answers.
+    const showsSignal=row=>isSignal(row)||(row.signals??[]).some(signal=>['signal','waiting'].includes(signal.state));
+    const inView=row=>view==='signals'?showsSignal(row):view==='held'?!!row.holding:view==='rejected'?isRejected(row):true;
     // Apply the same visible stock-name filter when rendering and restoring a selection.
     const matchesSearch=(row,filter)=>(row.membership.symbol+' '+(row.membership.name||'')).toUpperCase().includes(filter);
     for(const side of ['buy','sell'])el(side).addEventListener('click',event=>{event.preventDefault();openOrder(side,event.currentTarget);});
@@ -433,9 +455,9 @@
     function render() {
         if(!snapshot)return;
         const filter=el('search').value.toUpperCase().trim();
-        for(const [name,test] of [['signals',isSignal],['held',r=>!!r.holding],['rejected',isRejected]]){const count=document.querySelector('[data-view-count="'+name+'"]');if(count)count.textContent=String(snapshot.rows.filter(test).length);}
-        let rows=snapshot.rows.filter(row=>inView(row)&&matchesSearch(row,filter));
-        rows.sort((a,b)=>el('sort').value==='held'?(Number(!!b.holding)-Number(!!a.holding)||a.membership.symbol.localeCompare(b.membership.symbol)):el('sort').value==='news'?(Date.parse(b.news[0]?.publishedAtUtc||0)-Date.parse(a.news[0]?.publishedAtUtc||0)||a.membership.symbol.localeCompare(b.membership.symbol)):a.membership.symbol.localeCompare(b.membership.symbol));
+        for(const [name,test] of [['signals',showsSignal],['held',r=>!!r.holding],['rejected',isRejected]]){const count=document.querySelector('[data-view-count="'+name+'"]');if(count)count.textContent=String(snapshot.rows.filter(test).length);}
+        // The server sorts the whole list, held stocks first; the page keeps that order.
+        const rows=snapshot.rows.filter(row=>inView(row)&&matchesSearch(row,filter));
         // Auto-select the first visible sorted row only when nothing visible is selected yet, avoiding hidden-row selection.
         if((!selected||!rows.some(row=>row.membership.symbol===selected))&&rows.length>0){selected=rows[0].membership.symbol;}
         else if(!rows.length){selected=null;}
@@ -458,7 +480,7 @@
     function createStockRow(symbol){
         const row=document.createElement('tr');
         row.dataset.symbol=symbol;
-        row.innerHTML=`<td class="watch-col-stock"><button type="button" class="watch-symbol-button"></button><span class="watch-guardrails" aria-label="Market Predictor guardrails"></span><span class="watch-predictions" aria-label="Market Predictor predictions, display only"></span></td>
+        row.innerHTML=`<td class="watch-col-stock"><button type="button" class="watch-symbol-button"></button><span class="watch-guardrails" aria-label="Market Predictor guardrails"></span><span class="watch-row-foot"><span class="watch-list-tags" aria-label="Lists"></span><span class="watch-signals" aria-label="Strategy signals"></span><span class="watch-bad-news" aria-label="Bad news, display only"></span><span class="watch-predictions" aria-label="Market Predictor predictions, display only"></span></span></td>
             <td class="watch-col-price watch-row-price"><strong></strong> <span class="watch-day-change"></span></td>
             <td class="watch-col-trend watch-row-trend"></td>
             <td class="watch-col-strategy watch-row-strategy"><strong></strong><small></small></td>
@@ -515,6 +537,9 @@
         const stock=node.querySelector('.watch-symbol-button');
         const lists=row.membership.wishlists.map(x=>x.name).join(', ');
         stock.title=[row.membership.name,lists||'Screener discovery'].filter(Boolean).join(' · ');
+        const tags=node.querySelector('.watch-list-tags'), tagText=(row.membership.tags||[]).join(' · ');
+        if(tags.textContent!==tagText)tags.textContent=tagText;
+        tags.hidden=!tagText;
         node.dataset.selected=String(symbol===selected);
         stock.setAttribute('aria-pressed',String(symbol===selected));
         node.querySelector('.watch-row-price strong').textContent=money(row.quote?.midPrice);
@@ -525,10 +550,12 @@
         strategy.querySelector('strong').textContent=outcome.text;
         strategy.querySelector('small').textContent=row.strategyAssessment?signalReason(row):'';
         strategy.title=signalReason(row);
-        renderDailyCells(node,row);
-        renderTrendCell(node,row);
+        if(snapshot.morning)renderMorningCells(node,row);
+        else{renderDailyCells(node,row);renderTrendCell(node,row);}
         renderGuardrailBadges(node,row);
         window.TradingFlowPredictions.renderBadges(node.querySelector('.watch-predictions'),window.TradingFlowPredictions.get(symbol));
+        window.TradingFlowPredictions.renderBadges(node.querySelector('.watch-signals'),window.TradingFlowSignals.badges(row));
+        window.TradingFlowPredictions.renderBadges(node.querySelector('.watch-bad-news'),window.TradingFlowBadNews.get(symbol));
     }
     // Shows Market Predictor's server-written guardrail badges (action, landmines, DTC, ATR%) for one row.
     // Labels, tones and explanations come from the server; nothing here decides or blocks an order.
@@ -546,9 +573,9 @@
         }));
         host.hidden=!badges.length;
     }
-    // Writes the snapshot's Macro 2-of-3 banner; it stays hidden when Market Predictor is not configured.
-    function renderMacroPosture(posture){
-        const node=el('macro-posture');if(!node)return;
+    // Writes one server-made status line (label, tone, detail); it stays hidden when the server sends none.
+    function renderStatusLine(name,posture){
+        const node=el(name);if(!node)return;
         if(!posture){node.hidden=true;node.textContent='';return;}
         node.textContent=posture.label+' · '+posture.detail;
         node.dataset.tone=posture.tone||'muted';
@@ -668,8 +695,11 @@
         el('strategy-block').hidden=!selectedStrategyChoice();text('observation',observationLabel(row));renderStrategyChecks(row);
         window.TradingFlowPredictions.renderLines(el('predictions'),row.membership.symbol);
         el('predictions-block').hidden=!el('predictions').childElementCount;
+        window.TradingFlowSignals.renderRules(el('signals'),row.signals);
+        el('signals-block').hidden=!row.signals?.length;
+        window.TradingFlowPredictions.showLines(el('bad-news'),window.TradingFlowBadNews.get(row.membership.symbol)?.lines??[]);
+        el('bad-news-block').hidden=!el('bad-news').childElementCount;
         const techBlock=el('technicals-block');if(techBlock)techBlock.title=techDetail;
-        showSessionVolume(row);
     }
     // Display original rule names, outcomes and inputs; unvisited rules are never inferred to have passed.
     function renderStrategyChecks(row) {
@@ -755,7 +785,18 @@
             ageStockRow(node,row);
         }
     }
-    el('source').onchange=()=>{page=0;el('search').value='';connect();};el('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=0;connect();},300);};
+    // A list opened or sorted anew gets a new order; turning its pages keeps the order.
+    function openList(){page=0;listView=crypto.randomUUID();connect();}
+    // The last entry only makes the list longer and leaves the open list as it is.
+    el('source').onchange=()=>{
+        if(el('source').value===allLists){
+            el('source').value=openSource;showAllLists=true;
+            sources(openSource).then(()=>{el('source').value=openSource;}).catch(error=>{showAllLists=false;text('connection',error.message);});
+            return;
+        }
+        el('search').value='';openList();
+    };
+    el('search').oninput=()=>{page=0;clearTimeout(searchTimer);searchTimer=setTimeout(()=>{page=0;connect();},300);};
     el('strategy').onchange=()=>connect();
     // A refresh requests new evidence explicitly; completed observations do not silently become continuous background trading jobs.
     el('strategy-refresh').onclick=()=>{
@@ -766,13 +807,14 @@
         restoredView=false;currentJob=null;currentStocks=new Map();currentSignature='';currentFailure='';applyCurrentAssessments();render();observeCurrentStrategy(generation);
     };
     el('strategy-cancel').onclick=async()=>{const version=generation,id=currentJob?.jobId;if(!id)return;try{const job=await cancelAssessment(id);if(version===generation){currentJob=job;text('strategy-status',job.detail);applyCurrentAssessments();render();}}catch(error){if(version===generation)text('strategy-status',error.message);}};
-    el('prev').onclick=()=>{page=Math.max(0,page-1);connect();};el('next').onclick=()=>{page++;connect();};el('sort').onchange=render;
+    el('prev').onclick=()=>{page=Math.max(0,page-1);connect();};el('next').onclick=()=>{page++;connect();};el('sort').onchange=openList;
+    el('morning').onclick=()=>{el('sort').value=el('sort').value==='morning'?'busy':'morning';openList();};el('sort-again').onclick=openList;
     el('news-all').onclick=()=>{newsForAll=true;renderNews();};
     // Add any symbol to an own stock group; the server checks it with Alpaca and explains a refusal.
     el('add-open').onclick=()=>{el('add').hidden=false;text('add-status',el('add-list').options.length?'':'Create a stock group on the Groups page first.');el('add').elements.symbol.focus();};el('add-close').onclick=()=>{el('add').hidden=true;el('add-open').focus();};
     el('add').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget,button=form.querySelector('[type=submit]');button.disabled=true;text('add-status','Checking with Alpaca…');try{const added=await api('stocks',{symbol:form.elements.symbol.value,wishlistId:el('add-list').value});text('add-status',added.message);form.elements.symbol.value='';}catch(e){text('add-status',e.message);}finally{button.disabled=false;form.elements.symbol.focus();}};
     el('import-open').onclick=()=>{el('import').hidden=false;el('import').elements.name.focus();};el('import-close').onclick=()=>{el('import').hidden=true;el('import-open').focus();};
-    el('import').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget,button=form.querySelector('[type=submit]');button.disabled=true;try{const saved=await api('screens',{name:form.elements.name.value,url:form.elements.url.value});await sources(saved.key);el('import').hidden=true;form.reset();connect();}catch(e){text('import-status',e.message);}finally{button.disabled=false;}};
+    el('import').onsubmit=async event=>{event.preventDefault();const form=event.currentTarget,button=form.querySelector('[type=submit]');button.disabled=true;try{const saved=await api('screens',{name:form.elements.name.value,url:form.elements.url.value});await sources(saved.key);el('import').hidden=true;form.reset();openList();}catch(e){text('import-status',e.message);}finally{button.disabled=false;}};
 
     document.addEventListener('workspace-status-changed',()=>render());
     document.addEventListener('click',event=>{
@@ -835,13 +877,15 @@
         tab.addEventListener('click', () => setActiveDeskPane(tab.dataset.deskPane));
     }
     const initialPage=Number(savedDesk?.page??incoming.get('page'));
+    // The same list opened again within half an hour keeps its order, so the selected stock is still on its page.
+    if(savedDesk?.listView)listView=savedDesk.listView;
     if(Number.isInteger(initialPage)&&initialPage>=0&&initialPage<=10000)page=initialPage;
 
     // Validate sources and exact strategy identities against current catalogs on first entry and retry.
     async function start(){
         try{
             const requested=started?captureDeskReturn():savedDesk;
-            const source=started?requested.source:savedDesk?.source??incoming.get('source')??(reviewKey?'prepared':'all');
+            const source=started?requested.source:savedDesk?.source??incoming.get('source')??(reviewKey?'prepared':explicit?'all':'');
             await sources(source,!requested);
             const strategy=new URLSearchParams(incoming);
             if(requested){

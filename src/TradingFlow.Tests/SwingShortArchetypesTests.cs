@@ -611,7 +611,7 @@ public sealed class SwingShortArchetypesTests
     }
 
     // Executes an isolated synthetic backtest through BacktestRunner and returns both the result and frozen run config.
-    private static async Task<(BacktestResult Result, BacktestRunConfig Config)> RunSyntheticBacktestWithConfigAsync(
+    internal static async Task<(BacktestResult Result, BacktestRunConfig Config)> RunSyntheticBacktestWithConfigAsync(
         StrategyDefinition strategy,
         IReadOnlyList<OhlcvBar> dailyBars,
         IReadOnlyList<OhlcvBar> fineBars,
@@ -620,7 +620,8 @@ public sealed class SwingShortArchetypesTests
         DateTimeOffset windowEnd,
         string? replayPolicyId,
         DateTimeOffset? precommittedLiquidationSourceUtc = null,
-        IBacktestOpportunityObserver? opportunityObserver = null)
+        IBacktestOpportunityObserver? opportunityObserver = null,
+        int warmupLookbackDays = 90)
     {
         using var tmp = new TemporaryFolder();
         var strategyPath = Path.Combine(tmp.Path, "strategy.yaml");
@@ -635,7 +636,7 @@ public sealed class SwingShortArchetypesTests
                 "tpl", 1, 64, 20, 30, true,
                 PrecommittedLiquidationSourceUtc: precommittedLiquidationSourceUtc,
                 ExecutionReplayPolicyId: replayPolicyId),
-            new TimeWindowConfig("fixed", 0, windowStart, windowEnd, WarmupLookbackDays: 90),
+            new TimeWindowConfig("fixed", 0, windowStart, windowEnd, WarmupLookbackDays: warmupLookbackDays),
             [ticker],
             "csv",
             intervals,
@@ -671,8 +672,10 @@ public sealed class SwingShortArchetypesTests
         var repoRoot = TestRepository.FindRoot();
         var reader = new SimpleYamlReader();
         var catalog = new StrategyArtifactCatalog(repoRoot, Path.Combine(repoRoot, "configs", "strategy-catalog.json"), reader);
-        var baseArtifact = catalog.GetSnapshot().ExecutableArtifacts
-            .First(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakdown" && a.Identity.SemanticVersion == "1.0.0");
+        // The strategy's own catalogue entry, or the short squeeze for one that is not in the catalogue.
+        var artifacts = catalog.GetSnapshot().ExecutableArtifacts;
+        var baseArtifact = artifacts.FirstOrDefault(a => a.Identity.StrategyId == strategy.StrategyId)
+            ?? artifacts.First(a => a.Identity.StrategyId == "technical.bollinger-squeeze-breakdown" && a.Identity.SemanticVersion == "1.0.0");
         var derived = catalog.CreateDerivedArtifact(baseArtifact, strategy, "1.0.1-test");
         var runtime = new AuthorizedRuntimeStrategy(
             derived.Identity,
@@ -690,7 +693,7 @@ public sealed class SwingShortArchetypesTests
         return (result, run);
     }
 
-    private sealed class CapturingOpportunityObserver : IBacktestOpportunityObserver
+    internal sealed class CapturingOpportunityObserver : IBacktestOpportunityObserver
     {
         public BacktestOpportunitySnapshot? Snapshot { get; private set; }
 

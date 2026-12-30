@@ -53,9 +53,42 @@ public sealed class NewsFeedService : BackgroundService
     private readonly SemaphoreSlim refreshGate = new(1, 1);
     private volatile bool running;
     private sealed record RefreshObservation(string State, DateTimeOffset? CompletedAtUtc,
-        IReadOnlyList<NewsSourceReading> Sources, IReadOnlyDictionary<string, NewsSourceReading> AlpacaSymbols, string Detail);
+        IReadOnlyList<NewsSourceReading> Sources, IReadOnlyDictionary<string, NewsSourceReading> AlpacaSymbols, string Detail,
+        NewsSourceReading? AlpacaAllStocks = null);
     private volatile RefreshObservation latest = new("pending", null, [], new Dictionary<string, NewsSourceReading>(),
         "The first provider refresh has not completed on this host.");
+
+    private volatile bool receivesFromService;
+    private volatile string? serviceScoringProblem;
+
+    /// <summary>Why new scores come from the simpler word list, or null; from the news service when that one scores.</summary>
+    public string? ScoringProblem => receivesFromService ? serviceScoringProblem : sentimentAnalyzer.Problem;
+
+    /// <summary>Shows what the news service last did for every source, in place of this site's own reading.</summary>
+    public void Show(NewsServiceStatus status)
+    {
+        receivesFromService = true;
+        serviceScoringProblem = status.ScoringProblem;
+        var readings = status.Sources.Select(ToReading).ToArray();
+        latest = new(ClassifyRefresh(readings, storageCapped: false), status.CheckedAtUtc, readings, new Dictionary<string, NewsSourceReading>(),
+            "The news service reads every source for all stocks; retained headlines are displayed separately.",
+            status.WaitingForScore ? null : readings.FirstOrDefault(reading => reading.Source == "alpaca"));
+        running = true;
+    }
+
+    /// <summary>Says that no new articles arrive because the news service cannot be read; stored ones stay visible.</summary>
+    public void ShowServiceUnreachable()
+    {
+        receivesFromService = true;
+        running = false;
+        latest = new("failed", latest.CompletedAtUtc, [], new Dictionary<string, NewsSourceReading>(),
+            "The news service cannot be reached, so no new articles arrive. Stored headlines stay visible; the connection is tried again every few seconds.");
+    }
+
+    // The service's words for a source in the words the pages already use.
+    private static NewsSourceReading ToReading(NewsSourceState source) => new(source.Source,
+        source.State switch { "ok" => "success", "partial" => "partial", "failed" => "failed", _ => "not queried" },
+        source.LastReadUtc, source.Received, source.Problem ?? "Read for all stocks.", source.CoveredFromUtc, source.CoveredUntilUtc);
 
     // Return one immutable refresh observation. The worker state alone says nothing about its coverage.
     public NewsRefreshStatus GetRefreshStatus() => View(latest);
@@ -72,8 +105,7 @@ public sealed class NewsFeedService : BackgroundService
         var refresh = View(observation);
         if (maySeeTickerCoverage && matching == 0 && refresh.State is ("success" or "partial") &&
             String.Equals(provider, "alpaca", StringComparison.OrdinalIgnoreCase) && ticker is not null &&
-            observation.AlpacaSymbols.TryGetValue(ticker, out var evidence) &&
-            evidence is { State: "success", WindowStartUtc: { } start, WindowEndUtc: { } end } &&
+            (observation.AlpacaAllStocks ?? observation.AlpacaSymbols.GetValueOrDefault(ticker)) is { State: "success", WindowStartUtc: { } start, WindowEndUtc: { } end } &&
             start <= sinceUtc && end >= sinceUtc && clock.GetUtcNow() - end <= TimeSpan.FromMinutes(2))
             return new("No matching news through the last refresh",
                 $"Alpaca checked {ticker} from {sinceUtc:yyyy-MM-dd HH:mm:ss} to {end:yyyy-MM-dd HH:mm:ss} UTC. Later articles may still arrive.", refresh);
@@ -193,6 +225,8 @@ public sealed class NewsFeedService : BackgroundService
     // Collect and store each successful source independently; publish attempt evidence only after the store write.
     public async Task RefreshOnceAsync(CancellationToken cancellationToken)
     {
+        // The news service reads every minute by itself.
+        if (receivesFromService) return;
         await refreshGate.WaitAsync(cancellationToken);
         var readings = new List<NewsSourceReading>();
         IReadOnlyDictionary<string, NewsSourceReading> alpacaSymbols = new Dictionary<string, NewsSourceReading>();
@@ -201,7 +235,7 @@ public sealed class NewsFeedService : BackgroundService
             var nowUtc = clock.GetUtcNow();
             var evidenceWindow = EarningsNewsWindowPolicy.Resolve(nowUtc);
             var displayStartUtc = nowUtc.Subtract(DisplayWindow);
-            var earningsTickers = await GetCurrentEarningsTickersAsync(nowUtc, cancellationToken);
+            var earningsTickers = await ListReportingStocksAsync(earningsRepository, nowUtc, cancellationToken);
             var collections = new List<NewsCollection>();
             collections.AddRange(await LoadFinvizNewsAsync(cancellationToken));
             // The Alpaca websocket delivers live items only and cannot replay what it missed, so a
@@ -492,7 +526,7 @@ public sealed class NewsFeedService : BackgroundService
             var linkedText = NewsLinkMatch.Classify(item.Provider, item.Headline, item.Url) == NewsLinkMatch.Article
                 ? await articleTextFetcher.FetchTextAsync(item.Url, cancellationToken)
                 : null;
-            var preview = BuildPreview(item.Summary, linkedText);
+            var preview = ArticleTextFetcher.Preview(item.Summary, linkedText);
             var article = new NewsArticle(
                 item.Provider ?? "unknown",
                 item.ExternalId ?? $"{item.Ticker}:{item.Timestamp.UtcDateTime:O}:{item.Headline}",
@@ -542,23 +576,6 @@ public sealed class NewsFeedService : BackgroundService
         {
             throttle.Release();
         }
-    }
-
-    private static string? BuildPreview(string? summary, string? linkedText)
-    {
-        var parts = new List<string>();
-        if (!String.IsNullOrWhiteSpace(summary))
-        {
-            parts.Add(summary.Trim());
-        }
-
-        if (!String.IsNullOrWhiteSpace(linkedText))
-        {
-            var cleaned = linkedText.Trim();
-            parts.Add(cleaned.Length <= 700 ? cleaned : $"{cleaned[..700]}...");
-        }
-
-        return parts.Count == 0 ? null : String.Join(" - ", parts);
     }
 
     /// <summary>
@@ -667,7 +684,9 @@ public sealed class NewsFeedService : BackgroundService
         return identity.ToLowerInvariant();
     }
 
-    private async Task<IReadOnlyList<string>> GetCurrentEarningsTickersAsync(
+    /// <summary>Stocks on the earnings calendar of today and the next business day; only their SEC filings count as news for discovery.</summary>
+    internal static async Task<IReadOnlyList<string>> ListReportingStocksAsync(
+        IEarningsRepository earningsRepository,
         DateTimeOffset nowUtc,
         CancellationToken cancellationToken)
     {

@@ -39,7 +39,7 @@ Check **News** and **Earnings** before the session. In **News**, use **Stock sou
 
 When Market Predictor is configured (`MarketPredictor:BaseUrl` in `appsettings.local.json` or `TRADINGFLOW_MARKET_PREDICTOR_URL`), TradingFlow surfaces nightly end-of-day research intelligence alongside live quotes without granting trading authority:
 
-1. **Choose a cohort shortlist on Desk:** Open **Desk → Stock group** to pick **Market Predictor · S&P 500** (`mp:sp500`), **Market Predictor · Mid-Cap Liquid** (`mp:midcap_liquid`), or **Market Predictor · Catalyst Earnings** (`mp:catalyst_earnings`), alongside your wishlists and saved Finviz Elite screens. Built-in generic Finviz presets stay hidden unless `Desk:ShowBuiltInFinvizSignals` is `true`.
+1. **Choose a list on Desk:** **Market Predictor** in **Group** joins its mid-cap list and its S&P 500 picks among your saved stocks. For a single list choose **Show all lists…** first, then **Market Predictor · S&P 500** (`mp:sp500`), **Market Predictor · Mid-Cap Liquid** (`mp:midcap_liquid`), or **Market Predictor · Catalyst Earnings** (`mp:catalyst_earnings`), alongside your wishlists and saved Finviz Elite screens. Built-in generic Finviz presets stay hidden unless `Desk:ShowBuiltInFinvizSignals` is `true`.
 2. **Read the Macro 2-of-3 posture banner:** Above the table, check whether the verified live close snapshot reports **RISK ON**, **STRESS**, **unavailable**, or **no live snapshot** (historical-bundle replies are never shown as live).
 3. **Inspect landmine badges before trading:** Each monitored row shows advisory flags from Market Predictor's verified snapshot:
    - **`AVOID_OVERNIGHT_BINARY`** — earnings report scheduled before the next regular open.
@@ -53,26 +53,69 @@ Market Predictor makes four predictions per stock once a night. They are for inf
 
 - **Earnings:** each card that still waits for its result shows the expected move, the likely range, the average past move and the last reports. Up or down is a coin toss. If the prediction was made for another report date, the card says so.
 - **Stock groups** and the **Desk** list: short labels per stock. `Mid-cap 12/480` is the rank among the mid-caps, `S&P 1/174` the rank among the strong S&P 500 companies, `S&P weak` a company that is not among them, and `Earnings 5 Jan ±6.9%` the expected move. Point at a label for the full text. A label from an older night carries its date and has no color.
-- **Desk → Why & News:** all four predictions of the selected stock, each with a sentence on how far to trust it. The general outlook has no label, because its rank is close to a coin toss.
+- **Desk → Why & News:** all four predictions of the selected stock, each with a sentence on how far to trust it. The general outlook shows only how far the stock may move. Its rank and its chance of beating SPY are no longer shown, because in tests they were no better than a coin toss.
 
 If Market Predictor is stopped or does not cover a stock, the page says so and works as before.
 
+## Choose a list on the Desk and sort it
+
+- **Group** shows a short list: Market Predictor, your own groups, two swing and two intraday entries. **Show all lists…**, the last entry, adds all other lists. The entries are set in `configs/desk-groups.json`.
+- Stocks you hold stand first in every group, marked `held`. A joined entry marks each stock with the list it comes from, for example `long` or `Mid-cap`.
+- **Sort** orders the whole list, not only the shown page. **Volume today vs normal** compares today's shares with the median full day of 20 trading days, so all values are small early in the day. **Largest price move** counts moves up and down alike.
+- Stocks stay on their page until you press **↻** or open a list again. A new day and a newly saved Finviz list are sorted anew.
+- Candles and news of every stock on the short list are collected without opening it. New nightly Finviz lists start at about 22:31 Berlin.
+
+## See what moves before the open
+
+Press **Before the open** on the Desk, or choose it under **Sort**. It works for every group; the best time is about one hour before New York opens (14:30 Berlin, in some weeks of March and autumn 13:30).
+
+- **The line above the list** says when New York opens in Berlin time, how long that is, and what is missing, for example stocks still being loaded.
+- **News · sector fund:** the newest headline that names the company and is clearly good (▲) or bad (▼) by its wording, for at most three trading days. "2 days old, still moving" means: at least half of the
+  first day's price move is still there and yesterday's volume was above normal. "Price moved the other way" means that the stock fell after good news or rose after bad news. These limits are first proposals and not tested.
+  "News unknown" means that the news service did not answer; "No clear news" means that it did and found none. Below it stands the move of the sector's fund, for example SMH for a chip maker; point at it for the fund's newest headline.
+  A stock that is on no saved Finviz list shows no fund.
+- **Volume before open:** `2.3×` means 2.3 times the average of the last 20 trading days until the same minute. Point at it for both numbers. `—` means unknown, never zero.
+- **Order:** held stocks, then stocks that move in the direction of news that is new or still moving them, then the rest by volume. The order is no advice to buy.
+- The Sell and Buy buttons of the rows make room for the news; those above the chart stay. After the open the volume stands still. Press the button again to leave the view.
+
+## See the signals of the swing strategies
+
+- **On the row:** `Signal long` or `Signal short` means that all rules were met at the last close. `Near long` means that only the breakout is missing. `Maybe long` means that everything known is met but one fact is still missing, for example the VIX close. It comes from Cboe overnight and from FRED shortly after the open. **Signals** above the list shows the stocks with a signal and those that wait for one fact.
+- **Select the stock:** "Strategy rules" lists every rule with ✓ or ✕ and the measured value. The chart shows the entry, stop and target of the signal, or for a near stock the price the next close must pass.
+- **Arrows in the daily chart** mark earlier days since 1 November 2025 on which all rules were met. They are calculated today; the stock may not have been on the evening list then.
+- **Before the open** puts stocks with news that moves them first, then signals, then near stocks (the nearest entry first), then the rest.
+- **QQQ and TQQQ** (group "Intraday 1 · Opening range") are checked during the trading day after every five-minute candle. `Near long` names the price a five-minute candle must close beyond; `Signal long 10:35` names the time the rules were met. On 1m to 1h charts an arrow marks the candle.
+- **Group "Swing 3 · Calm breakout and parabolic short"** works with a stop order for the next trading day, one cent beyond the signal day's highest or lowest price. The text of the signal names the order, the stop, the targets and what to do when nothing was filled. The averages move every day, so look the targets up again each evening. Earnings dates are not checked. GLD, SLV and USO are checked together with the lists. These two setups have never been backtested.
+- **Research, Signal record** keeps every signal as it was saved before the open, and later the prices after 1, 5 and 21 trading days and whether the stop or the target came first. Each strategy version and month stands alone.
+- The check runs at about 06:05 Berlin. Until then the desk shows the results of the day before, and after an update of the site nothing until the check has run again.
+- These are rules, not advice, and they place no orders. Minervini 1.0.0 has little evidence so far. The short strategy is shown only; whether shares can be borrowed is asked of Alpaca at the check.
+
+## See what the automatic paper buyer does
+
+The Desk shows one line, **Automatic buyer**, and **Operations** shows the same as a row. It names the time of the last complete check and, for each part, whether it may buy, which list it uses and how many shares have a working stop.
+
+- **Checked:** the last check found nothing wrong. If the part buys nothing at the moment, the line says why.
+- **Needs attention:** a stop is missing, shares do not match Alpaca, today's list is missing, a stock should be sold but is not, or nobody knows whether a held stock should be sold. In the last case nothing new is bought until Market Predictor answers for that stock again or you sell it yourself.
+- **Last check failed or is old:** the line shows the last complete check and its time, not the present state.
+
 ## Inspect a stock and its chart
 
-1. On **Desk**, choose a **Stock group**, then use **Find a stock** or select the ticker in the table. Choose a **Strategy** to inspect its checks when one is available. Use **Refresh strategy checks** if offered. **All**, **Signals**, **Held**, and **Rejected** narrow the table. Check the quote time and the displayed reason before interpreting a signal or rejection.
+1. On **Desk**, choose a **Group**, then use **Find a stock** or select the ticker in the table. Choose a **Strategy** to inspect its checks when one is available. Use **Refresh strategy checks** if offered. **All**, **Signals**, **Held**, and **Rejected** narrow the table. Check the quote time and the displayed reason before interpreting a signal or rejection.
 2. Read the stock row's positive/negative news counts, completed daily technicals, RVOL and volume. The main stock price is the midpoint of the bid and ask, not the last trade; **Buy** shows the ask and **Sell** the bid. Check the displayed quote age and session. Missing observations remain unavailable instead of displaying zero. On desktop, news stays beside the stock table and the selected chart opens in the same workspace. **Buy** and **Sell** open the shared review ticket; they do not submit an order. Any paused-runtime, account or authorization refusal is explained by the ticket. Additional holding and strategy evidence stays available in the selected-stock detail.
 3. Open the chart from a stock link, or use the embedded **Price & volume** chart on Desk. Its market status and completed/forming note sit beside the symbol on desktop and wrap below it on a phone. A chart's candle status is separate from the stock's quote age. Set **Candle interval** to **1 minute**, **5 minutes**, **15 minutes**, **1 day**, or **1 week**. The chart requests completed Alpaca SIP candles when opened. On intraday views, **Regular** shows the regular session and **Extended** adds premarket and after-hours data where available. Watching extended hours leaves order permissions unchanged.
 4. Use **Load earlier**, **Go to latest**, or the arrow keys on the chart to inspect candles. The readout below the plot keeps the selected candle’s date or time, open, high, low, close and volume together. Intraday candles show New York and Berlin time and the session. Daily candles show the exchange session date. Weekly candles show the dates of their first and last exchange sessions. **Back to Desk**, or **Desk** in the main navigation, restores this tab's stock selection and view preferences. Quotes and account information are read again; no order is reopened and no fresh strategy assessment is started by restoring the view. Use **Refresh strategy checks** to request a fresh assessment.
 5. Open **Chart details** beside the chart navigation. **Indicator values** shows the readings for the selected candle. **Data evidence** shows feed, price basis, freshness and coverage, plus the selected candle’s start, end, source, original receipt, retrieval and availability when provided. It also shows the indicator values’ availability, calculation start, observation time and full source revisions when recorded. **Layers & price levels** contains display toggles, confirmed zones, reference levels and selected-candle comparisons. **News & earnings** lists stored events. Use **Close** or press Esc to return to the chart.
 6. **Structure source → Intraday · 15m** uses confirmed fifteen-minute price turns. **Daily · 1d** exposes **Daily lookback** choices of 64 sessions, week, month or year while preserving your candle interval. For example, keep five-minute candles and select a year of daily pivots. The chart shows up to two nearest support zones and two nearest resistance zones for that source and lookback. The current close can be inside a zone. Current labelled bands sit at the right edge to mark current structure. Where evidence is available, **Layers & price levels** shows previous-day/week levels, the opening fifteen-minute range and premarket levels. A support zone describes an observed price area whose future behavior is uncertain.
-7. Use the 1-click **Intraday Group** (`5m`: VWAP, EMA9, EMA20, Same-time RVOL, ATR% readout) or **Swing Group** (`1d`: EMA21, SMA50, Bollinger 20/2, RSI14, ATR% readout) buttons, or choose a standard preset under **Indicator preset** (**Intraday** or **Swing · 1d**). Use **Indicator library** to add or replace studies, then remove individual selections when no longer useful. Preferences stay in this browser. **Reset chart settings** restores the base view.
+7. Use the 1-click **Intraday Group** (`5m`: EMA9, EMA20, Same-time RVOL, ATR% readout) or **Swing Group** (`1d`: EMA21, SMA50, Bollinger 20/2, RSI14, ATR% readout) buttons, or choose a standard preset under **Indicator preset** (**Intraday** or **Swing · 1d**). Use **Indicator library** to add or replace studies, then remove individual selections when no longer useful. Preferences stay in this browser. **Reset chart settings** restores the base view.
 
 | Indicator group | Available choices | Reading the display |
 | --- | --- | --- |
 | Trend | SMA20/50/200; EMA9/20/50/200 | Price lines. Choose candle interval or daily source for moving averages. EMA20 on 5m means twenty five-minute observations. |
 | Momentum | RSI14; MACD12/26/9; ADX14 with +DI/−DI | Separate panes; descriptive references do not authorize a trade. |
 | Volatility | ATR14; ATR percent; Bollinger20/2 | ATR as readout or pane; bands on price. |
-| Volume | Volume bars; RTH VWAP; OBV; same-time RVOL | VWAP resets at the New York regular open. RVOL needs twenty verified prior sessions at the same completed session time. |
+| Volume | Volume bars; OBV; same-time RVOL | RVOL needs twenty verified prior sessions at the same completed session time. |
+
+Every chart shows, without a switch, the VWAP line, a volume profile at the right side (horizontal bars with the volume by price; blue-green for the buy part and pink for the sell part, stacked; blue and orange in the colour-blind theme) and the POC, the price with the most volume. The stronger bars around the POC hold 70% of the session's volume. They count only regular New York hours and do not use one of your indicator places. On 1m, 5m and 15m charts each session has its own VWAP and POC and starts again at 9:30; the profile is that of the latest session. On daily and weekly charts they belong to the latest session and may appear a few seconds after the candles. All are calculated from one-minute candles, whose volume is spread evenly between low and high, so the profile and POC are close estimates; candles do not name buyers and sellers, so a minute that rises counts as buying, one that falls as selling, and an unchanged one as half each; VWAP uses each minute's average of high, low and close. If a minute cannot be verified, nothing after it is counted, and without the first minute there is no VWAP or POC for that session. A new session appears with its first finished candle. Until then an extended-hours 5m or 15m chart keeps the earlier session, with its date on the price-scale labels; a 1m chart shows only today and has none yet. The POC of an earlier session is that of the whole session, which nobody knew while it ran.
 
 At most four price studies and two lower panes fit at once; ATR and OBV count toward the pane limit. On a phone, use **Visible indicator pane** to switch between the selected lower panes. An unavailable or partial study states the missing evidence instead of drawing guessed values. A cold fifteen-session download cannot establish the twenty-session RVOL baseline.
 

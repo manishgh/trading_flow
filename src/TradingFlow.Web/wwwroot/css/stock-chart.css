@@ -299,6 +299,18 @@ p.stock-chart-context, p.stock-chart-source, p.stock-chart-note {
     overflow-wrap: anywhere;
 }
 
+/* The always-shown VWAP and point of control, in the colours of their lines. */
+.stock-chart-session-volume {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 10px;
+    margin: 0;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+.stock-chart-vwap { color: var(--stock-chart-vwap); font-weight: 600; }
+.stock-chart-poc { color: var(--stock-chart-poc); font-weight: 600; }
+
 .stock-chart-values {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(68px, 1fr));

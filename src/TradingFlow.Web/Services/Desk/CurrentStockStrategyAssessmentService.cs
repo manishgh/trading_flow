@@ -9,6 +9,7 @@ using TradingFlow.Domain.Jobs;
 using TradingFlow.Domain.Persistence;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Configuration;
+using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Market;
 using TradingFlow.Engine.Strategies;
@@ -143,10 +144,11 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
                 results.Add(Missing(symbol, work.Request.Strategy, runId, "This stock is absent from the newly captured source membership."));
             else if (stock?.Missing is not null || stock?.Market is null || stock.Regime is null)
                 results.Add(Missing(symbol, work.Request.Strategy, runId, stock?.Missing ?? "Prepared market or regime evidence is missing."));
-            else if (StockStrategyEvidenceLoader.MissingAtDecision(runtime.Definition, stock, batch.Calendar, cutoff) is { } stale)
+            else if (StockStrategyEvidenceLoader.MissingAtDecision(runtime.Definition, stock, batch.Calendar, cutoff,
+                MarketEvidenceOperationalRules.ForExecutionTimingPolicy(runtime.AdmissionProfile.ExecutionTimingPolicy).RequiredAdjustmentPolicy) is { } stale)
                 results.Add(Missing(symbol, work.Request.Strategy, runId, stale));
             else
-                results.Add(await EvaluateStockAsync(run, runtime, work.Profile, member, stock, batch.Calendar, cutoff, decisions, token));
+                results.Add(await EvaluateStockAsync(run, runtime, work.Profile, member, stock, batch, cutoff, decisions, token));
             await context.SaveSnapshotAsync(PreparationJson.Write(new StockStrategyAssessmentResponse(
                 ContractVersions.VersionOne, runId, work.Request.Strategy, cutoff, results.ToArray())), token);
         }
@@ -158,8 +160,7 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
     /// <summary>Assembles genuine source and provider evidence; only the shared kernel decides conditions, arming and triggering.</summary>
     private async Task<StockStrategyAssessment> EvaluateStockAsync(ProductionRun run, AuthorizedRuntimeStrategy strategy,
         BacktestRunConfig profile, ActiveDiscoveryAggregate member, StockStrategyEvidence stock,
-        IReadOnlyDictionary<DateOnly, MarketSessionSchedule> calendar, DateTimeOffset cutoff,
-        IStrategyCandidateDecisionOrchestrator decisions, CancellationToken token)
+        StockStrategyEvidenceBatch batch, DateTimeOffset cutoff, IStrategyCandidateDecisionOrchestrator decisions, CancellationToken token)
     {
         var market = stock.Market!;
         try
@@ -176,7 +177,8 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
                 market.SnapshotsByTimeframe, stock.News, cutoff, source, universe, stock.Regime!, StrategyCandidateState.Discovered,
                 0, StrategyDecisionRequestAssembler.CreateSetupKey(strategy.Identity.StrategyId, strategy.Definition.Timeframe, latest.Timestamp),
                 source.ObservedAtUtc, source.ExpiresAtUtc, profile.Engine.IndicatorWarmupBars, run.RunId,
-                stock.ReferenceBars, stock.ReferenceSessions, stock.DrawdownContext, sessionSchedules: calendar);
+                stock.ReferenceBars, stock.ReferenceSessions, stock.DrawdownContext, sessionSchedules: batch.Calendar,
+                earningsContext: EarningsContextResolver.Resolve(strategy.Definition, member.Symbol, latest.Timestamp, cutoff, batch.Earnings, batch.Calendar, isLive: true));
             var evaluation = await decisions.EvaluateAsync(run, request, token);
             var response = await recorded.ReadAsync(run.RunId, ToReference(strategy), [member.Symbol], token);
             var projection = response.Stocks.Single();
@@ -205,6 +207,9 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
         // Paper and strategy universes come from wishlists and Finviz only (docs/operating-boundaries.md).
         if (key.StartsWith(DeskSources.MarketPredictorKeyPrefix, StringComparison.Ordinal))
             throw new InvalidOperationException("Market Predictor shortlists are research lists. Follow a stock into one of your groups, or select a wishlist or Finviz screen, to run strategy checks.");
+        if (source.NoStrategyCheck is { } reason) throw new InvalidOperationException(reason);
+        if (key.StartsWith(DeskSources.GroupKeyPrefix, StringComparison.Ordinal))
+            return (await sources.ScreensOfGroupAsync(key, token)).Select(screen => new UniverseSourceSelectionRequest("finviz", screen.Key, null, screen.Query)).ToArray();
         return source.Query is not null ? [new("finviz", source.Key, null, source.Query)] :
             Guid.TryParse(source.Key.Replace("wishlist:", "", StringComparison.Ordinal), out var id)
                 ? [new("wishlist", id.ToString(), id)] : throw new InvalidOperationException("Select a wishlist or Finviz source.");

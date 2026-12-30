@@ -141,7 +141,6 @@ public sealed class MarketPredictorHttpClientTests
         Assert.Equal("ready", health.Status);
         Assert.Contains("Verified 3-cohort research service ready", health.Detail);
         Assert.Contains("2026-12-09 -> entry 2026-12-10", health.Detail);
-        Assert.Contains("parity=true", health.Detail);
         Assert.Contains("snapshot aaaaaaaaaaaa", health.Detail);
         Assert.All(fake.Requests.Where(r => r.PathAndQuery.StartsWith("/v1/research/", StringComparison.Ordinal)),
             req => Assert.Equal("Bearer test-token", req.Authorization));
@@ -178,11 +177,6 @@ public sealed class MarketPredictorHttpClientTests
         var badBoundaryHealth = await badBoundary.CreateClient().GetHealthAsync(CancellationToken.None);
         Assert.Equal("attention", badBoundaryHealth.Status);
         Assert.Contains("boundary=research_only", badBoundaryHealth.Detail);
-
-        var parityFailed = new FakeMarketPredictor { BundleScorerParity = false };
-        var parityFailedHealth = await parityFailed.CreateClient().GetHealthAsync(CancellationToken.None);
-        Assert.Equal("attention", parityFailedHealth.Status);
-        Assert.Contains("bundle_scorer_parity=false", parityFailedHealth.Detail);
 
         var sp500ShadowFailed = new FakeMarketPredictor();
         sp500ShadowFailed.Failures["cohort=sp500"] = HttpStatusCode.Conflict;
@@ -263,25 +257,18 @@ public sealed class MarketPredictorHttpClientTests
         Assert.Equal("invalid", results["NOT A TICKER"].AvailabilityStatus);
     }
 
-    private const string FixtureSourceRoot = @"C:\project\market-predictor";
-    private const string FixtureRelativePath = "tests/fixtures/contracts/swing_prediction_response.json";
     private const string FixtureSha256 = "59288471c249b0422443f0a68ce7623f4b03956826877ad1158dc79ebf1fea51";
     private static readonly DateTimeOffset FixtureTime = new(2026, 7, 8, 22, 5, 5, TimeSpan.Zero);
 
     private static string FixturePath => Path.Combine(
         AppContext.BaseDirectory, "Fixtures", "Contracts", "swing_prediction_response.json");
 
+    // Market Predictor removed its copy when it retired this response (its commit d52370f), so only our copy is checked.
     [Fact]
-    public void GoldenFixture_MatchesPublishedHashAndLocalProducerCopy()
+    public void GoldenFixture_MatchesPublishedHash()
     {
         var copy = File.ReadAllBytes(FixturePath);
         Assert.Equal(FixtureSha256, Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(copy)));
-        if (Directory.Exists(FixtureSourceRoot))
-        {
-            var source = Path.Combine(FixtureSourceRoot, FixtureRelativePath);
-            Assert.True(File.Exists(source), $"Producer fixture is missing: {source}");
-            Assert.Equal(File.ReadAllBytes(source), copy);
-        }
     }
 
     [Theory]
@@ -660,6 +647,51 @@ public sealed class MarketPredictorHttpClientTests
         var unconfiguredEmpty = await CreateClient(new StubHandler(_ => throw new InvalidOperationException("No call expected.")), configured: false)
             .MonitorAsync("sp500", [], [], CancellationToken.None);
         Assert.Equal("not_configured", unconfiguredEmpty.AvailabilityStatus);
+    }
+
+    // Market Predictor's real answer of 28 December 2026: one stock of its list and one it no longer follows. The reader must
+    // find every field the automatic buyer decides on, and the missing parity mark must stay "unknown", never "yes".
+    [Fact]
+    public async Task MonitorAsync_ReadsMarketPredictorsRealAnswer()
+    {
+        var body = await File.ReadAllTextAsync(Path.Combine(TestRepository.FindRoot(), "src", "TradingFlow.Tests", "Fixtures", "market-predictor-monitor-2026-12-28.json"));
+
+        var answer = await CreateClient(new StubHandler(_ => JsonResponse(body))).MonitorAsync("midcap_liquid",
+            [new("GEO", new DateOnly(2026, 12, 28)), new("ABNB", new DateOnly(2026, 12, 17))], [], CancellationToken.None);
+
+        Assert.True(answer.IsLive, answer.AvailabilityReason);
+        Assert.Equal(("2026-12-28", "2026-12-29"), (answer.SessionDate, answer.IntendedEntryDate));
+        Assert.Equal((true, false), (answer.MacroRegime!.Available, answer.MacroRegime.Macro2Of3Stress));
+        var followed = answer.Items.Single(item => item.Ticker == "GEO");
+        Assert.Equal((true, "BUY", (bool?)false, (bool?)false),
+            (followed.IsMonitored, followed.CombinedSignalAction, followed.FinraDtcVeto, followed.CatalystNewsSignal!.NegativeNewsOrFilingTrigger));
+        var dropped = answer.Items.Single(item => item.Ticker == "ABNB");
+        Assert.Equal(("out_of_universe", "UNAVAILABLE", (bool?)null), (dropped.Status, dropped.CombinedSignalAction, dropped.FinraDtcVeto));
+    }
+
+    // Two answers for one stock, a stock nobody asked about, or a changed entry day in a later part: none of it is used.
+    [Theory]
+    [InlineData("twice", "AAPL more than once")]
+    [InlineData("foreign", "TSLA, which was not requested")]
+    [InlineData("other_entry_day", "different sessions or snapshots")]
+    public async Task MonitorAsync_RejectsAnswersThatDoNotFitTheQuestion(string fault, string problem)
+    {
+        var calls = 0;
+        StubHandler handler = null!;
+        handler = new StubHandler(_ =>
+        {
+            var asked = System.Text.Json.Nodes.JsonNode.Parse(handler.RequestBodies[^1])!["watchlist"]!.AsArray().Select(node => node!.GetValue<string>()).ToArray();
+            var last = ++calls == 2;
+            var body = MonitorBody(last && fault == "twice" ? [.. asked, "AAPL"] : last && fault == "foreign" ? [.. asked, "TSLA"] : asked);
+            return JsonResponse(last && fault == "other_entry_day" ? body.Replace("2026-12-10", "2026-12-11", StringComparison.Ordinal) : body);
+        });
+
+        var result = await CreateClient(handler).MonitorAsync("sp500", [],
+            [.. Enumerable.Range(0, 100).Select(index => $"T{index:D3}"), "AAPL"], CancellationToken.None);
+
+        Assert.Equal("incompatible", result.AvailabilityStatus);
+        Assert.Contains(problem, result.AvailabilityReason);
+        Assert.Empty(result.Items);
     }
 
     [Fact]

@@ -9,7 +9,7 @@ using TradingFlow.Engine.Strategies;
 namespace TradingFlow.Engine.Regime;
 
 /// <summary>
-/// Daily VIX closes from FRED (series VIXCLS), keyed by observation date. FRED also lists values on some exchange holidays
+/// Daily VIX closes from FRED (series VIXCLS), or from Cboe for days FRED does not have yet, keyed by observation date. FRED also lists values on some exchange holidays
 /// (for example 7 Sep 2026); callers only ever look up the date of an exchange session (see <see cref="VixRegime"/>), so a
 /// holiday value is never used. Missing observations ("." or an empty value in FRED's file) are left out, never filled in.
 /// </summary>
@@ -34,6 +34,24 @@ public sealed class VixCloseSeries
     /// <summary>A copy holding only observations dated before <paramref name="cutoff"/> (protected research windows).</summary>
     public VixCloseSeries Before(DateOnly cutoff) =>
         new(closes.Where(pair => pair.Key < cutoff).ToDictionary(pair => pair.Key, pair => pair.Value));
+
+    /// <summary>A copy holding only observations from <paramref name="first"/> on.</summary>
+    public VixCloseSeries Since(DateOnly first) =>
+        new(closes.Where(pair => pair.Key >= first).ToDictionary(pair => pair.Key, pair => pair.Value));
+
+    /// <summary>
+    /// Whether both series give the same close for the latest day that both have. A holiday that only one of them lists does not count as a difference.
+    /// An empty series agrees with every other; two filled ones without a common day do not.
+    /// </summary>
+    public bool HasSameLatestSharedCloseAs(VixCloseSeries other) =>
+        closes.Count == 0 || closes.Keys.Where(other.closes.ContainsKey).DefaultIfEmpty().Max() is var day && closes.TryGetValue(day, out var own) && own == other.closes[day];
+
+    /// <summary>A copy with the days of <paramref name="other"/> that come after this series' last day. No value of this series changes.</summary>
+    public VixCloseSeries WithLaterDaysOf(VixCloseSeries other)
+    {
+        var last = LastDate;
+        return new(closes.Concat(other.closes.Where(pair => last is null || pair.Key > last)).ToDictionary(pair => pair.Key, pair => pair.Value));
+    }
 
     /// <summary>Builds a series from (date, close) pairs, for sources other than FRED's file and for tests.</summary>
     public static VixCloseSeries From(IEnumerable<KeyValuePair<DateOnly, decimal>> observations) =>
@@ -70,6 +88,28 @@ public sealed class VixCloseSeries
         }
         return new(closes);
     }
+
+    /// <summary>
+    /// Parses Cboe's file ("DATE,OPEN,HIGH,LOW,CLOSE", then one "MM/dd/yyyy,…" row per day). Closes are rounded to cents, as FRED lists them.
+    /// Any malformed row, a duplicate date, an unexpected header or a non-positive close refuses the whole file.
+    /// </summary>
+    public static VixCloseSeries ParseCboeCsv(string text)
+    {
+        var lines = text.TrimStart('\uFEFF').Replace("\r", "", StringComparison.Ordinal).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        if (lines.Length == 0 || !lines[0].Trim().Equals("DATE,OPEN,HIGH,LOW,CLOSE", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Cboe's VIX file does not begin with 'DATE,OPEN,HIGH,LOW,CLOSE'.");
+        var closes = new Dictionary<DateOnly, decimal>();
+        foreach (var line in lines.Skip(1))
+        {
+            var cells = line.Split(',');
+            if (cells.Length != 5 || !DateOnly.TryParseExact(cells[0].Trim(), "MM/dd/yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var date) ||
+                !Decimal.TryParse(cells[4].Trim(), NumberStyles.Number, CultureInfo.InvariantCulture, out var close) || close <= 0m ||
+                !closes.TryAdd(date, Math.Round(close, 2, MidpointRounding.AwayFromZero)))
+                throw new InvalidDataException($"Cboe's VIX file has a row that cannot be read: '{line}'.");
+        }
+
+        return new(closes);
+    }
 }
 
 /// <summary>What the VIX rule decided for one entry: a refusal reason, or the per-trade risk scale (1 = full risk).</summary>
@@ -85,7 +125,7 @@ public sealed record VixEntryDecision(string? Rejection, decimal RiskScale, Date
 /// The one VIX sizing rule shared by backtests, paper trading and the Desk. For an entry decided at time t, the VIX close of
 /// the previous exchange session is read: the session of the latest completed benchmark (SPY) daily bar known before t, which
 /// is the same close the market-regime rule reads. FRED's latest published close is therefore never used on its own: a value
-/// FRED lists for a holiday is skipped, and a session FRED has not published yet refuses the entry instead of falling back to
+/// FRED lists for a holiday is skipped, and a session that neither FRED nor Cboe has published yet refuses the entry instead of falling back to
 /// an older close. Below the full-risk threshold the trade takes its normal risk; from that threshold to the no-entry
 /// threshold (both included) the reduced scale; above it the entry is refused.
 /// </summary>
@@ -95,7 +135,7 @@ public static class VixRegime
     public const string OffReason = "vix_regime_off_on_entry_day";
     /// <summary>Rejection when the previous session's VIX close is below the short no-entry threshold (18).</summary>
     public const string ShortOffReason = "vix_short_regime_off_on_entry_day";
-    /// <summary>Rejection when FRED lists no VIX close for the previous session (not yet published, or missing), or the session is unknown.</summary>
+    /// <summary>Rejection when no source lists a VIX close for the previous session (not yet published, or missing), or the session is unknown.</summary>
     public const string CloseUnknownReason = "vix_close_unknown_for_previous_session";
     /// <summary>Rejection when the VIX source could not be read (request failed, or no source is configured).</summary>
     public const string LookupFailedReason = "vix_lookup_failed";
@@ -134,12 +174,13 @@ public static class VixRegime
     /// source is configured or when a non-caller-cancelled failure occurs (refusing entries as <see cref="LookupFailedReason"/>
     /// instead of aborting the ticker refresh; structured failure diagnostics are logged by the source implementation).
     /// </summary>
-    public static async Task<VixCloseSeries?> TryLoadLatestAsync(IVixCloseSource? source, CancellationToken cancellationToken)
+    /// <param name="from">The first day a check of earlier days needs; null for the latest closes only.</param>
+    public static async Task<VixCloseSeries?> TryLoadLatestAsync(IVixCloseSource? source, CancellationToken cancellationToken, DateOnly? from = null)
     {
         if (source is null) return null;
         try
         {
-            return await source.LoadLatestAsync(cancellationToken);
+            return await (from is { } first ? source.LoadSinceAsync(first, cancellationToken) : source.LoadLatestAsync(cancellationToken));
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {

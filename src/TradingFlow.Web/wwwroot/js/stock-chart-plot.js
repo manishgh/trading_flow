@@ -45,7 +45,9 @@
             premarket: '--stock-chart-premarket', postmarket: '--stock-chart-postmarket',
             levelA: '--stock-chart-level-a', levelB: '--stock-chart-level-b', levelC: '--stock-chart-level-c',
             study0: '--stock-chart-study-0', study1: '--stock-chart-study-1', study2: '--stock-chart-study-2',
-            study3: '--stock-chart-study-3', study4: '--stock-chart-study-4'
+            study3: '--stock-chart-study-3', study4: '--stock-chart-study-4',
+            vwap: '--stock-chart-vwap', poc: '--stock-chart-poc',
+            buyVolume: '--stock-chart-buy-volume', sellVolume: '--stock-chart-sell-volume'
         };
         return Object.fromEntries(Object.entries(tokens).map(([name, token]) =>
             [name, css.getPropertyValue(token).trim()]));
@@ -308,7 +310,7 @@
                 const placedY = [];
                 const lastBarEnd = bars.at(-1)?.endMs ?? Infinity;
                 for (const band of model.zones) {
-                    if (!model.layers[band.type] || model.hiddenZones.has(band.id)) continue;
+                    if (model.hiddenZones.has(band.id)) continue;
                     const color = colors[band.type === 'support' ? 'up' : 'down'];
                     const highlighted = model.highlightedOverlay === 'support' && band.type === 'support';
                     const isActive = band.currentOnly || band.end >= lastBarEnd;
@@ -350,6 +352,139 @@
             paneViews() { return [view]; }
         });
         // Schedule redraws after model or layer changes.
+        return () => refresh?.();
+    }
+
+    const shortDate = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+
+    // Place each regular session on the loaded candles: its first and last slot, and its VWAP at the candles whose close it belongs to.
+    // Daily and weekly charts have no candles within the day, so their one session covers the whole width.
+    // A latest session older than the last candle, as before the open, gets its date on the price-scale labels.
+    function placeSessions(sessions, bars, interval) {
+        if (['1d', '1w'].includes(interval)) return sessions.map(session => ({ ...session, wide: true, latest: true, line: [] }));
+        const lastSession = sessions.at(-1)?.sessionDate;
+        const byClose = new Map(bars.map(bar => [bar.endMs, bar.plotIndex]));
+        return sessions.flatMap(session => {
+            const own = bars.filter(bar => bar.sessionDate === session.sessionDate && bar.segment === 'regular');
+            if (!own.length) return [];
+            const open = Date.parse(session.openUtc);
+            const line = session.vwapMinutes.map((minutes, index) =>
+                ({ index: byClose.get(open + minutes * 60_000), price: session.vwapPrices[index] })).filter(point => point.index !== undefined);
+            return [{ ...session, line, from: own[0].plotIndex - .5, to: own.at(-1).plotIndex + .5, latest: session.sessionDate === lastSession,
+                date: session.sessionDate === bars.at(-1).sessionDate ? '' : shortDate.format(Date.parse(session.sessionDate)) + ' ' }];
+        });
+    }
+
+    // Joins neighbouring price rows until each is at least three pixels high, as one day is only a small part of a daily chart's price range.
+    function visibleRows(candles, session) {
+        const priceAt = row => session.lowestPrice + row * session.rowSize;
+        const pixels = Math.abs(candles.priceToCoordinate(priceAt(0)) - candles.priceToCoordinate(priceAt(1)));
+        const size = Math.min(session.rowVolumes.length, Math.ceil(3 / Math.max(pixels, .01)));
+        const total = (volumes, first) => volumes.slice(first, first + size).reduce((sum, volume) => sum + volume, 0);
+        return Array.from({ length: Math.ceil(session.rowVolumes.length / size) }, (_, index) => {
+            const first = index * size;
+            return { bottom: candles.priceToCoordinate(priceAt(first)), top: candles.priceToCoordinate(priceAt(first + size)),
+                volume: total(session.rowVolumes, first), buying: total(session.rowBuyVolumes, first),
+                strong: first <= session.lastValueRow && first + size > session.firstValueRow };
+        });
+    }
+
+    // The latest session's rows grow to the left from the right edge of the chart.
+    // Each stacks its buying volume and then its selling volume; the rows with 70% of the volume around the point of control stand out.
+    function drawProfile(ctx, candles, session, right, colors) {
+        const rows = visibleRows(candles, session);
+        const scale = right * .35 / Math.max(...rows.map(row => row.volume));
+        for (const row of rows) {
+            const buying = scale * row.buying;
+            const selling = scale * row.volume - buying;
+            const height = Math.max(1, row.bottom - row.top - 1);
+            ctx.globalAlpha = row.strong ? .6 : .3;
+            ctx.fillStyle = colors.buyVolume;
+            ctx.fillRect(right - buying, row.top, buying, height);
+            ctx.fillStyle = colors.sellVolume;
+            ctx.fillRect(right - buying - selling, row.top, selling, height);
+        }
+        ctx.globalAlpha = 1;
+    }
+
+    // A level across the session; the latest session's level runs on to the price scale, where its label stands.
+    function drawSessionLevel(ctx, candles, price, left, right, color) {
+        const y = candles.priceToCoordinate(price);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(left, y);
+        ctx.lineTo(right, y);
+        ctx.stroke();
+    }
+
+    // The VWAP starts again in every session and leaves a gap where minutes are missing.
+    function drawVwap(ctx, scale, candles, session, color) {
+        ctx.strokeStyle = color;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        let previous;
+        for (const { index, price } of session.line) {
+            const x = logicalCoordinate(scale, index);
+            const y = candles.priceToCoordinate(price);
+            if (previous !== index - 1) ctx.moveTo(x - .6, y);
+            ctx.lineTo(x, y);
+            previous = index;
+        }
+        ctx.stroke();
+    }
+
+    // Always show each session's point of control behind the candles, its VWAP in front of them, the latest session's volume profile, and its values on the price scale.
+    function attachSessionVolumes(candles, scale, model, colors) {
+        let refresh;
+        // Run one drawing for every session that reaches into the visible pane, and always for the latest, whose profile stands at the edge.
+        const renderer = draw => ({ draw(target) {
+            target.useMediaCoordinateSpace(({ context: ctx, mediaSize: { width } }) => {
+                ctx.save();
+                for (const session of model.sessionVolumes) {
+                    const left = session.wide ? 0 : logicalCoordinate(scale, session.from);
+                    const right = session.wide ? width : logicalCoordinate(scale, session.to);
+                    if (session.latest || right > 0 && left < width) draw(ctx, session, left, right, session.latest ? width : right);
+                }
+                ctx.restore();
+            });
+        } });
+        const behind = renderer((ctx, session, left, right, end) => {
+            if (session.latest) drawProfile(ctx, candles, session, end, colors);
+            drawSessionLevel(ctx, candles, session.pointOfControl, left, end, colors.poc);
+        });
+        const front = renderer((ctx, session, left, right, end) => {
+            if (session.wide) drawSessionLevel(ctx, candles, session.vwap, left, end, colors.vwap);
+            else drawVwap(ctx, scale, candles, session, colors.vwap);
+        });
+        const views = [
+            { zOrder: () => 'bottom', renderer: () => behind },
+            { zOrder: () => 'normal', renderer: () => front }
+        ];
+        // Two labels at nearly the same price would hide each other, so they move apart around their middle.
+        const labelPosition = (field, other) => {
+            const session = model.sessionVolumes.at(-1);
+            const [own, next] = [field, other].map(name => candles.priceToCoordinate(session[name]));
+            if (Math.abs(own - next) >= 18) return own;
+            const isUpper = own < next || own === next && field === 'vwap';
+            return (own + next) / 2 + (isUpper ? -9 : 9);
+        };
+        // The latest session's value as a coloured label on the price scale.
+        const label = (name, field, other, color) => ({
+            coordinate: () => labelPosition(field, other),
+            text: () => name + ' ' + (model.sessionVolumes.at(-1).date || '') + (price => price.toFixed(price < 1 ? 4 : 2))(model.sessionVolumes.at(-1)[field]),
+            textColor: () => colors.background,
+            backColor: () => colors[color]
+        });
+        const labels = [label('VWAP', 'vwap', 'pointOfControl', 'vwap'), label('POC', 'pointOfControl', 'vwap', 'poc')];
+        candles.attachPrimitive({
+            // Capture the library's redraw hook after the series owns the primitive.
+            attached({ requestUpdate }) { refresh = requestUpdate; },
+            // Keep the same views for the lifetime of this plot.
+            paneViews() { return views; },
+            // No labels while no session is loaded.
+            priceAxisViews() { return model.sessionVolumes.length ? labels : []; }
+        });
         return () => refresh?.();
     }
 
@@ -477,7 +612,7 @@
         const chartRoot = element.closest('[data-stock-chart]');
         const colors = palette(chartRoot);
         const model = { bars: [], timeline: [], zones: [], sessions: [], levels: [], events: [], layers: {},
-            hiddenLevels: new Set(), hiddenZones: new Set(), studies: [], shownPane: null, highlightedOverlay: null };
+            hiddenLevels: new Set(), hiddenZones: new Set(), studies: [], sessionVolumes: [], shownPane: null, highlightedOverlay: null };
         const chart = library.createChart(element, {
             autoSize: true,
             layout: { background: { color: colors.background }, textColor: colors.ink, attributionLogo: false, fontSize: 11 },
@@ -516,6 +651,7 @@
         let volume;
         let formingSeries;
         let privateMarkers;
+        let signalMarkers, signalMarks = null;
         let privateEvents = [];
         let plotted = [];
         let tradePlan = null;
@@ -532,6 +668,7 @@
         element.addEventListener('touchstart', markUserInteracted, { passive: true });
         const markers = library.createSeriesMarkers(candles, [], { autoScale: false });
         const refreshShading = attachShading(candles, scale, model, colors);
+        const refreshSessionVolumes = attachSessionVolumes(candles, scale, model, colors);
 
         // Removes the live quote price line from the candlestick series.
         function clearLiveQuoteLine() {
@@ -597,7 +734,7 @@
             // The first line is the current quote the plan was priced at (the ask for a long, the bid for a short): a
             // reference, not the strategy's own entry trigger.
             const definitions = [
-                { price: tradePlan.limit, title: tradePlan.direction === 'short' ? 'Bid' : 'Ask', color: colors.levelA || '#3b82f6', lineStyle: library.LineStyle.Dashed },
+                { price: tradePlan.limit, title: tradePlan.entryTitle || (tradePlan.direction === 'short' ? 'Bid' : 'Ask'), color: colors.levelA || '#3b82f6', lineStyle: library.LineStyle.Dashed },
                 { price: tradePlan.stop, title: 'Stop', color: colors.down || '#fb7185', lineStyle: library.LineStyle.Solid },
                 { price: tradePlan.target, title: 'Target', color: colors.up || '#2dd4bf', lineStyle: library.LineStyle.Solid }
             ];
@@ -624,7 +761,7 @@
             const stop = plan ? toPositive(plan.stop) : null;
             const target = plan ? toPositive(plan.target) : null;
             tradePlan = (limit !== null || stop !== null || target !== null)
-                ? { limit, stop, target, direction: plan?.direction === 'short' ? 'short' : 'long' } : null;
+                ? { limit, stop, target, direction: plan?.direction === 'short' ? 'short' : 'long', entryTitle: plan?.entryTitle } : null;
             paintTradePlanLines();
         }
 
@@ -661,6 +798,23 @@
                     text: count > 1 ? String(count) : ''
                 }));
             markers.setMarkers(shapes);
+        }
+
+        // Where the server's strategy check had all rules met: on daily candles by day, for same-day strategies on shorter candles by time.
+        function paintSignalMarks() {
+            const isIntraday = !['1d', '1w'].includes(model.interval), bars = new Map(model.interval === '1d' ? model.bars.map(bar => [bar.sessionDate, bar.time]) : []);
+            const timeOf = mark => !mark.atUtc ? bars.get(mark.day) : isIntraday ? model.bars[candleIndex(model.bars, Date.parse(mark.atUtc))]?.time : undefined;
+            const shapes = (signalMarks?.marks ?? []).map(mark => ({ mark, time: timeOf(mark), isShort: (mark.direction ?? signalMarks.direction) === 'short' })).filter(item => item.time !== undefined).map(({ time, isShort }) => ({
+                time, position: isShort ? 'aboveBar' : 'belowBar', shape: isShort ? 'arrowDown' : 'arrowUp', color: isShort ? colors.down : colors.up, size: 1, text: 'Signal'
+            }));
+            if (!signalMarkers && shapes.length) signalMarkers = library.createSeriesMarkers(candles, [], { autoScale: false });
+            signalMarkers?.setMarkers(shapes);
+        }
+
+        // Accepts the server's signal marks, or null to clear them.
+        function setSignalMarks(answer) {
+            signalMarks = answer;
+            paintSignalMarks();
         }
 
         // Keep private events in their own marker collection and group only on displayed completed candles.
@@ -885,6 +1039,7 @@
             const sameBars = oldBars.length > 0 && barsIdentical(oldBars, oldInterval, built.bars, data.interval);
             Object.assign(model, data, built);
             if (!data.studies) model.studies = [];
+            model.sessionVolumes = placeSessions(data.sessionVolumes || [], model.bars, data.interval);
             const lastEnd = model.bars.at(-1)?.endMs;
             model.sessions = extendedRanges(model.bars);
             model.zones = data.zones.map(zone => ({
@@ -910,8 +1065,10 @@
                 paintStudies();
                 paintMarkers();
                 paintPrivateEvents();
+                paintSignalMarks();
                 paintLiveQuoteLine();
                 refreshShading();
+                refreshSessionVolumes();
                 if (!model.bars.length) {
                     userInteracted = false;
                     return;
@@ -991,9 +1148,11 @@
             paintStudies();
             paintMarkers();
             paintPrivateEvents();
+            paintSignalMarks();
             paintTradePlanLines();
             paintLiveQuoteLine();
             refreshShading();
+            refreshSessionVolumes();
         }
 
         const theme = new MutationObserver(themeChanged);
@@ -1004,7 +1163,7 @@
         // Pointer inspection updates the shared candle readout using its real interval start.
         chart.subscribeCrosshairMove(({ time }) => { if (typeof time === 'number') onInspect(time * 1000); });
         return {
-            setData, setLayers, latest, reveal, clearStudies, setShownPane, setForming, setPrivateEvents, setTradePlanLevels, setLiveQuote, setHighlightedOverlay, visibleBounds,
+            setData, setLayers, latest, reveal, clearStudies, setShownPane, setForming, setPrivateEvents, setTradePlanLevels, setSignalMarks, setLiveQuote, setHighlightedOverlay, visibleBounds,
             // Stop observing theme changes and detach pane rendering when the component is removed.
             dispose() {
                 clearTradePlanLines();

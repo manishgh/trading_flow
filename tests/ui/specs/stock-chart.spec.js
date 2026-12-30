@@ -43,13 +43,13 @@ function fixtureIndicators(key, bars, page) {
     if (!key.indicators) return [];
     return key.indicators.split(',').map(id => {
         const name = id.split(':')[0];
-        const sourceInterval = id.endsWith(':1d') ? '1d' : ['rvol', 'vwap'].includes(name) ? '1m' : key.interval;
+        const sourceInterval = id.endsWith(':1d') ? '1d' : name === 'rvol' ? '1m' : key.interval;
         const columns = { bb20: ['lower', 'middle', 'upper'], macd: ['macd', 'signal', 'histogram'],
             adx14: ['adx', 'pdi', 'mdi'] }[name] || ['value'];
         const unavailable = name === 'rvol' || !bars.length;
         const samples = unavailable ? [] : columns.map((_, column) => bars.map((bar, index) => {
             if (index < 4 || index === 9) return null;
-            const value = /^(sma|ema|bb|vwap)/.test(name) ? bar.close - .48 : name === 'obv' ? index * 10 : 45 + index / 10;
+            const value = /^(sma|ema|bb)/.test(name) ? bar.close - .48 : name === 'obv' ? index * 10 : 45 + index / 10;
             return value + column;
         }));
         const sameDay = !unavailable && sourceInterval === '1d' && key.interval !== '1d';
@@ -122,6 +122,20 @@ function fixtureSnapshot(key, { page = 0, empty = false } = {}) {
         historyCursor: empty || page ? null : 'previous-fixture-page',
         indicators: fixtureIndicators(key, bars, page)
     };
+}
+
+// The always-shown VWAP and volume rows of one session, in the server's wire shape; daily and weekly pages carry no line.
+function fixtureSessionVolume(bars, date, openUtc, { wide = false, isComplete = true } = {}) {
+    const own = bars.filter(bar => bar.sessionDate === date && bar.segment === 'regular');
+    const lowestPrice = wide ? 189 : Math.min(...own.map(bar => bar.low));
+    const rowSize = wide ? .5 : (Math.max(...own.map(bar => bar.high)) - lowestPrice) / 20;
+    const rowVolumes = Array.from({ length: 20 }, (_, row) => Math.round(90_000 * Math.exp(-(((row - 7) / 4.5) ** 2)) + 6_000));
+    const rowBuyVolumes = rowVolumes.map((volume, row) => Math.round(volume * (.35 + row / 50)));
+    const vwapMinutes = wide ? [] : own.map(bar => (Date.parse(bar.endUtc) - Date.parse(openUtc)) / minute);
+    const vwapPrices = wide ? [] : own.map((_, index) =>
+        own.slice(0, index + 1).reduce((total, bar) => total + (bar.high + bar.low + bar.close) / 3, 0) / (index + 1));
+    return { sessionDate: date, openUtc, throughUtc: wide ? iso(Date.parse(openUtc) + 390 * minute) : own.at(-1).endUtc, isComplete,
+        vwap: wide ? 193.25 : vwapPrices.at(-1), pointOfControl: lowestPrice + 7.5 * rowSize, lowestPrice, rowSize, rowVolumes, rowBuyVolumes, firstValueRow: 3, lastValueRow: 11, vwapMinutes, vwapPrices };
 }
 
 // Use literal NY exchange dates and daily source receipts for a normal and a shortened week.
@@ -323,7 +337,21 @@ async function deskSource(page) {
     }));
 }
 
-test.beforeEach(async ({ page }) => { await signIn(page); });
+// Start with the regular session and without the forming candle, which the chart otherwise shows by default.
+async function completedRegularCandles(page) {
+    await page.addInitScript(() => {
+        if (sessionStorage.getItem('fixture-preferences')) return;
+        sessionStorage.setItem('fixture-preferences', 'set');
+        localStorage.setItem('tradingflow.stock-chart', JSON.stringify({ interval: '5m', session: 'regular', indicators: [],
+            layers: { forming: false, news: true }, newsLayerOptIn: true, formingLayerOptIn: true, sessionDefaultOptIn: true }));
+    });
+}
+
+// Open the folded part of the toolbar that holds structure, lookback, reset and the indicator list.
+const openSettings = chart => chart.getByText('Studies & settings', { exact: true }).click();
+
+// Signing in opens the Desk, whose own chart also asks for candles; a page without a chart ends that before a test starts to count requests.
+test.beforeEach(async ({ page }) => { await signIn(page); await page.goto('/SignalRecord'); });
 
 test('normal host hides the acceptance controls and does not map its endpoint even for an administrator', async ({ page }) => {
     await page.context().clearCookies();
@@ -334,42 +362,9 @@ test('normal host hides the acceptance controls and does not map its endpoint ev
     expect(response.status()).toBe(404);
 });
 
-test('acceptance mount fixes one AAPL watch without reading or changing ordinary preferences', async ({ page }) => {
-    const wire = await chartWire(page);
-    await deskSource(page);
-    await page.goto('/Desk');
-    await expect(page.locator('[data-stock-chart]')).toHaveCount(1);
-    await page.evaluate(() => {
-        const preferences = JSON.stringify({ interval: '1d', session: 'extended', indicators: ['sma50'] });
-        localStorage.setItem('tradingflow.stock-chart.v2', preferences);
-        window.savedFixturePreferences = preferences;
-        const chart = document.querySelector('[data-stock-chart]').cloneNode(true);
-        chart.dataset.symbol = 'AAPL';
-        document.body.append(chart);
-        window.fixtureAcceptanceChart = window.TradingFlowStockChart.mount(chart, {
-            acceptanceCorrelation: 'fixture-single-watch', onAcceptanceEnded: reason => { window.fixtureEnded = reason; }
-        });
-        chart.id = 'acceptance-fixture';
-    });
-    await expect.poll(() => wire.watches.length).toBe(1);
-    expect(wire.watches[0].key).toEqual({ symbol: 'AAPL', interval: '1m', sessionView: 'regular', context: 'intraday', indicators: '' });
-    expect(wire.watches[0].options).toEqual({ formingPreview: true, acceptanceCorrelation: 'fixture-single-watch' });
-    send(wire.watches[0]);
-    const chart = page.locator('#acceptance-fixture');
-    await expect(chart.locator('[data-chart-interval]')).toBeDisabled();
-    await expect(chart.locator('[data-chart-session]')).toBeDisabled();
-    await expect(chart.locator('[data-chart-preset]')).toBeDisabled();
-    await expect(chart.locator('[data-chart-layer="forming"]')).toBeChecked();
-    await expect(chart.locator('[data-chart-layer="forming"]')).toBeDisabled();
-    expect(await page.evaluate(() => localStorage.getItem('tradingflow.stock-chart.v2') === window.savedFixturePreferences)).toBe(true);
-    await page.evaluate(() => window.fixtureAcceptanceChart.setSymbol('MSFT'));
-    await expect.poll(() => page.evaluate(() => window.fixtureEnded)).toContain('selection changed');
-    expect(wire.watches).toHaveLength(1);
-    await page.evaluate(() => window.fixtureAcceptanceChart.dispose());
-});
-
 test('keeps SIP preview outside completed evidence, history and selection', async ({ page }) => {
     const wire = await chartWire(page);
+    await completedRegularCandles(page);
     await page.goto('/Chart?symbol=AAPL');
     await expect.poll(() => wire.watches.length).toBe(1);
     const initial = wire.watches[0];
@@ -423,7 +418,8 @@ test('keeps SIP preview outside completed evidence, history and selection', asyn
     await close.click();
     await chart.getByRole('button', { name: 'Load earlier', exact: true }).click();
     await expect(chart.locator('[data-chart-history-status]')).toHaveText('38 earlier candles loaded');
-    expect(wire.history).toEqual([{ key: watch.key, older: true }]);
+    // The desk's own chart loads the first listed stock, so only this stock's requests count.
+    expect(wire.history.filter(request => request.key.symbol === 'AAPL')).toEqual([{ key: watch.key, older: true }]);
     await expect(formingStatus).toHaveText('Forming · SIP');
     await expect(candleTime).toHaveText(taken);
 
@@ -434,7 +430,7 @@ test('keeps SIP preview outside completed evidence, history and selection', asyn
     await expect(formingStatus).toHaveText('Not streaming');
     await expect(candleTime).toHaveText(taken);
 
-    await chart.getByRole('combobox', { name: 'Candle interval' }).selectOption('1d');
+    await chart.getByRole('combobox', { name: 'Interval', exact: true }).selectOption('1d');
     await expect.poll(() => wire.watches.length).toBe(3);
     expect(wire.watches[2].options).toBeUndefined();
     await details.click();
@@ -444,6 +440,7 @@ test('keeps SIP preview outside completed evidence, history and selection', asyn
 
 test('plots completed candles and volume with keyboard, event evidence and a responsive viewport', async ({ page }) => {
     const wire = await chartWire(page);
+    await completedRegularCandles(page);
     await colorCrosshair(page);
     await page.emulateMedia({ colorScheme: 'light' });
     await page.clock.install({ time: new Date('2026-11-12T17:41:00Z') });
@@ -469,9 +466,9 @@ test('plots completed candles and volume with keyboard, event evidence and a res
     await expect(reading.locator('[data-chart-values]')).toContainText('Open');
     await expect(reading.locator('[data-chart-values]')).toContainText('Volume');
     const zoneKey = chart.getByRole('list', { name: 'Current support and resistance zones' });
-    await expect(zoneKey).toContainText('Support · $190.30 – $191.10');
-    await expect(zoneKey).toContainText('Resistance · $198.90 – $199.80');
-    await expect(zoneKey).toContainText('Current zone · 15m pivots');
+    await expect(zoneKey).toContainText('Support $190.30–$191.10');
+    await expect(zoneKey).toContainText('Resistance $198.90–$199.80');
+    await expect(zoneKey.locator('li').first()).toHaveAttribute('title', /Current zone · 15m pivots/);
     await expect.poll(() => coloredPanes(plot)).toBeGreaterThanOrEqual(2);
     await capture(chart, 'desktop');
 
@@ -520,7 +517,8 @@ test('plots completed candles and volume with keyboard, event evidence and a res
     send(watch, frames(watch, { ...fixtureSnapshot(watch.key), status: 'delayed', reason: 'Waiting for the next completed candle.' }));
     await expect(chart.locator('[data-chart-status]')).toContainText('Delayed candles');
     await expect(caption).toHaveText(selectedBeforeUpdate);
-    await expect.poll(() => crosshairVisible(plot)).toBe(false);
+    // A status change with the same candles leaves the marker in place.
+    await expect.poll(() => crosshairVisible(plot)).toBe(true);
     await plot.press('ArrowRight');
     await expect.poll(() => crosshairVisible(plot)).toBe(true);
     await chart.getByRole('button', { name: 'Go to latest', exact: true }).press('Enter');
@@ -542,11 +540,12 @@ test('plots completed candles and volume with keyboard, event evidence and a res
     const support = chart.getByRole('checkbox', { name: /^Support ·/ });
     await support.uncheck();
     await expect(zoneKey).not.toContainText('Support');
+    // A current band is drawn across the whole plot, so hiding it changes both parts of the drawing.
     await expect.poll(async () => (await overlayPixels(plot)).rightEdge).not.toBe(overlay.rightEdge);
-    expect((await overlayPixels(plot)).history).toBe(overlay.history);
+    expect((await overlayPixels(plot)).history).not.toBe(overlay.history);
     await support.check();
     await expect(zoneKey).toContainText('Support');
-    await expect.poll(async () => (await overlayPixels(plot)).rightEdge).toBe(overlay.rightEdge);
+    await expect.poll(() => overlayPixels(plot)).toEqual(overlay);
     await chart.getByRole('checkbox', { name: /Session VWAP/ }).uncheck();
     await expect.poll(async () => (await overlayPixels(plot)).history).not.toBe(overlay.history);
     await chart.getByRole('checkbox', { name: /Session VWAP/ }).check();
@@ -586,7 +585,7 @@ test('plots completed candles and volume with keyboard, event evidence and a res
     await expect.poll(() => reading.locator('[data-chart-values] dd').evaluateAll(values =>
         values.every(value => getComputedStyle(value).whiteSpace === 'nowrap' && value.scrollWidth <= value.clientWidth))).toBe(true);
     await expect.poll(() => plot.locator('canvas').first().evaluate(canvas => canvas.width)).toBeLessThan(390);
-    await expect(chart.getByRole('combobox', { name: 'Candle interval' })).toBeVisible();
+    await expect(chart.getByRole('combobox', { name: 'Interval', exact: true })).toBeVisible();
     await expect(chart.locator('[data-chart-completed-note]')).toHaveText('Completed candles only');
     expect((await details.boundingBox()).height).toBeGreaterThanOrEqual(44);
     expect((await reading.getByRole('button', { name: 'Previous candle' }).boundingBox()).width).toBeGreaterThanOrEqual(44);
@@ -607,7 +606,8 @@ test('prepends a bounded earlier page without moving the viewport and updates a 
     const inspected = await readout.locator('[data-chart-candle-time]').textContent();
     await page.getByRole('button', { name: 'Load earlier' }).click();
     await expect(page.locator('[data-chart-history-status]')).toHaveText('38 earlier candles loaded');
-    expect(wire.history).toEqual([{ key: watch.key, older: true }]);
+    // The desk's own chart loads the first listed stock, so only this stock's requests count.
+    expect(wire.history.filter(request => request.key.symbol === 'AAPL')).toEqual([{ key: watch.key, older: true }]);
     await plot.hover({ position: { x: 145, y: 110 } });
     await expect(readout.locator('[data-chart-candle-time]')).toHaveText(inspected);
     await page.getByRole('button', { name: 'Go to latest' }).click();
@@ -636,10 +636,12 @@ test('prepends a bounded earlier page without moving the viewport and updates a 
 
 test('keeps daily structure and daily overlay availability on intraday candles across paging', async ({ page }) => {
     const wire = await chartWire(page);
+    await completedRegularCandles(page);
     await page.goto('/Chart?symbol=AAPL&indicators=sma50%3A1d%2Crvol');
     await expect.poll(() => wire.watches.length).toBe(1);
     send(wire.watches[0]);
     const chart = page.getByRole('region', { name: 'Stock price chart' });
+    await openSettings(chart);
     await chart.getByRole('combobox', { name: 'Structure source' }).selectOption('daily');
     await expect.poll(() => wire.watches.length).toBe(2);
     send(wire.watches[1]);
@@ -649,14 +651,16 @@ test('keeps daily structure and daily overlay availability on intraday candles a
     const baseline = fixtureSnapshot(watch.key);
     send(watch, frames(watch, baseline));
     expect(watch.key).toMatchObject({ interval: '5m', context: 'year', indicators: 'rvol,sma50:1d' });
-    await expect(chart.locator('[data-chart-context-label]')).toContainText('1d structure · year lookback');
+    await expect(chart.locator('[data-chart-context-label]')).toContainText('1d context · year lookback');
     const zoneKey = chart.getByRole('list', { name: 'Current support and resistance zones' });
-    await expect(zoneKey).toContainText('Current zone · 1d pivots');
+    await expect(zoneKey.locator('li').first()).toHaveAttribute('title', /Current zone · 1d pivots/);
     const study = chart.locator('[data-chart-study-row="sma50:1d"]');
-    await expect(study).toContainText('SMA 50 · 1d');
-    await expect(study).toContainText('Partial history · Warm-up or gaps exclude some observations.');
-    await expect(chart.locator('[data-chart-study-row="rvol"]')).toContainText('Unavailable · Insufficient baseline');
-    await study.getByText('SMA 50 · 1d', { exact: true }).click();
+    await expect(study.getByRole('button', { name: 'Remove SMA 50 · 1d' })).toBeVisible();
+    await expect(study).toContainText('Partial history');
+    await expect(chart.locator('[data-chart-study-row="rvol"]')).toContainText('Unavailable');
+    await expect(chart.locator('[data-chart-study-row="rvol"]')).toHaveAttribute('title', 'Insufficient baseline');
+    await study.getByText('Details', { exact: true }).click();
+    await expect(study).toContainText('Warm-up or gaps exclude some observations.');
     await expect(study).toContainText('Reconstructed from retrieved history');
     await expect(study).toContainText('Plot after 114');
 
@@ -684,7 +688,7 @@ test('keeps daily structure and daily overlay availability on intraday candles a
     await details.press('Enter');
     await expect(dialog.getByRole('heading', { name: 'Indicator values' })).toBeVisible();
     await expect(readings).toBeVisible();
-    await expect(readings).toContainText('USD');
+    await expect(readings).toContainText(/SMA 50 · 1d\$\d/);
     await expect(readings).toContainText('Same-time RVOL · 1mUnavailable for this candle');
     await expect(readings).not.toContainText(availability);
     await expect(readings).not.toContainText(currentRevision);
@@ -706,7 +710,8 @@ test('keeps daily structure and daily overlay availability on intraday candles a
     send(watch, frames(watch, repairing));
     await expect(chart.locator('[data-chart-status]')).toContainText('Repairing data · Waiting for the missing interval.');
     await expect(chart.locator('[data-chart-source]')).toContainText('Partial candle coverage');
-    await expect(chart.locator('[data-chart-study-row="rvol"]')).toContainText('Retry available · Source retry was requested.');
+    await expect(chart.locator('[data-chart-study-row="rvol"]')).toContainText('Retry available');
+    await expect(chart.locator('[data-chart-study-row="rvol"]')).toHaveAttribute('title', 'Source retry was requested.');
     await expect(point).toContainText('2026-11-13T14:01:00.000Z');
     await expect(chart.locator('[data-chart-candle-time]')).toHaveText(selectedTime);
     await expect(revision).toHaveAttribute('data-retained', 'true');
@@ -717,8 +722,9 @@ test('keeps daily structure and daily overlay availability on intraday candles a
     await close.press('Enter');
     await chart.getByRole('button', { name: 'Load earlier', exact: true }).click();
     await expect(chart.locator('[data-chart-history-status]')).toHaveText('38 earlier candles loaded');
-    expect(wire.history).toEqual([{ key: watch.key, older: true }]);
-    await expect(zoneKey).toContainText('Current zone · 1d pivots');
+    // The desk's own chart loads the first listed stock, so only this stock's requests count.
+    expect(wire.history.filter(request => request.key.symbol === 'AAPL')).toEqual([{ key: watch.key, older: true }]);
+    await expect(zoneKey.locator('li').first()).toHaveAttribute('title', /Current zone · 1d pivots/);
     await expect(chart.locator('[data-chart-candle-time]')).toHaveText(selectedTime);
     await expect(point).toContainText(availability);
     await expect(revision).toHaveAttribute('data-retained', 'true');
@@ -798,45 +804,49 @@ test('limits five indicators and two lower panes, edits them in place and switch
 
 test('applies named presets, saves browser preferences and resets to the base chart', async ({ page }) => {
     const wire = await chartWire(page);
+    await completedRegularCandles(page);
     await page.goto('/Chart?symbol=AAPL');
     await expect.poll(() => wire.watches.length).toBe(1);
     send(wire.watches[0]);
     const chart = page.getByRole('region', { name: 'Stock price chart' });
-    const preset = chart.getByRole('combobox', { name: 'Indicator preset' });
+    const preset = chart.getByRole('combobox', { name: 'Preset', exact: true });
+    await openSettings(chart);
     await preset.selectOption('swing');
     await expect.poll(() => wire.watches.length).toBe(2);
     expect(wire.watches[1].key).toMatchObject({ interval: '1d', indicators: 'atr14:readout,rsi14,sma200:1d,sma50:1d' });
     send(wire.watches[1]);
     await expect(chart.getByRole('button', { name: 'Remove RSI 14 · 1d' })).toBeVisible();
     await page.reload();
+    await openSettings(chart);
     await expect.poll(() => wire.watches.length).toBe(3);
     expect(wire.watches[2].key).toEqual(wire.watches[1].key);
     send(wire.watches[2]);
     await expect(preset).toHaveValue('swing');
     await preset.selectOption('intraday');
     await expect.poll(() => wire.watches.length).toBe(4);
-    expect(wire.watches[3].key).toMatchObject({ interval: '5m', indicators: 'atr14:readout,ema20,vwap' });
+    expect(wire.watches[3].key).toMatchObject({ interval: '5m', indicators: 'atr14:readout,ema20' });
     send(wire.watches[3]);
-    await expect(chart.getByRole('button', { name: 'Remove RTH VWAP · 1m' })).toBeVisible();
+    await expect(chart.getByRole('button', { name: 'Remove EMA 20 · 5m' })).toBeVisible();
     await chart.getByRole('button', { name: 'Reset chart settings' }).click();
     await expect.poll(() => wire.watches.length).toBe(5);
     send(wire.watches[4]);
     await expect(preset).toHaveValue('custom');
     await expect(chart.getByRole('list', { name: 'Selected indicators' })).toBeHidden();
     expect(wire.watches[4].key.indicators).toBe('');
-    expect(await page.evaluate(() => localStorage.getItem('tradingflow.stock-chart.v2'))).toBeNull();
+    expect(await page.evaluate(() => localStorage.getItem('tradingflow.stock-chart'))).toBeNull();
 });
 
 test('shows weekly session dates, exact event times and paged gaps while preserving chart controls', async ({ page }) => {
     const wire = await chartWire(page, (snapshot, query) => ({ json: query.get('cursor') === 'weekly-older'
         ? fixtureWeeklySnapshot(snapshot.seriesKey, 2) : snapshot }));
+    await completedRegularCandles(page);
     await page.goto('/Chart?symbol=AAPL');
     await expect.poll(() => wire.watches.length).toBe(1);
     send(wire.watches[0]);
     const chart = page.getByRole('region', { name: 'Stock price chart' });
-    const interval = chart.getByRole('combobox', { name: 'Candle interval' });
-    const preset = chart.getByRole('combobox', { name: 'Indicator preset' });
-    const session = chart.getByRole('combobox', { name: 'Session' });
+    const interval = chart.getByRole('combobox', { name: 'Interval', exact: true });
+    const preset = chart.getByRole('combobox', { name: 'Preset', exact: true });
+    const session = chart.getByRole('combobox', { name: 'Session', exact: true });
     const structure = chart.getByRole('combobox', { name: 'Structure source' });
     const lookback = chart.getByRole('combobox', { name: 'Daily lookback' });
     const caption = chart.locator('[data-chart-candle-time]');
@@ -844,11 +854,18 @@ test('shows weekly session dates, exact event times and paged gaps while preserv
     const details = chart.getByRole('button', { name: 'Chart details', exact: true });
     const dialog = chart.getByRole('dialog', { name: 'Chart details' });
     const close = dialog.getByRole('button', { name: 'Close', exact: true });
+    await openSettings(chart);
     await preset.selectOption('intraday');
     await session.selectOption('extended');
     await structure.selectOption('intraday');
+    // Each choice opens its own watch; answer the last one.
+    await expect(async () => {
+        send(wire.watches.at(-1));
+        await expect(caption).not.toBeEmpty({ timeout: 500 });
+    }).toPass({ timeout: 5000 });
     await details.click();
-    const support = chart.locator('[data-chart-layer="support"]');
+    const zones = chart.locator('[data-chart-zones]');
+    const support = zones.getByRole('checkbox').first();
     await support.uncheck();
     await close.click();
 
@@ -863,11 +880,11 @@ test('shows weekly session dates, exact event times and paged gaps while preserv
     await expect(preset).toBeDisabled();
     await expect(structure).toBeDisabled();
     await expect(session).toBeDisabled();
-    await expect(support).toBeDisabled();
     await expect(lookback).toBeHidden();
     await expect(chart.locator('[data-chart-library]')).toHaveAttribute('inert', '');
     await details.click();
     await expect(chart.locator('[data-chart-candle-evidence]')).toContainText('Daily (1d) · 2026-11-23');
+    await expect(zones).toBeHidden();
     await expect(dialog.getByRole('heading', { name: /^News & earnings/ })).toBeVisible();
     const earnings = chart.locator('[data-chart-events] li');
     await expect(earnings).toContainText('2026-11-27T21:35:00.1234567Z');
@@ -884,11 +901,13 @@ test('shows weekly session dates, exact event times and paged gaps while preserv
 
     await interval.selectOption('5m');
     await expect.poll(() => wire.watches.at(-1)?.key.interval).toBe('5m');
-    expect(wire.watches.at(-1).key).toMatchObject({ context: 'intraday', sessionView: 'extended', indicators: 'atr14:readout,ema20,vwap' });
+    expect(wire.watches.at(-1).key).toMatchObject({ context: 'intraday', sessionView: 'extended', indicators: 'atr14:readout,ema20' });
     send(wire.watches.at(-1));
     await expect(preset).toHaveValue('intraday');
-    await expect(support).toBeEnabled();
-    await expect(support).not.toBeChecked();
+    // A new series starts with every band shown; a hidden band belongs to the series it was hidden on.
+    await details.click();
+    await expect(support).toBeChecked();
+    await close.click();
     await expect(chart.getByRole('button', { name: 'Remove EMA 20 · 5m' })).toBeVisible();
 
     await preset.selectOption('swing');
@@ -899,7 +918,90 @@ test('shows weekly session dates, exact event times and paged gaps while preserv
     send(wire.watches.at(-1));
     await expect(caption).toHaveText('Nov 12, 2026 · Daily');
     await expect(chart.getByRole('button', { name: 'Remove RSI 14 · 1d' })).toBeVisible();
-    await expect(chart.locator('[data-chart-context-label]')).toContainText('1d structure · year lookback');
+    await expect(chart.locator('[data-chart-context-label]')).toContainText('1d context · year lookback');
+});
+
+test('always shows VWAP, volume profile and POC for each session and the latest one on daily and weekly charts', async ({ page }) => {
+    const wire = await chartWire(page);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto('/Chart?symbol=AAPL&interval=5m&sessionView=regular');
+    await expect.poll(() => wire.watches.length).toBe(1);
+    const chart = page.getByRole('region', { name: 'Stock price chart' });
+    const values = chart.locator('[data-chart-session-volume]');
+    const plot = chart.locator('[data-chart-plot]');
+    const today = fixtureSnapshot(wire.watches[0].key);
+    const yesterday = fixtureBars(wire.watches[0].key, 1);
+    const two = { ...today, zones: [], levels: [], bars: [...yesterday, ...today.bars] };
+    send(wire.watches[0], frames(wire.watches[0], two));
+    await expect(values).toHaveText('VWAP and POC: waiting for one-minute candles');
+    await capture(chart, 'session-volume-none');
+    const without = await overlayPixels(plot);
+
+    two.sessionVolumes = [
+        fixtureSessionVolume(two.bars, '2026-11-11', '2026-11-11T14:30:00Z'),
+        fixtureSessionVolume(two.bars, '2026-11-12', '2026-11-12T14:30:00Z', { isComplete: false })
+    ];
+    send(wire.watches[0], frames(wire.watches[0], two));
+    const latest = two.sessionVolumes[1];
+    await expect(values).toHaveText('VWAP $' + latest.vwap.toFixed(2) + 'POC $' + latest.pointOfControl.toFixed(2) + 'POC of the session until 12:40 NY');
+    await expect.poll(() => overlayPixels(plot)).not.toEqual(without);
+    await capture(chart, 'session-volume-5m');
+    await plot.focus();
+    await page.keyboard.press('Home');
+    await expect(values).toHaveText('VWAP $' + two.sessionVolumes[0].vwapPrices[0].toFixed(2) +
+        'POC $' + two.sessionVolumes[0].pointOfControl.toFixed(2) + 'POC of the whole session');
+    await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
+    await capture(chart, 'session-volume-5m-dark');
+    await expect(chart.locator('[data-chart-study-choice] option[value="vwap"]')).toHaveCount(0);
+
+    for (const interval of ['1d', '1w']) {
+        await chart.locator('[data-chart-interval]').selectOption(interval);
+        await expect.poll(() => wire.watches.at(-1).key.interval).toBe(interval);
+        const wide = fixtureSnapshot(wire.watches.at(-1).key);
+        send(wire.watches.at(-1), frames(wire.watches.at(-1), wide));
+        await expect(values).toHaveText('VWAP and POC: waiting for one-minute candles');
+        wide.sessionVolumes = [fixtureSessionVolume(wide.bars, '2026-11-12', '2026-11-12T14:30:00Z', { wide: true })];
+        send(wire.watches.at(-1), frames(wire.watches.at(-1), wide));
+        await expect(values).toHaveText('VWAP $193.25POC $192.75Nov 12, 2026');
+        await capture(chart, 'session-volume-' + interval);
+    }
+
+    await deskSource(page);
+    await page.evaluate(() => localStorage.clear());
+    await page.goto('/Desk');
+    await page.getByRole('button', { name: 'AAPL', exact: true }).click();
+    await expect.poll(() => wire.watches.at(-1).key.interval).not.toBe('1w');
+    const desk = fixtureSnapshot(wire.watches.at(-1).key);
+    desk.sessionVolumes = [fixtureSessionVolume(desk.bars, '2026-11-12', '2026-11-12T14:30:00Z', { wide: desk.seriesKey.interval === '1d' })];
+    send(wire.watches.at(-1), frames(wire.watches.at(-1), desk));
+    await expect(page.locator('[data-chart-session-volume] .stock-chart-vwap')).toBeInViewport();
+    await expect(page.locator('[data-chart-session-volume] .stock-chart-poc')).toBeInViewport();
+    await capture(page, 'session-volume-desk');
+});
+
+test('joins the VWAP of a session that two pages share and keeps the POC of the newest page', async ({ page }) => {
+    let whole;
+    let earlier;
+    // The earlier page ends inside the session and knows only its first 19 candles.
+    const wire = await chartWire(page, snapshot => ({ json: { ...snapshot, zones: [], levels: [], markers: [], indicators: [], bars: whole.slice(0, 19), sessionVolumes: [earlier] } }));
+    await page.goto('/Chart?symbol=AAPL&interval=5m&sessionView=regular');
+    await expect.poll(() => wire.watches.length).toBe(1);
+    whole = fixtureBars(wire.watches[0].key);
+    const session = fixtureSessionVolume(whole, '2026-11-12', '2026-11-12T14:30:00Z', { isComplete: false });
+    earlier = { ...session, pointOfControl: 150, vwapMinutes: session.vwapMinutes.slice(0, 19), vwapPrices: session.vwapPrices.slice(0, 19) };
+    const latest = { ...fixtureSnapshot(wire.watches[0].key), zones: [], levels: [], bars: whole.slice(19),
+        sessionVolumes: [{ ...session, vwapMinutes: session.vwapMinutes.slice(19), vwapPrices: session.vwapPrices.slice(19) }] };
+    send(wire.watches[0], frames(wire.watches[0], latest));
+    const chart = page.getByRole('region', { name: 'Stock price chart' });
+    const values = chart.locator('[data-chart-session-volume]');
+    const poc = 'POC $' + session.pointOfControl.toFixed(2);
+    await expect(values).toContainText('VWAP $' + session.vwap.toFixed(2) + poc);
+    await chart.locator('[data-chart-older]').click();
+    await expect.poll(() => wire.history.length).toBe(1);
+    await expect(chart.locator('[data-chart-history-status]')).toContainText('loaded');
+    await chart.locator('[data-chart-plot]').focus();
+    await page.keyboard.press('Home');
+    await expect(values).toContainText('VWAP $' + session.vwapPrices[0].toFixed(2) + poc);
 });
 
 test('fits all 100 initial weekly candles and preserves a zoomed range when prepending', async ({ page }) => {
@@ -1004,69 +1106,50 @@ test('reloads an expired earlier-page cursor without hiding current candles', as
     expect(cursors).toEqual(['previous-fixture-page', expired, fresh]);
 });
 
-test('keeps Desk on demand and rejects queued or wrong-context frames on selection changes', async ({ page }) => {
+test('opens the first Desk stock and rejects wrong-context frames after another stock is chosen', async ({ page }) => {
     const wire = await chartWire(page);
     await deskSource(page);
     await page.goto('/Desk');
-    await expect(page.getByRole('button', { name: 'AAPL', exact: true })).toBeVisible();
-    expect(wire.watches).toHaveLength(0);
-    expect(wire.history).toHaveLength(0);
-
-    await page.getByRole('button', { name: 'AAPL', exact: true }).click();
     await expect.poll(() => wire.watches.length).toBe(1);
-    const chart = page.getByRole('region', { name: 'Stock price chart' });
-    const details = chart.getByRole('button', { name: 'Chart details', exact: true });
-    const dialog = chart.getByRole('dialog', { name: 'Chart details' });
-    const close = dialog.getByRole('button', { name: 'Close', exact: true });
-    const selected = chart.locator('[data-chart-candle-evidence]');
-    const aapl = fixtureSnapshot(wire.watches[0].key);
-    const aaplReceipt = '2026-11-12T17:40:02.1234567Z';
-    aapl.bars.at(-1).knownAtUtc = aaplReceipt;
-    aapl.bars.at(-1).availableAtUtc = aaplReceipt;
-    send(wire.watches[0], frames(wire.watches[0], aapl));
-    await expect(page.locator('[data-chart-readout]')).toBeVisible();
-    await details.press('Enter');
-    await expect(selected).toContainText(aaplReceipt);
-    await close.press('Enter');
+    expect(wire.watches[0].key).toMatchObject({ symbol: 'AAPL' });
+    send(wire.watches[0]);
+    const readout = page.locator('[data-chart-readout]');
+    await expect(readout).toBeVisible();
     await expect(page.getByRole('link', { name: 'Open full chart for AAPL' })).toHaveAttribute('href', /\/Chart\?.*symbol=AAPL/);
 
     await page.getByRole('button', { name: 'MSFT', exact: true }).click();
     await expect.poll(() => wire.watches.length).toBe(2);
     await expect.poll(() => wire.watches[0].closed).toBe(true);
     send(wire.watches[1], frames(wire.watches[1], fixtureSnapshot(wire.watches[0].key)));
-    await expect(page.locator('[data-chart-readout]')).toBeHidden();
-    await expect(selected).toBeEmpty();
+    await expect(readout).toBeHidden();
     send(wire.watches[1]);
-    await expect(page.locator('[data-chart-readout]')).toContainText(/\$31[0-9]/);
-    await expect(dialog).toBeHidden();
-    await details.press('Enter');
-    await expect(selected).toBeVisible();
-    await expect(selected).not.toContainText(aaplReceipt);
-    await close.press('Enter');
+    await expect(readout).toContainText(/\$31[0-9]/);
 
-    await chart.getByRole('combobox', { name: 'Session' }).selectOption('extended');
+    await page.getByRole('link', { name: 'Open full chart for MSFT' }).press('Enter');
+    await expect(page).toHaveURL(/\/Chart\?.*symbol=MSFT/);
     await expect.poll(() => wire.watches.length).toBe(3);
-    send(wire.watches[2]);
-    await expect(chart.locator('[data-chart-source]')).toContainText('Premarket / Postmarket');
-    await chart.getByRole('combobox', { name: 'Candle interval' }).selectOption('1d');
-    await expect.poll(() => wire.watches.length).toBe(4);
-    expect(wire.watches[3].key).toMatchObject({ interval: '1d', sessionView: 'regular', context: 'swing' });
-    await expect(selected).toBeEmpty();
-    await expect(chart.getByRole('combobox', { name: 'Session' })).toBeDisabled();
-    await chart.getByRole('combobox', { name: 'Daily lookback' }).selectOption('year');
-    await expect.poll(() => wire.watches.length).toBe(5);
-    const daily = fixtureSnapshot(wire.watches[4].key);
+    expect(wire.watches[2].key).toMatchObject({ symbol: 'MSFT', interval: wire.watches[1].key.interval, context: wire.watches[1].key.context });
+});
+
+test('compares the latest daily close with its levels and hides the comparison on an earlier candle', async ({ page }) => {
+    const wire = await chartWire(page);
+    await page.goto('/Chart?symbol=MSFT&interval=1d&chartContext=year');
+    await expect.poll(() => wire.watches.length).toBe(1);
+    expect(wire.watches[0].key).toMatchObject({ interval: '1d', sessionView: 'regular', context: 'year' });
+    const chart = page.getByRole('region', { name: 'Stock price chart' });
+    const details = chart.getByRole('button', { name: 'Chart details', exact: true });
+    const close = chart.getByRole('dialog', { name: 'Chart details' }).getByRole('button', { name: 'Close', exact: true });
+    const selected = chart.locator('[data-chart-candle-evidence]');
+    const daily = fixtureSnapshot(wire.watches[0].key);
     daily.levels.push({
         key: 'previous-close', label: 'Previous close', value: 313, effectiveAtUtc: '2026-11-12T00:00:00Z',
         distancePct: 1.25, sourceTimeframe: '1d', points: []
     });
-    send(wire.watches[4], frames(wire.watches[4], daily));
-    await expect(chart.locator('[data-chart-context-label]')).toContainText('1d structure · year lookback');
+    send(wire.watches[0], frames(wire.watches[0], daily));
+    await expect(chart.locator('[data-chart-context-label]')).toContainText('1d context · year lookback');
     await expect(chart.locator('[data-chart-source]')).toContainText('Reconstructed from retrieved history');
     await expect(chart.locator('[data-chart-source]')).toContainText('Calculations shown at source candle close. Original availability may be later.');
-    await expect(page.locator('#watch-chart-summary [data-chart-status]')).toContainText('History only');
-    await expect(page.locator('[data-chart-status]')).toHaveCount(1);
-    await expect(page.locator('#watch-chart-summary')).toContainText('Price & volume');
+    await expect(chart.locator('[data-chart-status]')).toContainText('History only');
     const caption = chart.locator('[data-chart-candle-time]');
     await expect(caption).toHaveText('Nov 12, 2026 · Daily');
     await expect(selected).toContainText('Nov 11, 2026, 19:00:00.000 NY');
@@ -1089,14 +1172,6 @@ test('keeps Desk on demand and rejects queued or wrong-context frames on selecti
     await expect(comparisons).toBeEmpty();
     await expect(comparisons).toBeHidden();
     expect([wire.watches.length, wire.history.length]).toEqual(requestCount);
-    const fullChart = page.getByRole('link', { name: 'Open full chart for MSFT' });
-    await fullChart.focus();
-    await page.keyboard.press('Enter');
-    await expect(page).toHaveURL(/\/Chart\?.*symbol=MSFT/);
-    await expect.poll(() => wire.watches.length).toBe(6);
-    expect(wire.watches[5].key).toMatchObject({ symbol: 'MSFT', interval: '1d', context: 'year' });
-    await page.goBack();
-    await expect(page).toHaveURL(/\/Desk/);
 });
 
 test('retains the last candles during reconnect and renders explicit empty or unauthorized reads', async ({ page }) => {
@@ -1133,7 +1208,7 @@ test('retains the last candles during reconnect and renders explicit empty or un
     await close.press('Enter');
     await expect(details).toBeVisible();
 
-    await page.getByRole('combobox', { name: 'Candle interval' }).selectOption('15m');
+    await page.getByRole('combobox', { name: 'Interval', exact: true }).selectOption('15m');
     await expect.poll(() => wire.watches.length).toBe(3);
     wire.watches[2].ws.close();
     await expect(status).toContainText('This stock is not in the recorded workspace');
@@ -1155,7 +1230,8 @@ test('explains the snapshot ceiling over HTTP and WebSocket while keeping valid 
     await chart.getByRole('button', { name: 'Load earlier' }).click();
     await expect(chart.locator('[data-chart-history-status]')).toHaveText(ceiling);
     await expect(reading.locator('[data-chart-candle-time]')).toHaveText(lastCandle);
-    expect(wire.history).toEqual([{ key: watch.key, older: true }]);
+    // The desk's own chart loads the first listed stock, so only this stock's requests count.
+    expect(wire.history.filter(request => request.key.symbol === 'AAPL')).toEqual([{ key: watch.key, older: true }]);
 
     // Match SignalR's completion envelope for a streamed HubException after a good baseline.
     send(watch, [{ type: 3, invocationId: watch.invocationId,
@@ -1180,7 +1256,7 @@ async function expectChartLink(link, symbol) {
     expect(target).toBe('/Chart|' + symbol);
 }
 
-test('reuses the stock chart route from stock groups, News, Trading, Earnings and candidate audit', async ({ page }) => {
+test('reuses the stock chart route from stock groups, News, Trading and Earnings', async ({ page }) => {
     const wire = await chartWire(page);
     const symbol = 'MSFT';
     const listId = await page.evaluate(async ticker => {
@@ -1227,16 +1303,10 @@ test('reuses the stock chart route from stock groups, News, Trading, Earnings an
         await page.goto('/Earnings');
         await expectChartLink(page.locator('#earnings-feed').getByRole('link', { name: 'Open chart for MSFT' }), symbol);
 
-        await page.route('**/api/v1/candidates/*/audit', route => route.fulfill({ json: {
-            candidate: {
-                symbol, readiness: 'recorded', strategy: { strategyId: 'fixture', semanticVersion: '1.0.0', contentSha256: 'a'.repeat(64) }
-            }, transitions: [], gateEvaluations: []
-        } }));
-        await page.goto('/CandidateAudit?candidateId=11111111-1111-1111-1111-111111111111');
-        await expectChartLink(page.locator('[data-audit-chart]').getByRole('link', { name: 'Open chart for MSFT' }), symbol);
         expect(wire.watches).toHaveLength(0);
         expect(wire.history).toHaveLength(0);
     } finally {
+        await page.goto('/Wishlists');
         await page.evaluate(id => window.tradingFlowFetch('/api/v1/wishlists/' + id, { method: 'DELETE' }), listId);
     }
 });

@@ -18,7 +18,7 @@ public sealed class StockChartHub(IChartSeriesReader series, ChartAccessPolicy a
     ChartHistoryCursor cursors, TimeProvider clock, ILogger<StockChartHub> logger,
     IChartLiveSubscriptions? liveSubscriptions = null) : Hub
 {
-    public const int MaximumSnapshotBytes = 256 * 1024;
+    public const int MaximumSnapshotBytes = 288 * 1024;
     internal const int MaximumPreviewBytes = 2 * 1024;
     internal const string BoundedSnapshotReason = "Chart exceeds the bounded snapshot size. Choose fewer indicators or a smaller view.";
     public static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)

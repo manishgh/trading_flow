@@ -425,10 +425,10 @@ public sealed class FinvizScheduledCaptureTests
     {
         await using var db = await CaptureDatabase.CreateAsync();
         var path = Path.Combine(FindRepositoryRoot(), "configs", "paper", "strategy-finviz-screens.json");
-        Assert.Equal(6, (await db.Presets.AddStrategyScreensAsync(path, default)).Count);
+        Assert.Equal(8, (await db.Presets.AddStrategyScreensAsync(path, default)).Count);
         Assert.Empty(await db.Presets.AddStrategyScreensAsync(path, default));
         var saved = await db.Presets.ListAsync(null, default);
-        Assert.Equal(6, saved.Select(screen => screen.FilterQuery).Distinct().Count());
+        Assert.Equal(8, saved.Select(screen => screen.FilterQuery).Distinct().Count());
         Assert.All(saved, screen => Assert.StartsWith("https://elite.finviz.com/screener.ashx?v=111&f=ind_stocksonly,",
             FinvizClient.ScreenerPageUrl(screen.FilterQuery)));
 

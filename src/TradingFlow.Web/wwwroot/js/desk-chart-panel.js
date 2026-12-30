@@ -7,6 +7,7 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
     let tradePlanController = null, tradePlanSeq = 0, tradePlanKey = '', tradePlanPrice = null, tradePlanRequestedAt = 0;
     // The chart's plan is requested again when the quote has moved this far from its price, at most this often.
     const tradePlanMoveShare = 0.005, tradePlanMinimumGapMs = 30000;
+    let signalLines = '', signalMarks = '';
     const deskDefaultChartStudies = ['ema21:1d', 'sma50:1d', 'sma200:1d'];
 
     // Returns the current server-observed reference price (quote midpoint or previous close) for support/resistance labeling.
@@ -235,10 +236,13 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
     async function syncChartTradePlan(row) {
         const choice = selectedStrategyChoice();
         const symbol = row?.membership?.symbol || null;
+        void syncChartSignal(row);
         if (!symbol || !choice?.strategy) {
-            if (tradePlanKey || tradePlanController) clearChartTradePlan();
+            if (tradePlanKey || tradePlanController) { clearChartTradePlan(); signalLines = ''; }
+            showSignalLines(symbol ? window.TradingFlowSignals.main(row) : null);
             return;
         }
+        signalLines = '';
         const nextKey = JSON.stringify({ symbol, strategy: choice.strategy });
         const price = tradePlanReferencePrice(row, choice);
         if (nextKey !== tradePlanKey) clearChartTradePlan();
@@ -287,6 +291,28 @@ window.createDeskChartPanel = ({ el, getSelectedRow, selectedStrategyChoice, spr
         } finally {
             if (tradePlanController === controller) tradePlanController = null;
         }
+    }
+
+    // Without a chosen strategy the chart shows the lines of the stock's own strategy check: entry, and for a signal stop and target.
+    function showSignalLines(signal) {
+        const entryTitle = ['signal', 'waiting'].includes(signal?.state) ? 'Entry' : signal?.direction === 'short' ? 'Entry below' : 'Entry above';
+        const lines = signal ? { limit: signal.entry, stop: signal.stop, target: signal.target, direction: signal.direction, entryTitle } : null;
+        const signature = JSON.stringify([chartSymbol, lines]);
+        if (signalLines === signature) return;
+        signalLines = signature;
+        deskChart?.setTradePlanLevels(lines);
+    }
+    // Marks the past days on which the rules of the stock's strategy were met; a chosen strategy without marks shows none.
+    async function syncChartSignal(row) {
+        const symbol = row?.membership?.symbol || null, signal = symbol ? window.TradingFlowSignals.main(row) : null, note = el('signal-marks');
+        const answer = signal ? await window.TradingFlowSignals.readMarks(symbol, signal.strategy) : null;
+        if (symbol !== (getSelectedRow()?.membership?.symbol || null)) return;
+        const signature = JSON.stringify([chartSymbol, answer]);
+        if (signalMarks === signature) return;
+        signalMarks = signature;
+        deskChart?.setSignalMarks?.(answer);
+        note.textContent = answer ? 'Marks in the chart: ' + answer.note : '';
+        note.hidden = !answer;
     }
 
     // Releases the chart when the page is left.

@@ -164,6 +164,19 @@ public sealed class ReconciliationPersistenceTests
         });
         Assert.NotEqual(first.ReconciliationId, recurrence.ReconciliationId);
         Assert.True(recurrence.RequiresAcknowledgement);
+
+        // The automatic order: the clean comparison is saved first, then the earlier difference is closed. Even with a clock that went back, the same one opens again.
+        var resolved = await repository.AcknowledgeAsync(new ReconciliationAcknowledgement(
+            recurrence.ReconciliationId, "automatic", "A later comparison found none.", run.StartedAtUtc.AddMinutes(5), IsResolved: true));
+        Assert.Equal("resolved", resolved.Status);
+        var again = await repository.RecordAsync(request with
+        {
+            ReconciliationId = Guid.NewGuid(),
+            StartedAtUtc = run.StartedAtUtc.AddMinutes(6),
+            CompletedAtUtc = run.StartedAtUtc.AddMinutes(6).AddSeconds(1)
+        });
+        Assert.True(again.RequiresAcknowledgement);
+        Assert.NotEqual(recurrence.ReconciliationId, again.ReconciliationId);
     }
 
     private static PositionFillAppendRequest CreatePositionRequest(

@@ -1,3 +1,4 @@
+using TradingFlow.Alpaca;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -281,7 +282,7 @@ public sealed class NewsLinkAndScoringTests : IAsyncLifetime
 
     // The live feed handler with a real store and no earnings calendar.
     private AlpacaNewsStreamService LiveService(NewsSentimentAnalyzer scorer) => new(
-        new AlpacaCredentialProvider(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), _ => String.Empty), repository, Moq.Mock.Of<TradingFlow.Domain.Earnings.IEarningsRepository>(), scorer,
+        new AlpacaCredentialProvider(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build(), _ => String.Empty), repository, new(Moq.Mock.Of<TradingFlow.Domain.Earnings.IEarningsRepository>(), Microsoft.Extensions.Logging.Abstractions.NullLogger<HeadlineEarnings>.Instance), scorer,
         Microsoft.Extensions.Logging.Abstractions.NullLogger<AlpacaNewsStreamService>.Instance);
 
     // A news service with only the parts re-scoring uses.

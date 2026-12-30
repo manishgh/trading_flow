@@ -254,6 +254,7 @@ test('shared News preserves safe provenance and Earnings scopes exact symbols',a
   await expect(page.locator('#earnings-news-feed')).toContainText('Exact AA report');
   await expect(page.locator('#earnings-news-feed')).not.toContainText('Different AAA report');
   await expect(page.locator('#earnings-news-feed')).toContainText('Reported evidence for AA');
+  await page.locator('#earnings-news-feed').getByText('Details',{exact:true}).click();
   await page.locator('#earnings-news-feed').getByRole('button',{name:'Add symbols to group'}).click();
   await expect(page.locator('#groupActionSummary')).toContainText('AA, BBB');
   await page.locator('#groupActionClose').click();

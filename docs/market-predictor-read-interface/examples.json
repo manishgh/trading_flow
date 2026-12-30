@@ -1,0 +1,235 @@
+{
+ "note": "All values are made up.",
+ "news_history": {
+  "request": {
+   "from_utc": "2026-10-01T20:00:00Z",
+   "until_utc": "2026-12-29T21:00:00Z",
+   "stocks": [
+    "AAAA"
+   ],
+   "providers": [
+    "alpaca"
+   ],
+   "cursor": null,
+   "limit": 500
+  },
+  "answer": {
+   "contract": "news-history.v1",
+   "server_utc": "2026-12-28T15:00:00+00:00",
+   "store": "made-up-store",
+   "request_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "high_water": 14,
+   "phase": "snapshot",
+   "next_cursor": "made-up-cursor",
+   "more": false,
+   "coverage": [
+    {
+     "provider": "alpaca",
+     "complete": true,
+     "checked_until_utc": "2026-12-28T14:59:30+00:00",
+     "unusable_articles": 0,
+     "gaps": []
+    }
+   ],
+   "companies": {
+    "list_read_at_utc": "2026-12-28T06:00:00+00:00",
+    "stocks": {
+     "AAAA": {
+      "main_symbol": "AAAA",
+      "cik": 1,
+      "company": "Example Inc."
+     }
+    }
+   },
+   "records": [
+    {
+     "sequence": 10,
+     "kind": "article",
+     "provider": "alpaca",
+     "article_id": "100000001",
+     "version": 1,
+     "text_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "headline": "Example headline",
+     "summary": null,
+     "publisher": "example",
+     "link": "https://example.com/1",
+     "stocks": [
+      "AAAA"
+     ],
+     "published_at_utc": "2026-12-28T14:00:00+00:00",
+     "provider_updated_at_utc": "2026-12-28T14:00:00+00:00",
+     "received_at_utc": "2026-12-28T14:00:02+00:00",
+     "arrival": "live"
+    },
+    {
+     "sequence": 12,
+     "kind": "score",
+     "provider": "alpaca",
+     "article_id": "100000001",
+     "version": 1,
+     "article_sequence": 10,
+     "score": -0.5,
+     "scorer": "example",
+     "scored_at_utc": "2026-12-28T14:00:05+00:00"
+    },
+    {
+     "sequence": 14,
+     "kind": "check",
+     "provider": "alpaca",
+     "article_id": "100000001",
+     "version": 1,
+     "article_sequence": 10,
+     "text_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+     "headline": "Example headline",
+     "published_at_utc": "2026-12-28T14:00:00+00:00",
+     "received_at_utc": "2026-12-28T14:00:02+00:00",
+     "arrival": "live",
+     "rules": "bad-news-5",
+     "state": "finished",
+     "checked_at_utc": "2026-12-28T14:00:06+00:00",
+     "flags": [
+      {
+       "symbol": "AAAA",
+       "category": "GuidanceCut",
+       "matched_text": "example",
+       "flagged_at_utc": "2026-12-28T14:00:06+00:00",
+       "first_flagged_at_utc": "2026-12-28T14:00:06+00:00",
+       "serious": true
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "daily_snapshot": {
+  "request": {
+   "stocks": [
+    "AAAA"
+   ],
+   "until": "2026-12-28",
+   "calendar_days": 410,
+   "purpose": "live scoring"
+  },
+  "answer": {
+   "contract": "daily-snapshot.v1",
+   "id": "daily-20261228-example",
+   "state": "ready",
+   "purpose": "live scoring",
+   "has_sealed_days": true,
+   "from": "2025-11-13",
+   "until": "2026-12-28",
+   "trading_days": 281,
+   "stocks_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+   "feed": "sip",
+   "asked_at_utc": "2026-12-28T22:00:00+00:00",
+   "finished_at_utc": "2026-12-28T22:05:00+00:00",
+   "names_of": "2026-12-28",
+   "adjustment": "example",
+   "known": {
+    "rule": "market-predictor.v1",
+    "seconds_after_end": 900,
+    "basis": "modelled"
+   },
+   "file": {
+    "path": "V:\\example\\candles.parquet",
+    "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "rows": 562,
+    "format": "parquet"
+   },
+   "results": {
+    "complete": 1
+   },
+   "stocks": [
+    {
+     "symbol": "AAAA",
+     "result": "complete",
+     "first_day": "2025-11-13",
+     "last_day": "2026-12-28",
+     "adjusted_after_until": false
+    }
+   ]
+  }
+ },
+ "session_minutes": {
+  "contract": "session-minutes.v1",
+  "date": "2026-12-28",
+  "open": "2026-12-28T14:30:00+00:00",
+  "close": "2026-12-28T21:00:00+00:00",
+  "collected_from": "2026-12-28T09:00:00+00:00",
+  "collected_until": "2026-12-29T01:00:00+00:00",
+  "dataset": "candles-1m-example",
+  "created_at_utc": "2026-12-29T01:20:00+00:00",
+  "candle_files": [
+   {
+    "path": "V:\\example\\2026-12-28.parquet",
+    "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "rows": 400
+   }
+  ],
+  "gap_file": {
+   "path": "V:\\example\\gaps.json",
+   "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+  },
+  "highest_sequence": 400,
+  "stocks_live_in_regular_hours": 1,
+  "stocks": [
+   {
+    "symbol": "AAAA",
+    "registered": [
+     {
+      "from_utc": null,
+      "until_utc": null
+     }
+    ],
+    "first_live_candle": "2026-12-28T14:30:00+00:00",
+    "live_minutes": 390,
+    "corrections": 1,
+    "later_downloaded": 0,
+    "later_downloaded_first_utc": null,
+    "later_downloaded_last_utc": null,
+    "minutes_without_trades": 0,
+    "missing_minutes": 0,
+    "missing": [],
+    "live_in_regular_hours": true
+   }
+  ]
+ },
+ "sale_decision_lines": [
+  {
+   "cohort": "example",
+   "position_id": "p-1",
+   "symbol": "AAAA",
+   "quantity": 10,
+   "action": "hold",
+   "reasons": [],
+   "missing_inputs": [],
+   "kind": "decision",
+   "decision_id": "d-1",
+   "decided_at_utc": "2026-12-28T14:31:00+00:00",
+   "rule_version": "cohort-sale-reasons-1",
+   "list_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+   "list_decision_date": "2026-12-24",
+   "list_entry_date": "2026-12-28",
+   "market_window": "open",
+   "trial_run": false,
+   "bid": null,
+   "ask": null,
+   "quote_at_utc": null,
+   "sale_status": null,
+   "sale_detail": null,
+   "order": null
+  },
+  {
+   "kind": "day_end",
+   "session": "2026-12-28",
+   "written_at_utc": "2026-12-28T21:01:00+00:00",
+   "first_check_utc": "2026-12-28T14:30:20+00:00",
+   "last_check_utc": "2026-12-28T20:59:40+00:00",
+   "checks": 390,
+   "longest_pause_seconds": 61,
+   "positions_expected": 1,
+   "positions_written": 1,
+   "failed_writes": 0
+  }
+ ]
+}

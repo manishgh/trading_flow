@@ -383,7 +383,7 @@ public sealed class WorkspacePulseService(
         }
         catch (OperationCanceledException)
         {
-            logger.LogWarning("FRED VIX closes did not arrive within {Seconds} seconds; the VIX chip shows unavailable.", VixDeadline.TotalSeconds);
+            logger.LogWarning("The VIX closes did not arrive within {Seconds} seconds; the VIX chip shows unavailable.", VixDeadline.TotalSeconds);
             return null;
         }
     }

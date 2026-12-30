@@ -38,6 +38,8 @@ export default defineConfig({
         cwd: repositoryRoot,
         env: {
           ASPNETCORE_ENVIRONMENT: "Development",
+          // Without this, up to eight idle build helpers (about 90 MB each) outlive the build of the test site.
+          MSBUILDDISABLENODEREUSE: "1",
           TRADINGFLOW_UI_TEST_MODE: "true",
           TRADINGFLOW_DISABLE_RUNTIME: "false",
           TRADINGFLOW_ENABLE_MARKET_FEEDS: "false",

@@ -13,7 +13,8 @@ public sealed record RuntimeHostedServiceOptions(
     bool EnableEarningsMonitor,
     bool EnableMarketFeeds = false,
     bool EnableStrategyAssessments = false,
-    bool? MutationPause = null)
+    bool? MutationPause = null,
+    bool ReceiveNewsFromService = false)
 {
     public bool TradingMutationsPaused => MutationPause ?? !Enabled;
 }
@@ -24,6 +25,47 @@ public sealed record RuntimeHostedServiceOptions(
 /// </summary>
 public static class RuntimeHostedServiceRegistration
 {
+    /// <summary>
+    /// Adds one list sender for each local service. Each works alone, so a stopped news service never delays the candle lists. Both are off
+    /// unless the site's start script turns them on. The desk's bad-news flags belong to the news service and are on with it.
+    /// </summary>
+    public static IServiceCollection AddStockListSenders(this IServiceCollection services, IConfiguration configuration)
+    {
+        foreach (var (service, pipe, setting) in new[]
+        {
+            ("candle", LocalServices.LocalServicePipe.Candles, "CandleService:CollectOpenedGroups"),
+            ("news", TradingFlow.Domain.News.NewsStreamMessage.Pipe, "NewsService:FollowOpenedGroups")
+        })
+            services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.StockListSender>(provider,
+                new LocalServices.StockListClient(pipe), new LocalServices.StockListTarget(service, configuration.GetValue<bool>(setting),
+                    service == "news" ? provider.GetRequiredService<Desk.SectorFundList>().Symbols : null)));
+        services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.BadNewsReader>(provider,
+            TradingFlow.Domain.News.NewsStreamMessage.Pipe, LocalServices.LocalServicePipe.Candles, configuration.GetValue<bool>("NewsService:FollowOpenedGroups")));
+        services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.BeforeOpenClient>(provider,
+            TradingFlow.Domain.News.NewsStreamMessage.Pipe, LocalServices.LocalServicePipe.Candles,
+            new LocalServices.BeforeOpenSwitch(configuration.GetValue<bool>("CandleService:CollectOpenedGroups"), configuration.GetValue<bool>("NewsService:FollowOpenedGroups"))));
+        services.AddSingleton<Desk.MorningReader>();
+        services.AddSingleton<IHostedService>(provider => provider.GetServices<LocalServices.StockListSender>().First());
+        services.AddSingleton<IHostedService>(provider => provider.GetServices<LocalServices.StockListSender>().Last());
+        return services;
+    }
+
+    /// <summary>
+    /// Adds the nightly check of the strategies on the evening lists, its record and the marks in the chart. The parts can always be read; they work only
+    /// on a host that collects the evening lists itself.
+    /// </summary>
+    public static IServiceCollection AddStrategySignals(this IServiceCollection services, string databasePath, bool isEnabled)
+    {
+        services.AddSingleton<TradingFlow.Domain.Signals.IStrategySignalStore>(_ => new TradingFlow.Data.Signals.SqliteStrategySignalStore(databasePath));
+        services.AddSingleton<Signals.SignalFactReader>().AddSingleton<Signals.StrategySignalBook>().AddSingleton<Signals.IntradaySignalBook>()
+            .AddSingleton<Signals.SignalMarkReader>().AddSingleton<Signals.StockSignals>().AddSingleton<Signals.BuyerNotes>();
+        if (!isEnabled) return services;
+        services.AddHostedService(provider => provider.GetRequiredService<Signals.StrategySignalBook>());
+        services.AddHostedService(provider => provider.GetRequiredService<Signals.IntradaySignalBook>());
+        services.AddHostedService<Signals.SignalOutcomeWriter>();
+        return services;
+    }
+
     // Exposes the same isolated cohort singleton to the status endpoint and hosted lifetime.
     public static IServiceCollection AddCohortPaperHosting(this IServiceCollection services)
     {
@@ -91,9 +133,15 @@ public static class RuntimeHostedServiceRegistration
             services.AddHostedService<ExecutionShutdownHostedService>();
         }
         if (options.Enabled) services.AddHostedService<BrokerAccountValidationHostedService>();
-        services.AddHostedService(serviceProvider =>
-            serviceProvider.GetRequiredService<NewsFeedService>());
-        services.AddHostedService<AlpacaNewsStreamService>();
+        if (options.ReceiveNewsFromService)
+        {
+            services.AddHostedService(serviceProvider => ActivatorUtilities.CreateInstance<LocalServices.NewsReceiver>(serviceProvider, TradingFlow.Domain.News.NewsStreamMessage.Pipe));
+        }
+        else
+        {
+            services.AddHostedService(serviceProvider => serviceProvider.GetRequiredService<NewsFeedService>());
+            services.AddHostedService<AlpacaNewsStreamService>();
+        }
         if (options.EnableEarningsMonitor)
         {
             services.AddHostedService<EarningsMonitorHostedService>();

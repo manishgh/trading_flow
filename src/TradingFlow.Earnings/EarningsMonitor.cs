@@ -10,7 +10,7 @@ namespace TradingFlow.Earnings;
 /// Maintains the complete upcoming earnings calendar and continuously refreshes advisory
 /// post-release analysis. Provider, repository, and indicator work remain outside UI projects.
 /// </summary>
-public sealed class EarningsMonitor
+public sealed class EarningsMonitor : IUpcomingEarningsDates
 {
     private readonly FinvizClient finviz;
     private readonly FinvizSectorDirectory sectors;
@@ -24,6 +24,8 @@ public sealed class EarningsMonitor
     private readonly SemaphoreSlim refreshLock = new(1, 1);
     private volatile PassStatus pass = new(null, null, 0, null);
     private volatile EarningsCalendarEvidence? calendarCoverage;
+    private volatile EarningsCalendarEvidence? upcoming;
+    private (DateOnly From, DateTimeOffset NextRead) lastUpcomingTry;
     private DateTimeOffset? lastPriorResultRefreshUtc;
     private volatile bool isRunning;
     private static readonly IReadOnlyDictionary<string, LatestTrade> NoTrades = new Dictionary<string, LatestTrade>();
@@ -117,6 +119,7 @@ public sealed class EarningsMonitor
             analyzer.UpdateMarketSessionSchedules(await LoadSessionSchedulesAsync(exchangeToday, lastReportDate, timeout.Token));
             step = "Finviz earnings calendar";
             await RefreshCalendarIfDueAsync(forceCalendarRefresh, firstReportDate, lastReportDate, nowUtc, timeout.Token);
+            await RefreshUpcomingIfDueAsync(lastReportDate.AddDays(1), exchangeToday.AddDays(options.UpcomingDays), nowUtc, cancellationToken);
 
             step = "Stored earnings events";
             var trackedEvents = await GetTrackedEventsAsync(firstReportDate, lastReportDate, exchangeToday, timeout.Token);
@@ -201,6 +204,32 @@ public sealed class EarningsMonitor
             eventCount,
             from,
             to);
+    }
+
+    /// <inheritdoc />
+    public bool AreKnownThrough(DateOnly reportDate) => upcoming is { } read && reportDate <= read.ToExchangeDate && clock.GetUtcNow() < read.ReceivedAtUtc + 2 * options.UpcomingRefreshInterval;
+
+    /// <summary>
+    /// Reads the dates after the analysed days, twice a day and once more when the exchange's date changes. They are not analysed; the strategies' earnings rules need them.
+    /// A failed read is tried again after the calendar's interval and does not stop the analysis.
+    /// </summary>
+    private async Task RefreshUpcomingIfDueAsync(DateOnly from, DateOnly to, DateTimeOffset nowUtc, CancellationToken cancellationToken)
+    {
+        if (from == lastUpcomingTry.From && nowUtc < lastUpcomingTry.NextRead) return;
+        lastUpcomingTry = (from, nowUtc + options.CalendarRefreshInterval);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(options.RequestTimeout);
+        try
+        {
+            var eventCount = await ReplaceFinvizWindowAsync(from, to, timeout.Token);
+            lastUpcomingTry = (from, nowUtc + options.UpcomingRefreshInterval);
+            upcoming = new(clock.GetUtcNow(), from, to, eventCount, lastUpcomingTry.NextRead);
+            logger.LogInformation("Read {EventCount} later earnings dates from {FromDate} through {ToDate}.", eventCount, from, to);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(error, "The earnings dates from {FromDate} through {ToDate} could not be read.", from, to);
+        }
     }
 
     /// <summary>Downloads the Finviz earnings calendar for the dates and replaces the stored window; returns the event count.</summary>

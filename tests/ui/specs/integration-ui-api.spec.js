@@ -28,7 +28,6 @@ for(const width of [1440,412])test("shared strategy prices and layout at "+width
  await page.goto("/Orders?ticker=MSFT");const ticket=page.frameLocator("#OrderPopupFrame");await expect(ticket.locator("#OrderWorkflowForm")).not.toHaveAttribute("inert");
  await expect(ticket.locator("[data-order-entry-restriction]")).toContainText("New entries are paused");
  await expect(ticket.locator("#OrderWorkflowForm")).toBeVisible();
- await ticket.getByText("Strategy & protection",{exact:true}).click();
  await ticket.getByRole("button",{name:"Use strategy prices"}).click();
  await expect(ticket.locator('[name=stop]')).toHaveValue("97");await expect(ticket.locator('[name=target]')).toHaveValue("109");
  expect(request.strategy).toEqual(identity);

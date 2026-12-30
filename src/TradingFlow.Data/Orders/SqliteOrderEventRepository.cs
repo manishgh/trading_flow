@@ -68,6 +68,14 @@ public sealed class SqliteOrderEventRepository : IOrderEventRepository
             .Select(group => new { BrokerOrderId = group.Key, Quantity = group.Sum(record => record.FillQuantity) })
             .ToDictionaryAsync(record => record.BrokerOrderId, record => record.Quantity, StringComparer.Ordinal, cancellationToken);
 
+        // Fills of these stops are never booked as positions, so a missing booking is no reason to read them again.
+        var unbookedStops = await context.OrderIntents
+            .AsNoTracking()
+            .Where(record => record.AccountId == normalizedAccountId &&
+                record.Kind == OrderIntentKind.ProtectiveStop && record.PositionGenerationEventId == null)
+            .Select(record => record.ClientOrderId)
+            .ToHashSetAsync(StringComparer.Ordinal, cancellationToken);
+
         return records
             .Where(record =>
             {
@@ -77,7 +85,8 @@ public sealed class SqliteOrderEventRepository : IOrderEventRepository
                         ? quantity
                         : 0m;
                 return IsReconcilable(state) ||
-                    OrderStateMachine.IsTerminal(state) && (record.FilledQuantity ?? 0m) > accounted;
+                    OrderStateMachine.IsTerminal(state) && (record.FilledQuantity ?? 0m) > accounted &&
+                        !unbookedStops.Contains(record.ClientOrderId);
             })
             .Select(ToSnapshot)
             .ToArray();
@@ -340,6 +349,11 @@ public sealed class SqliteOrderEventRepository : IOrderEventRepository
             .ToArrayAsync(cancellationToken);
         var accountedFill = accountedEvents.Sum(record => record.FillQuantity);
         var fillDelta = projection.BrokerCumulativeFillQuantity - accountedFill;
+        if (accountedFill == 0m && await ProtectsUnrecordedPositionAsync(context, intent, cancellationToken))
+        {
+            return null;
+        }
+
         if (fillDelta < 0m)
         {
             throw new InvalidOperationException(
@@ -582,6 +596,27 @@ public sealed class SqliteOrderEventRepository : IOrderEventRepository
         reservation.ReservedNetExposure = Math.Sign(reservation.ReservedNetExposure) *
             reservation.ReservedGrossExposure;
         reservation.ReservedPortfolioRisk = reservation.RiskPerShare * ownedQuantity;
+    }
+
+    // True for a stop on shares this ledger never recorded. Its fill sells someone else's shares, so booking it here
+    // would invent a short position and could make the protection check send a buy stop.
+    private static async Task<bool> ProtectsUnrecordedPositionAsync(
+        TradingFlowDbContext context,
+        OrderIntentRecord intent,
+        CancellationToken cancellationToken)
+    {
+        if (intent.Kind != OrderIntentKind.ProtectiveStop || intent.PositionGenerationEventId is not null)
+        {
+            return false;
+        }
+
+        var held = await context.PositionEvents
+            .AsNoTracking()
+            .Where(record => record.AccountId == intent.AccountId && record.Symbol == intent.Symbol)
+            .OrderByDescending(record => record.PositionEventId)
+            .Select(record => (decimal?)record.QuantityAfter)
+            .FirstOrDefaultAsync(cancellationToken);
+        return held is null or 0m;
     }
 
     private static void ValidatePositionFill(

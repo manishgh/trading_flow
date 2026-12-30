@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using TradingFlow.Domain.Execution;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
@@ -53,6 +54,23 @@ public sealed class ProtectiveOrderInvariantServiceTests
                 captured.PositionGenerationIdentity,
                 captured.ProtectionRevision),
             captured.IntentId);
+    }
+
+    // The automatic buyer keeps the stops of its own stocks, so a second stop is never placed for them.
+    [Fact]
+    public async Task SelfCheckedSleeveStock_GetsNoCompetingStop()
+    {
+        var now = new DateTimeOffset(2026, 7, 21, 15, 0, 0, TimeSpan.Zero);
+        var sleeves = new Mock<IIsolatedSleeveSymbolLedger>();
+        sleeves.Setup(item => item.GetSelfCheckedSymbols()).Returns(new HashSet<string> { "MSFT" });
+        var submissions = new Mock<IOrderSubmissionService>(MockBehavior.Strict);
+        var service = CreateService(Mock.Of<IOrderIntentRepository>(), Mock.Of<IPositionLedgerRepository>(),
+            submissions.Object, new EmptyMarketDataProvider(), now, isolatedSleeves: sleeves.Object);
+
+        var repairs = await service.EnsureAsync(Mock.Of<IBrokerClient>(), "paper-account",
+            [new BrokerPosition("MSFT", "long", 10m, 100m, 101m, 10m)], []);
+
+        Assert.Empty(repairs);
     }
 
     [Fact]
@@ -1253,7 +1271,8 @@ public sealed class ProtectiveOrderInvariantServiceTests
         IMarketDataProvider marketData,
         DateTimeOffset now,
         IOrderEventRepository? orderEvents = null,
-        IProtectiveStopReplacementRepository? stopReplacements = null)
+        IProtectiveStopReplacementRepository? stopReplacements = null,
+        IIsolatedSleeveSymbolLedger? isolatedSleeves = null)
     {
         var run = new ProductionRun
         {
@@ -1275,7 +1294,8 @@ public sealed class ProtectiveOrderInvariantServiceTests
             new ReconciliationRunContext(run),
             new FixedTimeProvider(now),
             NullLogger<ProtectiveOrderInvariantService>.Instance,
-            stopReplacements: stopReplacements);
+            stopReplacements: stopReplacements,
+            isolatedSleeves: isolatedSleeves);
     }
 
     private static PositionLedgerSnapshot Snapshot(

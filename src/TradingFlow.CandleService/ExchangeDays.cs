@@ -17,6 +17,10 @@ public sealed class ExchangeDays(IReadOnlyDictionary<DateOnly, DateTimeOffset> c
     /// <summary>The open days in a period, both ends included.</summary>
     public IEnumerable<DateOnly> Between(DateOnly from, DateOnly until) => days.Where(day => day >= from && day <= until);
 
+    /// <summary>The same days with later ones added; days already known keep their close.</summary>
+    public ExchangeDays Extend(IEnumerable<(DateOnly Day, DateTimeOffset Close)> later) =>
+        new(closeByDay.Concat(later.Where(day => day.Day > LastDay).Select(day => KeyValuePair.Create(day.Day, day.Close))).ToDictionary());
+
     /// <summary>The New York calendar day a moment falls on.</summary>
     public static DateOnly NewYorkDay(DateTimeOffset moment) => DateOnly.FromDateTime(TimeZoneInfo.ConvertTime(moment, NewYork).DateTime);
 }

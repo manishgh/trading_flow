@@ -86,11 +86,22 @@ public sealed partial class ChartSeriesService(
     public Task<ChartSeriesPage> ReadWatchedAsync(ChartSeriesKey key, ChartWatchOptions options, CancellationToken token) =>
         ReadPageAsync(key, null, options.FormingPreview, token);
 
-    // Read a bounded visible page with a stable source acquisition and current canonical versions.
+    // Daily and weekly candles say nothing about prices within a day, so the newest page adds the latest session's volume from its minutes.
+    // The candles never wait for them: the page carries the last finished result and starts the next one for the following update.
     private async Task<ChartSeriesPage> ReadPageAsync(ChartSeriesKey key, DateTimeOffset? beforeUtc, bool forming,
         CancellationToken token)
     {
         key = Normalize(key);
+        var page = await ReadCandlePageAsync(key, beforeUtc, forming, token);
+        if (beforeUtc is not null || key.Interval is not ("1d" or "1w") || page.Snapshot.Bars.Count == 0) return page;
+        return LatestSessionVolume(key.Symbol) is { } session
+            ? page with { Snapshot = page.Snapshot with { SessionVolumes = [session] } } : page;
+    }
+
+    // Read a bounded visible page with a stable source acquisition and current canonical versions.
+    private async Task<ChartSeriesPage> ReadCandlePageAsync(ChartSeriesKey key, DateTimeOffset? beforeUtc, bool forming,
+        CancellationToken token)
+    {
         var requestedAt = clock.GetUtcNow().ToUniversalTime();
         var cutoff = beforeUtc?.ToUniversalTime() ?? requestedAt;
         if (cutoff > requestedAt || cutoff < requestedAt.AddYears(-10))
@@ -159,7 +170,7 @@ public sealed partial class ChartSeriesService(
                     canonical is null ? null : $"{canonical.OwnershipFence}:{canonical.SubscriptionGeneration}",
                     reconstructed, notes, projection.BasisBreaks.Where(point => point >= visible[0].Bar.Timestamp && point < cutoff).Order().ToArray()),
                 visible.Select(ToCandle).ToArray(), zones, levels.Select(level => ToLevel(level, last.Bar.Close)).ToArray(), markerRows,
-                Indicators: calculated),
+                Indicators: calculated, SessionVolumes: projection.SessionVolumes),
             beforeUtc is null || visible[0].Bar.Timestamp < cutoff ? visible[0].Bar.Timestamp : null);
         return AttachForming(page, key, canonical, forming);
     }
@@ -277,7 +288,8 @@ public sealed partial class ChartSeriesService(
             : ChartContextLevels.Intraday(projector, history.Sessions, session, merged.Bars, merged.Quiet,
                 merged.BasisBreaks, visible, cutoff, asOf);
         var covered = HasViewportCoverage(key, history, projector, merged, projected, visible, cutoff, asOf);
-        return new ProjectedChart(merged.BasisBreaks, visible, zones, levels, covered);
+        return new ProjectedChart(merged.BasisBreaks, visible, zones, levels, covered,
+            SessionVolumes: daily ? null : ChartSessionVolumes.Read(projector, merged, visible, cutoff, asOf));
     }
 
     // Join canonical 1m versions only through matching overlap. When the proof
@@ -558,7 +570,8 @@ public sealed partial class ChartSeriesService(
 
     private sealed record ProjectedChart(
         IReadOnlySet<DateTimeOffset> BasisBreaks, IReadOnlyList<ChartCompletedBar> Visible, IReadOnlyList<ChartZone> Zones,
-        IReadOnlyList<ChartReferenceLevel> Levels, bool IsCovered, ChartWeeklyProjection? Weekly = null);
+        IReadOnlyList<ChartReferenceLevel> Levels, bool IsCovered, ChartWeeklyProjection? Weekly = null,
+        IReadOnlyList<ChartSessionVolume>? SessionVolumes = null);
 
     private sealed record MarkerMemo(Task<IReadOnlyList<ChartMarker>> Read, DateTimeOffset Expires);
 

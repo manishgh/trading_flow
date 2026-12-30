@@ -26,8 +26,7 @@ internal static class ChartStudyProjection
         var daily = new Lazy<IReadOnlyList<ChartCompletedBar>>(() => dailyHistory is null ? [] :
             dailyHistory.Projector.Daily(dailyHistory.Bars.Values, dailyHistory.BasisBreaks, cutoff, asOf));
         var rth = new Lazy<RegularInputs>(() => new RegularInputs(history.Projector, merged, warmHistory,
-            visible, cutoff, asOf, studies.Any(study => study.Name == "vwap"),
-            studies.Any(study => study.Name == "rvol"), token));
+            visible, cutoff, asOf, token));
         // One resampled series per longer interval, shared by every indicator that uses it.
         var longer = new Dictionary<string, IReadOnlyList<ChartCompletedBar>>(StringComparer.Ordinal);
         var result = new List<ChartIndicatorSeries>(studies.Length);
@@ -165,13 +164,12 @@ internal static class ChartStudyProjection
         return builder.Finish(source.LastOrDefault()?.EndUtc, revision, reason);
     }
 
-    // Only completed RTH candles are eligible for a bar-based VWAP or matching-time cumulative volume.
+    // Only completed RTH candles are eligible for matching-time cumulative volume.
     private static ChartIndicatorSeries ProjectRegular(ChartStudy study, RegularInputs input,
         IReadOnlyList<ChartCompletedBar> visible, DateTimeOffset evidenceCutoff, string revision)
     {
         var builder = new SeriesBuilder(study, visible, evidenceCutoff);
-        var relative = study.Name == "rvol";
-        int? sampleCount = relative ? 0 : null;
+        var sampleCount = 0;
         DateTimeOffset? lastRth = null;
         for (var index = 0; index < visible.Count; index++)
         {
@@ -181,18 +179,12 @@ internal static class ChartStudyProjection
             if (offset < 0 || offset >= prefix.Volume.Length) continue;
             lastRth = candle.EndUtc;
             var clock = new ChartIndicatorClock(prefix.Available[offset], prefix.StartUtc, prefix.Reconstructed[offset]);
-            if (study.Name == "vwap")
-            {
-                if (prefix.Vwap?[offset] is { } vwap) builder.Add(index, clock, (double)vwap);
-                continue;
-            }
             var match = input.ReadRelativeVolume(candle.SessionDate, prefix, offset, clock);
             sampleCount = match.Count;
             if (match.Value is { } value) builder.Add(index, match.Clock, (double)value);
         }
-        var reason = relative ? "Insufficient baseline. Need 20 verified compatible prior sessions with a positive median at the same regular-session time."
-            : "VWAP needs a covered regular-session prefix and positive cumulative volume.";
-        return builder.Finish(lastRth, revision, reason, sampleCount);
+        return builder.Finish(lastRth, revision,
+            "Insufficient baseline. Need 20 verified compatible prior sessions with a positive median at the same regular-session time.", sampleCount);
     }
 
     // Says how many unbroken completed candles the indicator needs and how many there are, instead of showing a zero.
@@ -276,21 +268,20 @@ internal static class ChartStudyProjection
 
         // Use primary evidence where present and only attach warm slices with matching overlapping adjusted SIP prices.
         public RegularInputs(ChartBarProjector calendar, MergedChartSource merged, ChartHistoryBatch[] warm,
-            IReadOnlyList<ChartCompletedBar> visible, DateTimeOffset cutoff, DateTimeOffset asOf, bool vwap, bool rvol,
-            CancellationToken token)
+            IReadOnlyList<ChartCompletedBar> visible, DateTimeOffset cutoff, DateTimeOffset asOf, CancellationToken token)
         {
             this.calendar = calendar;
             breaks = new SortedSet<DateTimeOffset>(merged.BasisBreaks);
             var display = visible.Where(bar => bar.Segment == "regular").Select(bar => bar.SessionDate).Distinct().ToArray();
-            var prior = rvol ? display.SelectMany(date =>
-                calendar.PriorTradingDates(date, MarketEvidenceProfile.DefaultLookbackSessions)).ToHashSet() : [];
+            var prior = display.SelectMany(date =>
+                calendar.PriorTradingDates(date, MarketEvidenceProfile.DefaultLookbackSessions)).ToHashSet();
             var compatible = prior.Count == 0 ? [] : warm.Where(batch => SharesBasis(batch, merged)).ToArray();
             foreach (var date in display.Concat(prior).Distinct())
             {
                 token.ThrowIfCancellationRequested();
                 if (calendar.Regular(date) is not { } range) continue;
                 var prefix = ChartRegularSessionStudies.Read(range, cutoff, asOf,
-                    merged.Bars, merged.Quiet, merged.BasisBreaks, vwap && display.Contains(date));
+                    merged.Bars, merged.Quiet, merged.BasisBreaks, false);
                 if (prior.Contains(date) && !display.Contains(date) && prefix.Volume.Length == 0 &&
                     compatible.FirstOrDefault(batch => batch.AcquiredSessions.Contains(date)) is { } earlier)
                 {

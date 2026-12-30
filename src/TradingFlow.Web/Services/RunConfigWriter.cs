@@ -907,6 +907,33 @@ public sealed class RunConfigWriter
         yaml.AppendLine($"    manifest_sha256: {RunYamlScalar(ranked.ManifestSha256, "universe.ranked_membership.manifest_sha256")}");
     }
 
+    // Writes the rules about the shape of the day; nothing when the strategy has none.
+    private static void AppendDailyShape(StringBuilder yaml, DailyShapeRules? shape)
+    {
+        if (shape is null) return;
+        yaml.AppendLine("  daily_shape:");
+        yaml.AppendLine($"    extension_from: {shape.ExtensionFrom}");
+        AppendNumbers(yaml, ("min_average_volume", shape.MinAverageVolume), ("min_volume_vs_average", shape.MinVolumeVsAverage), ("min_extension_atr", shape.MinExtensionAtr),
+            ("max_extension_atr", shape.MaxExtensionAtr), ("min_rising_closes", shape.MinRisingCloses), ("max_range_atr", shape.MaxRangeAtr), ("min_close_vs_high_pct", shape.MinCloseVsHighPct));
+    }
+
+    // Writes the plan of a next-day stop order; nothing when the strategy has none.
+    private static void AppendNextDayStopOrder(StringBuilder yaml, NextDayStopOrderRules? order)
+    {
+        if (order is null) return;
+        yaml.AppendLine("  next_day_stop_order:");
+        if (order.HalfAt is { } half) yaml.AppendLine($"    half_at: {half}");
+        if (order.RestAt is { } rest) yaml.AppendLine($"    rest_at: {rest}");
+        AppendNumbers(yaml, ("ticks_beyond_range", order.TicksBeyondRange), ("sell_all_atr_above_sma10", order.SellAllAtrAboveSma10), ("trail_ema10_after_r", order.TrailEma10AfterR));
+    }
+
+    // Writes the values of a block that are set.
+    private static void AppendNumbers(StringBuilder yaml, params (string Key, decimal? Value)[] values)
+    {
+        foreach (var (key, value) in values)
+            if (value is { } number) yaml.AppendLine($"    {key}: {number.ToString(CultureInfo.InvariantCulture)}");
+    }
+
     private static void AppendTickerList(StringBuilder yaml, string key, IEnumerable<string>? tickers)
     {
         var normalized = (tickers ?? [])
@@ -1127,6 +1154,7 @@ public sealed class RunConfigWriter
             if (vcpContraction.HeavyRedMinDropPct is { } vcpHeavyRedDrop)
                 yaml.AppendLine($"    heavy_red_min_drop_pct: {vcpHeavyRedDrop.ToString(CultureInfo.InvariantCulture)}");
         }
+        AppendDailyShape(yaml, strategy.EntryRules.DailyShape);
         if (strategy.EntryRules.OneilBase is { } oneilBase)
         {
             yaml.AppendLine("  oneil_base:");
@@ -1394,6 +1422,7 @@ public sealed class RunConfigWriter
             yaml.AppendLine($"  max_chase_open_gap_r: {maxChaseOpenGapR.ToString(CultureInfo.InvariantCulture)}");
         if (strategy.Execution.MaxAdverseOpenGapR is { } maxAdverseOpenGapR)
             yaml.AppendLine($"  max_adverse_open_gap_r: {maxAdverseOpenGapR.ToString(CultureInfo.InvariantCulture)}");
+        AppendNextDayStopOrder(yaml, strategy.Execution.NextDayStopOrder);
         if (strategy.Execution.EntryWindow is { } entryWindow)
         {
             yaml.AppendLine("  entry_window:");

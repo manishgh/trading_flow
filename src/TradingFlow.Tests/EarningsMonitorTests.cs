@@ -19,6 +19,7 @@ namespace TradingFlow.Tests;
 /// </summary>
 public sealed class EarningsMonitorTests : IDisposable
 {
+    private readonly EmptyFinvizHandler finvizAnswers = new();
     private readonly string archiveRoot = Path.Combine(Path.GetTempPath(), "trading-flow-earnings-monitor-tests", Guid.NewGuid().ToString("N"));
 
     /// <summary>
@@ -204,6 +205,50 @@ public sealed class EarningsMonitorTests : IDisposable
         Assert.Equal(["early", "fresh", "soon"], repository.Saved.Skip(1).Select(item => item.EarningsEventId).Order(StringComparer.Ordinal));
     }
 
+    /// <summary>The dates of the next four weeks are read twice a day and on a new day. A failed read is tried again later, stops no analysis, and nothing counts as known until it worked.</summary>
+    [Fact]
+    public async Task Later_earnings_dates_are_read_ahead_and_known_only_after_a_good_read()
+    {
+        var clock = new FixedClock(new DateTimeOffset(2026, 12, 28, 15, 0, 0, TimeSpan.Zero));
+        var options = EarningsMonitorOptions.Default;
+        var repository = new EarningsRepository();
+        var monitor = CreateMonitor(repository, new CancellationHonouringNewsRepository(), new SlowMarketDataProvider(TimeSpan.Zero), options, new EarningsAnalyzer(new IndicatorEngine(), options), clock);
+        finvizAnswers.FailsFrom = "2027-01-10";
+        await monitor.RefreshAsync(forceCalendarRefresh: false, CancellationToken.None);
+        Assert.Null(monitor.GetStatus().LastError);
+        var lookup = new TradingFlow.Data.Earnings.RepositoryEarningsScheduleLookup(repository, monitor);
+        // The stored dates still count for sales before a report; only entries need all of them.
+        Assert.False((await lookup.PrefetchAsync(["AAPL"], new(2026, 12, 28), new(2027, 1, 17), CancellationToken.None)).IsCompleteThrough(new(2027, 1, 17)));
+
+        finvizAnswers.FailsFrom = null;
+        clock.Now += TimeSpan.FromMinutes(16);
+        await monitor.RefreshAsync(forceCalendarRefresh: false, CancellationToken.None);
+        Assert.True(monitor.AreKnownThrough(new(2027, 1, 25)));
+        Assert.False(monitor.AreKnownThrough(new(2027, 1, 26)));
+        Assert.True((await lookup.PrefetchAsync(["AAPL"], new(2026, 12, 28), new(2027, 1, 17), CancellationToken.None)).IsCompleteThrough(new(2027, 1, 17)));
+
+        finvizAnswers.Dates.Clear();
+        clock.Now += TimeSpan.FromMinutes(1);
+        await monitor.RefreshAsync(forceCalendarRefresh: false, CancellationToken.None);
+        Assert.Empty(finvizAnswers.Dates);
+        clock.Now += TimeSpan.FromHours(14);
+        await monitor.RefreshAsync(forceCalendarRefresh: false, CancellationToken.None);
+        Assert.Contains("2027-01-26", finvizAnswers.Dates);
+        clock.Now += TimeSpan.FromDays(1);
+        Assert.False(monitor.AreKnownThrough(new(2027, 1, 4)));
+    }
+
+    /// <summary>Finviz writes a share class with a dash, and the asked name comes back.</summary>
+    [Fact]
+    public async Task A_share_class_finds_its_date_under_the_providers_name()
+    {
+        var seen = new DateTimeOffset(2026, 12, 20, 15, 0, 0, TimeSpan.Zero);
+        var lookup = new TradingFlow.Data.Earnings.RepositoryEarningsScheduleLookup(new EarningsRepository(Event("brk", "BRK-B", new(2026, 12, 30), seen, seen)));
+        var read = await lookup.PrefetchAsync(["BRK.B"], new(2026, 12, 28), new(2027, 1, 7), CancellationToken.None);
+        Assert.Equal("BRK.B", Assert.Single(read.GetKnownUpcomingEarnings("BRK.B", seen, new(2026, 12, 28), new(2027, 1, 7))).Ticker);
+        Assert.Equal("BRK.B", Assert.Single(lookup.GetKnownUpcomingEarnings("BRK.B", seen, new(2026, 12, 28), new(2027, 1, 7))).Ticker);
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(archiveRoot)) Directory.Delete(archiveRoot, recursive: true);
@@ -218,7 +263,7 @@ public sealed class EarningsMonitorTests : IDisposable
         EarningsAnalyzer analyzer,
         TimeProvider? clock = null)
     {
-        var finviz = new FinvizClient(new HttpClient(new EmptyFinvizHandler()),
+        var finviz = new FinvizClient(new HttpClient(finvizAnswers),
             new FinvizOptions(new Uri("https://elite.finviz.com"), "test-token"),
             new FileSystemRawArchiveWriter(new RawArchiveOptions(archiveRoot)));
         return new EarningsMonitor(
@@ -377,12 +422,19 @@ public sealed class EarningsMonitorTests : IDisposable
     /// <summary>An empty earnings calendar page; every other Finviz request fails, as an unreachable export would.</summary>
     private sealed class EmptyFinvizHandler : HttpMessageHandler
     {
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
-            Task.FromResult(request.RequestUri!.AbsolutePath.StartsWith("/api/calendar/earnings", StringComparison.Ordinal)
+        public List<string> Dates { get; } = [];
+        public string? FailsFrom { get; set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var date = System.Web.HttpUtility.ParseQueryString(request.RequestUri!.Query)["dateFrom"];
+            if (date is not null) Dates.Add(date);
+            return Task.FromResult(date is not null && (FailsFrom is null || String.CompareOrdinal(date, FailsFrom) < 0)
                 ? new HttpResponseMessage(HttpStatusCode.OK)
                 {
                     Content = new StringContent("""{"items":[],"page":1,"pageSize":50,"totalItemsCount":0,"totalPages":1}""", Encoding.UTF8, "application/json")
                 }
                 : new HttpResponseMessage(HttpStatusCode.InternalServerError));
+        }
     }
 }

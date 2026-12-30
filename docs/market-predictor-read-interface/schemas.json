@@ -1,0 +1,1035 @@
+{
+ "$schema": "https://json-schema.org/draft/2020-12/schema",
+ "title": "What Market Predictor can read from Trading Flow. Made from the code and from real answers.",
+ "$defs": {
+  "news_history_request": {
+   "type": "object",
+   "properties": {
+    "from_utc": {
+     "type": "string"
+    },
+    "until_utc": {
+     "type": "string"
+    },
+    "stocks": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "providers": {
+     "type": [
+      "array",
+      "null"
+     ],
+     "items": {
+      "type": "string"
+     }
+    },
+    "cursor": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "limit": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "from_utc",
+    "until_utc"
+   ]
+  },
+  "news_history": {
+   "type": "object",
+   "properties": {
+    "contract": {
+     "const": "news-history.v1"
+    },
+    "server_utc": {
+     "type": "string"
+    },
+    "store": {
+     "type": "string"
+    },
+    "request_sha256": {
+     "type": "string"
+    },
+    "high_water": {
+     "type": "integer"
+    },
+    "phase": {
+     "enum": [
+      "snapshot",
+      "changes"
+     ]
+    },
+    "next_cursor": {
+     "type": "string"
+    },
+    "more": {
+     "type": "boolean"
+    },
+    "coverage": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "provider": {
+        "type": "string"
+       },
+       "complete": {
+        "type": "boolean"
+       },
+       "checked_until_utc": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "unusable_articles": {
+        "type": "integer"
+       },
+       "gaps": {
+        "type": "array",
+        "items": {
+         "type": "object"
+        }
+       }
+      },
+      "required": [
+       "checked_until_utc",
+       "complete",
+       "gaps",
+       "provider",
+       "unusable_articles"
+      ]
+     }
+    },
+    "companies": {
+     "type": "object",
+     "properties": {
+      "list_read_at_utc": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "stocks": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "object",
+        "properties": {
+         "main_symbol": {
+          "type": "string"
+         },
+         "cik": {
+          "type": "integer"
+         },
+         "company": {
+          "type": [
+           "string",
+           "null"
+          ]
+         }
+        },
+        "required": [
+         "cik",
+         "main_symbol"
+        ]
+       }
+      }
+     }
+    },
+    "records": {
+     "type": "array",
+     "items": {
+      "oneOf": [
+       {
+        "type": "object",
+        "properties": {
+         "sequence": {
+          "type": "integer"
+         },
+         "kind": {
+          "const": "article"
+         },
+         "provider": {
+          "type": "string"
+         },
+         "article_id": {
+          "type": "string"
+         },
+         "version": {
+          "type": "integer"
+         },
+         "text_sha256": {
+          "type": "string"
+         },
+         "headline": {
+          "type": "string"
+         },
+         "summary": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "publisher": {
+          "type": "string"
+         },
+         "link": {
+          "type": "string"
+         },
+         "stocks": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "published_at_utc": {
+          "type": "string"
+         },
+         "received_at_utc": {
+          "type": "string"
+         },
+         "arrival": {
+          "type": "string"
+         },
+         "provider_updated_at_utc": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "arrival",
+         "article_id",
+         "headline",
+         "kind",
+         "link",
+         "provider",
+         "published_at_utc",
+         "publisher",
+         "received_at_utc",
+         "sequence",
+         "stocks",
+         "text_sha256",
+         "version"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "sequence": {
+          "type": "integer"
+         },
+         "kind": {
+          "const": "score"
+         },
+         "provider": {
+          "type": "string"
+         },
+         "article_id": {
+          "type": "string"
+         },
+         "version": {
+          "type": "integer"
+         },
+         "article_sequence": {
+          "type": "integer"
+         },
+         "score": {
+          "type": "number"
+         },
+         "scorer": {
+          "type": "string"
+         },
+         "scored_at_utc": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "article_id",
+         "article_sequence",
+         "kind",
+         "provider",
+         "score",
+         "scored_at_utc",
+         "scorer",
+         "sequence",
+         "version"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "sequence": {
+          "type": "integer"
+         },
+         "kind": {
+          "const": "coverage"
+         },
+         "provider": {
+          "type": "string"
+         },
+         "state": {
+          "enum": [
+           "gap",
+           "read later"
+          ]
+         },
+         "from_utc": {
+          "type": "string"
+         },
+         "until_utc": {
+          "type": "string"
+         },
+         "reason": {
+          "type": "string"
+         },
+         "recorded_at_utc": {
+          "type": "string"
+         }
+        },
+        "required": [
+         "from_utc",
+         "kind",
+         "provider",
+         "reason",
+         "recorded_at_utc",
+         "sequence",
+         "state",
+         "until_utc"
+        ]
+       },
+       {
+        "type": "object",
+        "properties": {
+         "sequence": {
+          "type": "integer"
+         },
+         "kind": {
+          "const": "check"
+         },
+         "provider": {
+          "type": "string"
+         },
+         "article_id": {
+          "type": "string"
+         },
+         "version": {
+          "type": "integer"
+         },
+         "article_sequence": {
+          "type": "integer"
+         },
+         "text_sha256": {
+          "type": "string"
+         },
+         "headline": {
+          "type": "string"
+         },
+         "published_at_utc": {
+          "type": "string"
+         },
+         "received_at_utc": {
+          "type": "string"
+         },
+         "arrival": {
+          "type": "string"
+         },
+         "rules": {
+          "type": "string"
+         },
+         "state": {
+          "enum": [
+           "finished",
+           "not finished"
+          ]
+         },
+         "checked_at_utc": {
+          "type": "string"
+         },
+         "flags": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "properties": {
+            "symbol": {
+             "type": "string"
+            },
+            "category": {
+             "type": "string"
+            },
+            "matched_text": {
+             "type": "string"
+            },
+            "flagged_at_utc": {
+             "type": "string"
+            },
+            "first_flagged_at_utc": {
+             "type": "string"
+            },
+            "serious": {
+             "type": "boolean"
+            }
+           },
+           "required": [
+            "category",
+            "first_flagged_at_utc",
+            "flagged_at_utc",
+            "matched_text",
+            "serious",
+            "symbol"
+           ]
+          }
+         }
+        },
+        "required": [
+         "arrival",
+         "article_id",
+         "article_sequence",
+         "checked_at_utc",
+         "flags",
+         "headline",
+         "kind",
+         "provider",
+         "published_at_utc",
+         "received_at_utc",
+         "rules",
+         "sequence",
+         "state",
+         "text_sha256",
+         "version"
+        ]
+       }
+      ]
+     }
+    }
+   },
+   "required": [
+    "companies",
+    "contract",
+    "coverage",
+    "high_water",
+    "more",
+    "next_cursor",
+    "phase",
+    "records",
+    "request_sha256",
+    "server_utc",
+    "store"
+   ]
+  },
+  "daily_snapshot_request": {
+   "type": "object",
+   "properties": {
+    "stocks": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "until": {
+     "type": "string"
+    },
+    "calendar_days": {
+     "type": "integer"
+    },
+    "purpose": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "calendar_days",
+    "purpose",
+    "stocks",
+    "until"
+   ]
+  },
+  "daily_snapshot": {
+   "type": "object",
+   "properties": {
+    "contract": {
+     "const": "daily-snapshot.v1"
+    },
+    "id": {
+     "type": "string"
+    },
+    "state": {
+     "enum": [
+      "loading",
+      "ready",
+      "failed"
+     ]
+    },
+    "purpose": {
+     "type": "string"
+    },
+    "has_sealed_days": {
+     "type": "boolean"
+    },
+    "from": {
+     "type": "string"
+    },
+    "until": {
+     "type": "string"
+    },
+    "trading_days": {
+     "type": "integer"
+    },
+    "stocks_sha256": {
+     "type": "string"
+    },
+    "feed": {
+     "type": "string"
+    },
+    "asked_at_utc": {
+     "type": "string"
+    },
+    "finished_at_utc": {
+     "type": "string"
+    },
+    "names_of": {
+     "type": "string"
+    },
+    "adjustment": {
+     "type": "string"
+    },
+    "known": {
+     "type": "object",
+     "properties": {
+      "rule": {
+       "type": "string"
+      },
+      "seconds_after_end": {
+       "type": "integer"
+      },
+      "basis": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "basis",
+      "rule",
+      "seconds_after_end"
+     ]
+    },
+    "file": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string"
+      },
+      "sha256": {
+       "type": "string"
+      },
+      "rows": {
+       "type": "integer"
+      },
+      "format": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "format",
+      "path",
+      "rows",
+      "sha256"
+     ]
+    },
+    "results": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "integer"
+     }
+    },
+    "stocks": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "symbol": {
+        "type": "string"
+       },
+       "result": {
+        "enum": [
+         "complete",
+         "starts later",
+         "missing days",
+         "no candles",
+         "not accepted by Alpaca"
+        ]
+       },
+       "first_day": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "last_day": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "adjusted_after_until": {
+        "type": [
+         "boolean",
+         "null"
+        ]
+       },
+       "missing_days": {
+        "type": [
+         "array",
+         "null"
+        ],
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      "required": [
+       "result",
+       "symbol"
+      ]
+     }
+    }
+   },
+   "required": [
+    "asked_at_utc",
+    "contract",
+    "feed",
+    "from",
+    "id",
+    "purpose",
+    "state",
+    "stocks_sha256",
+    "trading_days",
+    "until"
+   ]
+  },
+  "session_minutes": {
+   "type": "object",
+   "properties": {
+    "contract": {
+     "const": "session-minutes.v1"
+    },
+    "date": {
+     "type": "string"
+    },
+    "open": {
+     "type": "string"
+    },
+    "close": {
+     "type": "string"
+    },
+    "collected_from": {
+     "type": "string"
+    },
+    "collected_until": {
+     "type": "string"
+    },
+    "dataset": {
+     "type": "string"
+    },
+    "created_at_utc": {
+     "type": "string"
+    },
+    "candle_files": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "sha256": {
+        "type": "string"
+       },
+       "rows": {
+        "type": "integer"
+       }
+      },
+      "required": [
+       "path",
+       "rows",
+       "sha256"
+      ]
+     }
+    },
+    "gap_file": {
+     "type": "object",
+     "properties": {
+      "path": {
+       "type": "string"
+      },
+      "sha256": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "path",
+      "sha256"
+     ]
+    },
+    "highest_sequence": {
+     "type": [
+      "integer",
+      "null"
+     ]
+    },
+    "stocks_live_in_regular_hours": {
+     "type": "integer"
+    },
+    "stocks": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "symbol": {
+        "type": "string"
+       },
+       "registered": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "from_utc": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "until_utc": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         },
+         "required": [
+          "from_utc",
+          "until_utc"
+         ]
+        }
+       },
+       "first_live_candle": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "live_minutes": {
+        "type": "integer"
+       },
+       "corrections": {
+        "type": "integer"
+       },
+       "later_downloaded": {
+        "type": "integer"
+       },
+       "later_downloaded_first_utc": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "later_downloaded_last_utc": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "minutes_without_trades": {
+        "type": "integer"
+       },
+       "missing_minutes": {
+        "type": "integer"
+       },
+       "missing": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "from": {
+           "type": "string"
+          },
+          "until": {
+           "type": "string"
+          },
+          "reason": {
+           "type": "string"
+          }
+         },
+         "required": [
+          "from",
+          "reason",
+          "until"
+         ]
+        }
+       },
+       "live_in_regular_hours": {
+        "type": "boolean"
+       }
+      },
+      "required": [
+       "corrections",
+       "first_live_candle",
+       "later_downloaded",
+       "later_downloaded_first_utc",
+       "later_downloaded_last_utc",
+       "live_in_regular_hours",
+       "live_minutes",
+       "minutes_without_trades",
+       "missing",
+       "missing_minutes",
+       "registered",
+       "symbol"
+      ]
+     }
+    }
+   },
+   "required": [
+    "candle_files",
+    "close",
+    "collected_from",
+    "collected_until",
+    "contract",
+    "created_at_utc",
+    "dataset",
+    "date",
+    "gap_file",
+    "highest_sequence",
+    "open",
+    "stocks",
+    "stocks_live_in_regular_hours"
+   ]
+  },
+  "sale_decision_line": {
+   "oneOf": [
+    {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "const": "decision"
+      },
+      "cohort": {
+       "type": "string"
+      },
+      "position_id": {
+       "type": "string"
+      },
+      "symbol": {
+       "type": "string"
+      },
+      "quantity": {
+       "type": "integer"
+      },
+      "action": {
+       "enum": [
+        "hold",
+        "sell",
+        "unknown",
+        "closed"
+       ]
+      },
+      "reasons": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "missing_inputs": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "decision_id": {
+       "type": "string"
+      },
+      "decided_at_utc": {
+       "type": "string"
+      },
+      "rule_version": {
+       "type": "string"
+      },
+      "list_sha256": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "list_decision_date": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "list_entry_date": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "market_window": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "trial_run": {
+       "type": "boolean"
+      },
+      "bid": {
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "ask": {
+       "type": [
+        "number",
+        "null"
+       ]
+      },
+      "quote_at_utc": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "sale_status": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "sale_detail": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "order": {
+       "type": [
+        "object",
+        "null"
+       ],
+       "properties": {
+        "client_order_id": {
+         "type": "string"
+        },
+        "is_stop": {
+         "type": "boolean"
+        },
+        "status": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "filled_quantity": {
+         "type": [
+          "number",
+          "null"
+         ]
+        },
+        "filled_average_price": {
+         "type": [
+          "number",
+          "null"
+         ]
+        }
+       }
+      }
+     },
+     "required": [
+      "action",
+      "ask",
+      "bid",
+      "cohort",
+      "decided_at_utc",
+      "decision_id",
+      "kind",
+      "list_decision_date",
+      "list_entry_date",
+      "list_sha256",
+      "market_window",
+      "missing_inputs",
+      "order",
+      "position_id",
+      "quantity",
+      "quote_at_utc",
+      "reasons",
+      "rule_version",
+      "sale_detail",
+      "sale_status",
+      "symbol",
+      "trial_run"
+     ]
+    },
+    {
+     "type": "object",
+     "properties": {
+      "kind": {
+       "enum": [
+        "checks",
+        "day_end"
+       ]
+      },
+      "session": {
+       "type": "string"
+      },
+      "written_at_utc": {
+       "type": "string"
+      },
+      "first_check_utc": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "last_check_utc": {
+       "type": [
+        "string",
+        "null"
+       ]
+      },
+      "checks": {
+       "type": "integer"
+      },
+      "longest_pause_seconds": {
+       "type": "integer"
+      },
+      "positions_expected": {
+       "type": "integer"
+      },
+      "positions_written": {
+       "type": "integer"
+      },
+      "failed_writes": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "checks",
+      "failed_writes",
+      "first_check_utc",
+      "kind",
+      "last_check_utc",
+      "longest_pause_seconds",
+      "positions_expected",
+      "positions_written",
+      "session",
+      "written_at_utc"
+     ]
+    }
+   ]
+  }
+ }
+}

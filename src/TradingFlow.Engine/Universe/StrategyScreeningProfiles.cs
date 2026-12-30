@@ -118,7 +118,9 @@ public sealed record StrategyScreeningProfile(
     FinvizPreFilterRules FinvizPreFilter,
     AlpacaAuthoritativeScreenRules AlpacaScreen,
     // Omitted from the rule fingerprint when absent so existing strategy profiles keep their recorded hashes.
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Purpose = null)
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Purpose = null,
+    // Why this screen is not run for now; its rules stay on file. Never part of the rule fingerprint.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? PausedReason = null)
 {
     /// <summary>True for display-only profiles that must never feed strategy admission.</summary>
     [JsonIgnore]
@@ -146,7 +148,7 @@ public sealed record StrategyScreeningProfile(
     /// <summary>Computes a deterministic SHA-256 fingerprint of this profile's bindings and screening thresholds.</summary>
     public string ComputeProfileHash()
     {
-        var json = JsonSerializer.Serialize(this, HashJsonOptions);
+        var json = JsonSerializer.Serialize(this with { PausedReason = null }, HashJsonOptions);
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(json));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }

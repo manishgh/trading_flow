@@ -161,6 +161,69 @@ public sealed class SqliteNewsFeedRepository : INewsFeedRepository
         catch (DbUpdateException) { await UpsertOnceAsync(items, cancellationToken); }
     }
 
+    /// <summary>
+    /// Stores articles from the news service, one row for each named stock, and returns the rows that are new or changed. A row this site
+    /// collected itself under another ID (Finviz, SEC) is found by its link and updated, so an article never appears twice.
+    /// When a correction takes a stock off an article, that stock's row stays as it was, because stored news is never deleted.
+    /// </summary>
+    public async Task<IReadOnlyList<PersistedNewsItem>> SaveReceivedAsync(IReadOnlyCollection<ScoredArticle> articles, CancellationToken cancellationToken)
+    {
+        if (articles.Count == 0) return [];
+        var received = articles.SelectMany(article => article.Symbols.DefaultIfEmpty("MARKET").Select(symbol => (Article: article, Row: ToRow(article, symbol)))).ToArray();
+        using var db = await dbFactory.CreateDbContextAsync(cancellationToken);
+        var ids = received.SelectMany(item => new[] { PlainId(item.Article), item.Row.Id }).Distinct().ToArray();
+        var links = received.Where(item => item.Row.Provider != LiveProvider && item.Row.Url is not null).Select(item => item.Row.Url).Distinct().ToArray();
+        var oldest = received.Min(item => item.Row.Timestamp).AddDays(-1);
+        var stored = await db.NewsItems.Where(row => ids.Contains(row.Id) || (row.Timestamp >= oldest && row.Provider != LiveProvider && links.Contains(row.Url)))
+            .ToListAsync(cancellationToken);
+        var changed = new List<PersistedNewsItem>();
+        foreach (var (article, row) in received)
+        {
+            var plainId = PlainId(article);
+            var existing = stored.Find(item => item.Ticker == row.Ticker && (item.Id == row.Id || item.Id == plainId)) ?? stored.Find(item =>
+                row.Provider != LiveProvider && row.Url is not null && item.Ticker == row.Ticker && item.Provider == row.Provider && item.Url == row.Url);
+            if (existing is null)
+            {
+                // The first stock gets the article's plain ID, as in the rows this site collected itself.
+                if (!stored.Exists(item => item.Id == plainId)) row.Id = plainId;
+                db.NewsItems.Add(row);
+                stored.Add(row);
+                changed.Add(row);
+                continue;
+            }
+
+            // The site may have received the same text itself, a little earlier. A corrected text was not known then.
+            row.Id = existing.Id;
+            if (article.Version == 1 && existing.Headline == row.Headline && existing.IngestedAt < row.IngestedAt) row.IngestedAt = existing.IngestedAt;
+            db.Entry(existing).CurrentValues.SetValues(row);
+            if (db.Entry(existing).State != EntityState.Unchanged) changed.Add(existing);
+        }
+
+        await db.SaveChangesAsync(cancellationToken);
+        return changed;
+    }
+
+    private const string LiveProvider = "alpaca";
+
+    // The ID of an article's first row.
+    private static string PlainId(ScoredArticle article) => $"{article.Provider}:{article.ArticleId}".ToLowerInvariant();
+
+    // One article's row for one stock.
+    private static PersistedNewsItem ToRow(ScoredArticle article, string symbol) => new()
+    {
+        Id = $"{PlainId(article)}|{symbol.ToLowerInvariant()}",
+        Ticker = symbol.ToUpperInvariant(),
+        Timestamp = article.PublishedAtUtc.ToUniversalTime(),
+        Headline = article.Headline,
+        SentimentScore = article.Score,
+        Provider = article.Provider,
+        Source = article.Publisher,
+        Url = article.Link,
+        Summary = article.Summary,
+        IngestedAt = article.ReceivedAtUtc.ToUniversalTime(),
+        SentimentAnalyzer = article.Scorer
+    };
+
     // One attempt at storing or replacing the given articles.
     private async Task UpsertOnceAsync(IReadOnlyCollection<CatalystEvent> items, CancellationToken cancellationToken)
     {

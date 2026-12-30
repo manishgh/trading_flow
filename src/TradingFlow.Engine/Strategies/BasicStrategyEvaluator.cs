@@ -592,7 +592,22 @@ public sealed class BasicStrategyEvaluator
             return $"average_dollar_volume_below_minimum (Actual: {signal.AverageDollarVolume?.ToString("F0", invariant) ?? "n/a"}, Required: {minDollarVolume.ToString("F0", invariant)})";
         }
 
+        return rules.DailyShape is { } shape ? GetDailyShapeRejection(shape, signal.DailyShape) : null;
+    }
+
+    // The first rule about the shape of the day that is not met. A value that could not be measured counts as not met.
+    private static string? GetDailyShapeRejection(DailyShapeRules rules, DailyShape? day)
+    {
+        if (rules.MinAverageVolume is { } average && !(day?.AverageVolume >= average)) return Refuse("average_volume_below_minimum", day?.AverageVolume, average);
+        if (rules.MinVolumeVsAverage is { } volume && !(day?.VolumeVsAverage >= volume)) return Refuse("volume_vs_average_below_minimum", day?.VolumeVsAverage, volume);
+        if (rules.MinExtensionAtr is { } least && !(day?.ExtensionAtr >= least)) return Refuse("extension_from_sma10_below_minimum", day?.ExtensionAtr, least);
+        if (rules.MaxExtensionAtr is { } most && !(day?.ExtensionAtr <= most)) return Refuse("extension_from_sma10_above_maximum", day?.ExtensionAtr, most);
+        if (rules.MinRisingCloses is { } rising && !(day?.RisingCloses >= rising)) return Refuse("rising_closes_below_minimum", day?.RisingCloses, rising);
+        if (rules.MaxRangeAtr is { } range && !(day?.RangeAtr <= range)) return Refuse("day_range_above_maximum", day?.RangeAtr, range);
+        if (rules.MinCloseVsHighPct is { } near && !(day?.CloseVsHighPct >= near)) return Refuse("close_too_far_below_high", day?.CloseVsHighPct, near);
         return null;
+
+        static string Refuse(string reason, decimal? actual, decimal limit) => FormattableString.Invariant($"{reason} (Actual: {(actual is { } value ? value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) : "n/a")}, Limit: {limit:0.##})");
     }
 
     // Bollinger squeeze breakout: the previous session's band width ranks at or below the strategy's maximum among its

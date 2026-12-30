@@ -6,7 +6,7 @@ namespace TradingFlow.CandleService;
 /// </summary>
 public sealed class FileInventory(
     CandleServiceSettings settings, CandleCatalogue catalogue, EvidenceDatasets datasets, HistoryCutWriter historyCut,
-    TimeProvider clock, ILogger<FileInventory> logger) : BackgroundService
+    TimeProvider clock, ILogger<FileInventory> logger, TradingDays? collectedDays = null) : BackgroundService
 {
     private static readonly TimeSpan RepeatInterval = TimeSpan.FromHours(1);
     private static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(1);
@@ -32,7 +32,20 @@ public sealed class FileInventory(
     public bool HasDataFolder => Directory.Exists(settings.DataRoot);
 
     /// <summary>Free space on the data drive, or null while it is away.</summary>
-    public long? FreeGigabytes => HasDataFolder ? new DriveInfo(settings.DataRoot).AvailableFreeSpace >> 30 : null;
+    public long? FreeGigabytes
+    {
+        get
+        {
+            try
+            {
+                return HasDataFolder ? new DriveInfo(settings.DataRoot).AvailableFreeSpace >> 30 : null;
+            }
+            catch (IOException)
+            {
+                return null;
+            }
+        }
+    }
 
     /// <summary>Whether every source of a series has been gone through at least once since the start.</summary>
     public bool IsReady(SeriesSettings series) => States is var now && series.Sources.All(source => now[source.Name].State is "ready");
@@ -53,6 +66,8 @@ public sealed class FileInventory(
             if (!Directory.Exists(settings.DataRoot)) throw new DirectoryNotFoundException();
             catalogue.Create();
             Days ??= await datasets.ReadCalendarAsync(cancellationToken);
+            // The stored calendar ends with the research files; the days since then come from the calendar the service collects by.
+            if (collectedDays is { IsLoaded: true }) Days = Days.Extend(collectedDays.All.Where(day => day.Close <= clock.GetUtcNow()).Select(day => (day.Day, day.Close)));
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -94,6 +109,8 @@ public sealed class FileInventory(
         if (source.Kind != "evidence")
         {
             var pattern = source.Kind == "live-cache" ? "*.jsonl" : "*.parquet";
+            // Before the first day is finished its folder does not exist.
+            if (source.Kind == "collected" && !Directory.Exists(FolderOf(source))) return [];
             return Directory.EnumerateFiles(FolderOf(source), pattern, SearchOption.AllDirectories).Select(path => new ListedFile(path)).ToArray();
         }
 
@@ -119,7 +136,7 @@ public sealed class FileInventory(
 
             var (sha256, stocks) = await CandleFileReader.InspectAsync(listed.Path, layout, cancellationToken);
             if (listed.Sha256 is not null && listed.Sha256 != sha256) throw new InvalidDataException("The file no longer matches its checksum.");
-            if (source.Kind == "history-cut") file = file with { ReceivedUntilUtc = await CandleFileReader.ReadReceivedUntilAsync(listed.Path, cancellationToken) };
+            if (layout == "candle-service") file = file with { ReceivedUntilUtc = await CandleFileReader.ReadReceivedUntilAsync(listed.Path, cancellationToken) };
             var (first, last) = PeriodOf(stocks);
             catalogue.Save(file with { FirstDay = first, LastDay = last, Sha256 = sha256, Rows = stocks.Sum(stock => stock.Rows) }, stocks);
         }
@@ -154,7 +171,7 @@ public sealed class FileInventory(
     public static string LayoutOf(SourceSettings source) => source.Kind switch
     {
         "evidence" => "tradingflow-evidence",
-        "history-cut" => "candle-service",
+        "history-cut" or "collected" => "candle-service",
         "live-cache" => "tradingflow-live-cache",
         _ => source.Kind
     };

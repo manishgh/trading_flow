@@ -193,11 +193,11 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         Assert.NotNull(partial.Limitation);
         Assert.Null(partial.CoveredThroughUtc);
         Assert.DoesNotContain(date.AddDays(-5), partial.AcquiredSessions);
-        var firstRequestCount = provider.Requests.Count;
+        var firstRequestCount = provider.MinuteRequests.Count;
 
         clock.Now = now.AddMinutes(3);
         var refreshed = await cache.ReadAsync("TEST", false, date, default);
-        Assert.Contains(provider.Requests.Skip(firstRequestCount), request => ChartBarProjector.NewYorkDate(request.Start) == date.AddDays(-5));
+        Assert.Contains(provider.MinuteRequests.Skip(firstRequestCount), request => ChartBarProjector.NewYorkDate(request.Start) == date.AddDays(-5));
         Assert.DoesNotContain(date.AddDays(-5), refreshed.AcquiredSessions);
         Assert.Equal(clock.Now.AddMinutes(30), refreshed.RetryUnverifiedAfterUtc[date.AddDays(-5)]);
         Assert.Null(refreshed.CoveredThroughUtc);
@@ -427,13 +427,11 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         var intraday = MakeLevelTestSeries(minuteProvider, clock);
         var daily = MakeLevelTestSeries(calendar, clock);
 
-        var minuteSnapshot = (await intraday.ReadAsync(new ChartSeriesKey("TEST", "1m", "regular", "intraday", "vwap"), cutoff, default)).Snapshot;
+        var minuteSnapshot = (await intraday.ReadAsync(new ChartSeriesKey("TEST", "1m", "regular", "intraday"), cutoff, default)).Snapshot;
         Assert.Equal(expectedIntraday, minuteSnapshot.Bars[^1].SessionDate);
-        var vwap = Assert.Single(minuteSnapshot.Indicators!);
-        Assert.Equal("vwap", vwap.Id);
-        Assert.Equal(expectedIntraday, ChartBarProjector.NewYorkDate(vwap.AnchorUtc!.Value));
-        Assert.Equal(minuteSnapshot.Bars.Count, Assert.Single(vwap.Samples).Length);
-        Assert.NotNull(vwap.Samples[0][^1]);
+        var volume = Assert.Single(minuteSnapshot.SessionVolumes!);
+        Assert.Equal(expectedIntraday, volume.SessionDate);
+        Assert.Equal(minuteSnapshot.Bars.Select(bar => (int)(bar.EndUtc - volume.OpenUtc).TotalMinutes), volume.VwapMinutes);
         Assert.Equal(expectedIntraday, Assert.Single(minuteSnapshot.Levels, level => level.Key == "opening_range_high").SourceDate);
         Assert.Equal(expectedIntraday, Assert.Single(minuteSnapshot.Levels, level => level.Key == "premarket_low").SourceDate);
         Assert.Equal(PreviousSessions(expectedIntraday, 1),
@@ -443,6 +441,73 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         Assert.Equal(expectedDaily, dailySnapshot.Bars[^1].SessionDate);
         Assert.Equal(PreviousSessions(expectedDaily, 1),
             Assert.Single(dailySnapshot.Levels, level => level.Key == "prior_session_low").SourceDate);
+    }
+
+    // Daily and weekly charts show the latest session of the one-minute chart, read with two requests. While the next
+    // minutes load they keep the last result; an earlier page has none and unavailable minutes leave the candles.
+    [Theory]
+    [InlineData("1d")]
+    [InlineData("1w")]
+    public async Task DailyAndWeeklyChartsAddTheLatestSessionVolume(string interval)
+    {
+        var date = new DateOnly(2026, 11, 13);
+        var noon = ChartBarProjector.At(date, new TimeOnly(12, 0));
+        var clock = new MutableChartClock(noon);
+        using var stream = new AlpacaMarketStateStreamService(null!, null!,
+            NullLogger<AlpacaMarketStateStreamService>.Instance, null!, null!,
+            new Lazy<IMarketDataProvider>(() => throw new InvalidOperationException("The synthetic stream is never started.")),
+            AlpacaMarketStateStreamOptions.Default, clock);
+        var minute = new ArchivedMinuteFixture(clock);
+        var service = MakeLevelTestSeries(minute.CreateProvider(new ChartHistoryFixture()), clock, stream);
+        var key = new ChartSeriesKey("TEST", interval, "regular");
+
+        Assert.NotEmpty((await service.ReadAsync(key, null, default)).Snapshot.Bars);
+        var shown = await WaitForSessionVolumeAsync(service, key, noon.AddMinutes(-3));
+        Assert.Equal(2, minute.Requests.Count);
+        var intraday = Assert.Single((await service.ReadAsync(new("TEST", "1m", "regular"), null, default)).Snapshot.SessionVolumes!);
+        Assert.Equal((date, intraday.Vwap, intraday.PointOfControl, false), (shown.SessionDate, shown.Vwap, shown.PointOfControl, shown.IsComplete));
+        Assert.Equal(intraday.RowVolumes, shown.RowVolumes);
+        Assert.Equal(intraday.RowBuyVolumes, shown.RowBuyVolumes);
+        Assert.Empty(shown.VwapMinutes);
+
+        var release = new TaskCompletionSource();
+        minute.Release = release.Task;
+        clock.Now = noon.AddMinutes(3);
+        for (var poll = 0; poll < 3; poll++)
+        {
+            var page = await service.ReadAsync(key, null, default);
+            Assert.Equal(noon.AddMinutes(-3), Assert.Single(page.Snapshot.SessionVolumes!).ThroughUtc);
+            Assert.Null((await service.ReadAsync(key, page.NextBeforeUtc, default)).Snapshot.SessionVolumes);
+        }
+        release.SetResult();
+        await WaitForSessionVolumeAsync(service, key, noon);
+
+        // Ten days later nothing loaded can be reused and the provider refuses: the last result stays.
+        clock.Now = noon.AddDays(10);
+        minute.Release = Task.FromException(new IOException("Synthetic refusal."));
+        for (var poll = 0; poll < 4; poll++)
+        {
+            Assert.Equal(noon, Assert.Single((await service.ReadAsync(key, null, default)).Snapshot.SessionVolumes!).ThroughUtc);
+            await Task.Delay(50);
+        }
+
+        var withoutMinutes = MakeLevelTestSeries(new ChartHistoryFixture(), clock);
+        await withoutMinutes.ReadAsync(key, null, default);
+        await Task.Delay(100);
+        var candles = (await withoutMinutes.ReadAsync(key, null, default)).Snapshot;
+        Assert.NotEmpty(candles.Bars);
+        Assert.Null(candles.SessionVolumes);
+    }
+
+    // Polls like an open chart until the background result reaches the given time.
+    private static async Task<ChartSessionVolume> WaitForSessionVolumeAsync(ChartSeriesService service, ChartSeriesKey key, DateTimeOffset through)
+    {
+        for (var attempt = 0; attempt < 200; attempt++)
+        {
+            if ((await service.ReadAsync(key, null, default)).Snapshot.SessionVolumes is [var session] && session.ThroughUtc == through) return session;
+            await Task.Delay(25);
+        }
+        throw new TimeoutException("The latest session volume did not arrive.");
     }
 
     // Four identical viewers and optional-study toggles reuse the daily source and skip disabled numerical work.
@@ -503,8 +568,8 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         var dailyBefore = calendar.Requests.Count;
         var calendarsBefore = calendar.CalendarReads;
 
-        var vwap = await ReadFourAsync(baseKey with { Indicators = "vwap" });
-        Assert.NotEmpty(Assert.Single(vwap.Indicators!).Samples);
+        var average9 = await ReadFourAsync(baseKey with { Indicators = "ema9" });
+        Assert.NotEmpty(Assert.Single(average9.Indicators!).Samples);
         var rvol = await ReadFourAsync(baseKey with { Context = "week", Indicators = "rvol" });
         var verified = Assert.Single(rvol.Indicators!);
         Assert.Equal(20, verified.BaselineSampleCount);
@@ -512,7 +577,7 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         Assert.Empty(rvol.Zones);
         var average = await ReadFourAsync(baseKey with { Context = "month", Indicators = "sma50:1d" });
         Assert.Equal("1d", Assert.Single(average.Indicators!).SourceInterval);
-        var together = baseKey with { Context = "year", Indicators = "rvol,sma50:1d,vwap" };
+        var together = baseKey with { Context = "year", Indicators = "ema9,rvol,sma50:1d" };
         var combined = await ReadFourAsync(together);
         Assert.Equal(3, combined.Indicators!.Count);
         Assert.Equal(4, service.MeasureIndicators().Started);
@@ -712,6 +777,7 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
     {
         public List<(DateTimeOffset Start, DateTimeOffset End)> Requests { get; } = [];
         public bool Empty { get; set; }
+        public Task Release { get; set; } = Task.CompletedTask;
         public bool PartialNextCapture { get; set; }
         public DateTimeOffset? Revised { get; set; }
         public DateTimeOffset? Removed { get; set; }
@@ -730,7 +796,7 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
                 .Setup(owner => owner.CaptureHistoricalBarsAsync("TEST", "1m", It.IsAny<DateTimeOffset>(),
                     It.IsAny<DateTimeOffset>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
                 .Returns((string symbol, string interval, DateTimeOffset start, DateTimeOffset end, long cap, CancellationToken token) =>
-                    Task.FromResult(Capture(start, end, cap)));
+                    CaptureMinutesAsync(start, end, cap, token));
             provider.As<IHistoricalMarketDataEvidenceProvider>()
                 .Setup(owner => owner.CaptureHistoricalBarsAsync("TEST", "1d", It.IsAny<DateTimeOffset>(),
                     It.IsAny<DateTimeOffset>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
@@ -755,6 +821,13 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
                 new HistoricalQueryEvidence(clock.Now, clock.Now, true, [new RawArchiveReceipt("fixture", "fixture", null!)]));
         }
 
+        // Hold a minute read back until the test releases it.
+        private async Task<HistoricalBarsCapture> CaptureMinutesAsync(DateTimeOffset start, DateTimeOffset end, long cap, CancellationToken token)
+        {
+            await Release.WaitAsync(token);
+            return Capture(start, end, cap);
+        }
+
         // Return sparse but explicitly archived SIP windows, including intentional failure and revision cases.
         private HistoricalBarsCapture Capture(DateTimeOffset start, DateTimeOffset end, long cap)
         {
@@ -775,6 +848,7 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
     private sealed class ChartHistoryFixture : IMarketDataProvider, IMarketSessionScheduleProvider
     {
         public List<(DateTimeOffset Start, DateTimeOffset End)> Requests { get; } = [];
+        public List<(DateTimeOffset Start, DateTimeOffset End)> MinuteRequests { get; } = [];
         public int CalendarReads { get; private set; }
         public DateOnly? FailOnce { get; set; }
         public DateOnly? Pivot { get; set; }
@@ -792,7 +866,7 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
             IReadOnlyCollection<string> timeframes, DateTimeOffset start, DateTimeOffset end,
             [EnumeratorCancellation] CancellationToken cancellationToken)
         {
-            Requests.Add((start, end));
+            (timeframes.Single() == "1m" ? MinuteRequests : Requests).Add((start, end));
             await Task.Yield();
             await ReleaseFetch.WaitAsync(cancellationToken);
             var first = ChartBarProjector.NewYorkDate(start);

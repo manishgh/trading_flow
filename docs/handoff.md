@@ -4,28 +4,210 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; their history is in git.
 
-**Last updated:** 22 December 2026, 20:00 Europe/Berlin.
+**Last updated:** 30 December 2026, 10:40 Europe/Berlin.
 
 ## Current state
 
-- Branch `main`, committed and pushed on 22 December 2026 at the user's request: the nightly Finviz lists, the Minervini and
-  O'Neil versions, the PaperExperiment removal and the package updates.
-- **Registered for research only:** Minervini 1.0.0, 1.1.0 and 1.2.0 and O'Neil 1.0.0, 1.1.0 and 1.2.0. The user decides which to
-  keep. Minervini 2.0.0 is removed. The strategy versions, the PaperExperiment removal and the package updates had no
+- Branch `main`. On 30 December everything built since 23 December was committed at the user's request; it is not pushed. "Not committed" in the older sections below describes the time of their installation.
+- **Registered for research only:** Minervini 1.0.0, 1.1.0 and 1.2.0 and O'Neil 1.0.0, 1.1.0 and 1.2.0. The user keeps all
+  six for signals (30 December). Minervini 2.0.0 is removed. The strategy versions, the PaperExperiment removal and the package updates had no
   independent review; only the nightly Finviz lists did.
-- **The local site runs with trading off** (`http://127.0.0.1:10088`, last started 23 December 02:22 Berlin through
-  `C:\project\tradingflow-site\start-news-read-only.ps1`). News, desk, the nightly Finviz read and the price loading are on;
-  CohortPaper and all order buttons are off. The user asked to stop Alpaca orders and is closing the 17 paper positions
-  by hand. Do not turn trading on (`start-site.ps1`) until the user says so.
-- **The installed build** is commit `c9623df` plus the prediction display below, without the paper-trading changes
-  committed on 23 December. The build it replaced is in `bin-before-predictions-20261223`.
-  The previous build is in `bin-old`; the 17 December one is in `bin-before-finviz-nightly-20261217`.
-- **Paper account, read-only check at 19:50 Berlin:** 17 long positions, open stops only for ABNB and BDX.
-- **Committed on 23 December at the user's request, but not reviewed and not installed:** CohortPaper; the three
-  protection-check changes below; and an earlier agent's changes to `AccountReconciliationService`,
-  `PaperJobRecoveryService`, `SqliteOrderIntentRepository` and their tests. Review them before trading is turned on.
+- **Paper trading is on; real-money trading is off** (user, 23 December). The site (`http://127.0.0.1:10088`) runs since 30 December, 10:22 Berlin with all
+  14 points of the fix plan, steps 1, 3 and 4 of the signals design, stages 1, 2, 3, 6 and 7 of the integrated plan, and Cboe as second VIX source. The start after a Windows sign-in now uses the same `start-site.ps1`, so paper trading stays on after a restart.
+- **Automatic orders (user, 29 December):** only Market Predictor's picks are bought automatically on paper, as a test. TradingFlow's own strategies give signals and place no
+  orders for now; the function stays. Checked: no paper run or job of an own strategy exists. Do not start one.
+- **Paper account, read-only check on 29 December, 11:31:** ABNB 15 (stop 171.23) and BDX 13 (stop 196.59), equity 68,050.20 dollars.
+- **The account difference of 23 December is closed** (30 December, 04:52): the user ordered it closed in the database. Its row in `reconciliations` is kept and marked acknowledged; the comparisons before and after it were clean,
+  so nothing of it stops paper buys. Standing rule of the user: Alpaca is always right; what it no longer holds, the user has closed, and no step waits for a confirmation of that.
+- **The installed build** is the commit of 30 December, except the candle service (see the read interface below). The site programs before it are in `bin-before-next-day-backtest-20261230`, `bin-before-read-interface-20261230`, `bin-before-opening-range-20261230` and `bin-before-signals-20261230`; before those in `bin-before-morning-view-20261229` (site and both services), older ones in `bin-before-approved-model-20261229`, `bin-before-buyer-unknown-20261229`, `bin-before-short-list-20261229` and `bin-before-buyer-safety-20261229`, the news service before it in
+  `news-service-bin-before-rules-5-20261229`, the old start script and the list of closed jobs in `script-backup-20261229`; older programs are in the other `bin-before-…` folders.
 - The 2024–2025 holdout stays sealed. Monthly baselines for the five active swing strategies are in
   [research/active-swing-baseline.md](research/active-swing-baseline.md).
+
+## Stage 3: signals of the two swing strategies (installed 30 December 2026 00:59 Berlin, not committed)
+
+What it does: [signals-first-design.md](signals-first-design.md), "Step 3 as built". Two independent reviews returned 14 findings; all are changed in the code as listed below. It was built on 30 December at 00:33 (0 warnings) after Market Predictor's night had finished; installation follows.
+
+- **Faults the new tests found before anything was installed, all fixed:** the desk's strategy check asked for prices adjusted for dividends and splits, but Bollinger and Minervini accept only as-traded prices, so
+  every stock was refused (the older check on the Desk had the same fault); it passed no earnings dates; the nightly check used a list marker that the decision code refuses; the rule "narrow price band" always
+  showed as met; hourly candles were asked for although only daily ones are used.
+- **Also changed:** the strategy check no longer writes one candle file per stock and day; nothing read them. The browser tests no longer leave idle build helpers running.
+- **Checks:** 16 new C# tests and 3 new browser tests pass. Before the last changes 826 related C# tests passed; after the price fix 255 of them were run again and passed. 62 desk, prediction and navigation browser tests pass. The full suite was not run.
+- **Changed after the reviews:** unknown facts such as the VIX close show "Maybe long/short" instead of a refusal and are asked for again; marks go back to 1 November 2025; the warm-up covers 260 days; a failed
+  request loses only its own stocks; share classes such as BRK.B are found; the buyer's loop no longer waits for the notes; dividends no longer move the outcomes; a list that was not saved is named; past days no longer use today's
+  borrow answer, and a missing borrow is not called a market rule; days on which the site did not run are named; the buyer's skipped stocks carry their reasons; a test compares the signals with real backtest runs.
+- **Tests after these changes:** the 64 tests of signals, desk lists and evening lists pass. Five had failed at first, all because of their made-up data; one of them showed that the comparison with a backtest had compared
+  nothing for Minervini, because every day counted as "missing". It now fails when a day cannot be checked, and passes.
+- **Evening of 29 December (read only):** lists saved at 22:30; the services followed 65 Bollinger, 100 Minervini and 184 busy stocks one minute later. Fault: one new stock, MICC, has no complete values at Finviz and emptied the four
+  display-only watchlists of the Paper page (two O'Neil, two Minervini). Now such a stock is left out and named, as already done for a missing closing price, at most 5% of the list; lists that a strategy uses still fail.
+  The four lists of 29 December stay empty. The Desk's own swing lists were not affected.
+- **Left as they are:** results after 1, 5 and 21 days count the stock's own candles; SPY, news and rules are stored but not shown on the record page.
+- **VIX:** FRED published the close of 28 December on 29 December at 15:38 Berlin, 8 minutes after the open. All three strategies need it. Since 30 December Cboe's own public file is the second source (next section).
+- **Second look of the two reviewers (30 December):** both pass. Fixed before: Alpaca was asked for class shares under the candle name (BRK-B instead of BRK.B), so their exchange stayed unknown; a locked database made the check load
+  all candles again every minute (now only the save is repeated); a night without any answer was noted as "checked". The comparison with a backtest now contains a made-up Minervini breakout too.
+- **Tests:** the complete C# suite: 5,113 passed, 6 skipped, 2 failed. One was an outdated text check (corrected). `RollingInputParityTests` (600 sessions, news) failed in that run and passed alone; the cause was not found.
+  Browser: 89 of 90 passed; the one failure was a race in the test itself (signing in opens the Desk's first chart), corrected, all 17 chart tests pass.
+- **Installed:** programs before it in `bin-before-signals-20261230`, the operator database before it in `V:/trading_flow/data/backups/tradingflow-before-signals-20261230.db` (742 MB). No job was queued. The two services were not changed.
+- **First nightly check, 30 December 06:05 Berlin:** all three strategies checked, 165 stocks, no signal, 7 stocks without data. The comparison of chart marks with backtests is in "2026 backtests" below.
+
+## VIX from Cboe and closing of account differences (approved with "Build both", installed 30 December 2026 05:27 Berlin, not committed)
+
+- **VIX:** `VixCloseSourceWithCboe` adds the days that FRED does not have yet from Cboe's public file. Where both have a day, FRED counts; a difference between them is logged. If FRED does not answer, Cboe is used alone.
+  Checked live: with FRED switched off Cboe gave 15.43 for 28 December in 0.3 seconds, the same as FRED; Cboe had the close of 29 December (15.55) at 04:50 Berlin. Known and left: while FRED fails, Cboe is not compared with FRED's last good answer.
+- **Account differences:** an old open difference closes by itself (status "resolved") as soon as a new comparison with Alpaca shows none. A difference that exists at the moment still stops automatic buys, for example a stock sold by
+  hand at Alpaca that our records still hold.
+- **Reviews and tests:** both reviewers passed it after their findings were changed. Complete suite: 5,152 passed, 6 skipped, 1 failed under load and passed alone. Programs before it: `bin-before-vix-cboe-20261230`.
+
+## Stage 7: calm breakout and parabolic short as signals (approved and installed 30 December 2026, 06:08 Berlin, not committed)
+
+What it does: [signals-first-design.md](signals-first-design.md), "Stage 7 as built". No order. Backtest: next section.
+
+- **Files:** `DailyShapeRules.cs` and `NextDayStopOrderRules.cs` (general rules, usable by any strategy file), `calm-breakout.bt-v1.yaml`, `parabolic-short.bt-v1.yaml`, two entries each in the strategy catalogue and the evening
+  screens, one group in `configs/desk-groups.json`. Identities of all other strategies are unchanged (rules that are not used are left out of the text the identity is calculated from).
+- **Compared with an independent calculation** from stored candles for October 2026, 75 stocks: 101 of 104 signals agree in day, entry, stop and target (at most 0.08% apart, rounding to cents). The other three are left out by the site because
+  of a split inside the last 100 days. The site had no signal that the calculation did not have.
+- **Reviews:** quant and code review, two rounds; no way to an order, backtest or run was found. Changed after them: old splits count for 100 days; notes for limited short sales, dividends and an open beyond the target; the first target
+  of the short is called "for one half only"; whole-cent order prices; the later prices of a removed strategy stay as saved.
+- **Claude's choice, one line to change:** both evening lists are tighter than the user's links (design document). The site read both lists for the evening of 29 December once at 06:08 and checked them at 06:09: 44 stocks with 17 calm
+  breakout signals, 6 stocks with no parabolic signal. The 17 are in the signal record. From 30 December on both are read at 22:30 Berlin with the others.
+- **Tests:** complete C# suite on the final code in three parallel parts: 5,169 passed, 6 skipped, 2 failed on their time limits beside a running backtest and passed alone (`DurableJobProcessorTests.RunningCancellation…`,
+  `EarningsMonitorTests.A_bar_load_longer…`). 67 browser tests of the desk and signals passed. Programs before it: `bin-before-calm-parabolic-20261230`.
+
+## Backtest of the two setups (requested 30 December 2026: "just 2026")
+
+- **Built (daily backtest only):** a stop order for the next day, selling one half, a stop that follows the 10-day exponential average. Files: `NextDayStopPlan.cs`, `BacktestRunner.NextDayStop.cs`,
+  `ChronologicalBacktestExecutionCoordinator.NextDayStop.cs`. Paper, live and the phone's order preparation refuse such a strategy.
+- **Reviews:** quant and code review, two rounds. Changed after them: a target reached on the day of the entry counts, because it lies beyond the entry; orders left over from a closed position are cancelled the same day; settings with another rule for selling, a
+  longest holding time or two positions in one stock are refused; the phone refuses the strategy itself, not only through the catalogue; the order of several signals of a day was fixed before the first result (calm breakout: nearest to the 52-week high;
+  parabolic short: highest RSI 14).
+- **Two assumptions for the stop on the day of the entry**, because a daily candle does not tell whether the stop price came before or after the entry: counted as stopped, and not counted unless it surely came after the entry. They are not strict limits.
+- **Known simplifications:** an order that is not reached uses one of the 3 daily places; the money of a sold half is free only after the whole position is closed; no cost for borrowing shares; the stocks are the 500 most traded with a daily range of at least
+  2.5% and a year of history, so no funds (GLD, SLV, USO) and no recent listings.
+- **Tests:** complete C# suite in three parallel parts beside three running backtests: 5,207 passed, 6 skipped, 3 failed on time limits and passed alone (`DurableJobProcessorTests.TerminalProjectionFailure…`,
+  `EvidenceCollectionPipelineTests…WorkerBound…`, `EarningsMonitorTests.A_bar_load_longer…`). The browser tests were not run: no page changed.
+- **Too many backtests at once stop the news service:** with three of them the data disk was full of work and the news service could not write for some minutes (10:20 to 10:25). Run at most two, at the lowest priority.
+- **Files:** `V:/trading_flow/data/research/next-day-setups-2026`; they stay until a quant reviewer approves the cleanup. Six earlier starts have no result: Claude stopped two after the first review, and four ended at once because two copies had the same version number.
+
+## 2026 backtests with the user's costs (requested 30 December 2026)
+
+Window 2 January to 30 October 2026, 100,000 dollars, 0.5% risk per trade, at most 3 new trades a day and 10 open positions, candles already stored. Costs: 0.001 dollar per share on each purchase and sale and 1 dollar per order.
+Settings and logs: `V:/trading_flow/data/research/swing-2026-tenth-cent`; results: `V:/tf/r/research-starts`. The files stay until a quant reviewer approves the cleanup.
+
+**Bollinger long 1.2.0** (88 closed trades, 2 open at the end; month's change of the account with open positions at market price):
+
+| Month | Result | Closed trades | Won |
+|---|---:|---:|---:|
+| January | +1.63% | 15 | 5 |
+| February | +3.24% | 7 | 5 |
+| March | -0.21% | 1 | 1 |
+| April | -0.29% | 1 | 0 |
+| May | +1.20% | 11 | 1 |
+| June | -4.03% | 17 | 5 |
+| July | -2.07% | 6 | 2 |
+| August | -0.03% | 11 | 3 |
+| September | +2.53% | 5 | 3 |
+| October | +3.14% | 14 | 6 |
+
+Chart marks: all 120 signals of the backtest have a mark on the same day. Nine more marks lie on days when the stock was on the list; there the backtest's decision was "rules met" too, without a counted signal. 30 marks lie on days when the stock was not on the list.
+
+**Bollinger short 1.0.0** (7 trades, all lost, none open at the end): March -1.12% (4 closed trades), April -1.49% (3 closed trades), all other months 0.00% without a trade. All 7 signals have a chart mark on the same day; two more
+marks lie on days when the stock was not on the list.
+
+**Minervini 1.0.0** (6 closed trades, 1 refused because 3 trades had been opened that day, none open at the end): January +1.93% (2 closed trades, 2 won), February +0.04% (2 closed, 1 won), March to August 0.00% without a trade,
+September 0.00% (one trade open at the month's end), October +0.23% (2 closed, 1 won). All 7 signals have a chart mark on the same day; six more marks lie on days when the stock was not on the list.
+
+The comparison files are in `V:/trading_flow/data/research/swing-2026-tenth-cent/chart-mark-comparison`. With 7 signals each, the Bollinger short and Minervini results say little about the strategies.
+
+**Deleted by mistake on 30 December, 07:10 Berlin:** Claude removed `.tmp/run-2026/marks-data` (48 MB) with its test programs. It held the original Alpaca answers (daily candles and trading calendar) that the chart-mark check downloaded that
+morning, with their receipts. Provider answers need the user's approval first. The candles can be downloaded again; the receipts of that morning cannot be restored. The stored candles, the backtests and the comparison files are not affected.
+
+## Read interface for Market Predictor (approved and built 30 December 2026; candle part not installed yet)
+
+How to use it: [market-predictor-read-interface/README.md](market-predictor-read-interface/README.md); differences from the design: "As built" in [market-predictor-read-interface-design.md](market-predictor-read-interface-design.md).
+
+- **Installed 30 December, 09:44 Berlin:** news history (news service) and the record of sale decisions (site). The news service is filling Alpaca news from 1 October on; at 09:47 it had reached 4 November. After a start it needs about 40 seconds before
+  it answers its first question. Copies from before: `bin-before-read-interface-20261230`, `news-service-bin-before-read-interface-20261230`; databases `backups/news-before-read-interface-20261230.db` and `backups/tradingflow-before-read-interface-20261230.db`.
+- **To install after 02:00 on 31 December and after Market Predictor's night:** the candle service (daily candles in one file, how a session arrived). A restart before that would interrupt the first complete live session. Back up `candle-service/journal/minutes.db` first.
+- **Off:** `CandleService:LiveScoringMayReadSealedDays`. The user has not decided it. Before it is switched on, the exception must be written into `operating-boundaries.md`.
+- **Reviews:** quant and code review, three rounds. Fixed: a failed read of later earnings dates would have stopped sales before a report; the desk's calendar ended too early for holidays ahead; damaged lines in the decision file stopped the reading; a session's
+  answer came before its day file existed. Not taken: news from 9 July (the approved design covers the 61 sessions from 1 October).
+- On 30 December SPY and 24 study stocks were registered for `market-predictor` in both services (list `study-shortlists`).
+
+## Earnings dates in the phone's order preparation (requested and installed 30 December 2026)
+
+- The phone's order preparation now passes earnings dates to the decision code and refuses an entry when they or the exchange calendar are missing.
+- The dates were known only a few days ahead, so a rule such as "no purchase within 5 trading days before a report" could miss a report. The site now reads the next 28 days from Finviz's earnings calendar twice a day (650 dates from 1 to 27 January at the first
+  start). If that read is older than 24 hours, purchases of strategies with such a rule wait; sales before a report go on with the stored dates.
+
+## Stage 6: opening-range signals for QQQ and TQQQ (installed 30 December 2026 02:01 Berlin, not committed)
+
+What it does: [signals-first-design.md](signals-first-design.md), "Step 4 as built". Signals only: the strategy is listed as disabled in the strategy catalogue, so no backtest, paper run or order can use it.
+
+- **Compared once with the user's 2026 backtests** on the same candles: QQQ 153 of 153 trades equal; TQQQ 137 of 143. Four of the other six were sold at once by the backtest's limit on the size of a position, one follows from
+  one of those, and one target differs by a cent because the backtest's entry price contains the cost. The comparison program is not kept.
+- **Reviews:** both reviewers first said FAIL and pass after the changes. No fault was found in the rules, the exits or the lock. Fixed in the record, whose entries cannot be changed: a restart in the evening added "not checked" to a
+  watched day; a day with missing candles counted as checked; a stock without an answer was not asked again; the note that ends a day could get lost; an entry price could be saved while a candle was missing; a missing candle after a late breakout
+  stopped the check of both funds.
+- **Known and left:** if only the 15:55 candle never comes while a trade runs, no note explains the missing end; the next day's check adds it.
+- **Tests:** complete C# suite in three parallel parts: 5,137 passed, 0 failed, 6 skipped; after three last small changes the 97 affected tests passed again. 90 browser tests passed. `RollingInputParityTests` passed in the complete run after its limit per stock
+  was raised from 2 to 15 minutes; the limit was the cause of the earlier failures. The chart browser tests now leave the Desk before they count requests.
+- **Checked after the start:** the first check read QQQ and TQQQ of 29 December without a gap and saved "not checked" for that day, because the site did not watch it. The first live day is 30 December from 15:45 Berlin.
+- **Next in the plan:** stage 4 waits for Codex's reader, stage 5 for Codex's tests and a period chosen by the user, stage 7 is "not now".
+
+## Signals-first desk, step 1 (design approved and step installed 29 December 2026, not committed)
+
+Design: [signals-first-design.md](signals-first-design.md). The user also decided that Claude writes the code while research and reviews go to other agents.
+
+- **Group list:** seven entries from `configs/desk-groups.json` and the operator's own groups; the last entry, "Show all lists…", adds all others. Joined entries mark each stock with its list.
+- **Held stocks** stand first in every group. **Sorting** covers the whole list: volume today vs a normal full day, volume, price move, latest news, A–Z. Stocks keep their page until ↻, a new day or a new saved list.
+- **Collecting:** candles and news of all short-list stocks without opening a list. An incomplete list only adds stocks and never removes any; this is logged once per list.
+- **Code:** `DeskGroupList`, `DeskSources.Groups.cs`, `DeskStockOrder`, `StockListSender`, `NightlyPriceLoader`, `CurrentStockStrategyAssessmentService`, `watch-desk.js`. No order, paper run or daytime Finviz read uses or follows from it.
+- **Choices made while building:** Intraday 2 joins the own groups, both swing entries and QQQ/TQQQ, without a new Finviz screen. S&P 500 picks appear only when the stock is on a saved list or in an own group.
+- **Reviews:** two independent agents, each asked again after the fixes. Fixed: the Market Predictor entry could lose stocks without an error; one unreadable part stopped new stocks of the whole entry; a stock
+  bought while a list was open went to the last page; held stocks lost their group; links without a list opened the wrong one; returning from the chart lost the page; a refused Alpaca request fixed an unsorted order.
+- **Checks:** 320 affected C# tests and 21 desk and prediction browser tests pass (8 of them new). The full suite was not run.
+- **Live, 16:54 to 16:57 Berlin:** both services took over all entries: Market Predictor 24, Bollinger 67, Minervini 99, opening range 2, busiest 179, plus the own groups and the held ABNB and BDX. The candle service was
+  loading 45 days of minutes per new stock; 3 GB of memory were free. The signed-in page was not looked at, because that needs the user's sign-in.
+- **Next:** after 22:31 Berlin check that the new lists arrive in both services and that every listed stock has its candles. Then step 2, the view before the open.
+
+## Volume profile, POC and VWAP on every chart (approved 24 December 2026 with "Build the chart lines", installed 29 December 2026)
+
+- **Shown.** 1m, 5m and 15m charts draw for each regular session the VWAP line and a solid line at its POC (the middle of the price row with the most volume). 1d and 1w charts show
+  the latest session only. The latest session's volume profile stands at the right side of every chart. The values also stand as text under the chart.
+- **Profile as in the user's picture of 24 December** ("normally volume profiles lines are stacked ... buy vs sell", "like this see at right side"): each price row stacks a blue-green buy part and
+  a pink sell part (blue and orange in the colour-blind theme); the rows holding 70% of the volume around the POC are stronger. Candles do not name buyers and sellers: a rising minute
+  counts as buying, a falling one as selling, an unchanged one as half each. The approved first form had one profile per session at its left side; earlier sessions now keep only their lines.
+  Always on; they replace the selectable "RTH VWAP" study and use none of the five indicator places.
+- **Calculated** from verified one-minute candles between 9:30 New York and the real close, up to the first unknown minute. A candle's volume is spread evenly between its low and
+  high, so profile and POC are close estimates. At most about 25 rows.
+- **Daily and weekly** charts never wait for the minutes. The server keeps the last finished result per stock (32 stocks) and calculates the next in the background, one stock
+  at a time, from the two latest sessions only. The first values appear one or two updates (about 5 to 10 seconds) after opening.
+- **Code:** `SessionVolumeProfile.cs`, `ChartSessionVolumes.cs`, `ChartSeriesService.SessionVolume.cs`, `ChartHistorySource.ReadLatestMinutesAsync`, `stock-chart-plot.js` (`attachSessionVolumes`).
+  The largest allowed chart answer grew from 256 to 288 KB. No strategy, signal or order code uses it.
+- **Reviews (24 December), two independent reviewers, each asked again after the fixes.** Fixed: daily and weekly values vanished on most updates (now kept per stock); up to fifteen provider reads per
+  opened daily chart (now two); a failed read erased the kept value; a session of a few shares became an empty profile and broke the chart; undated labels before the open; POC on half cents; thin rows
+  ran together on daily charts (now joined to at least three pixels); profile vanished when scrolled back; weak VWAP contrast in the colour-blind theme.
+  Left: each daily chart also uses one of the 32 stored histories; in a session with empty price rows the 70% area can include a few nearly empty rows, as the usual method does.
+
+## Automatic buyer and account check (installed 23 December 2026, not committed)
+
+**Approved by the user on 23 December ("Fix it now", then "Extend the fix").** Also reviews and installs `2e6eaaa` (lasting stops overnight).
+
+- **Old stops closed.** A stop that Alpaca does not know is closed once neither Alpaca nor our records hold the stock. All 15 of
+  15 December closed at the first start, and the HTTP 429 answers ended a minute later (231 to 307 log lines a minute before).
+- **One block for all buys.** The automatic buyer (CohortPaper) obeys the same block as every other buy. Its sales go on.
+- **Two checks, no overlap.** The main check leaves the buyer's stocks to the buyer's own share and stop check. If that finds a
+  problem, all buys stop. If shares have no stop in two checks in a row, the main check places one.
+- **ABNB and BDX** keep the main check's lasting stops. The automatic buyer cannot sell them; only the stop or the user can.
+- **Refused orders** (HTTP 400, 403, 422, 429) no longer leave a phantom stock or an uncertain order that blocks the site.
+- **New page** `/AccountDifferences`: the confirmation existed only as an API call before. It has not been opened in a signed-in browser yet.
+- **Reviews.** The safety reviewer found 4 problems to fix, the code reviewer 3, and both the same one in the second round. All are fixed;
+  the safety reviewer read the last round and found nothing more. The code reviewer has not read the last round.
+- **Tests:** 167 for the buyer, account check, stops and page, and 292 for orders, recovery and storage, all passed on the final code.
+  The full suite was not run.
+- **Known and left:** the automatic buyer does not check the daily, weekly and peak loss limits that other entries check. A buy that is
+  only partly filled has no stop until its remainder ends, and blocks buys meanwhile. A sale without any answer from Alpaca, or selling only part of
+  an automatic stock by hand, blocks buys until the rest is sold. Parked SPY has no stop.
 
 ## Market Predictor's predictions on Desk, Earnings and Stock groups (installed 23 December 2026)
 
@@ -71,17 +253,50 @@ designs on 23 December: [news service](news-service-design.md) (port 10090) firs
 - **Still open:** the two-trading-day comparison with the site. New York is closed on 25 December and closes early on the 24th.
 - The SEC contact `SEC_USER_AGENT` is set for this Windows user. Review findings are in the design document.
 
+**Candle collection (step A of the shared store) is installed since 23 December 13:39 Berlin, not committed.** The user approved the plan
+"Integration and one shared candle store" on 23 December.
+
+- Opening a stock group or a saved Finviz screen on the desk starts collecting its stocks. Every night a screen's new stocks replace the old ones;
+  a deleted group ends; held stocks stay until sold. Saved candles are never deleted. ABNB and BDX were registered by themselves.
+- 45 days of one-minute candles for a new stock, then every minute; daily candles for about 13,000 stocks; indicators with TradingFlow's own engine.
+  No program reads these candles yet. How it works, limits and review findings: "Step A as built" in the design document.
+- Tests on the final code: 42 for the service and lists, 130 for desk, nightly prices and news, all passed. The full suite was not run.
+- Previous program in `C:\project\tradingflow-site\candle-service-bin-before-collection-20261223`, old start scripts in `script-backup-20261223`.
+- **Still open:** one full trading day without missing minutes, memory and refused requests during the busy hours. Then step B (copy the existing
+  candles into the store), C (TradingFlow reads it), D (Market Predictor reads it).
+
+**Shared news store, stock lists and bad-news flag: approved by the user on 23 December, flag shown only, no sale** ([design](news-service-design.md), section "One shared news
+store").
+
+- **Step 2 is installed since 23 December 14:52 Berlin, not committed, and not switched over.** The stock lists are on: ABNB and BDX arrived in the news service and got their
+  60-day history. The site still collects its own news. How it works, reviews and tests: "Step 2 as built" in the design document.
+- **Next:** compare both collections for 23 and 24 December (trading days, the 24th closes early). Only if no missing article stays unexplained: create
+  `C:\project\tradingflow-site\news-from-service.on`, restart the news service and then the site, and check that the News page fills. Later delete the
+  site's own collectors (`AlpacaNewsStreamService`, `OfficialMarketNewsProvider`, the collecting half of `NewsFeedService`).
+- To go back: delete that file and restart both.
+- `update-site.ps1` stopped at 14:51 because Windows still held the `bin` folder; the site was down for about a minute. If "Access to the path ... bin is
+  denied" appears again: rename `bin` to `bin-old` and `bin-next` to `bin`, then run `update-site.ps1 -StartOnly`.
+- Previous programs: `bin-before-news-connection-20261223`, `news-service-bin-before-connection-20261223`; old start scripts in `script-backup-20261223`.
+- **Step 3, the bad-news flag, is installed since 23 December 15:20 Berlin, not committed.** The desk marks held stocks; nothing is sold. Shown are downgrades and,
+  since 24 December, earnings misses, guidance cuts and share sales. The other five kinds are stored but hidden until 100 examples of each were checked and at least 90 were right. Accuracy, missed events, reviews and tests: "Step 3 as built" in the design document.
+  Previous programs: `bin-before-bad-news-20261223`, `news-service-bin-before-bad-news-20261223`; before the earnings misses `bin-before-earnings-miss-20261224`, `news-service-bin-before-earnings-miss-20261224`; before guidance cuts and share sales `bin-before-guidance-share-20261224`, `news-service-bin-before-guidance-share-20261224`.
+- The user chose 2023 for the second check and 9 July to 31 October 2026 for the third. Both, and November and December 2026, are now used up for checking rules; 2019 to 2022
+  (S&P 500 stocks only, in Market Predictor's archive) is unread. Still missing to 100 examples under the newest rules: departures of a chief 15, regulator 72, failed trials 77, accounting 79.
+- The next 31 new guidance-cut flags should be read by hand: with the newest rules alone only 69 could be checked, 62 of them right.
+- The 141,867 articles of July to October 2026 fetched for the check are kept in `V:\trading_flow\data\news-service\history-2026-07-09-to-2026-10-31` for steps 4 and 5; no program reads them yet.
+- Rules version `bad-news-5` (29 December) no longer counts a moratorium on share offerings as a share sale.
+- Not built yet: the flag from a negative FinBERT score (needs the switch-over) and measuring the price after one hour, one day and five days.
+
 **Candle step 1, listing the existing files, is installed since 23 December 00:50 UTC.**
 
 - Code `src/TradingFlow.CandleService`, 24 focused tests; own data in `V:\trading_flow\data\candle-service`; status
-  `http://127.0.0.1:10091/v1/health`. It downloads nothing, and neither app reads from it yet.
+  `http://127.0.0.1:10091/v1/health`. Neither app reads from it yet.
 - Programs ask over the Windows pipe `tradingflow-candles` (user's choice instead of a web connection). The news service gets the
   same kind of connection in its step 2.
 - Installed by `C:\project\tradingflow-site\update-candle-service.ps1` as the Windows task `TradingFlowCandleService`.
 - The random sample from 2018 to 2026 (200 stocks, 600 stock-months) matched the files; sealed months are refused.
 - Most of Market Predictor's one-minute and five-minute files mix in sealed days and are not given out. Details and review
   findings: "Step 1 as built" in the design document.
-- **Next:** candle step 2, collecting the stocks of both apps beside them. The user decides when.
 - One paper-trading test fails (`RunCycle_BlocksBuyWithoutParityAndRequiresCurrentProspectiveExitEvidence`, case "current"). It covers
   the paper-trading stop and reconciliation changes committed separately, not these services.
 
@@ -235,12 +450,17 @@ Set aside by the user's narrowing to Minervini/O'Neil.
 - **Queued work:** nine queued 30 November backtests had no worker. One job labelled running had a lease that
   expired on 2 December. These records were left unchanged.
 
-## Known failing tests (2, both from before this work)
+## Browser tests brought up to date (29 December 2026)
 
-- **`MarketPredictorHttpClientTests.GoldenFixture_MatchesPublishedHashAndLocalProducerCopy`:** the producer's copy of the file
-  is missing from `C:\project\market-predictor`.
-- **`CohortPaperExecutionEngineTests.RunCycle_BlocksBuyWithoutParity...`:** current evidence, parity_blocked; paper-trading
-  code committed on 23 December.
+- The 49 failures of 18:51 were gone through one by one. Nearly all described pages and controls that were removed or renamed on purpose (commits `610376a` and `6717b46`): the candidate list on the desk,
+  the candidate audit page, saved-plan and group controls of the backtest page, registering paper experiments, the old run address, the Finviz capture status, comparing several runs. Those tests were rewritten or deleted.
+- **Two real faults, both on the backtest page (`run-workflow.js`), fixed:** "Run Backtest" stayed grey until a preview had been made, although it makes its own preview; and when the answer to the start got lost,
+  pressing it again saved a second plan and ran the same backtest twice. Now a repeated press starts the same saved plan with the same key.
+- **Unused code seen, not removed:** the chart's "acceptance" option (`acceptanceCorrelation` in `stock-chart.js` and `stock-chart-transport.js`), whose page is gone; the saved-plan list, evidence choice and manual groups
+  in `run-workflow.js` and `lab-setup.js`, which the backtest page no longer has.
+- **A third real fault, on the desk (`watch-desk.js`), fixed:** a search waits 0.3 seconds before it is sent. Pressing Next within that time was undone by the waiting search, which went back to the first page.
+- **Checks:** the complete browser run of 21:06 passes, 219 of 219. 526 of 526 related C# tests pass. Two agents each checked one of the fixes and said "install"; installed 21:11 Berlin. The program before it is in `bin-before-search-fix-20261229`.
+- **Left as it is:** when the server refuses a start (for example because a settings file changed after saving), "Run Backtest" repeats the refusal until a field is changed; the message says so.
 
 ## Checkpoint B review (21 December 2026): both reviews failed
 
@@ -509,19 +729,149 @@ approval. The solution builds with 0 warnings and 151 related tests passed; the 
 Costs in these runs: 5 basis points (0.05%) of slippage on every fill as a stand-in for the bid-ask spread, $1 per order, plus SEC and
 FINRA sale fees. No recorded bid-ask quotes are used, and no price impact is charged for trade size.
 
+## Fix plan (approved 29 December 2026 with "Approve all four"; all 14 points done and installed the same day)
+
+- **Tests on the final code:** C# suite 5,003 passed, 6 skipped, 1 failed in the full run (`CollectAsync_EnforcesWorkerBoundAcrossIndependentRequests`, a timing test; passed when run alone
+  with its class). After that run two corrections of the second review were made; the 226 tests of the buyer, account check and stops passed again. All 18 chart browser tests pass.
+- **Reviews:** two independent reviewers (plan; code), each asked again after the fixes. Fixed among others: a stop that fills between two reads could have led to a second stop for shares
+  already sold; one failed request ended the whole check; the log was written one character at a time.
+- **Left on purpose:** a later part of a stop's sale is stored at the average price of all parts. SPY held by both lists and partly sold by hand blocks buys until all SPY is
+  sold. The loss check runs before the block check. Log lines of web requests and sign-in checks are dropped.
+- **Behaviour to know:** a sale that never reached Alpaca is repeated only in the next session. A buy without an answer that Alpaca does not know blocks buys until the next session. A nightly
+  list may leave out at most 5% of its stocks (at least one) without a closing price. With new bad-news rules all stored headlines are read again, 500 at a time; until then the desk says
+  "not checked".
+- **Found on the way and fixed:** the positions table on Orders had no live updates since 14 December (a name was declared twice in `trading-positions.js`). Support and resistance bands were not
+  drawn on charts since 7 December. Loading earlier candles stopped at the first empty page.
+- **Closed old records** (point 13): 9 queued jobs cancelled, 1 stuck job and 62 runs interrupted, 2 finished assessments completed.
+- **Log:** `logs/site-yyyyMMdd.log`, one file per UTC day, 14 days. The old 3.1 GB file is `site-20261228.log` and is removed by the same rule.
+- **Second site stopped:** a preview on port 5088 used the operator database. Do not start it again.
+
+The plan as approved:
+
+**Batch 1, keep it running**
+1. The sign-in task starts `start-news-read-only.ps1`: paper trading off, no FinBERT (port 8088 not listening), opened stock groups not passed to the candle and news services.
+   Fix: the task starts `start-site.ps1`, which keeps the check that no second site runs.
+2. Install the chart build after the full tests.
+3. Switch news to the service. The 9 Finviz articles found only on the site on 23 and 24 December are all in the service under another link of the same headline; no article is missing.
+4. The PC restarted 16 times without a clean shutdown since 18 November, 4 times by holding the power button, never with a Windows crash code. Cause unknown; the log shows corrected
+   PCI Express hardware errors at the start. Fix: write free memory and the largest programs to a small log every minute; only one heavy job at a time.
+
+**Batch 2, safety of the automatic buyer**
+5. `CohortPaperExecutionEngine` never asks `AccountLossGuard`; every other buy does. Fix: ask the same guard before a buy; sales go on.
+6. Alpaca activates the attached stop only after the whole buy is filled. Fix: cancel the open remainder after a few minutes, then protect the bought shares.
+7. A sale without an answer from Alpaca, or a partial sale by hand, blocks buys. Fix: read the order again by its own number and correct the share count from Alpaca's fills.
+8. A filled attached stop does not close our position record (`position_events` is empty). Fix: record the fill, so that no false account difference follows.
+- Parked SPY without a stop: proposal is to leave it, because the buyer sells it when market stress ends.
+
+**Batch 3, right information**
+9. `minervini-stage2-pure` fails completely when one stock has no closing price (VRNS on 28 December). Fix: leave out that stock and name it.
+10. `highbeta-stage2-leaders` can never succeed: `GetFinvizProfileRejection` always refuses its relative-strength rule. Fix: do not run it until the strength can be calculated from our own daily candles.
+11. "Moratorium on new equity offerings" counts as a share sale. Fix: exclude it; bad-news rules version 5.
+
+**Batch 4, clean-up**
+12. `logs/site.log` is 3.1 GB. Fix: a new file per day, web-request lines only as warnings, old files removed after 14 days.
+13. 9 queued and 1 stuck backtest of 30 November, 64 old runs still marked running. Fix: mark them cancelled or interrupted; results stay.
+14. 9 of the chart browser tests fail since before the chart work; 1 test needs a file that Market Predictor removed. Fix: repair or replace them.
+
+**After the fixes, own projects:** news steps 4 to 6, candle steps B to F.
+
+## Opening-range test on QQQ and TQQQ for 2026 (user request 29 December, information only)
+
+- The user allowed the runs with candles downloaded from Alpaca on 29 December. They run in a separate copy of the old runner; its check for stored candles is removed there. Nothing here can
+  approve the strategy for trading. **No TradingFlow code or strategy catalogue changed, and the user wants it to stay that way: configuration only.**
+- Files, logs and results: `V:/trading_flow/data/research/orb-qqq-tqqq-2026`. Window 1 January to 28 December 2026, 100,000 dollars per run, 1% risk, at most 100% invested.
+- **Costs set by the user:** 1 dollar per order and 0.01 dollar spread per share per order; the official sale fees stay. The first two runs of 1.2.0 (`orb-v3-*`) used 10 basis points
+  per order and are superseded.
+- **10R variant (user, 29 December):** entry of 1.2.0, first stop 1R, stop then 1R behind the best completed candle, target 10R, exit five minutes before the close. ORB accepts only a 3R target by
+  configuration, so this needed changes in five source files of the copy. No trade reached 10R; the best closed at 4.3R (QQQ) and 3.2R (TQQQ).
+- Monthly result after costs, New York dates, percent of the equity at the start of the month, closed trades only (no position stayed open overnight):
+
+| 2026 | 10R trailing, QQQ | 10R trailing, TQQQ | 3R (1.2.0), QQQ | 3R (1.2.0), TQQQ |
+|---|---|---|---|---|
+| Jan | +0.44% | +0.97% | +0.58% | +0.14% |
+| Feb | +1.74% | +0.66% | +5.42% | +14.57% |
+| Mar | -0.45% | -1.56% | -1.16% | -2.31% |
+| Apr | +0.52% | +1.37% | -0.93% | -1.78% |
+| May | -0.74% | -2.01% | +0.01% | -1.18% |
+| Jun | -1.73% | -3.13% | -2.34% | -3.09% |
+| Jul | -0.98% | -0.36% | +0.12% | +1.64% |
+| Aug | +0.58% | +2.79% | +0.41% | +0.50% |
+| Sep | +0.24% | -1.55% | +0.53% | -1.45% |
+| Oct | -0.61% | -1.68% | +0.06% | +0.79% |
+| Nov | +0.39% | +1.30% | +1.81% | +2.98% |
+| Dec (to 28th) | +0.24% | -0.74% | +0.58% | -1.07% |
+
+- Every trade of these four runs was recalculated from the candles with a separate script: prices, exits, fees and month balances agree.
+- Trades: 159, 149, 153 and 143.
+- **Versions 2.0.0 and 2.1.0 (5-minute range, no target), same costs, 91 trades on QQQ and 101 on TQQQ each:**
+
+| 2026 | 2.0.0, QQQ | 2.0.0, TQQQ | 2.1.0, QQQ | 2.1.0, TQQQ |
+|---|---|---|---|---|
+| Jan | -1.60% | -4.25% | -1.60% | -4.25% |
+| Feb | -0.50% | -3.50% | -0.57% | -3.50% |
+| Mar | -0.61% | -3.08% | -0.62% | -3.15% |
+| Apr | -0.50% | -2.06% | -0.70% | -2.49% |
+| May | -0.59% | -3.00% | -0.61% | -3.12% |
+| Jun | -1.19% | -0.07% | -1.01% | -0.43% |
+| Jul | -1.58% | -5.40% | -1.58% | -5.52% |
+| Aug | +0.97% | +3.80% | +1.01% | +3.50% |
+| Sep | +0.95% | +1.44% | +0.92% | +1.32% |
+| Oct | -1.36% | -4.86% | -1.36% | -4.86% |
+| Nov | +0.84% | +6.84% | +1.48% | +8.01% |
+| Dec (to 28th) | +1.86% | -2.03% | +2.18% | -2.03% |
+
+- **These four results count too many losses.** In 56 of 91 (QQQ) and 55 of 101 (TQQQ) trades one five-minute candle touched both the entry and the stop. The runner does not know which came first and counts a
+  loss. In 14 (QQQ) and 12 (TQQQ) of them it also filled the stop at a candle opening from before the entry; that made the losses about 950 and 2,800 dollars larger per run. One-minute candles would settle it,
+  but the runner accepts them only from the research store, which has none for these funds. With the opposite assumption, 6 or 7 of 12 months gain instead of 4 (QQQ) and 3 (TQQQ). Versions 1.2.0 and 10R are not affected: they enter at a candle's opening.
+- The strategy files, the source changes of the copy and the check script are saved in the run folder under `program-copy`.
+
+## Integrated plan, stage 1: repair of the automatic buyer (started by the user on 29 December 2026, installed 18:08, not committed)
+
+Plan: [integrated-plan.md](integrated-plan.md). The user started Astra's execution plan on 29 December. Codex writes all Market Predictor code; Claude writes Trading Flow and the two services and only reads Market Predictor.
+For Codex: [provider-contract-inventory.md](provider-contract-inventory.md) lists the fields, times and errors of the services and of the monitor answer, what Market Predictor's reader lacks, and three shared test cases.
+
+- **Unknown is no longer "keep".** If Market Predictor's answer about a held stock fails, belongs to another list, lacks the stock or a check, or uses an unknown word, nothing new is bought (also no SPY), no sale follows from it,
+  and the stop and a prepared sale stay. A known reason to sell still counts when another value is missing.
+- **A prepared sale is finished.** Before, a sale whose stop Alpaca canceled a moment late was never sent that day. Now the next checks continue it with freshly read shares, at most three tries a day. While a due sale is not finished, nothing is bought.
+- **S&P 500 part:** buys nothing and asks for no list (`AllowNewEntries` false); its stops stay. The unused `HoldRankBuffer` is gone from code and settings.
+- **Shown** on the desk, Operations, Paper trading and Diagnostics: time of the last complete check, list, shares with a stop, stocks without a sell check, why nothing is bought.
+- **Code:** `CohortPaperExecutionEngine.HeldStocks.cs`, `AutomaticBuyerState.cs`, changes in the other `CohortPaper` files, `MarketPredictorHttpClient.Cohorts.cs`, `OperationsHealthService.cs`, `DeskReadService.cs`, `watch-desk.js`.
+- **Tests:** 11 new tests failed before the repair. Now 356 related C# tests and 9 desk browser tests pass (the browser tests ran before the last changes, which touched only the server). The full suite was not run.
+- **Reviews:** two independent agents, each asked again after the fixes. Both found the unfinished sale; also fixed: false alarm for unfilled buys, a green line while nothing could be bought, one failed cancel ending the whole check, one method too long.
+  The points of their second look are fixed and tested but were not reviewed a third time.
+- **Live, 18:08 Berlin:** ABNB 15 (stop 171.23) and BDX 13 (stop 196.59) at Alpaca, both fully covered, no other order; the mid-cap list for 29 December was read; the S&P 500 part asked for none. The signed-in pages were not looked at.
+- **Approved model instead of the old mark (user: "Replace the mark", installed 18:21).** The buyer buys only when the list's `bundle_manifest_sha256` equals the model package of 14 December (`CohortPaperOptions.ModelOf14December2026`; a newly
+  approved model goes into the setting `CohortPaper:ApprovedModelSha256`). It replaces `bundle_scorer_parity`, which Market Predictor dropped on 23 December. The lists of 22, 23 and 28 December carry the approved value. Another or missing value stops
+  buying and turns the desk line red; sales and stops go on. The checksum covers the model files, not Market Predictor's scoring code or settings. 363 related tests pass; the same two agents reviewed it, their points are fixed.
+- **No longer stops buying:** the account difference was closed on 30 December at the user's order.
+- **Known:** a held stock that leaves the mid-cap list, or has no short-interest data, holds up all buying until it is back or sold. The health check, Diagnostics and the desk still ask for Market Predictor's two retired lists and show an error for them.
+- **Three clean nights of Market Predictor:** the count is at zero; 22, 23 and 28 December do not count.
+
+## Integrated plan, stage 2: the view before the open (installed 29 December 2026, 20:46 Berlin, not committed)
+
+- **What it is:** Desk button "Before the open": newest clear news, sector fund and volume before the open per stock. Display only. Described in `user-guide.md`.
+- **Code:** `BeforeTheOpen.cs` and `/v1/before-open` (candle service), `StockHeadlines.cs` and `/v1/headlines` (news service), `BeforeOpenClient.cs`, `MorningReader.cs`, `MorningPresenter.cs`, `DeskStockOrder.cs`, `configs/desk-sector-funds.json`, `desk-market-view.js`.
+- **Reviews:** four agents one after another. The last one named one remaining point: values kept for 30 seconds could carry yesterday's order past 04:00 New York. Fixed as it proposed (the market day is part of both memory keys, `DeskStockOrder.MarketDay`), with a test. A second look said "install" and named one gap left as it is: a list read exactly across 04:00:00 New York can keep yesterday's order until "sort again".
+- **C# tests on the installed code:** 280 of 280 related tests pass. The full C# suite was not run.
+- **Checked live after the installation:** both services healthy; volume before the open for all 193 collected stocks takes 4.5 seconds the first time on a day and 0.25 seconds after that; headlines for 100 stocks answer at once; the site stores news again; ABNB 15 and BDX 13 with their stops at the broker; paper trading on.
+  A stock that no list collects (such as TSLA or NVDA) shows no volume. The desk itself was not looked at after the installation, because it needs the user's sign-in.
+- **Programs before it:** `bin-before-morning-view-20261229`, `candle-service-bin-before-morning-view-20261229`, `news-service-bin-before-morning-view-20261229`.
+- **Known:** a list of which more than half is never collected is sorted anew every 30 seconds, although the button says stocks stay on their page.
+- **Seen, not changed:** at 1440 and 1600 pixels the stock table cuts off the day's percentage and the third indicator. The mobile app's stock page still prints "Probability".
+- **Later:** compare five mornings of the view with the news and prices of those days.
+
 ## Next actions, in order
 
-
-1. After 22:30 Berlin on 22 December, check the first nightly Finviz read and the price counts on the desk.
-2. Ask the user which Minervini and O'Neil versions to keep. Run 1.1.0 and 1.2.0 on the 2026 prices only when the user asks.
-3. Have the paper-trading changes committed on 23 December reviewed, and fix their failing test, before installing them.
+1. Watch one paper day: first buys, and one-day stops replaced by lasting ones after the close. The account difference that stopped all buys was closed on 30 December.
+2. Codex gets the contract list; a reminder for the user is set for 29 December, 21:30 Berlin. After 22:30 Berlin, check the nightly lists: `minervini-stage2-pure` must be filled even with a stock without a price, `highbeta-stage2-leaders` shows as paused.
+3. Opening-range test: all eight runs are done (results above). Their input files stay until a quant reviewer approves the cleanup.
+4. Stages 3, 6 and 7 are installed. Watch the first live opening-range check on 30 December from 15:45 Berlin and the lists at 22:30. A backtest of stage 7 needs the missing parts and a period from the user.
+5. News steps 4 to 6 (the site reads the news service since 29 December, about 10:50 Berlin; Market Predictor does not yet). Candles: one full trading day of step A, then B to F. The user chooses every test period.
+6. The user decides which Minervini and O'Neil versions to keep.
 
 ## Open issues that need their own task
 
-- **A filled attached stop never closes the position record.** When a bracket stop fills, nothing records the
-  position as closed. Reconciliation reports a quantity difference and blocks new entries until the operator
-  acknowledges it. This was true before Step 1.
-- **NuGet advisories** (GHSA-fq9x-gv3c-8fxr high, GHSA-47j5-f64q-w7xc moderate) for
-  `Microsoft.Extensions.Identity.Core` and `Microsoft.AspNetCore.Identity.EntityFrameworkCore` 10.0.10.
-  A fresh restore fails because warnings are treated as errors (confirmed 22 December). A package update needs approval.
-- **Paper stops for the 15 cohort positions without a stop** (see the paper account observations).
+- **Stock assessments never end their run record** (`CurrentStockStrategyAssessmentService.cs`, about line 131).
+- **The buyer gets no S&P 500 list.** Since Market Predictor's commit `ec1a1b2` (23 December) its address `/v1/research/cohorts/latest-shadow` accepts only `midcap_liquid`; the site
+  still asks for `sp500` and gets HTTP 422. No S&P 500 stock can be bought automatically, and the desk entries for S&P 500 and earnings picks stay empty. Mid-cap is not affected. A
+  proposal is in `signals-first-design.md`.

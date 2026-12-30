@@ -1,3 +1,7 @@
+using TradingFlow.Engine.Abstractions;
+using Microsoft.Extensions.Logging.Abstractions;
+using TradingFlow.Domain.Earnings;
+using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Web.Services;
@@ -168,6 +172,45 @@ public sealed class MobileAutomationServiceEntryGateTests
         {
             Assert.Null(error);
         }
+    }
+
+    /// <summary>A phone order of a strategy with an earnings rule gets the next date in trading days, over a holiday, and is refused when the dates cannot be read.</summary>
+    [Fact]
+    public async Task MobileEntryPreparation_ReadsTheNextEarningsDate_AndRefusesWithoutDates()
+    {
+        var strategy = new SimpleYamlReader().ReadStrategy(Path.Combine(FindRepositoryRoot(), "configs", "backtest", "strategies", "minervini-vcp.bt-v1-2.yaml"));
+        var bar = new DateTimeOffset(2026, 12, 23, 5, 0, 0, TimeSpan.Zero);
+        var now = new DateTimeOffset(2026, 12, 24, 15, 0, 0, TimeSpan.Zero);
+        var dates = new EarningsDates([new("AAPL", new(2026, 12, 28), EarningsReleaseWindow.AfterMarketClose, now.AddDays(-3)), new("AAPL", new(2026, 12, 24), EarningsReleaseWindow.AfterMarketClose, now.AddDays(1))]);
+
+        var context = await MobileAutomationService.ReadEarningsAsync(strategy, "AAPL", bar, now, dates, new Calendar(), NullLogger.Instance, default);
+        Assert.Equal((2, new DateOnly(2026, 12, 28), false), (context!.UpcomingEarningsDaysAway, context.UpcomingEarningsReportDate, context.ScheduleUnavailable));
+        Assert.Null((await MobileAutomationService.ReadEarningsAsync(strategy, "MSFT", bar, now, dates, new Calendar(), NullLogger.Instance, default))!.UpcomingEarningsDaysAway);
+        Assert.True((await MobileAutomationService.ReadEarningsAsync(strategy, "AAPL", bar, now, null, new Calendar(), NullLogger.Instance, default))!.ScheduleUnavailable);
+        Assert.True((await MobileAutomationService.ReadEarningsAsync(strategy, "AAPL", bar, now, dates, null, NullLogger.Instance, default))!.ScheduleUnavailable);
+        Assert.True((await MobileAutomationService.ReadEarningsAsync(strategy, "AAPL", bar, now, new EarningsDates(null), new Calendar(), NullLogger.Instance, default))!.ScheduleUnavailable);
+        Assert.Null(await MobileAutomationService.ReadEarningsAsync(strategy with { EntryRules = strategy.EntryRules with { ExcludeDaysBeforeEarnings = null }, ExitRules = strategy.ExitRules with { ExitBeforeEarningsClose = false } },
+            "AAPL", bar, now, dates, new Calendar(), NullLogger.Instance, default));
+    }
+
+    // Known dates, or a calendar that fails when there are none.
+    private sealed class EarningsDates(EarningsScheduleEntry[]? entries) : IEarningsScheduleLookup, IPollEarningsSchedulePrefetcher
+    {
+        public EarningsScheduleCoverage? Coverage => null;
+
+        public IReadOnlyList<EarningsScheduleEntry> GetKnownUpcomingEarnings(string ticker, DateTimeOffset asOfUtc, DateOnly fromExchangeDate, DateOnly toExchangeDate) =>
+            throw new InvalidOperationException("The dates must be read for all stocks at once.");
+
+        public Task<IEarningsScheduleLookup> PrefetchAsync(IReadOnlyCollection<string> tickers, DateOnly fromExchangeDate, DateOnly toExchangeDate, CancellationToken cancellationToken) =>
+            entries is null ? throw new IOException("locked") : Task.FromResult<IEarningsScheduleLookup>(TradingFlow.Data.Earnings.InMemoryEarningsScheduleLookup.Create(entries, computeCoverage: false));
+    }
+
+    // Weekdays are open, 25 December is closed.
+    private sealed class Calendar : IMarketSessionScheduleProvider
+    {
+        public Task<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>> LoadMarketSessionSchedulesAsync(DateOnly from, DateOnly until, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyDictionary<DateOnly, MarketSessionSchedule>>(Enumerable.Range(0, until.DayNumber - from.DayNumber + 1).Select(from.AddDays).ToDictionary(day => day,
+                day => day == new DateOnly(2026, 12, 25) || day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday ? MarketSessionSchedule.Closed(day) : MarketSessionSchedule.RegularDay(day)));
     }
 
     [Fact]

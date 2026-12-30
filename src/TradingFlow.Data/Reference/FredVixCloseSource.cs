@@ -248,17 +248,19 @@ public sealed class FredVixCloseSource(
     public static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(15);
 
     private readonly SemaphoreSlim gate = new(1, 1);
-    private (VixCloseSeries Closes, DateTimeOffset ReadAtUtc)? cached;
+    private (VixCloseSeries Closes, DateOnly From, DateTimeOffset ReadAtUtc)? cached;
 
-    /// <summary>Returns the cached closes while fresh, otherwise downloads and parses FRED's file once.</summary>
-    public async Task<VixCloseSeries> LoadLatestAsync(CancellationToken cancellationToken)
+    /// <summary>Returns the closes of the last 40 calendar days.</summary>
+    public Task<VixCloseSeries> LoadLatestAsync(CancellationToken cancellationToken) => LoadSinceAsync(DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime).AddDays(-40), cancellationToken);
+
+    /// <summary>Returns the cached closes while they are fresh and reach back far enough, otherwise downloads and parses FRED's file once.</summary>
+    public async Task<VixCloseSeries> LoadSinceAsync(DateOnly from, CancellationToken cancellationToken)
     {
         await gate.WaitAsync(cancellationToken);
         try
         {
             var now = clock.GetUtcNow();
-            if (cached is { } hit && now - hit.ReadAtUtc < CacheLifetime) return hit.Closes;
-            var from = DateOnly.FromDateTime(now.UtcDateTime).AddDays(-40);
+            if (cached is { } hit && hit.From <= from && now - hit.ReadAtUtc < CacheLifetime) return hit.Closes;
             var url = FredSeriesFile.Url(RegimeRules.FredVixSeries, from);
             try
             {
@@ -266,21 +268,21 @@ public sealed class FredVixCloseSource(
                 var download = await FredSeriesFile.DownloadAsync(http, RegimeRules.FredVixSeries, now, cancellationToken, from,
                     preferSystemCurl: preferSystemCurl);
                 var closes = VixCloseSeries.ParseFredCsv(Encoding.UTF8.GetString(download.Bytes));
-                cached = (closes, now);
+                cached = (closes, from, now);
                 return closes;
             }
             catch (HttpRequestException ex)
             {
                 logger?.LogWarning(ex,
-                    "FRED VIXCLS fetch failed for {Url} with HTTP status {HttpStatus}: {ErrorMessage}. Entries requiring VIX sizing will be refused as {Reason}.",
-                    url, (int?)ex.StatusCode, ex.Message, VixRegime.LookupFailedReason);
+                    "FRED VIXCLS fetch failed for {Url} with HTTP status {HttpStatus}: {ErrorMessage}.",
+                    url, (int?)ex.StatusCode, ex.Message);
                 throw;
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 logger?.LogWarning(ex,
-                    "FRED VIXCLS read or parse failed for {Url} ({ErrorType}): {ErrorMessage}. Entries requiring VIX sizing will be refused as {Reason}.",
-                    url, ex.GetType().Name, ex.Message, VixRegime.LookupFailedReason);
+                    "FRED VIXCLS read or parse failed for {Url} ({ErrorType}): {ErrorMessage}.",
+                    url, ex.GetType().Name, ex.Message);
                 throw;
             }
         }

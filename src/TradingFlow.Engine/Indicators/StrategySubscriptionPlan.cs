@@ -146,6 +146,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         flags |= ResolveExitIndicatorFlags(exit);
         flags |= ResolveConfluenceIndicatorFlags(strategy.Confluence);
         flags |= ResolveExecutionConfirmationFlags(strategy.Execution.Confirmation);
+        if (strategy.Execution.NextDayStopOrder is not null) flags |= IndicatorFeatureFlags.Ema10 | IndicatorFeatureFlags.Sma10;
 
         var requiresFiveMinuteSnapshots =
             strategy.Timeframe.Equals("5m", StringComparison.OrdinalIgnoreCase) ||
@@ -221,6 +222,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
 
             flags |= ResolveExitIndicatorFlags(exit);
             flags |= ResolveExecutionConfirmationFlags(strategy.Execution.Confirmation);
+            if (strategy.Execution.NextDayStopOrder is not null) flags |= IndicatorFeatureFlags.Ema10 | IndicatorFeatureFlags.Sma10;
         }
 
         if (isConfluence)
@@ -292,7 +294,7 @@ public sealed record StrategySubscriptionPlan(IReadOnlyList<StrategySubscription
         flags |= ResolveSmaPeriodFlag(rules.CloseAboveSmaPeriod);
         flags |= ResolveSmaPeriodFlag(rules.CloseBelowSmaPeriod);
 
-        if (rules.RequirePriceAboveSma10 || rules.RequireSma10AboveSma20 ||
+        if (rules.RequirePriceAboveSma10 || rules.RequireSma10AboveSma20 || rules.DailyShape is { UsesExtension: true } ||
             rules.TrendFilter.Equals("sma10_above_sma20", StringComparison.OrdinalIgnoreCase) ||
             rules.TrendFilter.Equals("sma_stack_10_20_50", StringComparison.OrdinalIgnoreCase))
         {

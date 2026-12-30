@@ -1,7 +1,7 @@
 (() => {
     'use strict';
 
-    const maxPayloadBytes = 256 * 1024;
+    const maxPayloadBytes = 288 * 1024;
     const maxPreviewBytes = 2 * 1024;
     const maxParts = 40;
     const maxRetries = 5;
@@ -49,6 +49,19 @@
         });
     }
 
+    // Check the always-shown VWAP and volume rows before drawing them; a daily or weekly page may still wait for them.
+    function validSessionVolumes(sessions) {
+        return sessions == null || Array.isArray(sessions) && sessions.every(session =>
+            Number.isFinite(Date.parse(session?.openUtc)) && Number.isFinite(Date.parse(session.throughUtc)) && session.rowSize > 0 &&
+            [session.vwap, session.pointOfControl, session.lowestPrice].every(Number.isFinite) &&
+            Array.isArray(session.rowVolumes) && session.rowVolumes.some(volume => volume > 0) && session.rowVolumes.every(volume => volume >= 0) &&
+            Array.isArray(session.rowBuyVolumes) && session.rowBuyVolumes.length === session.rowVolumes.length &&
+            session.rowBuyVolumes.every((volume, row) => volume >= 0 && volume <= session.rowVolumes[row]) &&
+            Number.isInteger(session.firstValueRow) && Number.isInteger(session.lastValueRow) &&
+            Array.isArray(session.vwapMinutes) && Array.isArray(session.vwapPrices) && session.vwapMinutes.length === session.vwapPrices.length &&
+            session.vwapPrices.every(Number.isFinite));
+    }
+
     // Keep the weekly aggregation and page ownership bounded before using its dates or daily receipt details.
     function validWeekly(snapshot) {
         const evidence = snapshot.evidence.weekly;
@@ -75,7 +88,7 @@
         if (snapshot.contractVersion !== 2 || !sameKey(snapshot.seriesKey, key) || !snapshot.evidence ||
             !Array.isArray(bars) || bars.length > (key.interval === '1w' ? 100 : 500) || !Array.isArray(zones) ||
             !Array.isArray(levels) || !Array.isArray(markers) || markers.length > 100 ||
-            !validIndicators(indicators, bars.length, key.indicators) ||
+            !validIndicators(indicators, bars.length, key.indicators) || !validSessionVolumes(snapshot.sessionVolumes) ||
             (key.interval === '1w' && !validWeekly(snapshot))) {
             throw new Error('Chart data did not match the selected view.');
         }

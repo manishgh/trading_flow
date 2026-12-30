@@ -62,7 +62,7 @@ public sealed class OrderDispatchRecoveryIncompleteException(int pendingCount, i
 }
 
 public sealed class OrderDispatchNoLongerRequiredException(Guid intentId) : InvalidOperationException(
-    $"Order intent {intentId:N} was terminalized because its protected position generation is no longer current.")
+    $"Order intent {intentId:N} was terminalized because the position it protected is no longer held.")
 {
     public Guid IntentId { get; } = intentId;
 }
@@ -311,10 +311,8 @@ public sealed class OrderDispatchService : IOrderDispatchService
                 throw new OrderDispatchPendingException(intent.ClientOrderId);
             }
 
-            if (intent.DispatchAttemptCount > 0)
-            {
-                throw new OrderDispatchAdoptionRequiredException(intent.IntentId);
-            }
+            await ExpireUnknownStopWithoutPositionAsync(intent, broker, cancellationToken);
+            throw new OrderDispatchAdoptionRequiredException(intent.IntentId);
         }
 
         if (intent.Kind == OrderIntentKind.PositionExit)
@@ -787,6 +785,54 @@ public sealed class OrderDispatchService : IOrderDispatchService
             return;
         }
 
+        await ExpireProtectiveIntentAsync(intent, new
+        {
+            action = "protective_dispatch_expired",
+            reason = "stale_position_generation",
+            expectedPositionGenerationEventId = expectedGeneration,
+            actualPositionGenerationEventId = position?.PositionGenerationEventId
+        }, cancellationToken);
+    }
+
+    /// <summary>
+    /// Closes a protective stop whose broker POST had an unknown outcome, after the broker has confirmed it holds no such
+    /// order and neither the broker nor the local ledger holds the stock. Returns without a change while shares may exist.
+    /// </summary>
+    private async Task ExpireUnknownStopWithoutPositionAsync(
+        OrderIntentRecord intent,
+        IBrokerClient broker,
+        CancellationToken cancellationToken)
+    {
+        if (intent.Kind != OrderIntentKind.ProtectiveStop)
+        {
+            return;
+        }
+
+        var local = await positions.GetCurrentAsync(intent.AccountId, intent.Symbol, cancellationToken);
+        var brokerPositions = await broker.GetOpenPositionsAsync(cancellationToken);
+        if (local is { Quantity: not 0m } || brokerPositions.Any(position =>
+                position.Qty != 0m && position.Ticker.Trim().Equals(intent.Symbol, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        logger.LogWarning(
+            "Closing protective stop {ClientOrderId}: the broker has no such order and {Symbol} is no longer held.",
+            intent.ClientOrderId,
+            intent.Symbol);
+        await ExpireProtectiveIntentAsync(intent, new
+        {
+            action = "protective_dispatch_expired",
+            reason = "broker_has_no_order_and_no_position"
+        }, cancellationToken);
+    }
+
+    /// <summary>Records a protective stop as expired with its reason, then reports that no dispatch is needed.</summary>
+    private async Task ExpireProtectiveIntentAsync(
+        OrderIntentRecord intent,
+        object reason,
+        CancellationToken cancellationToken)
+    {
         var current = await events.GetCurrentAsync(intent.ClientOrderId, cancellationToken)
             ?? throw new InvalidOperationException(
                 $"Protective intent {intent.IntentId:N} has no lifecycle state.");
@@ -800,13 +846,7 @@ public sealed class OrderDispatchService : IOrderDispatchService
                     Source: "engine",
                     LocalTimestampUtc: timeProvider.GetUtcNow().ToUniversalTime(),
                     BrokerOrderId: current.BrokerOrderId,
-                    PayloadJson: JsonSerializer.Serialize(new
-                    {
-                        action = "protective_dispatch_expired",
-                        reason = "stale_position_generation",
-                        expectedPositionGenerationEventId = expectedGeneration,
-                        actualPositionGenerationEventId = position?.PositionGenerationEventId
-                    })),
+                    PayloadJson: JsonSerializer.Serialize(reason)),
                 cancellationToken);
         }
 

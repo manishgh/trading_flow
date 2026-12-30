@@ -503,6 +503,79 @@ public sealed class SqliteDurabilityTests
             It.IsAny<BrokerEntryOrder>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
+    // A stop Alpaca never received is closed once its stock is gone everywhere; while shares may exist it stays open.
+    [Theory]
+    [InlineData(false, false, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public async Task RecoverPendingAsync_StopUnknownToBroker_ClosesOnlyWhenStockIsNotHeld(
+        bool heldAtBroker, bool heldLocally, bool closes)
+    {
+        await using var database = new TemporarySqliteDatabase();
+        var options = database.CreateOptions(withDurabilityInterceptor: true);
+        var factory = new TestDbContextFactory(options);
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 7, 21, 14, 31, 0, TimeSpan.Zero));
+        var intents = new SqliteOrderIntentRepository(factory, clock);
+        var events = new SqliteOrderEventRepository(factory);
+        await InitializeAsync(options);
+        var stop = (await intents.ReserveAsync(
+            CreateRun(Guid.NewGuid()), CreateProtectiveReservation(Guid.NewGuid(), "MSFT"))).Intent;
+        var lease = await intents.TryAcquireDispatchLeaseAsync(stop.IntentId, "paper-account", "crashed-owner", TimeSpan.FromSeconds(30));
+        await events.TransitionAsync(new OrderTransitionRequest(
+            stop.ClientOrderId, OrderState.Intent, OrderState.Submitted, "engine", clock.GetUtcNow(), PayloadJson: stop.RequestJson));
+        await intents.RecordDispatchAttemptAsync(stop.IntentId, lease!.LeaseToken);
+        await intents.ReleaseDispatchLeaseAsync(stop.IntentId, lease.LeaseToken);
+        clock.Advance(TimeSpan.FromSeconds(31));
+        var broker = CreateDispatchBroker(stop, brokerOrder: null, "must-not-submit");
+        broker.Setup(client => client.GetOpenPositionsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(heldAtBroker ? [new BrokerPosition("MSFT", "long", 10m, 100m, 100m, 0m)] : []);
+        var positions = new Mock<IPositionLedgerRepository>();
+        positions.Setup(repository => repository.GetCurrentAsync("paper-account", "MSFT", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(heldLocally
+                ? new PositionLedgerSnapshot("paper-account", "MSFT", 10m, "SWGA", clock.GetUtcNow(), clock.GetUtcNow(), 1, 1,
+                    "entry", "entry", 100m, "buy")
+                : null);
+        var dispatcher = CreateDispatcher(intents, events, clock, positions.Object);
+
+        if (closes)
+            Assert.Equal(0, await dispatcher.RecoverPendingAsync(broker.Object));
+        else
+            await Assert.ThrowsAsync<OrderDispatchRecoveryIncompleteException>(() => dispatcher.RecoverPendingAsync(broker.Object));
+
+        Assert.Equal(closes ? OrderState.Expired : OrderState.Submitted, (await events.GetCurrentAsync(stop.ClientOrderId))!.State);
+        Assert.Equal(!closes, await dispatcher.HasRecoverableWorkAsync("paper-account"));
+        broker.Verify(client => client.SubmitProtectiveStopAsync(It.IsAny<ProtectiveStopOrder>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    // A stop placed for shares this ledger never recorded must not leave a short position behind when it sells them.
+    [Fact]
+    public async Task ProtectiveStopFill_ForUnrecordedShares_BooksNoShortPosition()
+    {
+        await using var database = new TemporarySqliteDatabase();
+        var options = database.CreateOptions(withDurabilityInterceptor: true);
+        var factory = new TestDbContextFactory(options);
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 7, 21, 14, 31, 0, TimeSpan.Zero));
+        var intents = new SqliteOrderIntentRepository(factory, clock);
+        var events = new SqliteOrderEventRepository(factory);
+        await InitializeAsync(options);
+        var stop = (await intents.ReserveAsync(
+            CreateRun(Guid.NewGuid()), CreateProtectiveReservation(Guid.NewGuid(), "MSFT"))).Intent;
+        Assert.Null(stop.PositionGenerationEventId);
+        await events.TransitionAsync(new OrderTransitionRequest(
+            stop.ClientOrderId, OrderState.Intent, OrderState.Submitted, "engine", clock.GetUtcNow(), PayloadJson: stop.RequestJson));
+        await events.TransitionAsync(new OrderTransitionRequest(
+            stop.ClientOrderId, OrderState.Submitted, OrderState.Acked, "broker_rest", clock.GetUtcNow(), clock.GetUtcNow(), "broker-stop"));
+
+        await events.TransitionAsync(new OrderTransitionRequest(
+            stop.ClientOrderId, OrderState.Acked, OrderState.Filled, "broker_rest", clock.GetUtcNow(), clock.GetUtcNow(), "broker-stop",
+            FilledQuantity: stop.RequestedQuantity, FillPrice: 95m, PayloadJson: "{}",
+            PositionFill: new OrderFillProjection("MSFT", stop.Side, stop.RequestedQuantity, 95m, "stop-fill")));
+
+        Assert.Equal(OrderState.Filled, (await events.GetCurrentAsync(stop.ClientOrderId))!.State);
+        Assert.Null(await new SqlitePositionLedgerRepository(factory).GetCurrentAsync("paper-account", "MSFT"));
+        Assert.Empty(await events.ListReconcilableAsync("paper-account"));
+    }
+
     [Fact]
     public async Task DispatchAsync_ConcurrentDispatchers_PostOneBrokerOrder()
     {

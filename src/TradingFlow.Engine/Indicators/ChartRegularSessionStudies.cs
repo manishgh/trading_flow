@@ -2,8 +2,9 @@ using TradingFlow.Domain.Market;
 
 namespace TradingFlow.Engine.Indicators;
 
+/// <summary>The covered minutes from the open. Vwap and Bars are read only on request; Bars holds the real one-minute candles.</summary>
 public sealed record ChartRegularPrefix(
-    DateTimeOffset StartUtc, decimal[] Volume, decimal?[]? Vwap, DateTimeOffset[] Available, bool[] Reconstructed);
+    DateTimeOffset StartUtc, decimal[] Volume, decimal?[]? Vwap, DateTimeOffset[] Available, bool[] Reconstructed, IReadOnlyList<OhlcvBar> Bars);
 
 /// <summary>Reads true cumulative regular-session values over a verified completed minute prefix.</summary>
 public static class ChartRegularSessionStudies
@@ -46,7 +47,7 @@ public static class ChartRegularSessionStudies
             if (calculateVwap) positions.Add(prices.Count - 1);
         }
         var vwap = calculateVwap ? Vwap(prices, positions) : null;
-        return new ChartRegularPrefix(range.StartUtc, volume.ToArray(), vwap, available.ToArray(), reconstructed.ToArray());
+        return new ChartRegularPrefix(range.StartUtc, volume.ToArray(), vwap, available.ToArray(), reconstructed.ToArray(), prices);
     }
 
     // Use the shared bar-based HLC3 formula and map real observations back onto covered minute offsets.

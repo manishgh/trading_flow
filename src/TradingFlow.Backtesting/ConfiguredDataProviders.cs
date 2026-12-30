@@ -59,11 +59,12 @@ public sealed class ConfiguredDataProviders
     }
 
     /// <summary>Archives online responses with the caller's durable writer and preserves the run's requested price basis.</summary>
-    public IMarketDataProvider CreateMarket(BacktestRunConfig run, IRawArchiveWriter rawArchiveWriter, string? csvRoot = null) =>
+    /// <param name="adjustmentPolicy">The price basis a strategy requires; null takes the one of the run.</param>
+    public IMarketDataProvider CreateMarket(BacktestRunConfig run, IRawArchiveWriter rawArchiveWriter, string? csvRoot = null, string? adjustmentPolicy = null) =>
         run.Provider.ToLowerInvariant() switch {
             "csv" => new CsvMarketDataProvider(csvRoot ?? run.NormalizedRoot),
             "alpaca" => new AlpacaMarketDataProvider(createHttpClient(), AlpacaOptionsFor(run), rawArchiveWriter,
-                adjustmentPolicy: AdjustmentFor(run)),
+                adjustmentPolicy: adjustmentPolicy ?? AdjustmentFor(run)),
             // Frozen research-screen datasets; read-only and without any network client.
             TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.ProviderName => TradingFlow.Data.Evidence.EvidenceCatalogMarketDataProvider.Open(
                 run.Providers.EvidenceCatalog ?? throw new InvalidDataException("market_data.provider evidence_catalog needs the providers.evidence_catalog settings."),

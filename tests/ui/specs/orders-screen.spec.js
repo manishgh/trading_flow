@@ -49,8 +49,8 @@ test.describe("orders screen", () => {
   test("the account strip carries session, gate, portfolio and buying power", async ({ page }) => {
     await page.goto("/Orders");
     const account = page.locator(".orders-account");
-    await expect(account.locator(":scope > div")).toHaveCount(4);
-    await expect(account).toContainText("Market session");
+    await expect(account.locator(":scope > div")).toHaveCount(5);
+    await expect(account).toContainText("Session");
     await expect(account).toContainText("Entry gate");
     await expect(page.locator("[data-orders-portfolio]")).toContainText(/Portfolio · (\d+ open|unavailable)/);
     await expect(account).toContainText("Buying power");

@@ -341,7 +341,7 @@ public sealed partial class BacktestRunner
     /// look-back), EMA21 pullback look-back, Bollinger squeeze/stretch look-back, 20-session opening-range volume
     /// baseline, VCP base, O'Neil base search plus prior uptrend (196 by default), the 50-day floor exit's average and
     /// prior 50-session volume (51), confluence EMA, technical factor completed bars (for example 210 for the ETF trend
-    /// average), or 20.
+    /// average), 100 when the stop and targets of a next-day order stand on Wilder's ATR, which forgets a false range of a split only slowly, or 20.
     /// </summary>
     internal static int LongestIndicatorLookback(StrategyDefinition strategy) => new[]
     {
@@ -367,6 +367,7 @@ public sealed partial class BacktestRunner
         strategy.ExitRules.ExitOnCloseBelowSma50 ? 51 : 0,
         strategy.Confluence.Enabled ? strategy.Confluence.EmaPeriod : 0,
         strategy.EntryRules.TechnicalFactor?.RequiredCompletedBars ?? 0,
+        strategy.Execution.NextDayStopOrder is not null ? 100 : 0,
         20
     }.Max();
 

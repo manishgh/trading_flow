@@ -15,7 +15,7 @@
     // Streamlined 5-workspace architecture: Desk, Trading, Research, Catalysts, and System.
     var destination = IsCurrent("/Desk", "/Wishlists", "/Chart") ? "Desk"
         : IsCurrent("/Orders", "/OrderTicket", "/Paper", "/PaperJob") ? "Trading"
-        : IsCurrent("/Strategies", "/Backtests", "/Audit") ? "Research"
+        : IsCurrent("/Strategies", "/Backtests", "/SignalRecord", "/Audit") ? "Research"
         : IsCurrent("/Earnings", "/News") ? "Catalysts"
         : IsCurrent("/Operations", "/Diagnostics", "/AccountLossReview") ? "System" : "Desk";
     var destinations = new[] {
@@ -34,7 +34,7 @@
             ("Strategy runs", "/Paper", new[] { "/Paper", "/PaperJob" }) },
         "Research" => new[] { ("Strategies", "/Strategies", new[] { "/Strategies" }),
             ("Backtest Lab", "/Backtests", new[] { "/Backtests" }),
-            ("Decision Audit", "/Audit", new[] { "/Audit" }) },
+            ("Signal record", "/SignalRecord", new[] { "/SignalRecord" }), ("Decision Audit", "/Audit", new[] { "/Audit" }) },
         "Catalysts" => new[] { ("Earnings", "/Earnings", new[] { "/Earnings" }), ("News", "/News", new[] { "/News" }) },
         "System" => isAdmin
             ? new[] { ("Health & Evidence", "/Operations", new[] { "/Operations" }), ("Diagnostics", "/Diagnostics", new[] { "/Diagnostics" }), ("Account loss review", "/AccountLossReview", new[] { "/AccountLossReview" }) }

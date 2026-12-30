@@ -1,12 +1,15 @@
+using Microsoft.Extensions.Logging;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
-namespace TradingFlow.Web.Services;
+namespace TradingFlow.Alpaca;
 
+/// <summary>Reads the readable text of an article's own web page.</summary>
 public sealed partial class ArticleTextFetcher
 {
     private const int MaxTextCharacters = 6000;
+    private const int PreviewCharacters = 700;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(6);
     private readonly HttpClient httpClient;
     private readonly ILogger<ArticleTextFetcher> logger;
@@ -16,7 +19,8 @@ public sealed partial class ArticleTextFetcher
         this.logger = logger;
         httpClient = new HttpClient
         {
-            Timeout = RequestTimeout
+            Timeout = RequestTimeout,
+            MaxResponseContentBufferSize = 16 * 1024 * 1024
         };
         httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "Mozilla/5.0 TradingFlow.News/1.0");
     }
@@ -58,6 +62,14 @@ public sealed partial class ArticleTextFetcher
             logger.LogDebug(exception, "Article text fetch failed for {Url}.", url);
             return null;
         }
+    }
+
+    /// <summary>The text a page shows under a headline: the provider's summary and the start of the linked article.</summary>
+    public static string? Preview(string? summary, string? linkedText)
+    {
+        var parts = new[] { summary?.Trim(), linkedText?.Trim() is { Length: > PreviewCharacters } text ? $"{text[..PreviewCharacters]}..." : linkedText?.Trim() }
+            .Where(part => !String.IsNullOrEmpty(part)).ToArray();
+        return parts.Length == 0 ? null : String.Join(" - ", parts);
     }
 
     private static string? ExtractReadableText(string html)

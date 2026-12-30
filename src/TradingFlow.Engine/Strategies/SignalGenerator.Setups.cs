@@ -427,4 +427,22 @@ public sealed partial class SignalGenerator
         return (ageHours, priceMovePct, ageBars);
     }
 
+    // Measures the finished day against its last 20 days, the day itself included. A value without enough days or without a usual range stays null.
+    private static DailyShape MeasureDailyShape(DailyShapeRules rules, IReadOnlyList<OhlcvBar> bars, IndicatorSnapshot snapshot, int index)
+    {
+        var day = bars[index];
+        var (average, highest) = ((decimal?)null, (decimal?)null);
+        if (index >= DailyShapeRules.Days - 1)
+        {
+            var (volume, high) = (0m, 0m);
+            for (var past = index - DailyShapeRules.Days + 1; past <= index; past++) (volume, high) = (volume + bars[past].Volume, Math.Max(high, bars[past].High));
+            (average, highest) = (volume / DailyShapeRules.Days, high);
+        }
+
+        var rising = 0;
+        while (rising < index && rising < DailyShapeRules.Days && bars[index - rising].Close > bars[index - rising - 1].Close) rising++;
+        var range = snapshot.Atr is > 0m ? snapshot.Atr : null;
+        return new(average, average is > 0m ? day.Volume / average : null, ((rules.ExtensionFrom == DailyShapeRules.High ? day.High : day.Close) - snapshot.Sma10) / range,
+            rising, (day.High - day.Low) / range, highest is > 0m ? day.Close / highest * 100m : null);
+    }
 }

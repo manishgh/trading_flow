@@ -179,6 +179,8 @@ never treats a refilled candle as if it had arrived on time.
 
 ## How readers use it
 
+Since 30 December 2026 the service also answers read-only questions of Market Predictor about many stocks' daily candles and about how one session arrived: [market-predictor-read-interface/README.md](market-predictor-read-interface/README.md).
+
 Only on this computer, through the Windows named pipe `tradingflow-candles`: a direct connection between two programs, without
 the network. The user chose this on 23 December 2026 in place of a local web connection. The requests below keep their form
 (HTTP sent over the pipe), so C# and Python can use their normal tools. Only the signed-in Windows user can open the pipe, so no
@@ -190,10 +192,12 @@ keys are needed; each program names itself in the `X-Reader` header, `tradingflo
 | `GET /v1/health` | Running, newest candle, connection owner, disk space, late stocks |
 | `GET /v1/files?symbol=&timeframe=&year=` | Where the data is |
 | `POST /v1/datasets`, `GET /v1/datasets/{id}` | Fix a dataset; read it again |
-| `PUT /v1/registrations/{name}` | Set the stocks and candle lengths this reader needs |
+| `PUT`, `DELETE /v1/registrations/{name}`, `GET /v1/registrations` | Set or remove a named list of stocks; name this reader's lists |
 | `GET /v1/stream?after=N` | Live candles and warnings |
 | `GET /v1/bars/latest?symbols=&timeframe=&count=` | Recent candles to start live calculations |
-| `GET /v1/gaps?symbol=&from=&to=` | What is missing and why |
+| `GET /v1/indicators?symbols=&timeframe=` | TradingFlow's indicators for the newest finished candle |
+| `GET /v1/gaps?symbol=&from=&to=` | What is missing and why, at most 31 days |
+| `GET /v1/before-open?symbols=` | Volume since 04:00 New York against the average of the last 20 trading days until the same minute, and the last five finished days |
 
 **Files, by stock and year**
 
@@ -382,6 +386,102 @@ a wrong description of renamed companies, and a missing known-at delay. The code
 round, left-out files not mentioned, health still "ok" without the drive, no limit on the period, a copied file not forced to disk
 (two rounds), and a wrong error for one kind of request. All are fixed and re-read, except the very last correction (closing the
 copied file once, counting changed files once, two equal requests at the same moment), which only the tests cover.
+
+## Integration and one shared candle store (approved 23 December 2026)
+
+The user asked on 23 December for both services to serve both apps, and for one place with one format for the candles used by
+experiments, backtests and training. This section changes three things in the approved design: a stock is collected as soon as its
+group is opened (since 29 December 2026 all lists on the desk's short group list are collected without opening them), the service keeps indicators calculated, and existing candles are copied into the store instead of only listed.
+
+### The store
+
+The folder of this design, `V:\trading_flow\data\candle-service\`, with the one row format described under "What is stored":
+
+```text
+1d\year\2023\...    1m\year\2026\AAPL.parquet    5m\year\2026\AAPL.parquet     prices as traded
+adjusted\1d | 5m | 1m \year\...                                               Alpaca's adjusted prices, kept apart
+```
+
+| Copied from | Candles | Rows | Prices |
+|---|---|---|---|
+| TradingFlow research files | daily, 2016 to Oct 2026, 15,189 symbols | 21.2 million | as traded |
+| TradingFlow research files | 5-minute, Apr to Oct 2026, 874 symbols | 8.8 million | as traded |
+| TradingFlow live files | 1-minute, 21 Sep to 15 Dec 2026, 303 stocks | about 10 million [A] | as traded |
+| Market Predictor | daily, 2016 to 28 May 2024, 2,660 stocks | 4.1 million | adjusted |
+| Market Predictor | 5-minute, 1,677 stocks | about 39 million | adjusted |
+| Market Predictor | 1-minute, Aug 2024 to Jul 2026 | about 81 million | adjusted |
+
+- Expected size: 4 to 6 GB, at the 20 to 35 bytes a row measured above.
+- **Originals stay.** Every copied row is compared with its original. Nothing is deleted without a separate approval that names the folder.
+- **Sealed months are not copied.** They stay in the original files, and the files of the store then never mix open and sealed months.
+  Most of Market Predictor's 1-minute rows are inside its sealed period, so far fewer than 81 million will be copied now.
+- **Two sources for the same candle:** both are compared, differences are listed, and the row says which source it came from.
+- Prepared copies that belong to one backtest (`backtest\normalized`, `V:\tf`) are not sources. They can be made again.
+
+### Order
+
+| Step | What changes | Check before the next step |
+|---|---|---|
+| A | Candle service collects: opening a stock group such as `volatile` registers its stocks. It loads 45 days of 1-minute history, then reads new minutes once a minute, all day. Daily candles for all stocks in the evening. Indicators are calculated with TradingFlow's `IndicatorEngine` after each finished candle | One trading day without missing minutes; memory; no refused requests |
+| B | The copy above | Every copied row equals its original |
+| C | TradingFlow reads it: charts, desk, earnings, nightly prices, then backtests and experiments | Same values on both paths. One backtest on a period the user chooses gives the same trades |
+| D | Market Predictor reads it: training files, nightly prices, live candles | Five nights with identical prices; same training inputs |
+| E | News: the site and Market Predictor read the news service (steps 2 to 4 of the news design) | The two-day comparison that is running; five nights with the same articles |
+| F | Live trading prices, last | Step 5 above |
+
+While paper trading is on, the site keeps the one live Alpaca connection and the service asks once a minute, so its candles arrive
+up to a minute later. Trading decisions do not use them before step F.
+
+## Step A as built
+
+**When a stock is collected** (the user's rule of 23 December 2026). Opening a stock group or a saved Finviz screen on the desk registers
+its stocks; "All followed stocks" does the same for all groups. From then on the site compares every list with its source once a minute:
+
+- A Finviz screen's new nightly stocks replace the old ones. A list that could not be read completely changes nothing.
+- A deleted group or screen is removed. A stock that is in no list is not collected any longer. Its saved candles stay.
+- Open positions of the paper account are a list of their own, `held`, read every five minutes and never refused for size. A bought stock is
+  therefore collected until it is sold. While the account cannot be read, stocks are only added and none is taken off any list.
+- A stock that comes back is read from where it stopped, and the days it missed get a file of their own.
+
+The site does this only with the setting `CandleService:CollectOpenedGroups`, which the installed site's start script sets. Tests and other
+copies of the site never change the lists.
+
+**What is collected**
+
+| | How |
+|---|---|
+| New stock | 45 days of one-minute candles, one stock at a time, waiting while 88% of the computer's memory is in use |
+| During the day | Three seconds after each minute from 04:00 to 20:00 New York time (17:00 on half days), 100 stocks a request. The last five minutes are read again for corrections |
+| 5 minutes after that | The whole day is read again; then `1m\day\2026\2026-12-23.parquet` is written with every row, corrections included |
+| Daily | 30 minutes after the close for about 13,000 stocks, with the three days before; what changed there goes into the new day's file |
+| Indicators | `IndicatorEngine` for 1m, 5m, 15m, 1h and 1d after each finished candle, on prices adjusted for splits and dividends. A correction reaches the longer lengths within five minutes |
+
+**Differences from the plan**
+
+- The journal is one SQLite file, `journal\minutes.db`, not text files, so candles and "read until" are stored together or not at all. It also
+  holds the lists of stocks. Rows are only added.
+- `AlpacaMarketDataProvider` was not changed, because backtests depend on it. A small new reader, `AlpacaBarReader`, keeps the average price, number of
+  trades and received time. The old provider only reads the exchange calendar here.
+- "All listed stocks" means every stock with a daily candle since the start of last year, plus all registered ones. A company that lists its shares
+  later is missing until someone registers it. A complete list would need one more read-only request to Alpaca's trading address each day.
+- Minute prices for indicators are adjusted with the factor between the raw and the adjusted daily close, so they can differ from Alpaca's own by
+  about 0.01%. Daily indicators use Alpaca's adjusted prices directly.
+- Splits and dividends are not stored yet (`actions\`); they come with the adjusted prices of step B or C.
+- The year files are not written yet; the first ones are due after the end of 2026.
+- The security id is empty in collected files; step B fills the gap when files are combined.
+
+**Limits.** With 103 stocks a trial used 220 to 290 MB, and a full round of indicators took about 5 seconds before the opening. Rounds get longer
+with more stocks; a slow round skips to the newest candle. With several hundred stocks memory can pass the 400 MB target; the health page shows
+memory, round time and late stocks. The Alpaca account allows 10,000 requests a minute (read from its answer on 23 December 2026). If Alpaca ever answers
+"too many requests", this service waits 55 seconds, because paper trading uses the same keys. In the first 18 minutes measured, every candle was there three
+seconds after its minute; the busy hours after the opening are still to be measured.
+
+**Reviews.** Two independent reviewers read the code: one for robustness (6 findings that had to be fixed), one against this plan (4). Among them: daily
+files written before all stocks were known, indicators skipping a minute, one odd number stopping all stocks, a refused list stopping the others, and a
+bought stock dropping out while the account cannot be read. All were fixed. The first reviewer read the fixes, found
+nothing that had to be fixed and 6 smaller points; 5 are fixed since, which no reviewer has read. Left: memory with up to 1,000 stocks.
+
+**Installed** on 23 December 2026 at 13:39 (Berlin). The two held stocks were registered by themselves. The check over one full trading day is still open.
 
 ## Checks
 

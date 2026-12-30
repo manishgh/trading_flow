@@ -1,6 +1,8 @@
+using TradingFlow.Alpaca;
 using System.Text.Json;
 using TradingFlow.Engine.Execution;
 using TradingFlow.Engine.Storage;
+using TradingFlow.Web.Services.CohortPaper;
 
 namespace TradingFlow.Web.Services;
 
@@ -107,6 +109,8 @@ public sealed class OperationsHealthService
     private readonly TimeProvider timeProvider;
     private readonly ILogger<OperationsHealthService> logger;
     private readonly IHttpClientFactory httpClients;
+    private readonly CohortPaperOptions buyerOptions;
+    private readonly CohortPaperHostedService buyer;
 
     /// <summary>Read operational evidence through existing services and HTTP clients without mutating runtime state.</summary>
     public OperationsHealthService(
@@ -121,7 +125,9 @@ public sealed class OperationsHealthService
         IConfiguration configuration,
         TimeProvider timeProvider,
         IHttpClientFactory httpClients,
-        ILogger<OperationsHealthService> logger)
+        ILogger<OperationsHealthService> logger,
+        CohortPaperOptions buyerOptions,
+        CohortPaperHostedService buyer)
     {
         this.operationalStatus = operationalStatus;
         this.synchronization = synchronization;
@@ -135,6 +141,8 @@ public sealed class OperationsHealthService
         this.configuration = configuration;
         this.timeProvider = timeProvider;
         this.logger = logger;
+        this.buyerOptions = buyerOptions;
+        this.buyer = buyer;
     }
 
     /// <summary>Read subsystem evidence concurrently, including the actual FinBERT model-load response.</summary>
@@ -170,6 +178,7 @@ public sealed class OperationsHealthService
             BuildReconciliationRow(),
             BuildEntryGateRow(admissionSnapshot, now),
             BuildPredictorRow(model, now),
+            BuildAutomaticBuyerRow(AutomaticBuyerState.Describe(buyerOptions, buyer.LatestStatus, now)),
             await sentimentTask,
             BuildWarmupRow(warmupReport),
             BuildRawArchiveRow(now),
@@ -292,6 +301,15 @@ public sealed class OperationsHealthService
                 : $"{snapshot.Blocks.Count} block(s) open: {String.Join(", ", snapshot.Blocks.Select(block => block.Code))}.",
             now);
     }
+
+    /// <summary>Shows the automatic paper buyer's last check: its lists, held stocks without a sell check, and stops.</summary>
+    internal static SubsystemHealth BuildAutomaticBuyerRow(AutomaticBuyerState? state) => new(
+        "Automatic buyer",
+        "CohortPaperHostedService",
+        state is null ? SubsystemState.NotApplicable : state.Tone == "good" ? SubsystemState.Healthy : SubsystemState.Failing,
+        state is null ? "Off" : state.Tone == "good" ? "Checked" : "Attention",
+        state?.Detail ?? "The automatic paper buyer is switched off.",
+        state?.CheckedAtUtc);
 
     /// <summary>Projects Market Predictor readiness, covering both legacy swing serving and verified 3-cohort research snapshots.</summary>
     private static SubsystemHealth BuildPredictorRow(MarketPredictorHealth model, DateTimeOffset now)

@@ -237,6 +237,10 @@
             {
                 <p class="paper-note" role="status">@screenRefusal</p>
             }
+            @foreach (var paused in review.PausedProfiles)
+            {
+                <p class="muted paper-note" data-screen-paused>Paused: <strong>@paused.ProfileId</strong> (@String.Join(", ", paused.Strategies)). @paused.PausedReason</p>
+            }
         }
         @if (Model.AfterCloseScreenInspectionError is { } inspectionError)
         {
@@ -319,6 +323,10 @@
                                         {
                                             <div class="muted" style="font-size:0.8em;">@String.Join(", ", p.Strategies)</div>
                                         }
+                                        @if (!String.IsNullOrWhiteSpace(p.LeftOut))
+                                        {
+                                            <div class="muted" style="font-size:0.8em;" data-screen-left-out>Left out: @p.LeftOut</div>
+                                        }
                                         @if (!String.IsNullOrWhiteSpace(profileReason))
                                         {
                                             <div class="muted" style="font-size:0.8em;color:var(--danger, #b42318);">@profileReason</div>
@@ -352,14 +360,14 @@
             @if (cp is null)
             {
                 <p class="muted paper-note">
-                    Waiting for first Market Predictor poll (@cohortCfg.Sleeves.Count(s => s.Enabled) enabled sleeve(s), window 09:45–15:45 NY).
+                    Waiting for first Market Predictor poll (@cohortCfg.Sleeves.Count(s => s.Enabled && s.AllowNewEntries) part(s) may buy, from @cohortCfg.OpeningBufferMinutes minutes after the open until @cohortCfg.ClosingCutoffMinutes minutes before the close).
                 </p>
             }
             else
             {
                 <p class="muted paper-note">
                     Window: <strong>@cp.MarketWindow</strong> ·
-                    Observed: @Model.FormatLocalTime(cp.ObservedAtUtc)
+                    Last complete check: @(cp.LastCompletedCheckUtc is { } completed ? Model.FormatLocalTime(completed) : "none yet")
                     @if (!String.IsNullOrWhiteSpace(cp.Summary))
                     {
                         <br />
@@ -373,7 +381,7 @@
                             <thead>
                                 <tr>
                                     <th scope="col">Sleeve</th>
-                                    <th scope="col">State / Parity</th>
+                                    <th scope="col">State / Model</th>
                                     <th scope="col" class="num">Deployed / Budget</th>
                                     <th scope="col" class="num">Lots</th>
                                     <th scope="col">Snapshot</th>
@@ -384,11 +392,11 @@
                                 {
                                     var stateCss = sleeve.State is "active" or "macro_stress_defensive" or "rotating_from_defensive"
                                         ? "completed"
-                                        : sleeve.State == "disabled" ? "neutral" : "failed";
-                                    var parityLabel = sleeve.BundleScorerParity == true ? "Parity OK"
-                                        : sleeve.BundleScorerParity == false ? "Parity false"
-                                        : "Parity unknown";
-                                    var parityCss = sleeve.BundleScorerParity == true ? "tf-pill tf-pill--accent" : "tf-pill tf-pill--warn";
+                                        : sleeve.State is "disabled" or "stops_only" or "entries_off" ? "neutral" : "failed";
+                                    var modelLabel = sleeve.IsApprovedModel == true ? "Approved model"
+                                        : sleeve.IsApprovedModel == false ? "Other model"
+                                        : "Model unknown";
+                                    var modelCss = sleeve.IsApprovedModel == true ? "tf-pill tf-pill--accent" : "tf-pill tf-pill--warn";
                                     <tr>
                                         <td>
                                             <strong>@sleeve.DisplayName</strong>
@@ -396,9 +404,9 @@
                                         </td>
                                         <td>
                                             <span class="status @stateCss">@sleeve.State</span>
-                                            @if (sleeve.State != "disabled")
+                                            @if (sleeve.State is not ("disabled" or "stops_only"))
                                             {
-                                                <div style="margin-top:2px;"><span class="@parityCss">@parityLabel</span></div>
+                                                <div style="margin-top:2px;"><span class="@modelCss">@modelLabel</span></div>
                                             }
                                             @if (sleeve.MacroStressActive)
                                             {
@@ -418,6 +426,10 @@
                                             else
                                             {
                                                 <span class="muted">—</span>
+                                            }
+                                            @if (sleeve.State != "disabled")
+                                            {
+                                                <div class="muted" style="font-size:0.8em;">@TradingFlow.Web.Services.CohortPaper.AutomaticBuyerState.DescribePart(sleeve, cp.MarketWindow != "closed_monitoring_only")</div>
                                             }
                                             @if (!String.IsNullOrWhiteSpace(sleeve.Detail))
                                             {

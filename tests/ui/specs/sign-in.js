@@ -18,7 +18,8 @@ export async function signIn(page) {
   await page.locator("#Input_UserName").fill(testUser);
   await page.locator("#Input_Password").fill(testPassword);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForLoadState("domcontentloaded");
+  // Opening another page before the answer arrives would cancel the sign-in.
+  await page.waitForURL(url => !url.pathname.startsWith("/Login"));
 }
 
 export const testAdmin = process.env.TRADINGFLOW_UI_TEST_ADMIN ?? "ui-admin";
@@ -32,5 +33,6 @@ export async function signInAsAdmin(page) {
   await page.locator("#Input_UserName").fill(testAdmin);
   await page.locator("#Input_Password").fill(testPassword);
   await page.getByRole("button", { name: "Sign in" }).click();
-  await page.waitForLoadState("domcontentloaded");
+  // Opening another page before the answer arrives would cancel the sign-in.
+  await page.waitForURL(url => !url.pathname.startsWith("/Login"));
 }

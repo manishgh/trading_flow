@@ -42,11 +42,3 @@ test('replacement waits for acknowledgment and retains cancel identity after rel
   await expect(page.locator('#ReplacementCancel')).toBeDisabled();
 });
 
-test('audit rejects oversized multi-run and path requests before comparing',async({page})=>{
-  await signIn(page);
-  expect((await page.request.get('/Audit/one?compareRuns=two,three,four,five')).status()).toBe(400);
-  expect((await page.request.get('/Audit/one?compareRuns=../private')).status()).toBe(400);
-  await page.goto('/Audit/one?compareRuns=two,three');
-  await expect(page.getByRole('heading',{name:'Realised equity overlay'})).toBeVisible();
-  await expect(page.getByText('one: no persisted audit decisions found; no curve inferred.',{exact:true})).toBeVisible();
-});

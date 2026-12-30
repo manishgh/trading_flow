@@ -1,0 +1,100 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using TradingFlow.Domain.News;
+
+namespace TradingFlow.Web.Services.LocalServices;
+
+/// <summary>
+/// Asks the news service for the bad news of the stocks on the desk and the candle service for the prices since. It is used by the page's
+/// request only; no order code knows it. Without the news service switched on it answers with nothing.
+/// </summary>
+public sealed class BadNewsReader(string newsPipe, string candlePipe, bool isOn, TimeProvider clock, ILogger<BadNewsReader> logger) : IDisposable
+{
+    private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
+    private static readonly TimeSpan Open = new(9, 30, 0);
+    private static readonly TimeSpan Close = new(16, 0, 0);
+    private readonly HttpClient news = LocalServicePipe.Connect(newsPipe);
+    private readonly HttpClient candles = LocalServicePipe.Connect(candlePipe);
+    // The first price after a piece of news is asked for once an hour, because a split or dividend changes it.
+    private readonly ConcurrentDictionary<(string Symbol, DateTimeOffset KnownAt, long Hour), decimal> firstPrices = new();
+    private string? lastProblem;
+
+    /// <summary>What to show for each asked stock; a stock without anything to say is left out.</summary>
+    public async Task<IReadOnlyList<StockBadNewsView>> ReadAsync(IReadOnlyCollection<string> tickers, IReadOnlySet<string> held, CancellationToken cancellationToken)
+    {
+        if (!isOn) return [];
+        var answer = await AskAsync(tickers, cancellationToken);
+        // All at once, so a candle service that hangs delays the page by one time limit only.
+        var priced = answer.Stories.Where(story => story is { IsSerious: true, IsLive: true } && held.Contains(story.Symbol)).ToArray();
+        var prices = priced.Zip(await Task.WhenAll(priced.Select(story => ReadPricesAsync(story, cancellationToken)))).ToDictionary();
+        return tickers.Select(ticker => BadNewsPresenter.Present(ticker, held.Contains(ticker), answer, prices, clock.GetUtcNow()))
+            .Where(view => view.Lines.Count > 0).ToArray();
+    }
+
+    /// <summary>Closes both connections.</summary>
+    public void Dispose()
+    {
+        news.Dispose();
+        candles.Dispose();
+    }
+
+    // A service that does not answer becomes a problem the page shows, never an empty list that looks like good news.
+    private async Task<BadNewsAnswer> AskAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await news.AskAsync(new(HttpMethod.Get, "/v1/bad-news?symbols=" + Uri.EscapeDataString(String.Join(',', tickers))),
+                HttpCompletionOption.ResponseContentRead, cancellationToken);
+            lastProblem = null;
+            return (await response.Content.ReadFromJsonAsync<BadNewsAnswer>(JsonSerializerOptions.Web, cancellationToken))!;
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            if (lastProblem != error.Message) logger.LogWarning(error, "The bad-news flags could not be read.");
+            lastProblem = error.Message;
+            return new([], [], "The news service does not answer, so bad news is not checked at the moment.");
+        }
+    }
+
+    // The price at the first regular trading after the news was known, and the latest one. Unknown prices stay null.
+    private async Task<PriceSinceNews> ReadPricesAsync(BadNewsStory story, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var latest = (await ReadCandlesAsync(story.Symbol, "1m", 1, cancellationToken)).LastOrDefault();
+            if (latest is null) return new(null, null);
+            var key = (story.Symbol, story.FlaggedAtUtc, clock.GetUtcNow().ToUnixTimeSeconds() / 3600);
+            if (!firstPrices.TryGetValue(key, out var first))
+            {
+                var minutes = (clock.GetUtcNow() - story.FlaggedAtUtc).TotalMinutes;
+                var since = await ReadCandlesAsync(story.Symbol, "5m", (int)(minutes / 5) + 2, cancellationToken);
+                // Without a candle from before the news the first one after it may be missing too.
+                if (since.Count == 0 || since[0].Start >= story.FlaggedAtUtc) return new(null, null);
+                if (since.FirstOrDefault(candle => candle.Start >= story.FlaggedAtUtc && IsRegular(candle.Start)) is not { } found) return new(null, latest.Close);
+                firstPrices[key] = first = found.Open;
+            }
+
+            return new(first, latest.Close);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogDebug(error, "The price of {Symbol} since its bad news could not be read.", story.Symbol);
+            return new(null, null);
+        }
+    }
+
+    // The candle service's newest candles of one stock, adjusted for splits and dividends, oldest first; none while it is behind, because an old price must not look current.
+    private async Task<IReadOnlyList<PriceCandle>> ReadCandlesAsync(string symbol, string timeframe, int count, CancellationToken cancellationToken)
+    {
+        using var response = await candles.AskAsync(new(HttpMethod.Get, $"/v1/bars/latest?symbols={Uri.EscapeDataString(symbol)}&timeframe={timeframe}&count={count}&adjustment=all"),
+            HttpCompletionOption.ResponseContentRead, cancellationToken);
+        using var content = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken));
+        var stock = content.RootElement.GetProperty("stocks").EnumerateObject().Single().Value;
+        return stock.GetProperty("late").GetBoolean() ? [] : stock.GetProperty("bars").Deserialize<PriceCandle[]>(JsonSerializerOptions.Web)!;
+    }
+
+    // Whether a sale would have been possible in the regular session; on a half day the last three hours count too.
+    private static bool IsRegular(DateTimeOffset start) => TimeZoneInfo.ConvertTime(start, NewYork) is { TimeOfDay: var time } && time >= Open && time < Close;
+
+    private sealed record PriceCandle(DateTimeOffset Start, decimal Open, decimal Close);
+}

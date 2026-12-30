@@ -8,9 +8,8 @@ internal sealed record ChartStudy(string Id, string SourceInterval, string Sessi
     public string Name => Id.Split(':')[0];
     public bool IsReadout => Id.EndsWith(":readout", StringComparison.Ordinal);
     public string[] Columns => Formula?.Columns ?? ["value"];
-    public string Parameters => Formula?.Parameters ?? (Name == "rvol" ? "20 regular sessions; cumulative same-time median" : "HLC3; regular session reset");
-    public string Version => Formula is not null ? ChartFormula.PackageVersion
-        : Name == "rvol" ? MarketEvidenceProfile.ProductionVersion : "bar-vwap-1m-v1";
+    public string Parameters => Formula?.Parameters ?? "20 regular sessions; cumulative same-time median";
+    public string Version => Formula is not null ? ChartFormula.PackageVersion : MarketEvidenceProfile.ProductionVersion;
 
     // Preserve the selected row and its provenance even when no value can be produced.
     public ChartIndicatorSeries Unavailable(string reason, string status = "unavailable") =>
@@ -45,7 +44,7 @@ internal static class ChartIndicatorProfile
     public static ChartStudy[] Read(ChartSeriesKey key) => key.Indicators.Length == 0
         ? [] : key.Indicators.Split(',').Select(id => Resolve(id, key.Interval, key.SessionView)).ToArray();
 
-    // Reads "name[:interval][:readout]". Session studies have no interval of their own, OBV follows the candles, and only ATR
+    // Reads "name[:interval][:readout]". Relative volume has no interval of its own, OBV follows the candles, and only ATR
     // values can be shown as a number without a pane. An interval below the candle interval follows the candles.
     private static ChartStudy Resolve(string id, string interval, string session)
     {
@@ -55,7 +54,7 @@ internal static class ChartIndicatorProfile
         var options = parts[1..];
         var readout = options.Length > 0 && options[^1] == "readout";
         if (readout) options = options[..^1];
-        var isSession = name is "vwap" or "rvol";
+        var isSession = name == "rvol";
         if (formula is null && !isSession || options.Length > 1 ||
             readout && formula?.Family is not ("atr" or "atrpct") ||
             options.Length == 1 && (isSession || formula!.Family == "obv" || !IntervalMinutes.ContainsKey(options[0])))
@@ -76,7 +75,7 @@ internal static class ChartIndicatorProfile
     /// <summary>Length of one candle in minutes; a one-minute candle is the shortest.</summary>
     internal static int Minutes(string interval) => IntervalMinutes.GetValueOrDefault(interval, 1);
 
-    // Averages, bands and VWAP share the price scale; RVOL and readouts show only a number. Everything else needs a pane.
+    // Averages and bands share the price scale; RVOL and readouts show only a number. Everything else needs a pane.
     private static bool IsPane(ChartStudy study) =>
-        study.Name is not ("vwap" or "rvol") && study.Formula?.Family is not ("sma" or "ema" or "bb") && !study.IsReadout;
+        study.Name != "rvol" && study.Formula?.Family is not ("sma" or "ema" or "bb") && !study.IsReadout;
 }

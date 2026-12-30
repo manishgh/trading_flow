@@ -103,8 +103,9 @@ public sealed class AccountReconciliationServiceTests
         Assert.Equal("reconcile_mismatch", fixture.Service.GetHealth().Status);
     }
 
+    /// <summary>A later comparison without differences closes the earlier one by itself; the same difference blocks again when it returns.</summary>
     [Fact]
-    public async Task FreshCleanSnapshot_ReportsOutstandingMismatchUntilExplicitAcknowledgement()
+    public async Task FreshCleanSnapshot_ClosesTheEarlierMismatch_AndTheSameOneBlocksAgain()
     {
         var fixture = new Fixture();
         fixture.Broker.Positions = [new BrokerPosition("MSFT", "long", 10m, 100m, 101m, 10m)];
@@ -114,18 +115,37 @@ public sealed class AccountReconciliationServiceTests
         var cleanSnapshot = await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
 
         Assert.NotEqual(mismatch.ReconciliationId, cleanSnapshot.ReconciliationId);
-        Assert.Equal(mismatch.ReconciliationId, cleanSnapshot.OutstandingReconciliationId);
-        Assert.Equal("acknowledgement_required", cleanSnapshot.Status);
+        Assert.Null(cleanSnapshot.OutstandingReconciliationId);
+        Assert.Equal("clean", cleanSnapshot.Status);
         Assert.Empty(cleanSnapshot.Differences);
-        Assert.True(cleanSnapshot.RequiresAcknowledgement);
+        Assert.False(cleanSnapshot.RequiresAcknowledgement);
+        Assert.True(fixture.Admission.GetSnapshot().EntriesAllowed);
+        Assert.Equal((mismatch.ReconciliationId, AccountReconciliationService.AutomaticActor),
+            (fixture.Reconciliations.LastAcknowledged!.ReconciliationId, fixture.Reconciliations.LastAcknowledged.AcknowledgedBy));
+
+        fixture.Broker.Positions = [new BrokerPosition("MSFT", "long", 10m, 100m, 101m, 10m)];
+        var returned = await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
+        Assert.True(returned.RequiresAcknowledgement);
         Assert.False(fixture.Admission.GetSnapshot().EntriesAllowed);
+    }
 
-        await fixture.Service.AcknowledgeAsync(mismatch.ReconciliationId, "operator", "Verified the account is flat.");
-        var acknowledged = await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
+    /// <summary>When the closing cannot be saved, buying waits for the next comparison, but the stops are still checked.</summary>
+    [Fact]
+    public async Task ClosingThatFails_KeepsTheBlock_AndStillChecksTheStops()
+    {
+        var fixture = new Fixture();
+        fixture.Broker.Positions = [new BrokerPosition("MSFT", "long", 10m, 100m, 101m, 10m)];
+        var mismatch = await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
+        fixture.Broker.Positions = [];
+        fixture.Reconciliations.ClosingFails = true;
+        var checksBefore = fixture.Protector.CallCount;
 
-        Assert.False(acknowledged.RequiresAcknowledgement);
-        Assert.Null(acknowledged.OutstandingReconciliationId);
-        Assert.Equal("clean", acknowledged.Status);
+        var failed = await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
+
+        Assert.Equal((mismatch.ReconciliationId, checksBefore + 1), (failed.OutstandingReconciliationId!.Value, fixture.Protector.CallCount));
+        Assert.False(fixture.Admission.GetSnapshot().EntriesAllowed);
+        fixture.Reconciliations.ClosingFails = false;
+        await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
         Assert.True(fixture.Admission.GetSnapshot().EntriesAllowed);
     }
 
@@ -175,6 +195,14 @@ public sealed class AccountReconciliationServiceTests
 
         Assert.Single(orphan.Differences, item => item.Kind == "orphan_local_order");
         Assert.False(fixture.Admission.GetSnapshot().EntriesAllowed);
+
+        // A new event makes the order young again. It is still missing at Alpaca, so the difference stays open until the order is settled.
+        fixture.Orders.Current = [fixture.Orders.Current[0] with { LocalTimestampUtc = fixture.Time.GetUtcNow() }];
+        Assert.True((await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None)).RequiresAcknowledgement);
+        Assert.False(fixture.Admission.GetSnapshot().EntriesAllowed);
+        fixture.Orders.Current = [];
+        await fixture.Service.ReconcileAsync(fixture.Broker, [], CancellationToken.None);
+        Assert.True(fixture.Admission.GetSnapshot().EntriesAllowed);
     }
 
     [Fact]
@@ -261,6 +289,195 @@ public sealed class AccountReconciliationServiceTests
             difference.Key == "manual-client-id");
         Assert.False(fixture.Admission.GetSnapshot().EntriesAllowed);
     }
+
+    // The sale of an attached stop carries Alpaca's own order ID. It closes the ledger position when it explains the whole gap;
+    // a sale nobody can explain stays a difference.
+    [Theory]
+    [InlineData(10, 0, true)]
+    [InlineData(4, 6, true)]
+    [InlineData(4, 0, false)]
+    [InlineData(0, 0, false)]
+    public async Task FilledAttachedStop_IsRecordedOnceWithoutADifference(int filled, int held, bool explained)
+    {
+        const string entryId = "SWGA-B-MSFT-20260721-001-12345678";
+        var fixture = new Fixture();
+        var now = fixture.Time.GetUtcNow();
+        fixture.Positions.Current["MSFT"] = new PositionLedgerSnapshot(
+            "paper-account", "MSFT", 10m, "SWGA", now, now, 1, 1, entryId, entryId, 100m, "buy");
+        fixture.Broker.Positions = held == 0 ? [] : [new BrokerPosition("MSFT", "long", held, 100m, 94m, 0m)];
+        var stop = OpenOrder("stop-1", "MSFT", "sell", "alpaca-own-id") with
+        {
+            Status = filled == 10 ? "filled" : "partially_filled", OrderType = "stop", FilledQuantity = filled,
+            FilledAveragePrice = filled == 0 ? null : 94.5m, ParentClientOrderId = entryId
+        };
+        fixture.Broker.LookupOrder = OpenOrder("entry-1", "MSFT", "buy", entryId) with { Status = "filled", FilledQuantity = 10m, Legs = [stop] };
+
+        var result = await fixture.Service.ReconcileAsync(fixture.Broker, []);
+        await fixture.Service.ReconcileAsync(fixture.Broker, []);
+
+        Assert.Equal(!explained, result.Differences.Any(item => item.Kind == "position_quantity"));
+        Assert.Equal(explained ? held : 10m, fixture.Positions.Current["MSFT"].Quantity);
+        if (!explained)
+        {
+            Assert.Empty(fixture.Positions.Fills);
+            return;
+        }
+        var fill = Assert.Single(fixture.Positions.Fills);
+        Assert.Equal((94.5m, "sell", "stop-1", "SWGA"), (fill.FillPrice, fill.Side, fill.BrokerOrderId, fill.ExecutionStrategyId));
+    }
+
+    // A stop that goes on filling between the position read and the order read leaves no false difference.
+    [Fact]
+    public async Task StopStillFillingBetweenTwoReads_LeavesNoDifference()
+    {
+        const string entryId = "SWGA-B-MSFT-20260721-001-12345678";
+        var fixture = new Fixture();
+        var now = fixture.Time.GetUtcNow();
+        fixture.Positions.Current["MSFT"] = new PositionLedgerSnapshot(
+            "paper-account", "MSFT", 10m, "SWGA", now, now, 1, 1, entryId, entryId, 100m, "buy");
+        var stop = OpenOrder("stop-1", "MSFT", "sell", "alpaca-own-id") with
+        {
+            Status = "filled", OrderType = "stop", FilledQuantity = 10m, FilledAveragePrice = 94.5m, ParentClientOrderId = entryId
+        };
+        var broker = new Mock<IBrokerClient>();
+        broker.Setup(item => item.GetAccountSnapshotAsync(It.IsAny<CancellationToken>())).Returns(fixture.Broker.GetAccountSnapshotAsync);
+        broker.SetupSequence(item => item.GetOpenPositionsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new BrokerPosition("MSFT", "long", 6m, 100m, 94m, 0m)]).ReturnsAsync([]).ReturnsAsync([]);
+        // The positions are read twice before the orders and once after them; the other way round, sold shares could get a new stop.
+        var positionReadsBeforeOrders = 0;
+        broker.Setup(item => item.GetOpenOrdersAsync(It.IsAny<CancellationToken>())).ReturnsAsync([])
+            .Callback(() => positionReadsBeforeOrders = broker.Invocations.Count(call => call.Method.Name == nameof(IBrokerClient.GetOpenPositionsAsync)));
+        broker.Setup(item => item.GetOrderByClientOrderIdAsync(entryId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(OpenOrder("entry-1", "MSFT", "buy", entryId) with { Status = "filled", FilledQuantity = 10m, Legs = [stop] });
+
+        var result = await fixture.Service.ReconcileAsync(broker.Object, [stop with { Status = "partially_filled", FilledQuantity = 4m }]);
+
+        Assert.Empty(result.Differences);
+        Assert.Equal(0m, fixture.Positions.Current["MSFT"].Quantity);
+        Assert.Equal(2, positionReadsBeforeOrders);
+        broker.Verify(item => item.GetOpenPositionsAsync(It.IsAny<CancellationToken>()), Times.Exactly(3));
+    }
+
+    // When the attached orders cannot be read, the difference stays and the stop-loss check still runs.
+    [Fact]
+    public async Task UnreadableAttachedOrder_KeepsTheDifferenceAndStillChecksProtection()
+    {
+        const string entryId = "SWGA-B-MSFT-20260721-001-12345678";
+        var fixture = new Fixture();
+        var now = fixture.Time.GetUtcNow();
+        fixture.Positions.Current["MSFT"] = new PositionLedgerSnapshot(
+            "paper-account", "MSFT", 10m, "SWGA", now, now, 1, 1, entryId, entryId, 100m, "buy");
+        var broker = new Mock<IBrokerClient>();
+        broker.Setup(item => item.GetAccountSnapshotAsync(It.IsAny<CancellationToken>())).Returns(fixture.Broker.GetAccountSnapshotAsync);
+        broker.Setup(item => item.GetOpenPositionsAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new BrokerPosition("NVDA", "long", 5m, 100m, 101m, 5m)]);
+        broker.Setup(item => item.GetOrderByClientOrderIdAsync(entryId, It.IsAny<CancellationToken>())).ThrowsAsync(new HttpRequestException("429"));
+
+        var result = await fixture.Service.ReconcileAsync(broker.Object, []);
+
+        Assert.Contains(result.Differences, item => item.Kind == "position_quantity" && item.ToString().Contains("MSFT", StringComparison.Ordinal));
+        Assert.Contains("NVDA", fixture.Protector.Symbols);
+    }
+
+    // A moved stop is a new order at Alpaca; its verified replacement record leads to it.
+    [Fact]
+    public async Task FilledMovedStop_IsFoundThroughItsReplacementRecord()
+    {
+        const string entryId = "SWGA-B-MSFT-20260721-001-12345678";
+        var fixture = new Fixture();
+        var now = fixture.Time.GetUtcNow();
+        fixture.Positions.Current["MSFT"] = new PositionLedgerSnapshot(
+            "paper-account", "MSFT", 10m, "SWGA", now, now, 1, 1, entryId, entryId, 100m, "buy");
+        var first = OpenOrder("stop-1", "MSFT", "sell", "alpaca-own-id") with { Status = "replaced", OrderType = "stop" };
+        var moved = first with { OrderId = "stop-2", ClientOrderId = "TFR-1", Status = "filled", FilledQuantity = 10m, FilledAveragePrice = 97m };
+        var entry = OpenOrder("entry-1", "MSFT", "buy", entryId) with { Status = "filled", FilledQuantity = 10m, Legs = [first] };
+        var broker = new Mock<IBrokerClient>();
+        broker.Setup(item => item.GetAccountSnapshotAsync(It.IsAny<CancellationToken>())).Returns(fixture.Broker.GetAccountSnapshotAsync);
+        broker.Setup(item => item.GetOpenPositionsAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        broker.Setup(item => item.GetOrderByClientOrderIdAsync(entryId, It.IsAny<CancellationToken>())).ReturnsAsync(entry);
+        broker.Setup(item => item.GetOpenOrdersAsync(It.IsAny<CancellationToken>())).ReturnsAsync([]);
+        broker.Setup(item => item.GetOrderByClientOrderIdAsync("TFR-1", It.IsAny<CancellationToken>())).ReturnsAsync(moved);
+        var replacements = new Mock<IProtectiveStopReplacementRepository>();
+        replacements.Setup(item => item.ResolveCurrentBrokerOrderIdAsync("paper-account", "stop-1", It.IsAny<CancellationToken>())).ReturnsAsync("stop-2");
+        replacements.Setup(item => item.GetVerifiedBySuccessorBrokerOrderIdAsync("paper-account", "stop-2", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProtectiveStopReplacementRecord { ReplacementClientOrderId = "TFR-1" });
+        var service = new AccountReconciliationService(fixture.Orders, fixture.Positions, fixture.Reconciliations, fixture.Admission,
+            fixture.Protector, new ReconciliationRunContext(CreateRun(now)), new AccountReconciliationOptions(60, 30), fixture.Time,
+            NullLogger<AccountReconciliationService>.Instance, stopReplacements: replacements.Object);
+
+        Assert.Empty((await service.ReconcileAsync(broker.Object, [])).Differences);
+        Assert.Equal(("stop-2", 97m, 0m), (fixture.Positions.Fills.Single().BrokerOrderId, fixture.Positions.Fills.Single().FillPrice,
+            fixture.Positions.Current["MSFT"].Quantity));
+    }
+
+    // Stocks the automatic buyer checks itself are no difference here; anything else on the account still is.
+    [Fact]
+    public async Task SelfCheckedSleeveStock_IsNotADifferenceButOtherExposureIs()
+    {
+        var fixture = new Fixture(SleeveChecking("NVDA"));
+        fixture.Broker.Positions = [new BrokerPosition("NVDA", "long", 10m, 100m, 101m, 10m)];
+        var ownLeg = OpenOrder("leg-1", "NVDA", "sell", "generated-id") with { ParentClientOrderId = "TFCOH-SP5-20261215-NVDA-B0" };
+        var lateLeg = OpenOrder("leg-2", "NVDA", "sell", "generated-id-2");
+
+        var clean = await fixture.Service.ReconcileAsync(fixture.Broker, [ownLeg, lateLeg]);
+
+        Assert.Empty(clean.Differences);
+        Assert.True(fixture.Admission.GetSnapshot().EntriesAllowed);
+
+        fixture.Broker.Positions = [.. fixture.Broker.Positions, new BrokerPosition("MSFT", "long", 5m, 100m, 101m, 5m)];
+        var mismatch = await fixture.Service.ReconcileAsync(fixture.Broker,
+            [ownLeg, OpenOrder("buy-1", "NVDA", "buy", "manual-buy")]);
+
+        Assert.Equal(
+            ["missing_protective_order:MSFT", "position_quantity:MSFT", "unexpected_broker_order:manual-buy"],
+            mismatch.Differences.Select(item => $"{item.Kind}:{item.Key}"));
+        Assert.False(fixture.Admission.GetSnapshot().EntriesAllowed);
+    }
+
+    // Shares in TradingFlow's own ledger stay under the main check even when a sleeve claims the same stock.
+    [Fact]
+    public async Task SelfCheckedSleeveStock_WithSharesInTheMainLedger_StaysChecked()
+    {
+        var fixture = new Fixture(SleeveChecking("MSFT"));
+        fixture.Positions.Current["MSFT"] = new PositionLedgerSnapshot(
+            "paper-account", "MSFT", 10m, "SWGA", fixture.Time.GetUtcNow(), fixture.Time.GetUtcNow(), 1, 1,
+            "SWGA-B-MSFT-20260721-001-12345678", "SWGA-B-MSFT-20260721-001-12345678", 100m, "buy");
+
+        var result = await fixture.Service.ReconcileAsync(fixture.Broker, []);
+
+        Assert.Equal("position_quantity", Assert.Single(result.Differences).Kind);
+    }
+
+    // A sleeve stock without a stop is given to the protection check, but its shares are still no difference.
+    [Theory]
+    [InlineData(false, 0)]
+    [InlineData(true, 1)]
+    public async Task SelfCheckedSleeveStock_WithoutAStop_IsProtectedHereWithoutADifference(bool withoutStop, int protectedHere)
+    {
+        var fixture = new Fixture(SleeveChecking("NVDA", withoutStop));
+        fixture.Broker.Positions = [new BrokerPosition("NVDA", "long", 10m, 100m, 101m, 10m)];
+
+        var result = await fixture.Service.ReconcileAsync(fixture.Broker, []);
+
+        Assert.Empty(result.Differences);
+        Assert.Equal(protectedHere, fixture.Protector.Symbols.Count);
+    }
+
+    // A sleeve ledger whose automation is running and owns the given stock.
+    private static IIsolatedSleeveSymbolLedger SleeveChecking(string symbol, bool withoutStop = false)
+    {
+        var ledger = new Mock<IIsolatedSleeveSymbolLedger>();
+        ledger.Setup(item => item.GetSelfCheckedSymbols()).Returns(new HashSet<string> { symbol });
+        ledger.Setup(item => item.GetSymbolsWithoutSleeveStop()).Returns(new HashSet<string>(withoutStop ? [symbol] : []));
+        ledger.Setup(item => item.IsIsolatedOrder(It.IsAny<string?>(), It.Is<string?>(id => id != null && id.StartsWith("TFCOH-"))))
+            .Returns(true);
+        return ledger.Object;
+    }
+
+    // One live 10-share broker order.
+    private static ActiveBrokerOrder OpenOrder(string orderId, string symbol, string side, string clientOrderId) => new(
+        orderId, symbol, side, "new", side == "sell" ? "stop" : "limit", null, 95m, 10m,
+        DateTimeOffset.UnixEpoch, clientOrderId, 0m, null, DateTimeOffset.UnixEpoch);
 
     [Fact]
     public async Task BrokerGeneratedBracketStopLeg_IsOwnedThroughPersistedParentClientId()
@@ -447,7 +664,7 @@ public sealed class AccountReconciliationServiceTests
 
     private sealed class Fixture
     {
-        public Fixture()
+        public Fixture(IIsolatedSleeveSymbolLedger? isolatedSleeves = null)
         {
             Service = new AccountReconciliationService(
                 Orders,
@@ -458,7 +675,8 @@ public sealed class AccountReconciliationServiceTests
                 new ReconciliationRunContext(CreateRun(Time.GetUtcNow())),
                 new AccountReconciliationOptions(60, 30),
                 Time,
-                NullLogger<AccountReconciliationService>.Instance);
+                NullLogger<AccountReconciliationService>.Instance,
+                isolatedSleeves: isolatedSleeves);
         }
 
         public MutableTimeProvider Time { get; } = new(
@@ -510,14 +728,20 @@ public sealed class AccountReconciliationServiceTests
     {
         public Dictionary<string, PositionLedgerSnapshot> Current { get; } = new(StringComparer.Ordinal);
 
+        public List<PositionFillAppendRequest> Fills { get; } = [];
+
         public Task<decimal> GetAccountedFillQuantityAsync(string accountId, string brokerOrderId, CancellationToken cancellationToken = default) =>
-            Task.FromResult(0m);
+            Task.FromResult(Fills.Where(fill => fill.BrokerOrderId == brokerOrderId).Sum(fill => fill.FillQuantity));
 
         public Task<PositionLedgerSnapshot?> GetCurrentAsync(string accountId, string symbol, CancellationToken cancellationToken = default) =>
             Task.FromResult<PositionLedgerSnapshot?>(Current.GetValueOrDefault(symbol));
 
-        public Task<PositionLedgerSnapshot> AppendFillAsync(PositionFillAppendRequest request, CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+        // Keep the fill and move the current quantity, as the stored ledger does.
+        public Task<PositionLedgerSnapshot> AppendFillAsync(PositionFillAppendRequest request, CancellationToken cancellationToken = default)
+        {
+            Fills.Add(request);
+            return Task.FromResult(Current[request.Symbol] = Current[request.Symbol] with { Quantity = request.QuantityAfter });
+        }
 
         public Task<IReadOnlyList<PositionLedgerSnapshot>> ListCurrentAsync(string accountId, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<PositionLedgerSnapshot>>(Current.Values.ToArray());
@@ -538,6 +762,7 @@ public sealed class AccountReconciliationServiceTests
         private ReconciliationRecord? outstanding;
         private ReconciliationRecord? latest;
         public ReconciliationRecord? LastAcknowledged { get; private set; }
+        public bool ClosingFails { get; set; }
 
         public Task<ReconciliationRecord> RecordAsync(ReconciliationWriteRequest request, CancellationToken cancellationToken = default)
         {
@@ -579,18 +804,19 @@ public sealed class AccountReconciliationServiceTests
 
         public Task<ReconciliationRecord> AcknowledgeAsync(ReconciliationAcknowledgement acknowledgement, CancellationToken cancellationToken = default)
         {
+            if (ClosingFails) throw new IOException("database is locked");
             if (outstanding?.ReconciliationId != acknowledgement.ReconciliationId)
             {
                 throw new InvalidOperationException("Unknown reconciliation.");
             }
 
             outstanding.RequiresAcknowledgement = false;
-            outstanding.Status = "acknowledged";
+            outstanding.Status = acknowledgement.IsResolved ? "resolved" : "acknowledged";
             outstanding.AcknowledgedAtUtc = acknowledgement.AcknowledgedAtUtc;
             outstanding.AcknowledgedBy = acknowledgement.Actor;
             outstanding.AcknowledgementReason = acknowledgement.Reason;
+            // As in the database, the newest comparison stays the newest one.
             LastAcknowledged = outstanding;
-            latest = outstanding;
             outstanding = null;
             return Task.FromResult(LastAcknowledged);
         }
@@ -652,6 +878,7 @@ public sealed class AccountReconciliationServiceTests
         public List<string> Symbols { get; } = [];
         public IReadOnlyList<ProtectiveOrderRepair> Repairs { get; set; } = [];
         public Exception? Failure { get; set; }
+        public int CallCount { get; private set; }
         public bool VerifiedCoverage { get; set; }
 
         // Keep the positive resting-coverage check independent of the result of a repair attempt.
@@ -667,6 +894,7 @@ public sealed class AccountReconciliationServiceTests
             IReadOnlyList<ActiveBrokerOrder> openOrders,
             CancellationToken cancellationToken = default)
         {
+            CallCount++;
             Symbols.AddRange(brokerPositions.Select(position => position.Ticker));
             if (Failure is not null)
             {

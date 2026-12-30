@@ -125,19 +125,27 @@ public sealed class DiscoverySourceAdapterTests
                     IngestedAt = now.AddSeconds(-20),
                     Url = "https://example.test/news/42",
                     Headline = "POET wins contract"
-                }
+                },
+                new PersistedNewsItem { Id = "f1", Ticker = "NVDA", Provider = "sec_edgar", Timestamp = now.AddMinutes(-5), IngestedAt = now.AddMinutes(-2), Headline = "8-K" },
+                new PersistedNewsItem { Id = "f2", Ticker = "AMD", Provider = "sec_edgar", Timestamp = now.AddMinutes(-5), IngestedAt = now.AddMinutes(-2), Headline = "8-K" }
             ]);
+        // Only AMD is about to report, so only its filing counts.
+        var earnings = new Mock<IEarningsRepository>();
+        earnings.Setup(value => value.GetCalendarAsync(It.IsAny<DateOnly>(), It.IsAny<DateOnly>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync([new EarningsCalendarEvent { Ticker = "AMD" }]);
         var source = new NewsDiscoverySource(
-            ["POET"],
+            ["POET", "NVDA", "AMD"],
             "swing",
             TimeSpan.FromMinutes(1),
             TimeSpan.FromMinutes(3),
             repository.Object,
+            earnings.Object,
             clock);
 
         var capture = await source.CaptureAsync(default);
 
-        var observation = Assert.Single(capture.Symbols);
+        Assert.Equal(["AMD", "POET"], capture.Symbols.Select(item => item.Symbol).Order());
+        var observation = capture.Symbols.Single(item => item.Symbol == "POET");
         Assert.Equal("POET", observation.Symbol);
         Assert.Contains("alpaca-42", observation.MetadataJson, StringComparison.Ordinal);
         Assert.Equal(now.AddSeconds(-30), capture.ProviderTimestampUtc);

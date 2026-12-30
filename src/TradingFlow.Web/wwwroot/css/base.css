@@ -2127,6 +2127,7 @@ td.select-column {
 .prediction-badge { font-size: 10px; font-weight: 700; line-height: 1.4; padding: 1px 5px; border: 1px dashed currentColor; border-radius: 3px; color: var(--color-neutral-700); white-space: nowrap; cursor: help; }
 .prediction-badge[data-tone="good"] { color: var(--color-gain, #24785a); }
 .prediction-badge[data-tone="warn"] { color: var(--warn-ink, #aa6d19); }
+.prediction-badge[data-tone="bad"] { color: var(--color-loss, #ba4938); border-style: solid; }
 .watch-desk .prediction-line { margin: 0 0 12px; font-size: 12px; line-height: 1.5; }
 .prediction-line strong { display: block; }
 .prediction-line small { display: block; color: var(--color-neutral-700); }

@@ -2,11 +2,13 @@ using System.Text.Json;
 using TradingFlow.Backtesting;
 using TradingFlow.Data.Catalysts;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Domain.Earnings;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
 using TradingFlow.Domain.Strategies;
 using TradingFlow.Engine.Abstractions;
+using TradingFlow.Engine.Earnings;
 using TradingFlow.Engine.Execution;
 using TradingFlow.Engine.Indicators;
 using TradingFlow.Engine.Market;
@@ -142,6 +144,29 @@ public sealed partial class MobileAutomationService
             strategy.EntryRules.RequirePriceAboveSma200Daily;
     }
 
+    // The next known earnings date for the strategy's earnings rule, or nothing when it has none. When the dates or the exchange calendar cannot be read,
+    // the schedule counts as unavailable and the strategy refuses the entry.
+    internal static async Task<StrategyEarningsContext?> ReadEarningsAsync(StrategyDefinition strategy, string ticker, DateTimeOffset setupBarTimestamp, DateTimeOffset decisionAtUtc,
+        IEarningsScheduleLookup? earnings, IMarketSessionScheduleProvider? calendar, ILogger logger, CancellationToken cancellationToken)
+    {
+        if (!EarningsProximityCalculator.StrategyUsesEarningsRules(strategy)) return null;
+        try
+        {
+            // The setup bar can lie several days back, over a weekend with a holiday.
+            var today = DateOnly.FromDateTime(decisionAtUtc.UtcDateTime);
+            var first = today.AddDays(-7);
+            var last = EarningsProximityCalculator.ResolveLookupEndDate(today, strategy.EntryRules.ExcludeDaysBeforeEarnings, strategy.ExitRules.ExitBeforeEarningsClose);
+            var dates = await EarningsContextResolver.ReadDatesAsync(strategy, [ticker], first, today, earnings, cancellationToken);
+            var schedules = await (calendar ?? throw new InvalidOperationException("There is no exchange calendar.")).LoadMarketSessionSchedulesAsync(first, last, cancellationToken);
+            return EarningsContextResolver.Resolve(strategy, ticker, setupBarTimestamp, decisionAtUtc, dates, schedules, isLive: true);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(error, "The earnings dates of {Ticker} could not be read; its entry is refused.", ticker);
+            return new(null, null, null, ScheduleUnavailable: true);
+        }
+    }
+
     // The shared per-stock regime check. Under the Nasdaq home-market rule it reads the stock's listing from a broker client
     // created for this lookup and disposed afterwards; without a broker client the listing is unknown and the entry is refused.
     // With VIX sizing the decision also carries the per-entry risk scale applied when the order is sized.
@@ -248,6 +273,7 @@ public sealed partial class MobileAutomationService
                 decisionDate,
                 cancellationToken);
         }
+        var earningsContext = await ReadEarningsAsync(strategy, ticker, latest.Timestamp, decisionAtUtc, earnings, provider as IMarketSessionScheduleProvider, logger, cancellationToken);
         var setupKey = $"{strategy.StrategyId}:{latest.Timestamp.ToUniversalTime():O}";
         var request = StrategyDecisionRequestAssembler.Create(
             runtimeStrategy,
@@ -266,7 +292,8 @@ public sealed partial class MobileAutomationService
             candidateExpiresAtUtc,
             runConfig.Engine.IndicatorWarmupBars,
             runContext.RunId,
-            sessionSchedules: sessionSchedules);
+            sessionSchedules: sessionSchedules,
+            earningsContext: earningsContext);
         var persisted = await candidateDecisions.EvaluateAsync(
             CreateProductionRun(runContext),
             request,

@@ -22,14 +22,14 @@ test.beforeEach(async ({ page }) => { await signIn(page); });
 test('export links keep server filters even when the live read fails', async ({ page }) => {
   await page.route('**/Audit/*handler=Snapshot*', route => route.fulfill({ status: 503, body: '' }));
   await page.goto('/Audit/empty?decision=rejected&ticker=AA&reason=rvol');
-  for (const label of ['Export CSV', 'Export JSON']) {
-    const url = new URL(await page.getByRole('link', { name: label }).getAttribute('href'), page.url());
+  for (const label of ['CSV', 'JSON']) {
+    const url = new URL(await page.getByRole('link', { name: label, exact: true }).getAttribute('href'), page.url());
     expect(url.searchParams.get('decision')).toBe('rejected');
     expect(url.searchParams.get('ticker')).toBe('AA');
     expect(url.searchParams.get('reason')).toBe('rvol');
   }
   await page.locator('#tickerFilter').fill('MSFT');
-  await expect(page.getByRole('link', { name: 'Export CSV' })).toHaveAttribute('href', /ticker=MSFT/);
+  await expect(page.getByRole('link', { name: 'CSV', exact: true })).toHaveAttribute('href', /ticker=MSFT/);
   await expect(page.locator('#auditReadStatus')).toContainText('503');
 });
 
@@ -67,7 +67,7 @@ test('bounded refresh retains open details and focused reason controls', async (
   await expect(page.locator('#auditRecordsBody [data-id="1"] details')).toHaveAttribute('open', '');
   await page.locator('[data-audit-sort=ticker] a').click();
   await expect(page).toHaveURL(/sort=ticker/);
-  await expect(page.getByRole('link', { name: 'Export JSON' })).toHaveAttribute('href', /handler=Export/);
+  await expect(page.getByRole('link', { name: 'JSON', exact: true })).toHaveAttribute('href', /handler=Export/);
 });
 
 test('restored pages restart refresh after pagehide', async ({ page }) => {
@@ -94,6 +94,7 @@ test('workflow evidence separates evaluations, filled orders and unavailable gat
   ],gates:[{order:4,name:'Risk <script>fixture</script>',reached:3,passed:2,rejected:1}]};
   await page.route('**/Audit/*handler=Snapshot*',route=>route.fulfill({json:data}));await page.goto('/Audit/large');
   const counts=page.locator('#auditWorkflowCounts');await expect(counts).toContainText('100003');
+  await page.locator('#auditWorkflowHeading').click();
   await expect(counts.getByRole('row').filter({hasText:'Discovered candidates'})).toContainText('unavailable');
   await expect(counts.getByRole('row').filter({hasText:'Filled entry orders'})).toContainText('2');
   await expect(page.locator('#auditWorkflowGates')).toContainText('Risk <script>fixture</script>');

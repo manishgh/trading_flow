@@ -1,0 +1,186 @@
+{
+  "boundary": "research_only",
+  "warning": "Research cohort estimates; actionable is false.",
+  "cohort": "midcap_liquid",
+  "session_date": "2026-12-28",
+  "intended_entry_date": "2026-12-29",
+  "source_mode": "live_shadow_snapshot",
+  "model_name": "stage2_bn_sec_ridge",
+  "as_of_utc": "2026-12-28T21:00:00+00:00",
+  "source_cutoff_utc": "2026-12-28T21:00:00+00:00",
+  "research_only": true,
+  "actionable": false,
+  "model_manifest_sha256": "0e1e390790878e6fb994c2e2d04565a8f9799ae122e382a7cd551f36905bf34d",
+  "snapshot_manifest_sha256": "bf44a64390ce5bd1c4dbccf1a9e8d49c8f81b9e5a0b58d4470230ddfdf0c3e36",
+  "live_scores_sha256": "192d58983d5c9de0d1399f9223b97469e329d1424963eae5e6921ca7d9f3d5f9",
+  "macro_regime_summary": {
+    "available": true,
+    "bars_audit": {
+      "bars_source": "alpaca_sip",
+      "batches_attempted": 44,
+      "batches_failed": 0,
+      "symbols_requested": 2172,
+      "symbols_returned": 2172
+    },
+    "decision_date": "2026-12-28",
+    "exclusions_sha256": "7f2eb7aa5e32b3278efafc62fc9cd630f1587d839c263543f3bb8206f72a2181",
+    "input_sha256": {
+      "cboe_vol_indices_sha256": "7d9aa87dc0b9ec8b15c8afef8a5e5926bad6e04d486738b78519757ec3c2fe74",
+      "fred_bamlh0a0hym2_sha256": "685f180e318529bf40b8cd16a2d5e18be860214f94bc1dc4b6feed921a16f024",
+      "fred_t10y2y_sha256": "65c72c669904e05be8aff6737c61026ba4e06b1e6844f75d9ace70ac0357a9b3",
+      "macro_etf_hyg_sha256": "7bfdea5ad74dbec803c5871a971d62ae2c0702461165020505a4cf5be1c33350",
+      "macro_etf_ief_sha256": "d17ce14579ae6e4320742c0b4912870ad5a55b736b3974ff02fe0d84e5815834",
+      "macro_etf_rsp_sha256": "b9296f7fa72e56338e83f4b446f41dff2b753dc294e5822a4f87faa92cc1723d",
+      "macro_etf_spy_sha256": "4612e3b0c310ff881ad0ad6cd083e8b36ff05bf037d40942e1f9df92e9c1e6b0"
+    },
+    "macro_2of3_stress": false,
+    "news_audit": {
+      "articles_returned": 51876,
+      "batches_attempted": 109,
+      "batches_failed": 0,
+      "news_source": "alpaca_news",
+      "symbols_requested": 2171
+    },
+    "reason": null,
+    "sec_audit": {
+      "checked_for": "2026-12-28",
+      "companies_awaiting_facts": 0,
+      "companies_checked": 2146,
+      "companies_requested": 2147,
+      "companies_without_latest_numbers": 72,
+      "completed_at_utc": "2026-12-29T02:40:37.789548+00:00"
+    },
+    "sp500_companies_ranked": 500,
+    "sp500_list_as_of": "2026-12-24",
+    "stocks_scored": 485,
+    "vix_backwardation": false
+  },
+  "monitored_positions": [
+    {
+      "ticker": "GEO",
+      "status": "monitored",
+      "currently_held": true,
+      "entry_date": "2026-12-28",
+      "security_id": "cik:0000923796",
+      "sector": "Industrials",
+      "ref_close_usd": 33.13,
+      "median_dollar_volume_20d": 57676032.62,
+      "atr_14_pct": 0.033080505368461875,
+      "max_unfavorable_gap_pct": -0.05,
+      "max_chase_gap_pct": 0.04,
+      "macro_2of3_stress": false,
+      "vix_backwardation": false,
+      "finra_days_to_cover": 6.05,
+      "finra_dtc_veto": false,
+      "overnight_earnings_binary": false,
+      "upcoming_earnings_date": null,
+      "technical_signal": {
+        "above_sma200": true,
+        "above_sma50": true,
+        "action": "BUY",
+        "momentum_rank_pct": 1.0,
+        "reason": "Rank #1 is within the top 15.",
+        "score": 0.5886159351170293
+      },
+      "catalyst_news_signal": {
+        "binary_biotech": false,
+        "catalyst_decay": {
+          "absorbed_reasons": [],
+          "cutoff_utc": "2026-12-28T21:00:00+00:00",
+          "decayed_negative_weight": 0.0,
+          "decayed_positive_weight": 0.0,
+          "decision_date": "2026-12-28",
+          "events": [],
+          "hard_negative_catalyst_active": false,
+          "net_decayed_catalyst_score": 0.0,
+          "soft_negative_weight": 0.0
+        },
+        "macro_vix_panic_trigger": null,
+        "negative_news_or_filing_trigger": false,
+        "negative_shock_trigger": null,
+        "positive_catalyst_score": null,
+        "reasons": [
+          "Supplied catalyst and news inputs show no positive or negative triggers."
+        ],
+        "state": "NEUTRAL"
+      },
+      "fundamental_signal": {
+        "operating_profitability": null,
+        "free_cash_flow_yield": null,
+        "gross_profit_to_assets": null,
+        "accruals": null,
+        "net_share_issuance": null,
+        "earnings_surprise": null,
+        "revenue_surprise": null,
+        "fundamental_growth_rank": null,
+        "fundamental_quality_rank": null,
+        "hygiene_ok": null,
+        "unavailable_metrics": [
+          "operating_profitability",
+          "free_cash_flow_yield",
+          "gross_profit_to_assets",
+          "accruals",
+          "net_share_issuance",
+          "earnings_surprise",
+          "revenue_surprise"
+        ],
+        "summary": "SEC company-facts fundamentals unavailable; left null."
+      },
+      "combined_signal_action": "BUY",
+      "explanation": "Rank #1 is within the top 15.",
+      "unavailable_features": [
+        "gross_margin_delta_yoy",
+        "sec_8k_202_reaction_21d"
+      ],
+      "actionable": false
+    },
+    {
+      "ticker": "ABNB",
+      "status": "out_of_universe",
+      "currently_held": true,
+      "entry_date": "2026-12-17",
+      "security_id": null,
+      "sector": null,
+      "ref_close_usd": null,
+      "median_dollar_volume_20d": null,
+      "atr_14_pct": null,
+      "max_unfavorable_gap_pct": null,
+      "max_chase_gap_pct": null,
+      "macro_2of3_stress": null,
+      "vix_backwardation": null,
+      "finra_days_to_cover": null,
+      "finra_dtc_veto": null,
+      "overnight_earnings_binary": null,
+      "upcoming_earnings_date": null,
+      "technical_signal": null,
+      "catalyst_news_signal": null,
+      "fundamental_signal": {
+        "operating_profitability": null,
+        "free_cash_flow_yield": null,
+        "gross_profit_to_assets": null,
+        "accruals": null,
+        "net_share_issuance": null,
+        "earnings_surprise": null,
+        "revenue_surprise": null,
+        "fundamental_growth_rank": null,
+        "fundamental_quality_rank": null,
+        "hygiene_ok": null,
+        "unavailable_metrics": [
+          "operating_profitability",
+          "free_cash_flow_yield",
+          "gross_profit_to_assets",
+          "accruals",
+          "net_share_issuance",
+          "earnings_surprise",
+          "revenue_surprise"
+        ],
+        "summary": "SEC company-facts fundamentals unavailable; left null."
+      },
+      "combined_signal_action": "UNAVAILABLE",
+      "explanation": "Ticker ABNB is not present in live cohort 'midcap_liquid' snapshot on 2026-12-28.",
+      "unavailable_features": [],
+      "actionable": false
+    }
+  ],
+  "monitored_watchlist": []
+}

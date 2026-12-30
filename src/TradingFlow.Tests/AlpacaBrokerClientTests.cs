@@ -36,14 +36,24 @@ public class AlpacaBrokerClientTests : IDisposable
         };
         if (scenario != "missing") body["order_class"] = "";
         if (scenario == "group") { body["group_id"] = "group-1"; body["group_role"] = "entry"; }
-        if (scenario == "legs") body["legs"] = new[] { new { id = "leg-1", type = "stop", stop_price = "98" } };
+        if (scenario == "legs") body["legs"] = new[]
+        {
+            new
+            {
+                id = "leg-1", symbol = "MSFT", side = "sell", status = "filled", type = "stop", stop_price = "98", client_order_id = "alpaca-own",
+                qty = "10", filled_qty = "10", filled_avg_price = "97.9", created_at = "2026-07-21T14:30:00Z", updated_at = "2026-07-21T15:30:00Z"
+            }
+        };
         using var handler = new CapturingHandler(responseBody: JsonSerializer.Serialize(body));
         using var client = CreateClient(handler);
         var order = await client.GetOrderByClientOrderIdAsync("entry", CancellationToken.None);
         Assert.NotNull(order);
         Assert.Equal(expected, order.OrderClass);
         if (scenario == "group") { Assert.Equal("group-1", order.GroupId); Assert.Equal("entry", order.GroupRole); }
-        if (scenario == "legs") Assert.Equal("leg-1", Assert.Single(order.NestedLegOrderIds!));
+        if (scenario != "legs") { Assert.Empty(order.Legs); return; }
+        Assert.Equal("leg-1", Assert.Single(order.NestedLegOrderIds!));
+        var leg = Assert.Single(order.Legs);
+        Assert.Equal(("filled", 10m, (decimal?)97.9m, "entry"), (leg.Status, leg.FilledQuantity, leg.FilledAveragePrice, leg.ParentClientOrderId));
     }
 
     [Fact]

@@ -55,7 +55,7 @@ public sealed record CohortDiagnosticPanel(
     string? DecisionDate,
     string? IntendedEntryDate,
     string? SnapshotManifestSha256,
-    bool? BundleScorerParity,
+    bool? IsApprovedModel,
     bool MacroStressActive,
     bool? Macro2Of3Stress,
     bool? VixBackwardation,
@@ -182,8 +182,7 @@ public sealed class SystemDiagnosticsReadService(
         string SleeveRole,
         string MarketWindow,
         bool MacroStressActive,
-        bool ParityOk,
-        bool? ObservedParity,
+        bool IsApprovedModel,
         decimal PerNameCapUsd,
         IReadOnlySet<string> CurrentSleeveHeldSymbols,
         IReadOnlyDictionary<string, decimal> CurrentSleeveLotNotionalBySymbol,
@@ -250,7 +249,9 @@ public sealed class SystemDiagnosticsReadService(
         IReadOnlySet<string> isolatedSet,
         IReadOnlyList<PaperJobDiagnostic> jobs)
     {
-        var configuredBudget = cohortPaperOptions?.Sleeves.Where(s => s.Enabled).Sum(s => s.BudgetUsd) ?? 0m;
+        var configuredBudget = cohortPaperOptions?.Sleeves.Where(s => s.Enabled)
+            // A part that may not buy needs no more money than it already uses.
+            .Sum(s => s.AllowNewEntries ? s.BudgetUsd : cohortStatus?.Sleeves.FirstOrDefault(status => status.Cohort == s.Cohort)?.DeployedMarketValueUsd ?? 0m) ?? 0m;
         var holdingsBySymbol = deskAccount.Holdings
             .Where(h => h.Quantity != 0m)
             .GroupBy(h => h.Symbol, StringComparer.OrdinalIgnoreCase)
@@ -468,7 +469,7 @@ public sealed class SystemDiagnosticsReadService(
                 ? sleeveStatus!.MacroStressActive
                 : CohortPaperExecutionEngine.IsMacroStressActive(cohort, shortlist, null))
             : false;
-        var parity = shortlist.IsAvailable ? macro?.BundleScorerParity : null;
+        var isApprovedModel = cohortPaperOptions?.IsApprovedModel(shortlist);
 
         var heldLots = sleeveStatus?.HeldLots ?? [];
         var deployedUsd = sleeveStatus?.DeployedMarketValueUsd ?? 0m;
@@ -490,7 +491,7 @@ public sealed class SystemDiagnosticsReadService(
             role,
             cohortStatus?.MarketWindow ?? "closed_monitoring_only",
             macroStress,
-            parity,
+            isApprovedModel == true,
             deployedUsd,
             settledBrokerHoldings,
             nonIsolatedHoldings,
@@ -506,7 +507,7 @@ public sealed class SystemDiagnosticsReadService(
             DecisionDate: shortlist.IsAvailable ? shortlist.DecisionDate : sleeveStatus?.DecisionDate,
             IntendedEntryDate: shortlist.IsAvailable ? shortlist.IntendedEntryDate : sleeveStatus?.IntendedEntryDate,
             SnapshotManifestSha256: shortlist.IsAvailable ? shortlist.SnapshotManifestSha256 : sleeveStatus?.SnapshotManifestSha256,
-            BundleScorerParity: parity,
+            IsApprovedModel: isApprovedModel,
             MacroStressActive: macroStress,
             Macro2Of3Stress: macro?.Macro2Of3Stress,
             VixBackwardation: macro?.VixBackwardation,
@@ -521,7 +522,8 @@ public sealed class SystemDiagnosticsReadService(
             HeldLotCount: heldLots.Count,
             MaxPositions: sleeveCfg?.MaxPositions,
             SleeveState: sleeveStatus?.State,
-            SleeveDetail: sleeveStatus?.Detail,
+            SleeveDetail: sleeveStatus is null or { State: "disabled" } ? sleeveStatus?.Detail
+                : $"{AutomaticBuyerState.DescribePart(sleeveStatus, cohortStatus!.MarketWindow != "closed_monitoring_only")} {sleeveStatus.Detail}",
             HeldLots: heldLots,
             Candidates: rows);
     }
@@ -535,7 +537,7 @@ public sealed class SystemDiagnosticsReadService(
         string sleeveRole,
         string marketWindow,
         bool macroStressActive,
-        bool? observedParity,
+        bool isApprovedModel,
         decimal deployedUsd,
         IReadOnlySet<string> settledBrokerHoldings,
         IReadOnlySet<string> nonIsolatedHoldings,
@@ -563,16 +565,13 @@ public sealed class SystemDiagnosticsReadService(
         var perNameCap = activeSleeve
             ? Math.Min(sleeveCfg!.BudgetUsd * sleeveCfg.MaxSinglePositionWeight, sleeveCfg.BudgetUsd / sleeveCfg.MaxPositions)
             : 0m;
-        var requireParity = cohortPaperOptions?.RequireBundleScorerParity ?? true;
-        var parityOk = !requireParity || observedParity == true;
 
         var ctx = new CohortProjectionContext(
             SleeveConfig: sleeveCfg,
             SleeveRole: sleeveRole,
             MarketWindow: marketWindow,
             MacroStressActive: macroStressActive,
-            ParityOk: parityOk,
-            ObservedParity: observedParity,
+            IsApprovedModel: isApprovedModel,
             PerNameCapUsd: perNameCap,
             CurrentSleeveHeldSymbols: currentHeldSymbols,
             CurrentSleeveLotNotionalBySymbol: currentLotNotionals,
@@ -656,16 +655,22 @@ public sealed class SystemDiagnosticsReadService(
                 $"Reserved by isolated sleeve '{otherOwner}'.", null, null), 0m, 0m, 0);
         }
 
-        // 4. Macro stress shield and fail-closed bundle parity gate.
+        if (!sleeveCfg.AllowNewEntries)
+        {
+            return new(BuildCandidateRow(cand, "No new buys", "neutral",
+                "Buying is off for this part of the automatic buyer; it only looks after what it holds.", null, null), 0m, 0m, 0);
+        }
+
+        // 4. Macro stress shield and the check for the approved model.
         if (ctx.MacroStressActive)
         {
             return new(BuildCandidateRow(cand, $"Macro shield -> {sleeveCfg.DefensiveAsset}", "warn",
                 $"Macro stress shield active; sleeve holds or parks in {sleeveCfg.DefensiveAsset} instead of stock entries.", null, null), 0m, 0m, 0);
         }
-        if (!ctx.ParityOk)
+        if (!ctx.IsApprovedModel)
         {
-            return new(BuildCandidateRow(cand, "Parity blocked", "fail",
-                $"bundle_scorer_parity is {ctx.ObservedParity?.ToString() ?? "null"}; new ML entries fail closed.", null, null), 0m, 0m, 0);
+            return new(BuildCandidateRow(cand, "Other model", "fail",
+                "The list does not come from the approved model, so nothing is bought from it.", null, null), 0m, 0m, 0);
         }
 
         // 5. Same-snapshot engine hard skips (eligibility/order conflicts, insufficient share budget, or active-window quote/collar skips).
@@ -1014,6 +1019,7 @@ public sealed class SystemDiagnosticsReadService(
     {
         if (sleeveCfg is null) return "ADVISORY ONLY";
         if (cohortPaperOptions is null || !cohortPaperOptions.Enabled || !sleeveCfg.Enabled) return "DISABLED";
+        if (!sleeveCfg.AllowNewEntries) return "NO NEW BUYS";
         return cohortPaperOptions.DryRun ? "DRY-RUN" : "PAPER LIVE";
     }
 

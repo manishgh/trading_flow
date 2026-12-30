@@ -2,6 +2,11 @@ namespace TradingFlow.Web.Services.CohortPaper;
 
 public sealed partial class CohortPaperExecutionEngine
 {
+    // How often one sale may be prepared again on the same day after its stop was put back before the sale was sent.
+    private const int MostUnsentSales = 3;
+    private const int CancelReads = 4;
+    private static readonly TimeSpan CancelReadPause = TimeSpan.FromMilliseconds(300);
+
     // Exit only a reconciled lot and never cancel a sell that lacks exact ownership and remaining coverage.
     private async Task<CohortPlannedAction> ExecuteOrPlanSellAsync(
         CohortSleeveConfig cfg,
@@ -15,15 +20,21 @@ public sealed partial class CohortPaperExecutionEngine
         bool executeWrites,
         CancellationToken ct)
     {
-        var clientOrderId = CohortPaperStateStore.BuildClientOrderId(cfg.Cohort, sessionDate, lot.Symbol, "sell");
+        var today = sleeveState.Orders.Where(o => o.SessionDate == sessionDate && SameSymbol(o.Symbol, lot.Symbol)).ToArray();
+        var unsent = today.Count(IsUnsentSaleGivenUp);
+        if (unsent >= MostUnsentSales)
+            return ExitAction(lot, reason, "existing", $"prepared {unsent} times today without being sent; sell it yourself if it must go");
+        var attempt = unsent + today.Count(o => o.BrokerRateLimited);
+        var clientOrderId = CohortPaperStateStore.BuildClientOrderId(cfg.Cohort, sessionDate, lot.Symbol, "sell", attempt);
         var existingRecord = sleeveState.Orders.FirstOrDefault(o => o.ClientOrderId == clientOrderId);
-        if (existingRecord is not null)
+        // A sale that was prepared but never sent goes on under its own ID, with shares and stop read again below.
+        if (existingRecord is { SubmissionAttempted: true } or { HandoffAbandoned: true })
             return ExitAction(lot, reason, "existing", "recorded exit already attempted this session");
         var openSells = GetOpenSells(openOrders, lot.Symbol);
         if (!CanHandOffProtection(sleeveState, lot, openSells))
             return ExitAction(lot, reason, "skipped", "open sell ownership unresolved");
 
-        var quote = await broker.GetLatestQuoteAsync(lot.Symbol, ct);
+        var quote = saleQuotes[lot.Symbol] = await broker.GetLatestQuoteAsync(lot.Symbol, ct);
         var quoteError = ValidateQuote(quote, nowUtc, options);
         if (quoteError is not null)
             return ExitAction(lot, reason, "skipped", quoteError);
@@ -47,7 +58,8 @@ public sealed partial class CohortPaperExecutionEngine
         lot = BeginExitHandoff(allState, sleeveState, lot, stop, clientOrderId, limitPrice, reason, sessionDate, nowUtc);
         if (stop is not null)
         {
-            await broker.CancelOrderAsync(stop.OrderId, ct);
+            if (!await TryCancelStopAsync(lot, stop, ct))
+                return ExitAction(lot, reason, "pending", "Alpaca did not confirm the request to cancel the stop; the next check goes on from there");
             if (!await ConfirmStopCanceledAsync(lot, stop, ct))
                 return ExitAction(lot, reason, "pending", "awaiting terminal stop cancellation and unchanged fills");
         }
@@ -66,6 +78,10 @@ public sealed partial class CohortPaperExecutionEngine
             cfg.Cohort, lot.Quantity, lot.Symbol, limitPrice, reason, submitted.OrderId);
         return new("sell", lot.Symbol, lot.Quantity, limitPrice, null, reason, "submitted");
     }
+
+    // A prepared sale that never reached Alpaca and whose stop was put back, or whose reason went away.
+    private static bool IsUnsentSaleGivenUp(CohortSubmittedOrderRecord order) =>
+        order is { Side: "sell", IsProtectiveStop: false, SubmissionAttempted: false, HandoffAbandoned: true };
 
     // A canceled stop may have filled while the process was away. Never reuse an earlier sell quantity.
     private void AbandonPendingExitHandoffs(CohortPaperStateDocument state, CohortSleeveState sleeve, CohortHeldLot lot, DateOnly sessionDate)
@@ -106,6 +122,7 @@ public sealed partial class CohortPaperExecutionEngine
             sleeve.Lots[sleeve.Lots.IndexOf(lot)] = tracked;
             lot = tracked;
         }
+        sleeve.Orders.RemoveAll(order => order.ClientOrderId == clientOrderId && !order.SubmissionAttempted);
         sleeve.Orders.Add(new(clientOrderId, String.Empty, lot.Symbol, "sell", lot.Quantity, limitPrice,
             null, reason, sessionDate, nowUtc)
         {
@@ -117,16 +134,37 @@ public sealed partial class CohortPaperExecutionEngine
         return lot;
     }
 
-    // Cancel acknowledgment alone cannot release shares. Require the exact order's terminal status.
+    // Ask Alpaca to cancel the stop. A failure concerns only this stock: the prepared sale stays and the other stocks are checked.
+    private async Task<bool> TryCancelStopAsync(CohortHeldLot lot, CohortOrderSnapshot stop, CancellationToken ct)
+    {
+        try
+        {
+            await broker.CancelOrderAsync(stop.OrderId, ct);
+            return true;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogWarning(ex, "Alpaca did not cancel the stop of {Symbol} for its sale.", lot.Symbol);
+            return false;
+        }
+    }
+
+    // Cancel acknowledgment alone cannot release shares. Require the exact order's terminal status, which Alpaca often
+    // reports only a moment later, so read it a few times before leaving the sale to the next check.
     private async Task<bool> ConfirmStopCanceledAsync(CohortHeldLot lot, CohortOrderSnapshot before, CancellationToken ct)
     {
         var after = await broker.FindOrderByIdAsync(before.OrderId, ct);
+        for (var read = 1; read < CancelReads && after?.Status == "pending_cancel"; read++)
+        {
+            await Task.Delay(CancelReadPause, ct);
+            after = await broker.FindOrderByIdAsync(before.OrderId, ct);
+        }
         return after is not null && MatchesVerifiedStop(lot, after, before.OrderId) &&
             after.ClientOrderId == before.ClientOrderId && after.RequestedQuantity == before.RequestedQuantity &&
             after.FilledQuantity == before.FilledQuantity && after.Status is "canceled" or "expired";
     }
 
-    // Persist the attempt and fresh limit price before POST. Only an explicit order rejection can initiate recovery without a broker ID.
+    // Persist the attempt and fresh limit price before POST. Only an explicit rejection can initiate recovery without a broker ID.
     private async Task<CohortOrderSnapshot?> SubmitRecordedExitAsync(CohortPaperStateDocument state,
         CohortSleeveState sleeve, string clientOrderId, decimal limitPrice, CancellationToken ct)
     {
@@ -141,9 +179,9 @@ public sealed partial class CohortPaperExecutionEngine
             SaveBrokerOrderIdentity(state, sleeve, record, submitted);
             return submitted;
         }
-        catch (HttpRequestException ex) when (ex.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.UnprocessableEntity)
+        catch (HttpRequestException ex) when (IsExplicitRejection(ex))
         {
-            sleeve.Orders[index] = record with { BrokerRejectedSubmission = true };
+            sleeve.Orders[index] = record with { BrokerRejectedSubmission = true, BrokerRateLimited = IsRateLimit(ex) };
             stateStore.Save(state);
             logger.LogWarning(ex, "CohortPaper broker rejected exit {ClientOrderId}; awaiting order and share reconciliation.", clientOrderId);
             return null;

@@ -618,7 +618,7 @@ public sealed class WorkspacePagesTests
         // The SPY/QQQ options panel partial was removed: the strip chip and the selected-stock line replaced it.
         Assert.False(File.Exists(Path.Combine(TestRepository.FindRoot(), "src", "TradingFlow.Web", "Pages", "Shared", "_OptionsSentimentPanel.cshtml")));
         var chartPartial = WebFile("Pages/Shared/_StockChart.cshtml");
-        // One fixed stock table: Stock · Price now · Indicators (day) · Strategy · RVOL/ATR · Trade, no column modes and no News column.
+        // One fixed stock table: Stock · Price now · Indicators (day) · Strategy · Volume/ATR · Trade, no column modes and no News column.
         Assert.DoesNotContain("watch-density-toggle", desk);
         Assert.DoesNotContain("data-scanner-density", desk);
         foreach (var column in new[] { ">Price now</th>", ">Indicators (day)</th>", ">Strategy</th>", ">Trade</th>" }) Assert.Contains(column, desk);
@@ -629,7 +629,7 @@ public sealed class WorkspacePagesTests
         Assert.Contains("'Price · since close'", deskJs);
         Assert.Contains("Latest quote (session unknown)", deskJs);
         Assert.Contains("function changeBasisTitle(row)", deskJs);
-        Assert.Contains("RVOL · ATR", desk);
+        Assert.Contains("Volume · ATR", desk);
         Assert.Contains("class=\"watch-chart-window\"", desk);
         Assert.Contains("class=\"watch-strategy-group\"", desk);
         Assert.Contains("id=\"watch-strategy-refresh\"", desk);
@@ -644,7 +644,7 @@ public sealed class WorkspacePagesTests
 
         // 2. Chart Entry / Stop / Target reference lines + Desk defaultStudies
         var plotJs = WebFile("wwwroot/js/stock-chart-plot.js");
-        foreach (var token in new[] { "function setTradePlanLevels(", "createPriceLine(", "removePriceLine(", "title: tradePlan.direction === 'short' ? 'Bid' : 'Ask'", "title: 'Stop'", "title: 'Target'", "paintTradePlanLines()" })
+        foreach (var token in new[] { "function setTradePlanLevels(", "createPriceLine(", "removePriceLine(", "title: tradePlan.entryTitle || (tradePlan.direction === 'short' ? 'Bid' : 'Ask')", "title: 'Stop'", "title: 'Target'", "paintTradePlanLines()" })
         {
             Assert.Contains(token, plotJs);
         }
@@ -1676,7 +1676,7 @@ public sealed class WorkspacePagesTests
     {
         Assert.Contains("id=\"watch-macro-posture\"", WebFile("Pages/Desk.cshtml"));
         var desk = DeskScripts();
-        foreach (var token in new[] { "function renderGuardrailBadges(", "row.guardrail?.badges", "renderMacroPosture(snapshot.macroPosture)", "chip.title=badge.detail", "sourceKey.startsWith('mp:')" })
+        foreach (var token in new[] { "function renderGuardrailBadges(", "row.guardrail?.badges", "renderStatusLine('macro-posture',snapshot.macroPosture)", "renderStatusLine('automatic-buyer',snapshot.automaticBuyer)", "chip.title=badge.detail", "sourceKey.startsWith('mp:')" })
             Assert.Contains(token, desk);
         Assert.DoesNotContain("finraDaysToCover>", desk);
         Assert.Contains("data-order-guardrail", WebFile("Pages/OrderTicket.cshtml"));

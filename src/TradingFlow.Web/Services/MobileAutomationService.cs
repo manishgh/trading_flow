@@ -4,6 +4,7 @@ using TradingFlow.Application.Candidates;
 using TradingFlow.Contracts.V1;
 using TradingFlow.Domain.Audit;
 using TradingFlow.Domain.Backtesting;
+using TradingFlow.Domain.Earnings;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.Orders;
 using TradingFlow.Domain.Persistence;
@@ -49,6 +50,7 @@ public sealed partial class MobileAutomationService
     private readonly PaperScreenReviewService? paperScreens;
     private readonly IUniversePreviewRepository? universePreviews;
     private readonly RunConfigWriter? runConfigWriter;
+    private readonly IEarningsScheduleLookup? earnings;
 
     /// <summary>Composes mobile automation with the same screen reviewer used by paper and reviewed orders.</summary>
     public MobileAutomationService(
@@ -70,7 +72,9 @@ public sealed partial class MobileAutomationService
         IVixCloseSource? vixCloses = null,
         PaperScreenReviewService? paperScreens = null,
         IUniversePreviewRepository? universePreviews = null,
-        RunConfigWriter? runConfigWriter = null)
+        RunConfigWriter? runConfigWriter = null,
+        // Known earnings dates; without them a strategy with an earnings rule refuses its entries.
+        IEarningsScheduleLookup? earnings = null)
     {
         this.yamlReader = yamlReader;
         this.runtimeFactory = runtimeFactory;
@@ -92,6 +96,7 @@ public sealed partial class MobileAutomationService
         this.paperScreens = paperScreens;
         this.universePreviews = universePreviews;
         this.runConfigWriter = runConfigWriter;
+        this.earnings = earnings;
     }
 
     public async Task InitializeAsync(CancellationToken cancellationToken = default)
@@ -148,6 +153,7 @@ public sealed partial class MobileAutomationService
         var strategy = selectedStrategy.Definition;
         var entryMode = NormalizeEntryMode(request.EntryMode);
         RequireProgressExitEvidenceSupported(strategy);
+        TechnicalExecutionEngine.RequireNoBacktestOnlyRules(strategy);
         RequireSupportedEntryWindow(strategy, entryMode);
         if (!TimeframeParser.IsDailyOrHigher(strategy.Timeframe))
         {
@@ -344,6 +350,7 @@ public sealed partial class MobileAutomationService
         {
             cancellationToken.ThrowIfCancellationRequested();
             RequireProgressExitEvidenceSupported(strategy);
+            TechnicalExecutionEngine.RequireNoBacktestOnlyRules(strategy);
             RequireSupportedEntryWindow(strategy, entryMode);
             session.Update(current =>
             {

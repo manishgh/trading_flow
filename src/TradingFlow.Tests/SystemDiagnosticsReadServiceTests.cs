@@ -85,7 +85,10 @@ public sealed class SystemDiagnosticsReadServiceTests
                 {
                     ["CohortPaper:Enabled"] = "true",
                     ["CohortPaper:DryRun"] = "false",
-                    ["CohortPaper:ExpectedAccountId"] = "PA-TEST-123"
+                    ["CohortPaper:ExpectedAccountId"] = "PA-TEST-123",
+                    ["CohortPaper:Sleeves:0:Cohort"] = "sp500",
+                    ["CohortPaper:Sleeves:0:AllowNewEntries"] = "true",
+                    ["CohortPaper:Sleeves:1:Cohort"] = "midcap_liquid"
                 }).Build(),
                 tempRoot);
 
@@ -125,6 +128,8 @@ public sealed class SystemDiagnosticsReadServiceTests
                 brokerStub,
                 new MarketPredictorCohortSignalSource(predictorClient),
                 stateStore,
+                new EntryAdmissionControl(),
+                new FixedLossCheck(),
                 new FixedClock(FixedNow),
                 NullLogger<CohortPaperExecutionEngine>.Instance);
             using var hosted = new CohortPaperHostedService(
@@ -164,7 +169,7 @@ public sealed class SystemDiagnosticsReadServiceTests
 
             var sp500 = report.Cohorts.Single(c => c.Cohort == "sp500");
             Assert.Equal("PAPER LIVE", sp500.SleeveRole);
-            Assert.True(sp500.BundleScorerParity);
+            Assert.True(sp500.IsApprovedModel);
             Assert.Equal(499, sp500.BarsAudit?.SymbolsReturned);
             Assert.Equal(312, sp500.NewsAudit?.ArticlesReturned);
 
@@ -205,7 +210,7 @@ public sealed class SystemDiagnosticsReadServiceTests
     }
 
     [Fact]
-    public async Task ReadAsync_SurfacesMacroShieldParityBlockAfterCloseScreenAndAuditRejections()
+    public async Task ReadAsync_SurfacesMacroShieldOtherModelAfterCloseScreenAndAuditRejections()
     {
         var repoRoot = TestRepository.FindRoot();
         var tempRoot = Path.Combine(Path.GetTempPath(), "tf-diag-screen-" + Guid.NewGuid().ToString("N"));
@@ -215,7 +220,7 @@ public sealed class SystemDiagnosticsReadServiceTests
             var fakePredictor = new FakeMarketPredictor
             {
                 MacroStress = true,
-                BundleScorerParity = false
+                ModelSha = new string('c', 64)
             };
             fakePredictor.Shortlists["sp500"] = ["NVDA"];
             fakePredictor.Shortlists["midcap_liquid"] = ["ANET"];
@@ -233,7 +238,10 @@ public sealed class SystemDiagnosticsReadServiceTests
                 {
                     ["CohortPaper:Enabled"] = "true",
                     ["CohortPaper:DryRun"] = "true",
-                    ["CohortPaper:ExpectedAccountId"] = "PA-TEST-123"
+                    ["CohortPaper:ExpectedAccountId"] = "PA-TEST-123",
+                    ["CohortPaper:Sleeves:0:Cohort"] = "sp500",
+                    ["CohortPaper:Sleeves:0:AllowNewEntries"] = "true",
+                    ["CohortPaper:Sleeves:1:Cohort"] = "midcap_liquid"
                 }).Build(),
                 tempRoot);
 
@@ -364,9 +372,9 @@ public sealed class SystemDiagnosticsReadServiceTests
 
             Assert.Null(report.Capital.MarginWarning); // $120k cash > $100k configured budget
 
-            // sp500 has VixBackwardation=null (not stressed), but BundleScorerParity=false -> Parity blocked
+            // sp500 has VixBackwardation=null (not stressed), but its list names another model -> no buys
             var sp500 = report.Cohorts.Single(c => c.Cohort == "sp500");
-            Assert.Equal("Parity blocked", sp500.Candidates.Single().Disposition);
+            Assert.Equal("Other model", sp500.Candidates.Single().Disposition);
 
             // midcap_liquid has MacroStress=true -> Macro shield -> SPY
             var midcap = report.Cohorts.Single(c => c.Cohort == "midcap_liquid");
@@ -451,7 +459,7 @@ public sealed class SystemDiagnosticsReadServiceTests
         Directory.CreateDirectory(tempRoot);
         try
         {
-            var fakePredictor = new FakeMarketPredictor { NullAuditSubfields = true };
+            var fakePredictor = new FakeMarketPredictor { NullAuditSubfields = true, VixBackwardation = false };
             fakePredictor.Cohorts["sp500"] = new()
             {
                 ["NVDA"] = new(Action: "BUY", RefClose: 100m, AtrPct: 0.020m),
@@ -472,6 +480,7 @@ public sealed class SystemDiagnosticsReadServiceTests
                     ["CohortPaper:Sleeves:0:MaxPositions"] = "1",
                     ["CohortPaper:Sleeves:0:MaxSinglePositionWeight"] = "0.25",
                     ["CohortPaper:Sleeves:0:Enabled"] = "true",
+                    ["CohortPaper:Sleeves:0:AllowNewEntries"] = "true",
                     ["CohortPaper:Sleeves:1:Cohort"] = "midcap_liquid",
                     ["CohortPaper:Sleeves:1:Enabled"] = "false"
                 }).Build(),
@@ -497,6 +506,8 @@ public sealed class SystemDiagnosticsReadServiceTests
                 liveBroker,
                 new MarketPredictorCohortSignalSource(predictorClient),
                 stateStore,
+                new EntryAdmissionControl(),
+                new FixedLossCheck(),
                 new FixedClock(activeClock),
                 NullLogger<CohortPaperExecutionEngine>.Instance);
             using var hosted = new CohortPaperHostedService(
@@ -619,6 +630,10 @@ public sealed class SystemDiagnosticsReadServiceTests
             Task.FromResult<CohortOrderSnapshot?>(null);
 
         // The diagnostics fixture has no recorded broker orders.
+        // These fixtures have no finished orders.
+        public Task<IReadOnlyList<CohortOrderSnapshot>> GetClosedOrdersAsync(string symbol, DateTimeOffset submittedAfterUtc, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<CohortOrderSnapshot>>([]);
+
         public Task<CohortOrderSnapshot?> FindOrderByIdAsync(string brokerOrderId, CancellationToken ct) =>
             Task.FromResult<CohortOrderSnapshot?>(null);
 
@@ -673,6 +688,10 @@ public sealed class SystemDiagnosticsReadServiceTests
             Task.FromResult(existingByClientId.GetValueOrDefault(clientOrderId));
 
         // Lookup uses the exact broker identity of the seeded order.
+        // These fixtures have no finished orders.
+        public Task<IReadOnlyList<CohortOrderSnapshot>> GetClosedOrdersAsync(string symbol, DateTimeOffset submittedAfterUtc, CancellationToken ct) =>
+            Task.FromResult<IReadOnlyList<CohortOrderSnapshot>>([]);
+
         public Task<CohortOrderSnapshot?> FindOrderByIdAsync(string brokerOrderId, CancellationToken ct) =>
             Task.FromResult(existingByClientId.Values.SingleOrDefault(order => order.OrderId == brokerOrderId));
 

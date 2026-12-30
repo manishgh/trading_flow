@@ -1,5 +1,6 @@
 using System.Globalization;
 using Microsoft.Data.Sqlite;
+using static TradingFlow.CandleService.Database;
 
 namespace TradingFlow.CandleService;
 
@@ -47,13 +48,7 @@ public sealed class CandleCatalogue(string databasePath)
         "f.source, f.path, f.length, f.modified_utc, f.first_day, f.last_day, f.sha256, f.rows, f.received_until_utc, f.problem";
 
     /// <summary>Creates the database when needed. The folder's drive must already be present.</summary>
-    public void Create()
-    {
-        Directory.CreateDirectory(Path.GetDirectoryName(databasePath)!);
-        using var connection = Connect(SqliteOpenMode.ReadWriteCreate);
-        using var command = Command(connection, Schema);
-        command.ExecuteNonQuery();
-    }
+    public void Create() => Database.Create(databasePath, Schema);
 
     /// <summary>Every known file of a source by its path.</summary>
     public IReadOnlyDictionary<string, KnownFile> ListFiles(string source)
@@ -73,7 +68,7 @@ public sealed class CandleCatalogue(string databasePath)
             INSERT INTO files (source, path, length, modified_utc, first_day, last_day, sha256, rows, received_until_utc, problem)
             VALUES ($source, $path, $length, $modified, $first, $last, $sha, $rows, $received, $problem) RETURNING id
             """, ("$source", file.Source), ("$path", file.Path), ("$length", file.Length), ("$modified", Text(file.ModifiedUtc)),
-            ("$first", Text(file.FirstDay)), ("$last", Text(file.LastDay)), ("$sha", file.Sha256), ("$rows", file.Rows),
+            ("$first", DayText(file.FirstDay)), ("$last", DayText(file.LastDay)), ("$sha", file.Sha256), ("$rows", file.Rows),
             ("$received", file.ReceivedUntilUtc is { } received ? Text(received) : null), ("$problem", file.Problem));
         var id = (long)insert.ExecuteScalar()!;
         foreach (var stock in stockYears)
@@ -96,6 +91,14 @@ public sealed class CandleCatalogue(string databasePath)
             """, ("$symbol", symbol), ("$first", firstYear), ("$last", lastYear));
         return ReadAll(command, row => (ReadFile(row), new StockYear(row.GetString(10), row.GetInt32(11), row.GetInt64(12), new((byte[])row[13]))))
             .Where(found => sources.Contains(found.Item1.Source)).ToArray();
+    }
+
+    /// <summary>Every stock that has candles in these sources in or after a year.</summary>
+    public IReadOnlyList<string> ListStocks(int fromYear, IReadOnlyCollection<string> sources)
+    {
+        using var connection = Connect();
+        using var command = Command(connection, "SELECT DISTINCT f.source, s.symbol FROM stock_years s JOIN files f ON f.id = s.file_id WHERE s.year >= $year", ("$year", fromYear));
+        return ReadAll(command, row => (Source: row.GetString(0), Symbol: row.GetString(1))).Where(row => sources.Contains(row.Source)).Select(row => row.Symbol).Distinct().ToArray();
     }
 
     /// <summary>Counts a source's files by the period they cover and the reason they are not given out, if any.</summary>
@@ -142,44 +145,9 @@ public sealed class CandleCatalogue(string databasePath)
         row.IsDBNull(6) ? null : row.GetString(6), row.GetInt64(7), row.IsDBNull(8) ? null : Time(row.GetString(8)), row.IsDBNull(9) ? null : row.GetString(9));
 
     // Opens the existing file; only Create may make a new one.
-    private SqliteConnection Connect(SqliteOpenMode mode = SqliteOpenMode.ReadWrite)
-    {
-        var connection = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = databasePath, Mode = mode, Pooling = false }.ToString());
-        try
-        {
-            connection.Open();
-            return connection;
-        }
-        catch
-        {
-            connection.Dispose();
-            throw;
-        }
-    }
-
-    // Builds a command with its values bound as parameters; null becomes a database null.
-    private static SqliteCommand Command(SqliteConnection connection, string sql, params (string Name, object? Value)[] values)
-    {
-        var command = connection.CreateCommand();
-        command.CommandText = sql;
-        foreach (var (name, value) in values) command.Parameters.AddWithValue(name, value ?? DBNull.Value);
-        return command;
-    }
-
-    // Runs a query and maps every row.
-    private static List<T> ReadAll<T>(SqliteCommand command, Func<SqliteDataReader, T> map)
-    {
-        using var reader = command.ExecuteReader();
-        var rows = new List<T>();
-        while (reader.Read()) rows.Add(map(reader));
-        return rows;
-    }
+    private SqliteConnection Connect() => Database.Open(databasePath);
 
     private static string Text(DateTimeOffset time) => time.UtcDateTime.ToString("O", CultureInfo.InvariantCulture);
 
-    private static string Text(DateOnly day) => day.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
-
     private static DateTimeOffset Time(string text) => DateTimeOffset.Parse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal);
-
-    private static DateOnly Day(string text) => DateOnly.ParseExact(text, "yyyy-MM-dd", CultureInfo.InvariantCulture);
 }

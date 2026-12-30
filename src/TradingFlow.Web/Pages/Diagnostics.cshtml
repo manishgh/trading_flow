@@ -146,8 +146,8 @@ else
 
         @foreach (var panel in report.Cohorts)
         {
-            var parityText = panel.BundleScorerParity switch { true => "verified (true)", false => "FAILED (false)", null => "unknown" };
-            var parityClass = panel.BundleScorerParity == true ? "status completed" : panel.IsAvailable ? "status failed" : "tag tag-outline";
+            var modelText = panel.IsApprovedModel switch { true => "approved", false => "not the approved one", null => "unknown" };
+            var modelClass = panel.IsApprovedModel == true ? "status completed" : panel.IsAvailable ? "status failed" : "tag tag-outline";
             <article style="border-top: 1px solid var(--border-subtle, rgba(128,128,128,0.2)); padding-top: 14px; margin-top: 14px;" data-cohort-panel="@panel.Cohort">
                 <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;">
                     <div>
@@ -157,12 +157,17 @@ else
                             {
                                 <span class="status failed">unavailable (@panel.AvailabilityStatus)</span>
                                 <span> · @panel.AvailabilityReason</span>
+                                @if (!String.IsNullOrWhiteSpace(panel.SleeveDetail))
+                                {
+                                    <br />
+                                    <span>Automatic buyer (<code>@(panel.SleeveState ?? "n/a")</code>): @panel.SleeveDetail</span>
+                                }
                             }
                             else
                             {
                                 <span>Decision <strong>@(panel.DecisionDate ?? "—")</strong> -&gt; Entry <strong>@(panel.IntendedEntryDate ?? "—")</strong> · </span>
                                 <span>Snapshot <code>@ShortSha(panel.SnapshotManifestSha256)</code> · </span>
-                                <span>Bundle parity: <span class="@parityClass">@parityText</span> · </span>
+                                <span>Model: <span class="@modelClass">@modelText</span> · </span>
                                 <span>Macro shield: <strong>@(panel.MacroStressActive ? "ACTIVE (DEFENSIVE)" : "clear")</strong></span>
                                 <span>(2-of-3=@(panel.Macro2Of3Stress?.ToString() ?? "n/a"), VIX backw=@(panel.VixBackwardation?.ToString() ?? "n/a"))</span>
                             }
@@ -196,7 +201,7 @@ else
                         @if (!String.IsNullOrWhiteSpace(panel.SleeveDetail))
                         {
                             <br />
-                            <span>Sleeve status (<code>@(panel.SleeveState ?? "n/a")</code>): @panel.SleeveDetail</span>
+                            <span>Automatic buyer (<code>@(panel.SleeveState ?? "n/a")</code>): @panel.SleeveDetail</span>
                         }
                     </p>
 

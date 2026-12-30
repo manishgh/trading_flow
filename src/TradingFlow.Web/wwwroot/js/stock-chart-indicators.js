@@ -11,8 +11,6 @@
                 (period > 107 ? ' Its first values still carry part of the starting average.' : '') },
         bb: { label: 'Bollinger Bands', group: 'Volatility', display: 'price', unit: 'USD', period: [5, 100, 20], ownInterval: true, suffix: '/2',
             description: period => `SMA ${period} with upper and lower bands two standard deviations from the average.` },
-        vwap: { label: 'RTH VWAP', group: 'Volume', display: 'price', unit: 'USD', sourceInterval: '1m',
-            description: () => 'Volume-weighted average price that resets each New York regular session. Intraday only.' },
         rsi: { label: 'RSI', group: 'Momentum', display: 'pane', unit: '0–100', period: [2, 50, 14], ownInterval: true,
             description: period => `Relative strength of recent gains and losses over a ${period}-bar period. Reference lines at 30 and 70.` },
         macd: { label: 'MACD 12/26/9', group: 'Momentum', display: 'pane', unit: 'USD', ownInterval: true,
@@ -31,8 +29,8 @@
     // The same intervals the server accepts for an indicator, with their length in minutes and the name shown.
     const intervals = { '5m': [5, '5m'], '15m': [15, '15m'], '1h': [60, '1h'], '1d': [1440, 'Day'] };
     const presets = {
-        intraday: ['vwap', 'ema20', 'atr14:readout'],
-        intraday_open: ['vwap', 'ema9', 'ema20', 'rvol', 'atrpct14:readout'],
+        intraday: ['ema20', 'atr14:readout'],
+        intraday_open: ['ema9', 'ema20', 'rvol', 'atrpct14:readout'],
         swing: ['sma50:1d', 'sma200:1d', 'rsi14', 'atr14:readout'],
         swing_squeeze: ['ema21:1d', 'sma50:1d', 'bb20:1d', 'rsi14', 'atrpct14:readout']
     };

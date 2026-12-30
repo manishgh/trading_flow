@@ -7,7 +7,7 @@ namespace TradingFlow.Data.Earnings;
 /// Implements <see cref="IPollEarningsSchedulePrefetcher"/> so live polls load all active tickers in one async query
 /// without blocking worker threads or issuing N+1 SQLite reads. Strictly enforces <c>FirstSeenAtUtc &lt;= asOfUtc</c>.
 /// </summary>
-public sealed class RepositoryEarningsScheduleLookup(IEarningsRepository repository)
+public sealed class RepositoryEarningsScheduleLookup(IEarningsRepository repository, IUpcomingEarningsDates? upcoming = null)
     : IEarningsScheduleLookup, IPollEarningsSchedulePrefetcher
 {
     private readonly IEarningsRepository _repository = repository ?? throw new ArgumentNullException(nameof(repository));
@@ -17,10 +17,14 @@ public sealed class RepositoryEarningsScheduleLookup(IEarningsRepository reposit
     /// </summary>
     public EarningsScheduleCoverage? Coverage => null;
 
+    /// <inheritdoc />
+    public bool IsCompleteThrough(DateOnly reportDate) => upcoming?.AreKnownThrough(reportDate) != false;
+
     /// <summary>
     /// Asynchronously fetches all upcoming earnings rows for <paramref name="tickers"/> across
     /// [<paramref name="fromExchangeDate"/>, <paramref name="toExchangeDate"/>] in a single cancellable repository call
-    /// and returns an immutable <see cref="InMemoryEarningsScheduleLookup"/> snapshot for the poll.
+    /// and returns an immutable <see cref="InMemoryEarningsScheduleLookup"/> snapshot for the poll, which knows whether all
+    /// dates of the period were read.
     /// </summary>
     public async Task<IEarningsScheduleLookup> PrefetchAsync(
         IReadOnlyCollection<string> tickers,
@@ -43,16 +47,14 @@ public sealed class RepositoryEarningsScheduleLookup(IEarningsRepository reposit
             return InMemoryEarningsScheduleLookup.Create(Array.Empty<EarningsScheduleEntry>());
         }
 
+        DateOnly? completeThrough = IsCompleteThrough(toExchangeDate) ? null : DateOnly.MinValue;
+        // Finviz writes a share class with a dash, Alpaca with a dot.
+        var askedNames = normalizedTickers.ToLookup(ProviderName, StringComparer.Ordinal);
         var events = await _repository.GetCalendarAsync(
             fromExchangeDate,
             toExchangeDate,
-            normalizedTickers,
+            askedNames.Select(asked => asked.Key).ToArray(),
             cancellationToken);
-        if (events.Count == 0)
-        {
-            return InMemoryEarningsScheduleLookup.Create(Array.Empty<EarningsScheduleEntry>());
-        }
-
         var entries = new List<EarningsScheduleEntry>(events.Count);
         foreach (var item in events)
         {
@@ -63,14 +65,11 @@ public sealed class RepositoryEarningsScheduleLookup(IEarningsRepository reposit
                 continue;
             }
 
-            entries.Add(new EarningsScheduleEntry(
-                item.Ticker.Trim().ToUpperInvariant(),
-                item.ReportDateExchange,
-                item.ReleaseWindow,
-                item.FirstSeenAtUtc.ToUniversalTime()));
+            entries.AddRange(askedNames[item.Ticker.Trim().ToUpperInvariant()].Select(asked =>
+                new EarningsScheduleEntry(asked, item.ReportDateExchange, item.ReleaseWindow, item.FirstSeenAtUtc.ToUniversalTime())));
         }
 
-        return InMemoryEarningsScheduleLookup.Create(entries, computeCoverage: false);
+        return InMemoryEarningsScheduleLookup.Create(entries, completeThrough: completeThrough);
     }
 
     /// <summary>
@@ -92,7 +91,7 @@ public sealed class RepositoryEarningsScheduleLookup(IEarningsRepository reposit
         var normalizedTicker = ticker.Trim().ToUpperInvariant();
         var cutoffUtc = asOfUtc.ToUniversalTime();
         var events = _repository
-            .GetCalendarAsync(fromExchangeDate, toExchangeDate, [normalizedTicker], CancellationToken.None)
+            .GetCalendarAsync(fromExchangeDate, toExchangeDate, [ProviderName(normalizedTicker)], CancellationToken.None)
             .GetAwaiter()
             .GetResult();
         if (events.Count == 0)
@@ -112,7 +111,7 @@ public sealed class RepositoryEarningsScheduleLookup(IEarningsRepository reposit
             }
 
             results.Add(new EarningsScheduleEntry(
-                item.Ticker.Trim().ToUpperInvariant(),
+                normalizedTicker,
                 item.ReportDateExchange,
                 item.ReleaseWindow,
                 firstSeenUtc));
@@ -125,6 +124,9 @@ public sealed class RepositoryEarningsScheduleLookup(IEarningsRepository reposit
 
         return results;
     }
+
+    // The name under which the calendar stores a stock.
+    private static string ProviderName(string ticker) => ticker.Replace('.', '-');
 
     // Orders entries deterministically by exchange report date ascending, then earliest observation UTC timestamp.
     private static int CompareEntries(EarningsScheduleEntry left, EarningsScheduleEntry right)

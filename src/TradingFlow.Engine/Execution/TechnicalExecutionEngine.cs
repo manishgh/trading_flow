@@ -71,8 +71,8 @@ public sealed class TechnicalExecutionEngine
 
     /// <summary>
     /// Refuses, before any order work, a strategy that uses rules only the daily backtest replay implements: a decision schedule
-    /// (paper and live do not yet pass the exchange calendar's next session) and the entry-factor exit (the paper position
-    /// guardian does not apply it, so a position without a stop or target would never be sold).
+    /// (paper and live do not yet pass the exchange calendar's next session), the entry-factor exit (the paper position
+    /// guardian does not apply it, so a position without a stop or target would never be sold) and a stop order for the next day.
     /// </summary>
     public static void RequireNoBacktestOnlyRules(StrategyDefinition strategy)
     {
@@ -87,6 +87,8 @@ public sealed class TechnicalExecutionEngine
             strategy.ExitRules.EntryFactorExitSchedule is not null || strategy.ExitRules.ExitWhenOffList)
             throw new NotSupportedException(
                 $"{strategy.StrategyName} uses a decision schedule, the entry-factor exit or the off-list exit, which only the daily backtest replay applies; it cannot run in paper or live trading yet.");
+        if (strategy.Execution.NextDayStopOrder is not null)
+            throw new NotSupportedException($"{strategy.StrategyName} enters by a stop order for the next day and sells in parts. Only a daily backtest applies that; it cannot run in paper or live trading.");
     }
 
     public const string EntryFactorExitReason = "technical_exit_entry_factor";

@@ -24,13 +24,20 @@ public sealed class InMemoryEarningsScheduleLookup : IEarningsScheduleLookup
     /// </summary>
     public EarningsScheduleCoverage? Coverage { get; }
 
+    // The last day through which all dates were read; without one they are complete.
+    private DateOnly? CompleteThrough { get; init; }
+
+    /// <inheritdoc />
+    public bool IsCompleteThrough(DateOnly reportDate) => CompleteThrough is not { } last || reportDate <= last;
+
     /// <summary>
     /// Builds an immutable per-ticker indexed snapshot from <paramref name="entries"/>, preserving
     /// <see cref="EarningsScheduleEntry.FirstSeenAtUtc"/> in UTC for causal per-decision filtering.
     /// </summary>
     public static InMemoryEarningsScheduleLookup Create(
         IEnumerable<EarningsScheduleEntry> entries,
-        bool computeCoverage = false)
+        bool computeCoverage = false,
+        DateOnly? completeThrough = null)
     {
         ArgumentNullException.ThrowIfNull(entries);
         var grouped = new Dictionary<string, List<EarningsScheduleEntry>>(StringComparer.OrdinalIgnoreCase);
@@ -84,7 +91,7 @@ public sealed class InMemoryEarningsScheduleLookup : IEarningsScheduleLookup
         var coverage = computeCoverage && totalCount > 0 && minDate is { } min && maxDate is { } max
             ? new EarningsScheduleCoverage(min, max, totalCount)
             : null;
-        return new InMemoryEarningsScheduleLookup(indexed, coverage);
+        return new InMemoryEarningsScheduleLookup(indexed, coverage) { CompleteThrough = completeThrough };
     }
 
     /// <summary>

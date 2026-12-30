@@ -385,6 +385,8 @@ public sealed class EntryGateChainTests
         private readonly HashSet<string> orderIds = new(brokerOrderIds, StringComparer.Ordinal);
 
         public IReadOnlySet<string> GetOwnedSymbols() => owned;
+        public IReadOnlySet<string> GetSelfCheckedSymbols() => owned;
+        public IReadOnlySet<string> GetSymbolsWithoutSleeveStop() => new HashSet<string>();
         public bool IsIsolatedOrder(string? brokerOrderId, string? clientOrderId) =>
             (!String.IsNullOrWhiteSpace(clientOrderId) && clientOrderId.StartsWith("TFCOH-", StringComparison.OrdinalIgnoreCase)) ||
             (!String.IsNullOrWhiteSpace(brokerOrderId) && orderIds.Contains(brokerOrderId));

@@ -68,7 +68,8 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
                 p.ProfileHash,
                 p.StrategyIdentities,
                 p.MembershipHash,
-                p.RetryableFailure)).ToArray();
+                p.RetryableFailure,
+                p.LeftOut)).ToArray();
             cmd.Parameters.AddWithValue("@profilesMetaJson", JsonSerializer.Serialize(metas, JsonOptions));
             cmd.Parameters.AddWithValue("@sourceDate", snapshot.SourceSessionDate is { } src
                 ? src.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
@@ -254,7 +255,8 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
             m.ProfileHash,
             m.StrategyIdentities,
             m.MembershipHash,
-            m.RetryableFailure)).ToArray();
+            m.RetryableFailure,
+            m.LeftOut)).ToArray();
 
         var snapshot = new SealedAfterCloseScreen(
             runId, targetDate, capturedAt, status, failureReason,
@@ -397,5 +399,6 @@ public sealed class SqliteAfterCloseScreenStore : IAfterCloseScreenStore, IDispo
         string? ProfileHash = null,
         IReadOnlyList<StrategyArtifactIdentity>? StrategyIdentities = null,
         string? MembershipHash = null,
-        bool RetryableFailure = false);
+        bool RetryableFailure = false,
+        string? LeftOut = null);
 }

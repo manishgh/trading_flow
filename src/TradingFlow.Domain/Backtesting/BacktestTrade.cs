@@ -42,6 +42,10 @@ public sealed record BacktestCandidateTrade(
     // (computed solely from completed daily bars through the prior session). Omitted when null.
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<DateOnly, decimal>? SteppedStopPricesBySession { get; init; }
+
+    // Set when the entry is a stop order for one day with its own exits. Not saved: the strategy definition and the daily candles give the same table again.
+    [System.Text.Json.Serialization.JsonIgnore]
+    public NextDayStopPlan? NextDayStop { get; init; }
 }
 
 public sealed record BacktestPendingExitDecision(DateTimeOffset KnownAtUtc, string Reason)

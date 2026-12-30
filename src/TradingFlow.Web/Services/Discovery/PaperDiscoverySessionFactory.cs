@@ -94,6 +94,7 @@ public sealed class PaperDiscoverySessionFactory(
                     refresh,
                     ttl,
                     news,
+                    earnings,
                     timeProvider));
             }
 
@@ -395,6 +396,7 @@ internal sealed class NewsDiscoverySource(
     TimeSpan refreshInterval,
     TimeSpan timeToLive,
     INewsFeedRepository news,
+    IEarningsRepository earnings,
     TimeProvider timeProvider)
     : DiscoverySourceBase(
         DiscoverySourceKinds.News,
@@ -407,11 +409,11 @@ internal sealed class NewsDiscoverySource(
     public override async Task<DiscoveryCapture> CaptureAsync(CancellationToken cancellationToken)
     {
         var now = TimeProvider.GetUtcNow().ToUniversalTime();
-        var recent = await news.GetIngestedSinceForTickersAsync(
+        var recent = await WithoutOtherFilingsAsync(await news.GetIngestedSinceForTickersAsync(
             now.Subtract(TimeToLive),
             Math.Max(100, allowedTickers.Count * 20),
             allowedTickers,
-            cancellationToken);
+            cancellationToken), now, cancellationToken);
         var observations = recent
             .GroupBy(item => item.Ticker, StringComparer.OrdinalIgnoreCase)
             .Select(group =>
@@ -435,6 +437,17 @@ internal sealed class NewsDiscoverySource(
             recent.Count > 0 ? recent.Max(item => item.Timestamp) : null,
             recent.Count > 0 ? $"news:{recent.MaxBy(item => item.IngestedAt)!.Id}" : "news:empty");
     }
+
+    // The news service stores the filings of all companies. As before, only those of stocks about to report count as news here.
+    private async Task<IReadOnlyList<PersistedNewsItem>> WithoutOtherFilingsAsync(IReadOnlyList<PersistedNewsItem> recent, DateTimeOffset now, CancellationToken cancellationToken)
+    {
+        if (!recent.Any(IsFiling)) return recent;
+        var reporting = await NewsFeedService.ListReportingStocksAsync(earnings, now, cancellationToken);
+        return recent.Where(item => !IsFiling(item) || reporting.Contains(item.Ticker, StringComparer.OrdinalIgnoreCase)).ToArray();
+    }
+
+    // Whether this is a filing from the SEC's list.
+    private static bool IsFiling(PersistedNewsItem item) => item.Provider == "sec_edgar";
 }
 
 internal sealed class EarningsDiscoverySource(

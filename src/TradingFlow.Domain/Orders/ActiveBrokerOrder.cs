@@ -28,4 +28,8 @@ public sealed record ActiveBrokerOrder(
     string? ParentOrderId = null,
     System.Collections.Generic.IReadOnlyList<string>? NestedLegOrderIds = null,
     string? GroupId = null,
-    string? GroupRole = null);
+    string? GroupRole = null)
+{
+    /// <summary>The attached stop and target orders with their fills; only an exact order lookup fills this in.</summary>
+    public System.Collections.Generic.IReadOnlyList<ActiveBrokerOrder> Legs { get; init; } = [];
+}

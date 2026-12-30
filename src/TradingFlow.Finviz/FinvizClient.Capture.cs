@@ -327,6 +327,7 @@ public sealed partial class FinvizClient
             var relativeVolume = FindHeaderIndexStrict(normalized, "relvolume", "relativevolume", "relvol", "rvol");
             var company = Array.IndexOf(normalized, "company");
             var sector = Array.IndexOf(normalized, "sector");
+            var industry = Array.IndexOf(normalized, "industry");
             var marketCap = Array.IndexOf(normalized, "marketcap");
             var symbols = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             while (parser.ReadFields() is { } fields)
@@ -335,7 +336,7 @@ public sealed partial class FinvizClient
                     return PartialCsv(observation, headers, rows, "Finviz CSV contained an incomplete, invalid or duplicate ticker row.");
                 membershipRows?.Add(new(fields[ticker].Trim().ToUpperInvariant(),
                     relativeVolume >= 0 ? ParseNullableDecimal(fields[relativeVolume]) : null,
-                    ExportText(fields, company), ExportText(fields, sector), ParseMarketCapMillions(ExportText(fields, marketCap))));
+                    ExportText(fields, company), ExportText(fields, sector), ParseMarketCapMillions(ExportText(fields, marketCap)), ExportText(fields, industry)));
                 rows++;
             }
 

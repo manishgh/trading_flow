@@ -1,0 +1,51 @@
+@page
+@using System.Globalization
+@model TradingFlow.Web.Pages.SignalRecordModel
+@{
+    ViewData["Title"] = "Signal record";
+    var text = CultureInfo.InvariantCulture;
+    string Price(decimal? value) => value?.ToString("0.00", text) ?? "—";
+    // The buyer's detail repeats its reason with numbers; then the detail alone is enough.
+    string Words(TradingFlow.Domain.Signals.StrategyDayNote note) => (note.Detail is null ? note.Reason : note.Detail.StartsWith(note.Reason, StringComparison.Ordinal) ? note.Detail : note.Reason + ": " + note.Detail).Replace('_', ' ');
+}
+<div class="page-head"><div><span class="eyebrow">Research</span><h1>Signal record</h1>
+<p>Every signal of the evening lists, saved before the next open and never changed. Changes are measured from the next open, in the direction of the signal, without costs and without the strategy's own exit rules. A backtest takes its target from the price it really buys at, so its target can differ a little. Opening-range signals of QQQ and TQQQ are saved during the five minutes after their candle; "Next open" is then the next candle's open, and "Reached first" is how the strategy's own stop, target or the end of the day would have closed the trade. The calm breakout and the parabolic short are entered by a stop order on the next day: "Next open" then shows the price of the fill, or that the day did not reach the entry; their target is the first one of the signal's evening. Each strategy version and month stands alone. No order reads this record.</p></div></div>
+@if (Model.Months.Count == 0) { <p class="empty-state">No signal and no check has been recorded yet. The first check runs after midnight in New York (06:00 in Berlin) once an evening list was saved.</p> }
+@foreach (var month in Model.Months)
+{
+    <section class="panel" style="padding: 16px; margin-bottom: 14px;" data-signal-month="@month.Strategy">
+        <h2>@month.Strategy · @month.Month.ToString("MMMM yyyy", text)</h2>
+        <p class="muted">@month.Signals.Count signals@(month.DaysChecked > 0 ? $" · {month.DaysChecked} days checked" : "")</p>
+        @if (month.Signals.Count > 0)
+        {
+            <div class="table-scroll">
+                <table class="grid-table">
+                    <caption class="visually-hidden">Signals of @month.Strategy</caption>
+                    <thead><tr><th scope="col">Day</th><th scope="col">Stock</th><th scope="col">Side</th><th scope="col" class="num">Entry</th><th scope="col" class="num">Stop</th><th scope="col" class="num">Target</th>
+                        <th scope="col" class="num">Next open</th><th scope="col" class="num">1 day</th><th scope="col" class="num">5 days</th><th scope="col" class="num">21 days</th><th scope="col">Reached first</th><th scope="col">Predictor rank</th><th scope="col">List</th></tr></thead>
+                    <tbody>
+                        @foreach (var row in month.Signals)
+                        {
+                            <tr title="Saved @TradingFlow.Web.Services.UiDisplayFormatter.FormatAuditInstant(row.Signal.SavedAtUtc), price then @Price(row.Signal.PriceWhenSaved)">
+                                <td>@row.Signal.Day.ToString("d MMM", text)@(row.SignalTime is { } time ? " " + time : "")</td><td>@row.Signal.Symbol</td><td>@row.Signal.Direction</td><td class="num">@Price(row.Signal.Entry)</td><td class="num">@Price(row.Signal.Stop)</td><td class="num">@Price(row.Signal.Target)</td>
+                                <td class="num">@Price(row.Outcomes.GetValueOrDefault("open")?.Price)@if (row.Outcomes.GetValueOrDefault("open")?.Note is { } gap) { <br /><span class="muted">@gap</span> }</td><td class="num">@row.Change("day1")</td><td class="num">@row.Change("day5")</td><td class="num">@row.Change("day21")</td>
+                                <td>@(row.Outcomes.GetValueOrDefault("first")?.Note ?? "—")@(row.SignalTime is not null && row.Outcomes.ContainsKey("first") ? $" ({row.Change("first")})" : "")</td><td>@(row.Signal.PredictorRank is { } rank ? $"{row.Signal.PredictorList} #{rank}" : "—")</td><td>@row.Signal.ListName</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+        @if (month.Notes.Count > 0)
+        {
+            <details><summary>Left out: @month.Notes.Count</summary>
+                <ul>
+                    @foreach (var note in month.Notes)
+                    {
+                        <li>@note.Day.ToString("d MMM", text) · @(note.Symbol.Length > 0 ? note.Symbol : "whole list") · @Words(note)</li>
+                    }
+                </ul>
+            </details>
+        }
+    </section>
+}

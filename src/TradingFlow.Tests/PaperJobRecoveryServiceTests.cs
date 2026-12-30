@@ -84,7 +84,7 @@ public sealed class PaperJobRecoveryServiceTests
                 It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AccountReconciliationResult(
                 reconciliationId,
-                requiresAcknowledgement ? "acknowledgement_required" : "clean",
+                requiresAcknowledgement ? "reconcile_mismatch" : "clean",
                 [],
                 requiresAcknowledgement,
                 failedRepairs)
@@ -121,7 +121,7 @@ public sealed class PaperJobRecoveryServiceTests
 
         var blockingId = requiresAcknowledgement ? outstandingId : reconciliationId;
         Assert.Contains(blockingId.ToString("N"), error.Message, StringComparison.Ordinal);
-        Assert.Equal(requiresAcknowledgement, error.Message.Contains("requires operator acknowledgement", StringComparison.Ordinal));
+        Assert.Equal(requiresAcknowledgement, error.Message.Contains("is still open", StringComparison.Ordinal));
         Assert.Equal(failedRepairs != 0, error.Message.Contains("could not restore protection", StringComparison.Ordinal));
     }
 }

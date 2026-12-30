@@ -30,6 +30,8 @@ async function fixture(page, status = workspace()) {
  paused=false;
  await page.route('**/api/desk/sources',r=>r.fulfill({json:sources}));
  await page.route(workspaceRoute, r=>r.fulfill({json:status}));
+ await page.route('**/api/stock-predictions?**',r=>r.fulfill({json:{problem:null,stocks:[]}}));
+ await page.route('**/api/bad-news?**',r=>r.fulfill({json:{stocks:[]}}));
  await page.addInitScript(url=>{
   const Native=window.EventSource;
   window.EventSource=class extends Native{
@@ -38,22 +40,15 @@ async function fixture(page, status = workspace()) {
  },fixtureUrl);
 }
 
-// Keep evidence and the two review actions present with overflow confined to the table on narrow screens.
+// Every row keeps its six cells and both order buttons, and the page never scrolls sideways.
 async function assertColumns(page) {
  const table = page.locator('.watch-table');
- await expect(table.locator('th')).toHaveText(['Stock','Mid price · age','Trade','Strategy','Position','News','Daily technicals','RVOL','Volume','Next action']);
+ await expect(table.locator('th')).toHaveText(['Stock',/^Price · /,'Indicators (day)','Strategy','Volume · ATR','Trade']);
  for (const row of await table.locator('tbody tr').all()) {
-  await expect(row.locator('td')).toHaveCount(10);
-  await expect(row.locator('[data-order-side]')).toHaveCount(2);
-  await expect(row.locator('.watch-row-action')).toHaveCount(1);
+  await expect(row.locator('td')).toHaveCount(6);
+  await expect(row.locator('[data-row-side]')).toHaveCount(2);
  }
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
-}
-
-// Open supplemental facts only when a test needs to inspect them.
-async function showEvidence(page) {
- const evidence=page.locator('#watch-evidence');
- if(await evidence.getAttribute('open')===null)await evidence.locator('summary').click();
 }
 
 // Give the embedded and full chart the same completed fixture candles without opening a market-data connection.
@@ -64,7 +59,7 @@ async function deskChartFixture(page) {
    for(const record of message.toString().split('\x1e').filter(Boolean)){
     const frame=JSON.parse(record);
     if(frame.protocol==='json')socket.send('{}\x1e');
-    if(frame.type!==4||frame.target!=='Watch')continue;
+    if(frame.type!==4||!['Watch','WatchWithOptions'].includes(frame.target))continue;
     const key={...frame.arguments[0],context:frame.arguments[0].context==='auto'?'intraday':frame.arguments[0].context};
     const started=Date.parse('2026-11-13T14:30:00Z'), interval=5*60_000;
     const bars=Array.from({length:24},(_,index)=>{
@@ -74,9 +69,12 @@ async function deskChartFixture(page) {
       low:Math.min(open,close)-.65,close,volume:24000+index*500,completionState:'completed',sourceKind:'fixture',availableAtUtc:endUtc};
     });
     const snapshot={contractVersion:2,seriesKey:key,asOfUtc:bars.at(-1).endUtc,status:'history_only',
+     // The chart accepts only an answer that names every study it asked for.
+     indicators:(key.indicators?key.indicators.split(','):[]).map(id=>({id,sourceInterval:'1d',sessionView:key.sessionView,adjustmentPolicy:'all',formulaVersion:'fixture-v1',
+      parameters:'Fixture',status:'unavailable',reason:'Fixture',columns:['value'],samples:[],segmentStarts:[],segmentAnchorsUtc:[],availabilityRuns:[]})),
      evidence:{provider:'alpaca',feed:'sip',adjustmentPolicy:'all',coverage:'complete',lastCompletedUtc:bars.at(-1).endUtc,
       basisBreaks:[],notes:[]},
-     bars,zones:[],levels:[],markers:[],indicators:[],epoch:'desk-fixture',sequence:1};
+     bars,zones:[],levels:[],markers:[],epoch:'desk-fixture',sequence:1};
     const parts=JSON.stringify(snapshot).match(/[\s\S]{1,7000}/g);
     for(const [part,payload] of parts.entries())socket.send(JSON.stringify({type:2,invocationId:frame.invocationId,
      item:{kind:'snapshot',key,epoch:snapshot.epoch,sequence:1,part,parts:parts.length,payload}})+'\x1e');
@@ -92,15 +90,11 @@ test('desktop Desk keeps row evidence, news and useful chart space together at 1
  await signIn(page);
  await page.goto('/Desk');
  await page.getByRole('button',{name:'AAPL',exact:true}).click();
+ await page.locator('[data-quick-interval="5m"]').click();
  await expect(page.locator('[data-chart-candle-time]')).toContainText('NY');
- await expect(page.locator('#watch-evidence')).not.toHaveAttribute('open','');
  const table=await page.locator('.watch-stocks').boundingBox();
  const news=await page.locator('.watch-news').boundingBox();
  const plot=await page.locator('[data-chart-plot]').boundingBox();
- const symbol=await page.locator('#watch-symbol').boundingBox();
- const summary=await page.locator('#watch-chart-summary').boundingBox();
- expect(summary.x).toBeGreaterThanOrEqual(symbol.x+symbol.width);
- await expect(page.locator('#watch-chart-summary [data-chart-status]')).toBeVisible();
  await expect(page.locator('[data-chart-status]')).toHaveCount(1);
  expect(news.x).toBeGreaterThanOrEqual(table.x+table.width);
  expect(plot.y).toBeGreaterThan(table.y);
@@ -109,7 +103,7 @@ test('desktop Desk keeps row evidence, news and useful chart space together at 1
  expect(plot.y+Math.min(plot.height,180)).toBeLessThan(900);
 });
 
-test('phone Desk confines its wide evidence table to a local scroll area at 390x830',async({page},testInfo)=>{
+test('phone Desk stacks each stock row and never scrolls sideways at 390x830',async({page},testInfo)=>{
  await page.setViewportSize({width:390,height:830});
  await fixture(page);
  await deskChartFixture(page);
@@ -118,13 +112,16 @@ test('phone Desk confines its wide evidence table to a local scroll area at 390x
  const row=page.locator('#watch-rows tr[data-symbol=AAPL]');
  await expect(row.getByRole('button',{name:'Buy AAPL'})).toBeEnabled();
  await expect(row.getByRole('button',{name:'Sell AAPL'})).toBeEnabled();
+ // A finger needs 44 pixels.
+ for(const button of [row.getByRole('button',{name:'Buy AAPL'}),row.getByRole('button',{name:'Sell AAPL'}),page.locator('#watch-buy'),page.locator('#watch-sell')])
+  expect((await button.boundingBox()).height).toBeGreaterThanOrEqual(44);
  const table=page.locator('.watch-table-scroll');
- await expect.poll(()=>table.evaluate(node=>node.scrollWidth>node.clientWidth)).toBe(true);
+ expect(await table.evaluate(node=>node.scrollWidth<=node.clientWidth+1)).toBe(true);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
  await table.scrollIntoViewIfNeeded();
  await page.getByRole('button',{name:'AAPL',exact:true}).click();
- await page.locator('#watch-chart-summary').scrollIntoViewIfNeeded();
- await expect(page.locator('#watch-chart-summary [data-chart-status]')).toBeVisible();
+ await page.locator('[data-chart-plot]').scrollIntoViewIfNeeded();
+ await expect(page.locator('[data-chart-plot] canvas').first()).toBeVisible();
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBe(true);
  await page.screenshot({path:process.env.TRADINGFLOW_DESK_REVIEW_MOBILE||testInfo.outputPath('desk-390.png'),
   animations:'disabled'});
@@ -164,16 +161,20 @@ test('chart Back and primary Desk navigation restore the selected view without r
  await expect(page.locator('#watch-rows tr')).toHaveCount(1);
  await page.locator('#watch-strategy').selectOption('0');
  await expect(page.locator('#watch-strategy-status')).toContainText('Fixture complete');
+ // A new order starts at the first page, so the page is chosen last.
+ await page.locator('#watch-sort').selectOption('news');
+ await page.locator('[data-view=held]').click();
  await page.locator('#watch-next').click();
  await expect(page.locator('#watch-page')).toHaveText('Page 2 of 4');
  await expect(page.locator('#watch-strategy-status')).toContainText('Fixture complete');
- await page.locator('#watch-sort').selectOption('news');
- await page.locator('[data-view=held]').click();
  await page.getByRole('button',{name:'Buy AAPL'}).click();
  await expect(page.frameLocator('#OrderPopupFrame').locator('main')).toHaveText('Fixture order review');
  await page.locator('#OrderPopupClose').click();
  await expect(page.locator('#watch-symbol')).toHaveText('AAPL');
+ await page.getByRole('button',{name:'AAPL',exact:true}).click();
+ await page.getByRole('tab',{name:'Why & News'}).click();
  await page.locator('#watch-news-all').click();
+ await page.getByRole('tab',{name:'Chart'}).click();
  const writesBeforeReturn=mutations.slice();
  await page.getByRole('link',{name:'Open full chart for AAPL'}).click();
  await expect(page).toHaveURL(/\/Chart\?/);
@@ -185,7 +186,7 @@ test('chart Back and primary Desk navigation restore the selected view without r
  await expect(page.locator('[data-view=held]')).toHaveAttribute('aria-pressed','true');
  await expect(page.locator('#watch-page')).toHaveText('Page 2 of 4');
  await expect(page.locator('#watch-news-title')).toHaveText('News for this view');
- await expect(page.locator('#watch-strategy-status')).toContainText('Refresh strategy checks');
+ await expect(page.locator('#watch-strategy-status')).toContainText('Refresh to collect current checks');
  await expect(page.locator('#OrderPopup')).toBeHidden();
  expect(mutations).toEqual(writesBeforeReturn);
 
@@ -201,7 +202,7 @@ test('chart Back and primary Desk navigation restore the selected view without r
  await expect(page.locator('#watch-strategy')).toHaveValue('');
 
  await page.addInitScript(()=>{
-  if(location.search.includes('other-review'))sessionStorage.setItem('tradingflow.desk.return.v1',
+  if(location.search.includes('other-review'))sessionStorage.setItem('tradingflow.desk.return',
    JSON.stringify({url:'/Desk',operator:'different-operator',environment:'paper',source:'saved:one',search:'OTHER',
     preparationKey:'other-review',strategyId:'fixture.current',semanticVersion:'1.0.0',contentSha256:'c'.repeat(64)}));
  });
@@ -226,69 +227,56 @@ test('chart Back and primary Desk navigation restore the selected view without r
 for(const width of [412,680,1000,1024,1200,1265,1280,1600,2560])test('stock desk is readable and focused at '+width,async({page},testInfo)=>{
  await page.setViewportSize({width,height:1000});await fixture(page);await signIn(page);await page.goto('/');await expect(page).toHaveURL(/Desk/);
  await expect(page.locator('#watch-rows tr')).toHaveCount(3);await expect(page.getByRole('heading',{level:1})).toHaveText('Desk');
- await expect(page.getByRole('navigation',{name:'Primary navigation'}).getByRole('link')).toHaveText(['Desk','Preparation','Trading','Strategies','Earnings','News','Stock groups']);
+ await expect(page.getByRole('navigation',{name:'Primary navigation'}).getByRole('link')).toHaveText(['Desk','Trading','Research','Catalysts','System']);
  await assertColumns(page);
  const firstRow=page.locator('#watch-rows tr[data-symbol=AAPL]');
  await expect(firstRow.locator('.watch-row-price')).toContainText('$200.00');
- await expect(firstRow.getByRole('button',{name:'Buy AAPL'})).toContainText('$200.05');
- await expect(firstRow.getByRole('button',{name:'Sell AAPL'})).toContainText('$199.95');
- await expect(firstRow.locator('.watch-news-summary')).toContainText('2 positive');
- await expect(firstRow.locator('.watch-news-summary')).toContainText('2 negative');
- await expect(firstRow.locator('[data-technical=sma10]')).toHaveText('$197.25');
- await expect(firstRow.locator('.watch-rvol')).toContainText('1.3×');
- const exit=firstRow.getByRole('button',{name:'Review exit AAPL'});
- await expect(exit).toBeVisible();expect((await exit.boundingBox()).height).toBeGreaterThanOrEqual(44);
- await expect(page.locator('#watch-rows tr[data-symbol=MSFT]')).toContainText('Delayed 1h');
- await expect(page.locator('.watch-detail')).toBeHidden();
+ await expect(firstRow.locator('.watch-day-change')).toHaveText('▲ +1.01%');
+ await expect(firstRow.getByRole('button',{name:'Buy AAPL at ask $200.05'})).toContainText('200.05');
+ await expect(firstRow.getByRole('button',{name:'Sell AAPL at bid $199.95'})).toContainText('199.95');
+ await expect(firstRow.locator('.watch-trend-chip')).toHaveText(['E21—','S50▲','S200▲']);
+ await expect(firstRow.locator('.watch-rvol small')).toHaveText('$4.20');
+ await expect(firstRow.locator('.watch-rvol')).toHaveAttribute('title',/RVOL of the last completed day 1\.3×/);
+ // A quote older than two minutes loses its colour, and its tooltip names the age.
+ await expect(page.locator('#watch-rows tr[data-symbol=MSFT] .watch-row-price')).toHaveClass(/watch-stale/);
+ await expect(page.locator('#watch-rows tr[data-symbol=MSFT] [data-row-side=buy]')).toHaveAttribute('title',/Delayed · 1h ago/);
+ await expect(firstRow.locator('.watch-row-price')).not.toHaveClass(/watch-stale/);
 
- await page.locator('#watch-rows tr[data-symbol=NVDA] td').nth(3).click();
+ await page.locator('#watch-rows tr[data-symbol=NVDA] td').nth(1).click();
  await expect(page.locator('#watch-symbol')).toHaveText('NVDA');
  await expect(page.locator('#watch-symbol')).toBeFocused();
- expect(await page.locator('#watch-source optgroup').evaluateAll(xs=>xs.map(x=>x.label))).toEqual(['My stock groups','Finviz lists']);
+ expect(await page.locator('#watch-source optgroup').evaluateAll(xs=>xs.map(x=>x.label))).toEqual(['Overview','My stock groups','Finviz lists']);
  const selected=firstRow.getByRole('button',{name:'AAPL',exact:true});
  await selected.focus();await selected.press('Enter');
  await expect(page.locator('#watch-symbol')).toHaveText('AAPL');
  await expect(page.locator('#watch-symbol')).toBeFocused();
  await expect(selected).toHaveAttribute('aria-pressed','true');
- const prepared=await page.locator('[data-preparation-summary]').boundingBox();
  const stocks=await page.locator('.watch-stocks').boundingBox();
  const detail=await page.locator('.watch-detail').boundingBox();
- const news=await page.locator('.watch-news').boundingBox();
- expect(prepared.y+prepared.height).toBeLessThan(stocks.y);
- expect(detail.y).toBeGreaterThanOrEqual(stocks.y+stocks.height);
- if(width<=1150)expect(news.y).toBeGreaterThanOrEqual(detail.y+detail.height);
- else{
-  expect(news.x).toBeGreaterThanOrEqual(stocks.x+stocks.width);
-  expect(news.y).toBeLessThan(stocks.y+stocks.height);
- }
- await expect(page.locator('#watch-prev-close')).toHaveText('Prev close $198.00 · +1.01%');
+ if(width<720)expect(detail.y).toBeGreaterThanOrEqual(stocks.y+stocks.height-1);
+ else expect(detail.x).toBeGreaterThanOrEqual(stocks.x+stocks.width-1);
+ // Between phones and wide screens the news and the holding share the place of the chart.
+ if(width>=720&&width<1440)await page.getByRole('tab',{name:'Why & News'}).click();
+ await expect(page.locator('#watch-news-title')).toBeVisible();
+ await expect(page.locator('#watch-news-title')).toHaveText('AAPL news');
  await expect(page.locator('#watch-quantity')).toHaveText('10');
  await expect(page.locator('#watch-pl')).toContainText('200.00');
- await expect(page.locator('#watch-sma10')).toHaveText('$197.25');
- await expect(page.locator('#watch-sma20')).toHaveText('$195.50');
- await expect(page.locator('#watch-tech-time')).toContainText(/Completed 1d bar.*2026-09-25T20:00:00.000Z.*sip/);
- await expect(page.locator('#watch-rvol')).toHaveText('1.3');
- await expect(page.locator('#watch-sip-volume')).toContainText('1,250,000 SIP shares');
+ await expect(page.locator('#watch-prev-close')).toHaveText('▲ +1.01%');
+ await expect(page.locator('#watch-prev-close')).toHaveAttribute('title',/\$198\.00/);
  await expect(page.locator('#watch-strategy-block')).toBeHidden();
- await expect(page.locator('#watch-strategy-checks')).toBeEmpty();
- await expect(page.locator('#watch-buy')).toBeEnabled();
- await expect(page.locator('#watch-order-help')).toContainText('Start a paper strategy run');
- await expect(page.locator('#watch-sell')).toBeVisible();
- await expect(page.locator('#watch-news-title')).toHaveText('AAPL news');
+ await expect(page.locator('#watch-buy')).toHaveAttribute('title',/Start a paper strategy run/);
  expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1)).toBeTruthy();
  await page.evaluate(()=>window.scrollTo(0,0));
  await page.screenshot({path:testInfo.outputPath('stock-desk-'+width+'.png'),fullPage:true});
 });
 
 
-test('source switch discards old rows and screener-only stocks require following',async({page})=>{
+test('source switch discards old rows and a stock of no own group explains the limit',async({page})=>{
  await fixture(page);await signIn(page);await page.goto('/Desk');await expect(page.locator('#watch-rows tr')).toHaveCount(3);
  await page.locator('#watch-source').selectOption('saved:one');await expect(page.locator('#watch-rows tr')).toHaveCount(1);await expect(page.locator('#watch-rows')).not.toContainText('AAPL');
  await page.locator('#watch-rows .watch-symbol-button').click();
- await expect(page.locator('#watch-buy')).toBeEnabled();
+ await expect(page.locator('#watch-buy')).toHaveAttribute('title',/Follow this stock in a stock group before buying/);
  await expect(page.locator('#watch-sell')).toBeEnabled();
- await showEvidence(page);
- await expect(page.locator('#watch-follow')).toBeVisible();
  await page.locator('#watch-search').fill('does-not-exist');await expect(page.locator('#watch-empty')).toContainText('No matching stocks');
  await page.locator('#watch-search').clear();await expect(page.locator('#watch-rows tr')).toHaveCount(1);
 });
@@ -336,24 +324,11 @@ test('saved Finviz list shows its save time, price readiness and Finviz link',as
  await page.screenshot({path:'../../.tmp/ui-desk-list-status.png'});
 });
 test('real source API accepts sanitized Elite filters and rejects missing CSRF',async({page})=>{
- await signIn(page);await page.goto('/Desk');await expect(page.locator('#watch-source')).toContainText('All followed stocks');await expect(page.locator('#watch-connection')).toContainText(/current quotes|no stocks in this view/);
+ await signIn(page);await page.goto('/Desk');await expect(page.locator('#watch-source')).toContainText('Show all lists…');await expect(page.locator('#watch-connection')).toContainText(/current quotes|no stocks in this view/);
  const result=await page.evaluate(async()=>{const csrf=await fetch('/api/auth/csrf').then(r=>r.json());const name='UI saved '+crypto.randomUUID();const payload={name,url:'https://elite.finviz.com/screener.ashx?f=ta_sma50_pa&auth=not-a-real-secret'};const rejected=await fetch('/api/desk/screens',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const saved=await fetch('/api/desk/screens',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-TOKEN':csrf.requestToken},body:JSON.stringify(payload)});const entry=await saved.json();const sources=await fetch('/api/desk/sources').then(r=>r.json());return {rejected:rejected.status,saved:saved.status,screen:sources.find(x=>x.key===entry.key)};});
  expect(result.rejected).toBe(400);expect(result.saved).toBe(200);expect(result.screen.query).toBe('ta_sma50_pa');expect(result.screen.group).toBe('Saved screens');
 });
-// A signed-in reader follows the direct card link to the same empty-workflow setup controls.
-test('Desk links directly to Preparation and preserves keyboard setup focus', async({page})=>{
- await fixture(page, workspace({preparation:{eveningState:'Evening collection',morningState:'Morning collection'}}));
- await page.route('**/api/v1/preparation',route=>route.fulfill({json:[]}));
- await signIn(page);await page.goto('/Desk');
- const action=page.getByRole('link',{name:'Set up preparation'});
- await expect(action).toHaveAttribute('href',/\/Preparation$/);
- await expect(page.locator('#prep-setup-new')).toHaveCount(0);
- await action.focus();await action.press('Enter');
- await expect(page).toHaveURL(/\/Preparation$/);
- await expect(page.locator('#prep-setup-new')).toBeEnabled();
- await page.locator('#prep-setup-new').click();
- await expect(page.locator('#prep-name')).toBeFocused();
-});
+
 
 // Assert the shared status read gates entry and exit independently while preserving holdings.
 for (const mode of ['paused','entry stop','unknown']) test('Desk explains order access when runtime is '+mode, async({page})=>{
@@ -376,22 +351,20 @@ for (const mode of ['paused','entry stop','unknown']) test('Desk explains order 
   await expect(strip.locator('[data-workspace-feeds]')).toHaveText('Market feeds active');
  }
  if(mode==='unknown'){
-  await strip.getByText('Source freshness',{exact:true}).click();
+  await strip.getByText('Sources',{exact:true}).click();
   await expect(strip.locator('[data-workspace-checked]')).toContainText('Status read failed');
+  await strip.getByText('Sources',{exact:true}).click();
  }
  await page.getByRole('button',{name:'AAPL',exact:true}).click();
  await expect(page.locator('#watch-buy')).toBeEnabled();
  await expect(page.locator('#watch-order-help')).toContainText(mode==='paused'?pause:mode==='entry stop'?stop:'Trading status is unavailable');
  await expect(page.locator('#watch-quantity')).toHaveText('10');
- await showEvidence(page);
+ await page.getByRole('tab',{name:'Why & News'}).click();
  await expect(page.getByRole('link',{name:'View positions and protection'})).toBeVisible();
- if(mode==='entry stop'){
-  await expect(page.getByRole('button',{name:'Review exit AAPL'})).toBeVisible();
-  await expect(page.locator('#watch-sell')).toBeVisible();
- }else{
-  await expect(page.locator('#watch-sell')).toBeEnabled();
-  await expect(page.getByRole('button',{name:'Inspect AAPL'})).toBeVisible();
- }
+ await page.getByRole('tab',{name:'Chart'}).click();
+ // An entry stop must not look like a limit on selling.
+ if(mode==='entry stop')await expect(page.locator('#watch-sell')).not.toHaveAttribute('title',/risk stop/);
+ else await expect(page.locator('#watch-sell')).toHaveAttribute('title',mode==='paused'?/Trading is paused/:/Trading status is unavailable/);
  expect(ticketRequests).toEqual([]);
  await page.getByRole('button',{name:'Buy AAPL'}).click();
  await expect(page.frameLocator('#OrderPopupFrame').locator('[data-order-review-unavailable]')).toHaveText('Review unavailable');
@@ -404,7 +377,7 @@ for (const mode of ['paused','entry stop','unknown']) test('Desk explains order 
 
 test('disconnect marks account observations stale and retains sell review',async({page})=>{
  await fixture(page);await signIn(page);await page.goto('/Desk');await page.getByRole('button',{name:'AAPL',exact:true}).click();await expect(page.locator('#watch-sell')).toBeVisible();
- paused=true;for(const res of connections)res.end();await expect(page.locator('#watch-quantity')).toHaveText('Stale snapshot');await expect(page.locator('#watch-holding-block')).toHaveAttribute('title',/^Stale/);await expect(page.locator('#watch-sell')).toBeEnabled();await expect(page.locator('#watch-rows tr[data-symbol=AAPL]')).toContainText('Last observed');
+ paused=true;for(const res of connections)res.end();await expect(page.locator('#watch-quantity')).toHaveText('Stale snapshot');await expect(page.locator('#watch-holding-block')).toHaveAttribute('title',/^Stale/);await expect(page.locator('#watch-sell')).toBeEnabled();await expect(page.locator('#watch-rows tr[data-symbol=AAPL] .watch-row-price')).toHaveClass(/watch-stale/);
 });
 test('catalog startup failure offers working retry',async({page})=>{
  await fixture(page);await signIn(page);await page.goto('/Orders');
@@ -436,7 +409,7 @@ test('real follow API preserves notes, rejects nonmembers and refreshes membersh
   return {first:first.status,retry:retry.status,missing:missing.status,current};
  });
  expect(result.first).toBe(200);expect(result.retry).toBe(200);expect(result.missing).toBe(400);expect(result.current.isObserved).toBe(false);expect(result.current.items).toHaveLength(1);expect(result.current.items[0].notes).toBe('Preserve operator note');
- await page.reload();await page.locator('#watch-search').fill('AAPL');await expect(page.locator('#watch-rows')).toContainText('AAPL');
+ await page.goto('/Desk?source=all&search=AAPL');await expect(page.locator('#watch-rows')).toContainText('AAPL');
 });
 
 // "Add stock" sends any typed symbol with the chosen own group and shows the server's added or refused message.
@@ -505,7 +478,9 @@ test('desk live quotes use the one-use capability socket and keep provider state
    {symbol:'MSFT',state:'acknowledged',bidPrice:210,askPrice:210.2,midPrice:210.1,bidSize:1,askSize:1,timestamp:now,receivedAtUtc:now,feed:'sip'},
    {symbol:'NVDA',state:'pending'},{symbol:'AAPL',state:'unacknowledged'}]});});
   const msft=page.locator('#watch-rows tr',{hasText:'MSFT'}).locator('.watch-row-price');
-  await expect(msft).toContainText('$210.10');await expect(msft.locator('small')).toContainText('Live');
+  await expect(msft).toContainText('$210.10');
+  const buy=page.locator('#watch-rows tr[data-symbol=MSFT] [data-row-side=buy]');
+  await expect(buy).toHaveAttribute('title',/Live · /);
   await expect(page.locator('#watch-connection')).toContainText('live-quote socket · Alpaca confirmed 1/3 · 1 awaiting Alpaca confirmation · 1 not confirmed by Alpaca');
   expect(await msft.getAttribute('title')).toContain('Bid/ask midpoint, not last trade');
   // The fixture's next snapshot carries an hour-old MSFT quote; the newer streamed quote stays.
@@ -513,7 +488,7 @@ test('desk live quotes use the one-use capability socket and keep provider state
   await expect(msft).toContainText('$210.10');
   await page.evaluate(()=>{const socket=window.__quoteConnections[0];socket.observer.next({kind:'ended',view:'view-1',revision:1,sequence:2,upstream:'connected',quotes:[],removed:[],reason:'The five-minute live-quote socket lifetime ended'});socket.observer.complete();});
   await expect(page.locator('#watch-connection')).toContainText('snapshot quotes only · The five-minute live-quote socket lifetime ended');
-  await expect(msft.locator('small')).toContainText('Stream stopped');
+  await expect(buy).toHaveAttribute('title',/Stream stopped/);
  }finally{quoteView=null;}
 });
 
@@ -540,7 +515,8 @@ test('news stays beside a scrolling stock list and unavailable quotes stay expli
  await page.setViewportSize({width:1600,height:1000});await page.goto('/Desk');
  await expect(page.locator('#watch-rows tr')).toHaveCount(32);
  await expect(page.locator('#watch-connection')).toContainText('0/32 current quotes · 32 unavailable');
- await expect(page.locator('.watch-row-price').first()).toContainText('No quote');
+ await expect(page.locator('.watch-row-price strong').first()).toHaveText('—');
+ await expect(page.locator('[data-row-side=buy]').first()).toHaveAttribute('title',/No quote/);
  const news=await page.locator('.watch-news').boundingBox(), stocks=await page.locator('.watch-stocks').boundingBox();
  expect(news.x).toBeGreaterThanOrEqual(stocks.x+stocks.width);
  expect(news.y).toBeLessThan(stocks.y+stocks.height);
@@ -557,8 +533,8 @@ test('administrator buy and sell open the shared order popup',async({page})=>{
  const aapl=page.locator('#watch-rows tr[data-symbol=AAPL]');
  const stock=aapl.getByRole('button',{name:'AAPL',exact:true});
  await stock.click();
- const buy=page.getByRole('link',{name:'Override buy $200.05'});
- await expect(buy).toBeVisible();await buy.click();
+ const buy=page.locator('#watch-buy');
+ await expect(buy).toHaveAttribute('title',/Override buy · Ask \$200\.05/);await buy.click();
  await expect(page).toHaveURL(/\/Desk/);await expect(page.locator('#OrderPopup')).toBeVisible();
  await expect(page.locator('#OrderPopupTitle')).toHaveText('Buy AAPL');
  const frame=page.locator('#OrderPopupFrame');
@@ -569,7 +545,7 @@ test('administrator buy and sell open the shared order popup',async({page})=>{
  // The held position can be sold from the same popup; selling uses the bid.
  await page.locator('#OrderPopupClose').click();
  await expect(buy).toBeFocused();
- const exit=aapl.getByRole('button',{name:'Review exit AAPL'});
+ const exit=aapl.getByRole('button',{name:'Sell AAPL'});
  await exit.click();
  await expect(page.locator('#OrderPopupTitle')).toHaveText('Sell AAPL');await expect(frame).toHaveAttribute('src',/side=sell/);
  await expect(ticket.locator('[name=limit]')).toHaveValue('199.95');
@@ -602,7 +578,7 @@ test('signals view lists passed stocks and a signal buys through its exact candi
  await page.locator('[data-view=signals]').click();await expect(page.locator('#watch-rows tr')).toHaveCount(1);await expect(page.locator('#watch-rows tr')).toHaveAttribute('data-symbol','AAPL');
  await page.locator('[data-view=rejected]').click();await expect(page.locator('#watch-rows tr')).toHaveAttribute('data-symbol','MSFT');
  await page.locator('[data-view=signals]').click();await page.locator('#watch-rows .watch-symbol-button').click();
- await expect(page.locator('#watch-buy')).toHaveText('Buy signal $200.05');
+ await expect(page.locator('#watch-buy')).toHaveAttribute('title',/Buy signal · Ask \$200\.05/);
  await expect(page.locator('#watch-buy')).toHaveAttribute('href',/candidateId=44444444-4444-4444-4444-444444444444/);await expect(page.locator('#watch-buy')).toHaveAttribute('href',/runId=33333333/);
  await page.locator('#watch-buy').click();await expect(page).toHaveURL(/\/Desk/);await expect(page.locator('#OrderPopupFrame')).toHaveAttribute('src',/candidateId=44444444/);
  await page.locator('#OrderPopupClose').click();
@@ -614,7 +590,7 @@ test('signals view lists passed stocks and a signal buys through its exact candi
 
 test('a locked live environment shows the lock and no order controls on the Desk',async({page})=>{
  await signIn(page);await page.goto('/Desk?env=live');
- await expect(page.locator('.environment-lock')).toBeVisible();await expect(page.locator('#watch-rows')).toHaveCount(0);await expect(page.locator('.watch-row-action, #watch-buy')).toHaveCount(0);
+ await expect(page.locator('.environment-lock')).toBeVisible();await expect(page.locator('#watch-rows')).toHaveCount(0);await expect(page.locator('[data-row-side], #watch-buy')).toHaveCount(0);
 });
 
 // Daily indicators are historical completed-bar evidence, independent of live-quote age and market closure.
@@ -633,27 +609,25 @@ test('daily SMA values stay dated and never substitute missing or future observa
  };});
  await page.goto('/Desk');
  const aapl=page.locator('#watch-rows tr[data-symbol=AAPL]');
-await expect(aapl).toContainText('Market closed');
- await aapl.locator('.watch-symbol-button').click();
- await expect(page.locator('#watch-sma10')).toHaveText('$197.25');
- await expect(page.locator('#watch-rvol')).toHaveText('1.3');
- await expect(page.locator('#watch-tech-time')).toContainText('2026-09-25T20:00:00.000Z');
- await page.getByRole('button',{name:'MSFT',exact:true}).click();
- await expect(page.locator('#watch-sma10')).toHaveText('—');
- await expect(page.locator('#watch-sma20')).toHaveText('—');
- await expect(page.locator('#watch-rvol')).toHaveText('—');
- await expect(page.locator('#watch-tech-time')).toContainText('completed daily history unavailable');
- await page.getByRole('button',{name:'NVDA',exact:true}).click();
- await expect(page.locator('#watch-sma10')).toHaveText('—');
- await expect(page.locator('#watch-rvol')).toHaveText('—');
+ await expect(aapl.locator('[data-row-side=buy]')).toHaveAttribute('title',/Market closed/);
+ await expect(aapl.locator('.watch-trend-chip').nth(1)).toHaveText('S50▲');
+ await expect(aapl.locator('.watch-trend-chip').nth(1)).toHaveAttribute('title',/SMA 50 \(day\) \$190\.25.*SMA 10 \$197\.25.*2026-09-25T20:00:00\.000Z/);
+ // A failed read and a value dated in the future both count as unknown.
+ for(const [symbol,reason] of [['MSFT',/completed daily history unavailable/],['NVDA',/Daily indicators unavailable/]]){
+  const stock=page.locator('#watch-rows tr[data-symbol='+symbol+']');
+  await expect(stock.locator('.watch-trend-chip')).toHaveText(['E21—','S50—','S200—']);
+  await expect(stock.locator('.watch-trend-chip').first()).toHaveAttribute('title',reason);
+  await expect(stock.locator('.watch-rvol small')).toHaveText('—');
+  await expect(stock.locator('.watch-rvol')).toHaveAttribute('title',/RVOL of the last completed day —/);
+ }
 });
 
-// Inspect opens the selected stock and moves focus without requesting an order ticket.
-test('an unavailable row action opens stock detail and explains the missing signal',async({page})=>{
+// Selecting a stock with the keyboard moves the focus to it and never opens an order ticket.
+test('a stock opens with the keyboard and explains the missing signal',async({page})=>{
  await fixture(page);await signIn(page);
  let ticketRequests=0;page.on('request',request=>{if(new URL(request.url()).pathname==='/OrderTicket')ticketRequests++;});
  await page.goto('/Desk');
- const trigger=page.getByRole('button',{name:'Inspect NVDA'});
+ const trigger=page.getByRole('button',{name:'NVDA',exact:true});
  await trigger.focus();await trigger.press('Enter');
  await expect(page.locator('#watch-symbol')).toBeFocused();
  await expect(page.locator('#watch-symbol')).toHaveText('NVDA');
@@ -665,14 +639,14 @@ test('an unavailable row action opens stock detail and explains the missing sign
 // Inspecting another stock leaves the exact unresolved ticket available through Resume ticket.
 test('stock inspection retains the exact unresolved ticket',async({page})=>{
  await fixture(page);await signInAsAdmin(page);await page.goto('/Desk');
- const trigger=page.getByRole('button',{name:'Review exit AAPL'});
+ const trigger=page.locator('#watch-rows').getByRole('button',{name:'Sell AAPL'});
  await trigger.click();
  await expect(page.frameLocator('#OrderPopupFrame').locator('#OrderWorkflowForm')).toBeVisible();
  const frame=page.locator('#OrderPopupFrame'), original=await frame.getAttribute('src');
  await frame.evaluate(element=>{element.contentWindow.tradingFlowOrderState=()=> 'uncertain';});
  await page.locator('#OrderPopupClose').click();
  await expect(trigger).toBeFocused();
- await page.getByRole('button',{name:'Inspect MSFT'}).click();
+ await page.getByRole('button',{name:'MSFT',exact:true}).click();
  await expect(page.locator('#watch-symbol')).toHaveText('MSFT');
  await expect(page.locator('#watch-sell')).toBeEnabled();
  await expect(frame).toHaveAttribute('src',original);
@@ -694,17 +668,19 @@ test('closed and after-hours quote labels use the actual session names and retai
    listener(new MessageEvent('snapshot',{data:JSON.stringify(value)}));
   }:listener,options);}
  };});
- await page.goto('/Desk');await expect(page.locator('#watch-rows tr[data-symbol=AAPL] .watch-row-price')).toContainText('Market closed');
- await expect(page.locator('#watch-rows tr[data-symbol=AAPL] .watch-row-price')).toHaveAttribute('title',/Market closed.*NY/);
- await expect(page.locator('#watch-rows tr[data-symbol=MSFT] .watch-row-price')).toContainText('No quote');
- await expect(page.locator('#watch-rows tr[data-symbol=NVDA] .watch-row-price')).toContainText('Clock mismatch');
- await page.evaluate(()=>window.fixtureSetSession('Unknown'));await expect(page.locator('#watch-rows tr[data-symbol=AAPL] .watch-row-price')).toContainText('Delayed');
+ await page.goto('/Desk');
+ const label=symbol=>page.locator('#watch-rows tr[data-symbol='+symbol+'] [data-row-side=buy]');
+ await expect(label('AAPL')).toHaveAttribute('title',/Market closed/);
+ await expect(page.locator('#watch-rows tr[data-symbol=AAPL] .watch-row-price')).toHaveAttribute('title',/provider time .*NY/);
+ await expect(label('MSFT')).toHaveAttribute('title',/No quote/);
+ await expect(label('NVDA')).toHaveAttribute('title',/Clock mismatch/);
+ await page.evaluate(()=>window.fixtureSetSession('Unknown'));await expect(label('AAPL')).toHaveAttribute('title',/Delayed/);
  await page.evaluate(()=>window.fixtureSetSession('AfterHours'));await expect(page.locator('#watch-session')).toHaveText('After hours');
 });
 
 // Failed news reads show neither successful zero counts nor a successful empty-history message.
 test('news read failure remains distinct from zero stored stories',async({page})=>{
- await fixture(page);await signIn(page);
+ await page.setViewportSize({width:1600,height:1000});await fixture(page);await signIn(page);
  await page.addInitScript(()=>{const Native=window.EventSource;window.EventSource=class extends Native{
   addEventListener(type,listener,options){return super.addEventListener(type,type==='snapshot'?event=>{
    const value=JSON.parse(event.data);value.news=[];value.newsCoverage='News is unavailable. Retry when the connection recovers.';
@@ -713,8 +689,6 @@ test('news read failure remains distinct from zero stored stories',async({page})
   }:listener,options);}
  };});
  await page.goto('/Desk');await expect(page.locator('#watch-news-list')).toContainText('Stored news could not be read');
- await expect(page.locator('#watch-rows tr[data-symbol=AAPL] .watch-news-summary')).toContainText('News read unavailable');
- await expect(page.locator('#watch-rows tr[data-symbol=AAPL] .watch-news-summary')).not.toContainText('0 positive');
  await page.locator('#watch-rows tr[data-symbol=AAPL] .watch-symbol-button').click();
  await expect(page.locator('#watch-news-list')).toContainText('Stored news could not be read');
  await expect(page.locator('#watch-news-list')).not.toContainText('No matched stories');
@@ -729,7 +703,7 @@ test('retained headlines remain visible after a partial news refresh', async({pa
  await signIn(page);await page.goto('/Desk');
  await expect(page.locator('#watch-news-coverage')).toContainText('Latest feed refresh was partial.');
  await expect(page.locator('#watch-news-list')).toContainText('AAPL company update');
- await page.getByText('Source freshness',{exact:true}).click();
+ await page.getByText('Sources',{exact:true}).click();
  await expect(page.locator('[data-workspace-sources]')).toContainText('Only one source completed.');
 });
 
@@ -749,6 +723,9 @@ for(const width of [1280,1600,2560])test('strategy selection keeps the stock evi
 });
 
 
+// The volume cell of one stock; its tooltip names the shares, their day and the last completed day.
+const volumeOf=(page,symbol)=>page.locator('#watch-rows tr[data-symbol='+symbol+'] .watch-rvol');
+
 // Daily RVOL and current session shares keep zero distinct from missing observations, with no technical-volume fallback.
 test('daily RVOL and session volume distinguish valid zero from unavailable data',async({page})=>{
  await fixture(page);await signIn(page);
@@ -761,13 +738,8 @@ test('daily RVOL and session volume distinguish valid zero from unavailable data
   }:listener,options);}
  };});
  await page.goto('/Desk');
- await page.getByRole('button',{name:'MSFT',exact:true}).click();
- await expect(page.locator('#watch-rvol')).toHaveText('0');
- await expect(page.locator('#watch-sip-volume')).toContainText(/0 SIP shares.*observed/);
- await expect(page.locator('#watch-tech-time')).toContainText(/Completed 1d bar.*sip/);
- await page.getByRole('button',{name:'NVDA',exact:true}).click();
- await expect(page.locator('#watch-rvol')).toHaveText('—');
- await expect(page.locator('#watch-sip-volume')).toHaveText('SIP session volume unavailable.');
+ await expect(volumeOf(page,'MSFT')).toHaveAttribute('title',/^Volume 0 shares on .*completed day 0×.*Completed 1d bar.*sip/);
+ await expect(volumeOf(page,'NVDA')).toHaveAttribute('title',/^Volume today is not known · RVOL of the last completed day —/);
 });
 
 // Invalid or mismatched receipt provenance cannot produce a current-volume number from any other row field.
@@ -785,9 +757,9 @@ test('volume displays reject invalid numbers, future clocks and inconsistent sou
  };});
  await page.goto('/Desk');await expect(page.locator('#watch-rows tr')).toHaveCount(13);
  for(const symbol of ['MISSING','NEGATIVE','TEXT','INFINITE','NULLVALUE','WRONG','FUTUREBAR','FUTURERECEIPT','INVALIDTIME','BADDATE','DATECONFLICT','NON_SIP','NO_FEED']){
-  await page.getByRole('button',{name:symbol,exact:true}).click();
-  await expect(page.locator('#watch-sip-volume')).toHaveText('SIP session volume unavailable.');
-  if(['NEGATIVE','TEXT','INFINITE','WRONG'].includes(symbol))await expect(page.locator('#watch-rvol')).toHaveText('—');
+  await expect(volumeOf(page,symbol)).toHaveAttribute('title',/^Volume today is not known/);
+  await expect(volumeOf(page,symbol).locator('strong')).toHaveText('—');
+  if(['NEGATIVE','TEXT','INFINITE','WRONG'].includes(symbol))await expect(volumeOf(page,symbol)).toHaveAttribute('title',/completed day —/);
  }
 });
 
@@ -800,10 +772,8 @@ test('past-dated session shares retain the exchange date and receipt',async({pag
    listener(new MessageEvent('snapshot',{data:JSON.stringify(value)}));
   }:listener,options);}
  };});
- await page.goto('/Desk');await page.getByRole('button',{name:'AAPL',exact:true}).click();
- await expect(page.locator('#watch-sip-volume')).toContainText('1,250,000 SIP shares · 2026-09-25 NY · observed');
- await expect(page.locator('#watch-sip-volume')).toHaveAttribute('title',/includes regular and extended hours; excludes overnight-feed trades/);
- await expect(page.locator('#watch-rvol')).toHaveText('1.3');
+ await page.goto('/Desk');
+ await expect(volumeOf(page,'AAPL')).toHaveAttribute('title',/^Volume 1,250,000 shares on 2026-09-25.*completed day 1\.3×/);
 });
 
 // Receipt age and disconnection retain shares as observations without implying a live current-day count.
@@ -816,8 +786,8 @@ for(const disconnected of [false,true])test('session shares retain observed prov
    listener(new MessageEvent('snapshot',{data:JSON.stringify(value)}));if(disconnected)this.dispatchEvent(new Event('error'));
   }:listener,options);}
  };},disconnected);
- await page.goto('/Desk');await page.getByRole('button',{name:'AAPL',exact:true}).click();
- await expect(page.locator('#watch-sip-volume')).toContainText(/1,250,000 SIP shares.*NY · observed.*NY/);
+ await page.goto('/Desk');
+ await expect(volumeOf(page,'AAPL')).toHaveAttribute('title',disconnected?/^Volume 1,250,000 shares on .*Disconnected · last observed/:/^Volume 1,250,000 shares on \d{4}-\d{2}-\d{2}/);
 });
 
 // Today follows the New York date at the snapshot time even when UTC has advanced to the next day.
@@ -829,6 +799,6 @@ test('session volume uses the New York calendar date',async({page})=>{
    listener(new MessageEvent('snapshot',{data:JSON.stringify(value)}));
   }:listener,options);}
  };});
- await page.goto('/Desk');await page.getByRole('button',{name:'AAPL',exact:true}).click();
- await expect(page.locator('#watch-sip-volume')).toContainText('2026-11-09 NY · observed');
+ await page.goto('/Desk');
+ await expect(volumeOf(page,'AAPL')).toHaveAttribute('title',/^Volume 1,250,000 shares on 2026-11-09/);
 });

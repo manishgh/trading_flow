@@ -76,7 +76,7 @@ test('evidence selection preserves immutable server facts through the saved-plan
   expect(await page.locator('[data-job-evidence-summary] p').allTextContents()).toEqual(
     await page.locator('[data-evidence-summary] p').allTextContents());
   await page.getByRole('button', { name: 'Preview groups', exact: true }).click();
-  await expect(page.locator('[data-run-workflow-status]')).toContainText('Review the groups, then save the plan before starting.');
+  await expect(page.locator('[data-run-workflow-status]')).toContainText('Preview ready');
   await expect(page.locator('[data-backtest-plan-preview]')).toContainText('Event lookback days: 5');
   await expect(page.locator('[data-backtest-plan-preview]')).toContainText('Fixed buy fee USD: 1 · Fixed sell fee USD: 2');
   await expect(page.locator('[data-backtest-plan-preview]')).toContainText('Parent: original-parent 1.0.0 (' + 'f'.repeat(64) + ')');
@@ -111,7 +111,7 @@ test('unavailable reasons remain visible and price-only plans have no evidence r
   await expect(page.locator('[data-evidence-availability]')).toContainText('Original receipts absent');
   await expect(page.locator('[data-evidence-picker] option').last()).toBeDisabled();
   await page.getByRole('button', { name: 'Preview groups', exact: true }).click();
-  await expect(page.locator('[data-run-workflow-status]')).toContainText('Review the groups, then save the plan before starting.');
+  await expect(page.locator('[data-run-workflow-status]')).toContainText('Preview ready');
   await expect(page.locator('[data-backtest-plan-preview]')).toContainText('Group 1: MSFT');
   expect(await page.evaluate(() => window.fixtureRequests[0].run.decisionContextEvidence)).toBeUndefined();
 });
@@ -121,7 +121,7 @@ test('page departure clears evidence and saved plan controls', async ({ page }) 
   await openFixture(page);
   await page.locator('[data-evidence-picker]').selectOption(reference.id);
   await page.getByRole('button', { name: 'Preview groups', exact: true }).click();
-  await expect(page.locator('[data-run-workflow-status]')).toContainText('Review the groups, then save the plan before starting.');
+  await expect(page.locator('[data-run-workflow-status]')).toContainText('Preview ready');
   await expect(page.getByRole('button', { name: 'Save plan', exact: true })).toBeEnabled();
   await page.getByRole('button', { name: 'Save plan', exact: true }).click();
   await expect(page.locator('[data-start-backtest-plan]')).toBeEnabled();

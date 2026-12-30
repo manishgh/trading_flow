@@ -139,15 +139,27 @@
 .watch-macro-posture{border-left:3px solid var(--watch-line);padding:8px 14px;margin-bottom:12px!important;font-size:12px;line-height:1.5;color:var(--watch-muted)}
 .watch-macro-posture[data-tone="good"]{border-left-color:var(--color-gain,#24785a)}
 .watch-macro-posture[data-tone="bad"]{border-left-color:var(--color-loss,#ba4938);background:color-mix(in srgb,var(--color-loss,#ba4938) 6%,transparent);color:var(--color-text,#17231e)}
-/* Market Predictor's prediction badges run along the foot of the whole row, because the stock column is too narrow for
+/* Bad news and Market Predictor's predictions, in that order, run along the foot of the whole row, because the stock column is too narrow for
    them. The space below the cells is forced because each theme sets its own cell padding. */
-.watch-table tbody tr:has(.prediction-badge){position:relative}
-.watch-table tbody tr:has(.prediction-badge) td{padding-bottom:22px!important}
-.watch-table .watch-predictions{position:absolute;left:8px;bottom:4px;max-width:calc(100% - 16px);flex-wrap:nowrap;overflow:hidden}
+.watch-table tbody tr:has(.watch-row-foot :is(.prediction-badge,.watch-list-tags:not(:empty))){position:relative}
+.watch-table tbody tr:has(.watch-row-foot :is(.prediction-badge,.watch-list-tags:not(:empty))) td{padding-bottom:22px!important}
+.watch-table .watch-row-foot{position:absolute;left:8px;bottom:4px;max-width:calc(100% - 16px);overflow:hidden}
+.watch-table .watch-row-foot,.watch-table .watch-row-foot>span{display:flex;flex-wrap:nowrap;flex-shrink:0;gap:3px}
+.watch-table .watch-row-foot>span:empty{display:none}
+.watch-table .watch-list-tags{font-size:.66rem;line-height:16px;color:var(--muted);white-space:nowrap}
 @media (max-width:1439px){
   /* The light theme fixes rows and cells at 38px, which would lay these two-line rows over each other. */
   .watch-table tbody tr{height:auto!important}
   .watch-table tbody td{height:auto!important;line-height:20px!important}
-  .watch-table tbody tr:has(.prediction-badge) td{padding-bottom:0!important}
-  .workspace-app .watch-desk .watch-table tbody tr:has(.prediction-badge){padding-bottom:22px}
+  .watch-table tbody tr:has(.watch-row-foot :is(.prediction-badge,.watch-list-tags:not(:empty))) td{padding-bottom:0!important}
+  .workspace-app .watch-desk .watch-table tbody tr:has(.watch-row-foot :is(.prediction-badge,.watch-list-tags:not(:empty))){padding-bottom:22px}
 }
+/* Phones: a finger needs 44 pixels. The compact sizes of the wide desk and of the light theme would win without !important. */
+@media (max-width:719px){
+  .workspace-app .watch-desk :is(button,select,a.btn,input:not([type=checkbox])){min-height:44px!important}
+}
+.watch-signal+.watch-signal{margin-top:12px}
+.watch-signal-rules{list-style:none;margin:6px 0 0;padding:0;font-size:12px;line-height:1.5}
+.watch-signal-rules li{display:flex;gap:6px}
+.watch-signal-rules li[data-passed="true"] .watch-signal-mark{color:var(--color-gain,#24785a)}
+.watch-signal-rules li[data-passed="false"] .watch-signal-mark{color:var(--color-loss,#ba4938)}

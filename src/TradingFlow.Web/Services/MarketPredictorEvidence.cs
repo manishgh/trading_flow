@@ -142,6 +142,9 @@ public static class MarketPredictorCohorts
     /// <summary>Cohorts in the default lookup order used when a ticker's cohort is not known.</summary>
     public static readonly IReadOnlyList<string> All = [Sp500, MidcapLiquid, CatalystEarnings];
 
+    /// <summary>True for a list Market Predictor still makes every night; it retired the other two on 22 December 2026.</summary>
+    public static bool IsStillMade(string cohort) => cohort.Equals(MidcapLiquid, StringComparison.OrdinalIgnoreCase);
+
     /// <summary>True only for one of the three exact cohort names the service accepts.</summary>
     public static bool IsKnown(string? cohort) => cohort is not null && All.Contains(cohort, StringComparer.Ordinal);
 }
@@ -212,7 +215,6 @@ public sealed record CohortMacroRegime(
     [property: JsonPropertyName("vix_backwardation")] bool? VixBackwardation,
     [property: JsonPropertyName("available")] bool? Available,
     [property: JsonPropertyName("reason")] string? Reason,
-    [property: JsonPropertyName("bundle_scorer_parity")] bool? BundleScorerParity = null,
     [property: JsonPropertyName("finra_dtc_covered_symbols")] int? FinraDtcCoveredSymbols = null,
     [property: JsonPropertyName("finra_dtc_veto_count")] int? FinraDtcVetoCount = null,
     [property: JsonPropertyName("active_exclusions_count")] int? ActiveExclusionsCount = null,

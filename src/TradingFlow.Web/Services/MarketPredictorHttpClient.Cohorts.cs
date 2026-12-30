@@ -79,7 +79,7 @@ public sealed partial class MarketPredictorHttpClient
             var (payload, failure) = await PostMonitorBatchAsync(cohort, batch, cancellationToken);
             if (failure is { } failed)
                 return CohortMonitorResult.Unavailable(cohort, failed.Status, failed.Reason);
-            var contractProblem = MonitorContractProblem(payload!, cohort, batches.FirstOrDefault());
+            var contractProblem = MonitorContractProblem(payload!, cohort, batches.FirstOrDefault()) ?? MonitorTickerProblem(payload!, batch);
             if (contractProblem is not null)
             {
                 logger.LogWarning("Market Predictor monitor for {Cohort} was incompatible: {Problem}", cohort, contractProblem);
@@ -259,10 +259,27 @@ public sealed partial class MarketPredictorHttpClient
         if (payload.MonitoredPositions.Concat(payload.MonitoredWatchlist).Any(item => item is null || item.Actionable is not false || String.IsNullOrWhiteSpace(item.Ticker)))
             return "A monitored item was missing its ticker or did not declare actionable=false.";
         if (first is not null && (!String.Equals(first.SessionDate, payload.SessionDate, StringComparison.Ordinal) ||
+                                  !String.Equals(first.IntendedEntryDate, payload.IntendedEntryDate, StringComparison.Ordinal) ||
+                                  !String.Equals(first.LiveScoresSha256, payload.LiveScoresSha256, StringComparison.OrdinalIgnoreCase) ||
                                   !String.Equals(first.SourceMode, payload.SourceMode, StringComparison.Ordinal) ||
                                   !String.Equals(first.SnapshotManifestSha256, payload.SnapshotManifestSha256, StringComparison.Ordinal)))
             return "Monitor batches came from different sessions or snapshots; the snapshot changed during the request.";
         return null;
+    }
+
+    /// <summary>
+    /// Returns why the answered tickers do not fit the request, or null. Two answers for one stock could disagree, and an
+    /// answer for a stock nobody asked about shows that the answer belongs to another request.
+    /// </summary>
+    private static string? MonitorTickerProblem(CohortMonitorResponseWire payload, IReadOnlyList<MonitorTicker> batch)
+    {
+        var held = payload.MonitoredPositions!.Select(item => item.Ticker.Trim().ToUpperInvariant()).ToArray();
+        var watched = payload.MonitoredWatchlist!.Select(item => item.Ticker.Trim().ToUpperInvariant()).ToArray();
+        if (held.Concat(watched).GroupBy(ticker => ticker).FirstOrDefault(group => group.Count() > 1) is { } twice)
+            return $"The monitor answer contains {twice.Key} more than once.";
+        var unexpected = held.Except(batch.Where(item => item.Held).Select(item => item.Ticker))
+            .Concat(watched.Except(batch.Where(item => !item.Held).Select(item => item.Ticker))).FirstOrDefault();
+        return unexpected is null ? null : $"The monitor answer contains {unexpected}, which was not requested in that part.";
     }
 
     /// <summary>
@@ -275,7 +292,7 @@ public sealed partial class MarketPredictorHttpClient
     {
         var answered = new Dictionary<string, CohortMonitorItem>(StringComparer.OrdinalIgnoreCase);
         foreach (var item in batches.SelectMany(batch => batch.MonitoredPositions!.Concat(batch.MonitoredWatchlist!)))
-            answered.TryAdd(item.Ticker.Trim().ToUpperInvariant(), item with { Ticker = item.Ticker.Trim().ToUpperInvariant() });
+            answered.Add(item.Ticker.Trim().ToUpperInvariant(), item with { Ticker = item.Ticker.Trim().ToUpperInvariant() });
         var items = requested
             .Select(ticker => answered.GetValueOrDefault(ticker.Ticker) ?? CohortMonitorItem.Missing(
                 ticker.Ticker, ticker.Held, "not_returned", "Market Predictor did not return this ticker."))
@@ -342,23 +359,12 @@ public sealed partial class MarketPredictorHttpClient
                 return new MarketPredictorHealth("attention",
                     $"Three-cohort bundle is verified, but latest shadow snapshot for '{cohortName}' is unavailable: {cohortShadow.AvailabilityReason}");
             }
-            if (cohortShadow.MacroRegime?.BundleScorerParity == false)
-            {
-                return new MarketPredictorHealth("attention",
-                    $"Market Predictor shadow snapshot for '{cohortName}' ({cohortShadow.DecisionDate ?? "n/a"}) reported bundle_scorer_parity=false; new ML entries are blocked.");
-            }
         }
 
         var shadow = await shadowTasks[MarketPredictorCohorts.MidcapLiquid];
         var shortSha = shadow.SnapshotManifestSha256 is { Length: >= 12 } sha ? sha[..12] : "n/a";
-        var parity = shadow.MacroRegime?.BundleScorerParity switch
-        {
-            true => "true",
-            false => "false",
-            null => "n/a"
-        };
         return new MarketPredictorHealth("ready",
-            $"Verified 3-cohort research service ready (decision {shadow.DecisionDate ?? "n/a"} -> entry {shadow.IntendedEntryDate ?? "n/a"}, parity={parity}, snapshot {shortSha}).");
+            $"Verified 3-cohort research service ready (decision {shadow.DecisionDate ?? "n/a"} -> entry {shadow.IntendedEntryDate ?? "n/a"}, snapshot {shortSha}).");
     }
 
     /// <summary>Canonical US symbol syntax accepted by the research routes: a letter, then up to 14 letters, digits, '.' or '-'.</summary>

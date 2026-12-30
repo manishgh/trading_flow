@@ -24,6 +24,8 @@ public sealed record StockPredictionView(
 public static class StockPredictionPresenter
 {
     private const string DisplayOnly = "Display only, not an order signal.";
+    // Its rank and its chance of beating SPY are not shown: in tests they were no better than a coin toss (0.503, where 0.5 is chance).
+    private const string NoDirection = "How far it may move, not in which direction. In tests about three of four stocks stayed inside such a range, and fewer in wild markets.";
     private static readonly CultureInfo Text = CultureInfo.InvariantCulture;
 
     /// <summary>Builds the badges, panel lines and earnings block of one stock.</summary>
@@ -34,9 +36,9 @@ public static class StockPredictionPresenter
         var sp500 = Line("S&P 500 momentum", prediction.Sp500!, nightly, trust["sp500"], Sp500Headline, block => Sp500Detail(block, prediction.Ticker));
         var earnings = Line("Next earnings move", prediction.Earnings!, outlook, trust["earnings"], EarningsHeadline,
             block => Capital(String.Join(" · ", EarningsHistory(block))) + ". Moves are measured against SPY.");
-        var general = Line("General outlook", prediction.General!, outlook, trust["general"], GeneralHeadline, GeneralDetail);
+        var general = Line("General outlook", prediction.General!, outlook, trust["general"], GeneralHeadline, _ => NoDirection);
 
-        // The general model gets no badge: in tests it barely beat chance. Earnings gets one only once the report date is known.
+        // The general model gets no badge, because it cannot tell a direction. Earnings gets one only once the report date is known.
         var badges = new List<PredictionBadge>();
         if (prediction.Midcap is { Status: "predicted" } rank)
             badges.Add(Badge($"Mid-cap {rank.Rank}/{rank.StocksRanked}", rank.Action == "BUY" ? "good" : "muted", nightly, midcap));
@@ -104,15 +106,6 @@ public static class StockPredictionPresenter
     /// <summary>States the range the general model expects.</summary>
     private static string GeneralHeadline(GeneralPrediction block) =>
         $"{Signed(block.RangeLowPct)} to {Signed(block.RangeHighPct)} against SPY over 21 trading days";
-
-    /// <summary>The general model's rank and chance, each only when known.</summary>
-    private static string? GeneralDetail(GeneralPrediction block)
-    {
-        var parts = new List<string>();
-        if (block.RankPct is not null) parts.Add($"ranked above {block.RankPct.Value.ToString("0", Text)}% of stocks");
-        if (block.BeatSpySharePct is not null) parts.Add($"chance of beating SPY {block.BeatSpySharePct.Value.ToString("0", Text)}%");
-        return parts.Count == 0 ? null : Capital(String.Join(" · ", parts)) + ".";
-    }
 
     /// <summary>Writes the earnings page's single line and its tooltip.</summary>
     private static EarningsPredictionText EarningsText(EarningsMovePrediction block, PredictionSource source, string trust) => block.Status switch

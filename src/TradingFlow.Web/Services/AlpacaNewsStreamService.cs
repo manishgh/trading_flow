@@ -7,8 +7,6 @@ using System.Threading.Tasks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using TradingFlow.Alpaca;
-using TradingFlow.Domain.Earnings;
-using TradingFlow.Earnings;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.News;
 using TradingFlow.Engine.Abstractions;
@@ -19,7 +17,7 @@ public class AlpacaNewsStreamService : BackgroundService
 {
     private readonly AlpacaOptions _options;
     private readonly INewsFeedRepository _repository;
-    private readonly IEarningsRepository _earnings;
+    private readonly HeadlineEarnings _earnings;
     private readonly ISentimentAnalyzer _sentimentAnalyzer;
     private readonly ILogger<AlpacaNewsStreamService> _logger;
     private readonly TimeSpan _reconnectDelay = TimeSpan.FromSeconds(10);
@@ -27,7 +25,7 @@ public class AlpacaNewsStreamService : BackgroundService
     public AlpacaNewsStreamService(
         AlpacaCredentialProvider credentials,
         INewsFeedRepository repository,
-        IEarningsRepository earnings,
+        HeadlineEarnings earnings,
         NewsSentimentAnalyzer sentimentAnalyzer,
         ILogger<AlpacaNewsStreamService> logger)
     {
@@ -135,49 +133,7 @@ public class AlpacaNewsStreamService : BackgroundService
             _logger.LogInformation("Saved {Count} real-time Alpaca news events. Example: {Headline}", events.Length, headline);
             
             // Try to extract earnings if requested
-            await TryExtractEarningsAsync(events, cancellationToken);
-        }
-    }
-
-    /// <summary>
-    /// Writes results carried by a structured headline straight onto the calendar event. The
-    /// provider calendar does not publish after-close actuals on the evening of the release, so
-    /// without this an after-close reporter shows no EPS until the provider backfills it.
-    /// </summary>
-    private async Task TryExtractEarningsAsync(CatalystEvent[] events, CancellationToken cancellationToken)
-    {
-        // E.g. "Airbnb Q2 EPS $1.37 Beats $1.25 Estimate, Sales $3.608B Beat $3.576B Estimate".
-        // The shared extractor is deliberate: it only accepts explicit actual-vs-estimate
-        // headlines, so guidance and preview articles cannot masquerade as a reported result.
-        foreach (var ev in events)
-        {
-            if (!EarningsNewsResultExtractor.TryExtract(ev.Headline, out var result) || !result.HasResult)
-            {
-                continue;
-            }
-
-            var applied = await _earnings.TryApplyNewsResultAsync(
-                ev.Ticker,
-                ev.Timestamp,
-                result,
-                cancellationToken);
-            if (applied)
-            {
-                _logger.LogInformation(
-                    "Applied headline earnings result for {Ticker}: EPS={Eps} vs {EpsEstimate}, Revenue={Revenue}M. Headline={Headline}",
-                    ev.Ticker,
-                    result.EpsActual,
-                    result.EpsEstimate,
-                    result.RevenueActualMillions,
-                    ev.Headline);
-            }
-            else
-            {
-                _logger.LogDebug(
-                    "Parsed a headline result for {Ticker} but no calendar event accepted it. Headline={Headline}",
-                    ev.Ticker,
-                    ev.Headline);
-            }
+            foreach (var item in events) await _earnings.ApplyAsync(item.Ticker, item.Timestamp, item.Headline, cancellationToken);
         }
     }
 

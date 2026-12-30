@@ -57,7 +57,8 @@ public sealed class PaperRuntimeFactory
     }
 
     /// <summary>Uses the shared raw market adapter with this host's explicit credentials and archive owner.</summary>
-    public IMarketDataProvider CreateProvider(BacktestRunConfig run) => dataProviders.CreateMarket(run, rawArchiveWriter);
+    /// <param name="adjustmentPolicy">The price basis a strategy requires; null takes the one of the run.</param>
+    public IMarketDataProvider CreateProvider(BacktestRunConfig run, string? adjustmentPolicy = null) => dataProviders.CreateMarket(run, rawArchiveWriter, adjustmentPolicy: adjustmentPolicy);
 
     /// <summary>As-traded price policy used by after-close screening so selection matches raw backtest bars.</summary>
     internal const string ScreenBarAdjustmentPolicy = "raw";

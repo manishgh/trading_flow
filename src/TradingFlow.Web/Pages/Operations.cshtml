@@ -54,6 +54,7 @@
 
 <p style="margin: 6px 0 10px; display: flex; gap: 8px; flex-wrap: wrap;">
     <a class="btn btn-secondary btn-sm" asp-page="/Diagnostics">Open system diagnostics</a>
+    <a class="btn btn-secondary btn-sm" asp-page="/AccountDifferences">Check account differences</a>
     @if (User.IsInRole(TradingFlow.Data.Identity.TradingFlowRoles.Administrator))
     {
         <a class="btn btn-secondary btn-sm" asp-page="/AccountLossReview">Review paper account loss limits</a>

@@ -21,7 +21,7 @@ public sealed record ProviderTotals(string Provider, long ArticleVersions, DateT
 /// between two rows is a period whose news may be missing. All times are UTC. Every call opens the file anew, so the
 /// store works again by itself after its drive was away; the database itself keeps simultaneous saves apart.
 /// </summary>
-public sealed class ArticleStore(string databasePath)
+public sealed partial class ArticleStore(string databasePath)
 {
     private const string Schema = """
         PRAGMA journal_mode = WAL;
@@ -58,13 +58,23 @@ public sealed class ArticleStore(string databasePath)
             gap_reason TEXT NULL);
         """;
 
+    private long newestSequence;
+
+    /// <summary>The last number given to a stored article or score. It is kept in memory, so waiting readers need not open the file.</summary>
+    public long NewestSequence => Interlocked.Read(ref newestSequence);
+
     /// <summary>Creates the database file and its tables when needed. The folder's drive must already be present.</summary>
     public void Create()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(databasePath)!);
         using var connection = Connect(SqliteOpenMode.ReadWriteCreate);
-        using var command = Command(connection, null, Schema);
+        using var command = Command(connection, null, Schema + ScoreSchema + ListSchema + FlagSchema + CheckSchema);
         command.ExecuteNonQuery();
+        using var transaction = connection.BeginTransaction();
+        AddEarlierHoles(transaction, DateTimeOffset.UtcNow);
+        var newest = ReadCounter(transaction);
+        transaction.Commit();
+        RememberNewest(newest);
     }
 
     /// <summary>The end of the source's latest unbroken period, or null before its first complete read.</summary>
@@ -85,8 +95,24 @@ public sealed class ArticleStore(string databasePath)
         var added = read.Articles.Count(received => AddWhenNew(transaction, received, isRefill ? "refill" : "live", read.ListsStocksInParts));
         if (read is { CoveredFromUtc: { } from, CoveredUntilUtc: { } until })
             ExtendCoverage(transaction, new(source, from, until, read.SkippedArticles, gapReason));
+        var newest = ReadCounter(transaction);
         transaction.Commit();
+        RememberNewest(newest);
         return added;
+    }
+
+    // The last number given out. It is read before the commit, so stored news can never stay unnoticed because a later read failed.
+    private static long ReadCounter(SqliteTransaction transaction)
+    {
+        using var command = Command(transaction.Connection!, transaction, "SELECT value FROM sequence_counter WHERE id = 1");
+        return (long)command.ExecuteScalar()!;
+    }
+
+    // Tells waiting readers about a commit; two writers at once can only move the number forward.
+    private void RememberNewest(long value)
+    {
+        for (var known = NewestSequence; value > known; known = NewestSequence)
+            if (Interlocked.CompareExchange(ref newestSequence, value, known) == known) return;
     }
 
     /// <summary>
@@ -113,11 +139,13 @@ public sealed class ArticleStore(string databasePath)
         return ReadAll(command, row => new ProviderTotals(row.GetString(0), row.GetInt64(1), Time(row.GetString(2)), Time(row.GetString(3))));
     }
 
-    // Adds a version when the text or the stocks changed; stocks named earlier stay when the source lists them in parts.
-    private static bool AddWhenNew(SqliteTransaction transaction, ReceivedArticle received, string arrival, bool keepEarlierStocks)
+    // Adds a version when the text or the stocks changed; stocks named earlier stay when the source lists them in parts. An older copy of an article must
+    // not look like a correction of the stored one, so with keepStored a known article is left alone.
+    private static bool AddWhenNew(SqliteTransaction transaction, ReceivedArticle received, string arrival, bool keepEarlierStocks, bool keepStored = false)
     {
         var article = received.Article;
         var (version, storedHash, storedSymbols) = LatestVersion(transaction, article);
+        if (keepStored && version > 0) return false;
         var symbols = keepEarlierStocks ? storedSymbols.Union(article.Symbols, StringComparer.Ordinal).ToArray() : article.Symbols;
         var hash = TextHash(article);
         if (version > 0 && storedHash == hash && storedSymbols.ToHashSet(StringComparer.Ordinal).SetEquals(symbols)) return false;
@@ -176,6 +204,7 @@ public sealed class ArticleStore(string databasePath)
             ("$source", read.Source), ("$from", Text(read.FromUtc)), ("$until", Text(read.UntilUtc)),
             ("$skipped", read.SkippedArticles), ("$reason", latest is null ? null : read.GapReason));
         start.ExecuteNonQuery();
+        if (latest is not null) AddCoverageChange(transaction, new(read.Source, latest.UntilUtc, read.FromUtc, read.GapReason ?? "Unknown"), "gap", read.UntilUtc);
     }
 
     // The source's newest covered period, inside the given transaction when there is one.
