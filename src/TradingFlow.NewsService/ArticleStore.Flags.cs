@@ -65,13 +65,14 @@ public sealed partial class ArticleStore
     public IReadOnlyList<StoredFlag> ReadFlags(string rules, IReadOnlyCollection<string> symbols, DateTimeOffset publishedSinceUtc)
     {
         using var connection = Connect();
-        // With MIN in the list, SQLite takes the times from that same first version.
+        // With MIN in the list, SQLite takes the times from that same first version. The "+" keeps it from searching all articles since that time again for
+        // every flag, which took minutes with 118,000 articles: it must start with the few flags of the asked stocks.
         using var command = Command(connection, null, $"""
             SELECT f.symbol, f.kind, a.headline, a.publisher, a.published_at_utc, first.received_at_utc, known.flagged_at_utc, first.arrival, MIN(first.version)
             FROM flags f JOIN article_versions a ON a.sequence = f.article_sequence
             JOIN article_versions first ON first.provider = a.provider AND first.article_id = a.article_id
             JOIN flags known ON known.article_sequence = first.sequence AND known.symbol = f.symbol AND known.kind = f.kind AND known.rules = f.rules
-            WHERE f.rules = $rules AND f.symbol IN (SELECT value FROM json_each($symbols)) AND a.published_at_utc >= $since AND {IsLatestVersion}
+            WHERE f.rules = $rules AND f.symbol IN (SELECT value FROM json_each($symbols)) AND +a.published_at_utc >= $since AND {IsLatestVersion}
             GROUP BY f.sequence ORDER BY first.received_at_utc, f.sequence
             """, ("$rules", rules), ("$symbols", JsonSerializer.Serialize(symbols)), ("$since", Text(publishedSinceUtc)));
         return ReadAll(command, row => new StoredFlag(row.GetString(0), Enum.Parse<BadNewsKind>(row.GetString(1)), row.GetString(2), Optional(row, 3),

@@ -85,7 +85,9 @@ What it does: [signals-first-design.md](signals-first-design.md), "Stage 7 as bu
   2.5% and a year of history, so no funds (GLD, SLV, USO) and no recent listings.
 - **Tests:** complete C# suite in three parallel parts beside three running backtests: 5,207 passed, 6 skipped, 3 failed on time limits and passed alone (`DurableJobProcessorTests.TerminalProjectionFailure…`,
   `EvidenceCollectionPipelineTests…WorkerBound…`, `EarningsMonitorTests.A_bar_load_longer…`). The browser tests were not run: no page changed.
-- **Too many backtests at once stop the news service:** with three of them the data disk was full of work and the news service could not write for some minutes (10:20 to 10:25). Run at most two, at the lowest priority.
+- **Backtests and the live services share one disk:** with three backtests the news service could not write for some minutes (10:20 to 10:25). Run one at a time, at the lowest priority.
+- **Bad-news check on the desk failed from about 09:45 to 11:15** ("The news service does not answer"). Cause: the older news filled in that morning made the store 8 times larger, and the database then searched all articles again for every flag; one question took
+  minutes. Now it starts with the flags of the asked stocks: 0.01 seconds, the same 12 rows. 165 news tests pass. News service installed at 11:15, programs before it in `news-service-bin-before-fast-bad-news-20261230`.
 - **Files:** `V:/trading_flow/data/research/next-day-setups-2026`; they stay until a quant reviewer approves the cleanup. Six earlier starts have no result: Claude stopped two after the first review, and four ended at once because two copies had the same version number.
 
 ## 2026 backtests with the user's costs (requested 30 December 2026)

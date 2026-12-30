@@ -430,7 +430,7 @@ adjusted\1d | 5m | 1m \year\...                                               Al
 | F | Live trading prices, last | Step 5 above |
 
 While paper trading is on, the site keeps the one live Alpaca connection and the service asks once a minute, so its candles arrive
-up to a minute later. Trading decisions do not use them before step F.
+up to a minute later. Trading decisions do not use them: live prices stay directly with Alpaca (user, 30 December 2026; step F is dropped).
 
 ## Step A as built
 

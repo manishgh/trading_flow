@@ -27,7 +27,9 @@ only their age changes. This changes what the approved candle design promises ("
 
 ## 2. Live prices from the candle service (candle step F)
 
-**Recommendation: not yet.** The steps before it are not done: the apps do not read the service's candles yet, and no full trading day without a gap has been proved.
+**Dropped by the user on 30 December 2026: live prices and orders stay directly with Alpaca, which the user subscribes to.** The text below is kept only as the study.
+
+**Recommendation of 29 December: not yet.** The steps before it are not done: the apps do not read the service's candles yet, and no full trading day without a gap has been proved.
 
 **Who uses live prices today.** All of them ask Alpaca directly:
 
