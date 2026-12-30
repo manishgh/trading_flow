@@ -33,6 +33,10 @@ internal static class StrategyCapabilityInspector
         return longSideUsesNews || shortSideUsesNews;
     }
 
+    /// <summary>Whether an entry depends on news. The assumed delay of old news is no rule of its own: a strategy may use it only for its way out.</summary>
+    public static bool EntryNeedsNews(StrategyDefinition strategy) =>
+        UsesNews(strategy with { EntryRules = strategy.EntryRules with { CatalystReceiptDelayMinutes = null } });
+
     /// <summary>
     /// Includes the entire fresh-news veto interval and, when previous-session-close news windowing is enabled,
     /// the shared 120h holiday/daily-bar lookback plus 24h intraday cutoff slack (144h) and receipt delay so

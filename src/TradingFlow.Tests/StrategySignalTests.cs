@@ -82,7 +82,8 @@ public sealed class StrategySignalTests : IDisposable
     public void EveryStrategyOfTheDeskSettings_IsInTheCatalogue_AndNeedsOnlyDailyCandles()
     {
         var names = DeskGroupList.Load(Path.Combine(Root, DeskGroupList.RelativePath)).Groups.SelectMany(group => group.Screens).SelectMany(screen => new[] { screen.Strategy, screen.SymbolsStrategy }).OfType<string>().Distinct().ToArray();
-        Assert.Equal(["technical.bollinger-squeeze-breakout@1.2.0", "technical.bollinger-squeeze-breakdown@1.1.0", "technical.minervini-vcp@1.0.0", "technical.calm-breakout@1.1.0", "technical.calm-breakout@1.0.0", "technical.parabolic-short@1.1.0"], names);
+        Assert.Equal(["technical.bollinger-squeeze-breakout@1.2.0", "technical.bollinger-squeeze-breakdown@1.1.0", "technical.minervini-vcp@1.0.0", "technical.calm-breakout@1.1.0", "technical.calm-breakout@1.0.0", "technical.parabolic-short@1.1.0",
+            "technical.oneil-canslim@1.0.0", "technical.rubber-band-reclaim@2.0.0", "technical.ema21-trend-pullback@3.1.0"], names);
         var profile = Profile();
         Assert.All(names, name => Assert.Equal(["1d"], RunConfigWriter.ResolveDownloadTimeframes(profile, [Runtime(name).Definition])));
     }

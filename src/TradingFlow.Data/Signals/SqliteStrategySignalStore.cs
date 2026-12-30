@@ -5,10 +5,10 @@ using TradingFlow.Domain.Signals;
 namespace TradingFlow.Data.Signals;
 
 /// <summary>
-/// The signal record in the operator database. It creates only its own three tables and changes no other. The database itself refuses to change
+/// The signal record in the operator database. It creates only its own seven tables and changes no other. The database itself refuses to change
 /// or delete a row, so an entry stays as it was saved.
 /// </summary>
-public sealed class SqliteStrategySignalStore(string databasePath) : IStrategySignalStore, IDisposable
+public sealed partial class SqliteStrategySignalStore(string databasePath) : IStrategySignalStore, IDisposable
 {
     private const string Schema = """
         CREATE TABLE IF NOT EXISTS StrategySignals (
@@ -26,7 +26,7 @@ public sealed class SqliteStrategySignalStore(string databasePath) : IStrategySi
         CREATE INDEX IF NOT EXISTS IX_StrategyDayNotes_Day ON StrategyDayNotes (Day);
         """;
 
-    private static readonly string[] Tables = ["StrategySignals", "StrategySignalOutcomes", "StrategyDayNotes"];
+    private static readonly string[] Tables = ["StrategySignals", "StrategySignalOutcomes", "StrategyDayNotes", "NewsPriceMoves", "HeldTurns", "HeldTurnEnds", "HeldAlertMessages"];
     private readonly string connectionString = new SqliteConnectionStringBuilder { DataSource = Path.GetFullPath(databasePath), DefaultTimeout = 15 }.ToString();
     private readonly SemaphoreSlim gate = new(1, 1);
     private volatile bool isReady;
@@ -126,7 +126,7 @@ public sealed class SqliteStrategySignalStore(string databasePath) : IStrategySi
             await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
             var guards = String.Concat(Tables.SelectMany(table => new[] { "UPDATE", "DELETE" }.Select(change =>
                 $"CREATE TRIGGER IF NOT EXISTS {table}_No{change} BEFORE {change} ON {table} BEGIN SELECT RAISE(ABORT, 'The signal record is never changed.'); END;\n")));
-            await ExecuteAsync(connection, transaction, Schema + "\n" + guards, cancellationToken);
+            await ExecuteAsync(connection, transaction, Schema + "\n" + NewsSchema + "\n" + HeldSchema + "\n" + guards, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             isReady = true;
         }

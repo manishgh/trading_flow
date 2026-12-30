@@ -11,7 +11,7 @@ namespace TradingFlow.NewsService;
 /// It starts only when this service has taken over from the site, because both use the same FinBERT helper.
 /// </summary>
 public sealed class ArticleScorer(
-    ArticleStore store, NewsCollector collector, NewsSentimentAnalyzer analyzer, ArticleTextFetcher pages, NewsServiceSettings settings, TimeProvider clock, ILogger<ArticleScorer> logger) : BackgroundService
+    ArticleStore store, NewsCollector collector, NewsSentimentAnalyzer analyzer, ArticleTextFetcher pages, NewsServiceSettings settings, SecCompanies companies, TimeProvider clock, ILogger<ArticleScorer> logger) : BackgroundService
 {
     /// <summary>The site shows three days. Two more cover a filing accepted on the evening before a long weekend and released after it.</summary>
     public static readonly TimeSpan Period = TimeSpan.FromDays(5);
@@ -83,9 +83,10 @@ public sealed class ArticleScorer(
         try
         {
             var article = waiting.Article;
-            var linkedText = await ReadLinkedTextAsync(article, cancellationToken);
+            var linkedText = article.Content is null ? await pages.ReadTextAsync(article, cancellationToken) : null;
             var result = await analyzer.AnalyzeAsync(article with { Content = article.Content ?? linkedText }, cancellationToken);
             store.SaveScore(waiting.Sequence, result.Score, result.AnalyzerName, ArticleTextFetcher.Preview(article.Summary, linkedText), clock.GetUtcNow());
+            await FindInTextAsync(waiting.Sequence, article, article.Content ?? linkedText, cancellationToken);
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {
@@ -94,11 +95,21 @@ public sealed class ArticleScorer(
         }
     }
 
-    // Alpaca sends an article's text. For others the linked page is read, unless it may be about a different story.
-    // The SEC wants a contact in every request and its page is only a list of files, so filings keep their own summary.
-    private async Task<string?> ReadLinkedTextAsync(NewsArticle article, CancellationToken cancellationToken) =>
-        article is { Content: null, Provider: not "sec_edgar" } && NewsLinkMatch.Classify(article.Provider, article.Headline, article.Url) == NewsLinkMatch.Article
-            ? await pages.FetchTextAsync(article.Url, cancellationToken) : null;
+    // Reads the text with the news rules while it is at hand, because a linked page is not stored. What they find is collected for a check and changes no score, so a failure is only noted.
+    private async Task FindInTextAsync(long sequence, NewsArticle article, string? text, CancellationToken cancellationToken)
+    {
+        if (text is null || article.Symbols.Count == 0) return;
+        try
+        {
+            var names = await companies.ReadNamesAsync(cancellationToken);
+            if (ArticleTextRules.Find(text, companies.MainTickersOf(article), names) is { Count: > 0 } findings)
+                store.SaveFindings(ArticleTextRules.Version, null, findings.Select(finding => (sequence, finding)), clock.GetUtcNow());
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning("The text of article {Sequence} could not be read with the news rules. Error={ErrorType}", sequence, error.GetType().Name);
+        }
+    }
 
     // Replaces word-list scores and stops after a few failures in a row, so a stopped FinBERT costs little.
     private async Task ScoreAgainAsync(IReadOnlyList<UnscoredArticle> waiting, CancellationToken cancellationToken)

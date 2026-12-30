@@ -12,7 +12,14 @@ public static class BadNewsEndpoints
     /// Maps <c>GET /api/bad-news?tickers=ABNB,BRK.B&amp;held=ABNB</c>. The page names which of the stocks it shows as bought, because only for
     /// those the answer says what a sale rule would do. A stopped service is a normal answer that says so.
     /// </summary>
-    public static void MapBadNewsEndpoints(this IEndpointRouteBuilder app) =>
+    public static void MapBadNewsEndpoints(this IEndpointRouteBuilder app)
+    {
+        // News and price turns against the stocks in the account. The stocks come from the account and not from the page, so every page can ask.
+        app.MapGet("/api/held-stock-alerts", async (HttpContext context, [FromServices] IHeldStockWatch watch, CancellationToken ct) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            return Results.Ok(await watch.ReadAsync(ct));
+        }).RequireAuthorization();
         app.MapGet("/api/bad-news", async (string? tickers, string? held, HttpContext context, [FromServices] BadNewsReader reader, CancellationToken ct) =>
         {
             var asked = Names(tickers);
@@ -20,6 +27,7 @@ public static class BadNewsEndpoints
             context.Response.Headers.CacheControl = "no-store";
             return Results.Ok(new { stocks = await reader.ReadAsync(asked, Names(held), ct) });
         }).RequireAuthorization();
+    }
 
     // The names in the spelling of the services, each once.
     private static HashSet<string> Names(string? list) => (list ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)

@@ -1,0 +1,41 @@
+@page
+@using System.Globalization
+@model TradingFlow.Web.Pages.NewsRecordModel
+@{
+    ViewData["Title"] = "After bad news";
+    var text = CultureInfo.InvariantCulture;
+    string Percent(decimal? value) => value?.ToString("+0.0;−0.0;0.0", text) is { } number ? number + "%" : "—";
+    string Middle(TradingFlow.Web.Pages.MiddleMove move) => move.Known == 0 ? "—" : $"{Percent(move.Change)} ({Percent(move.AgainstFund)})";
+    string Lower(TradingFlow.Web.Pages.MiddleMove move) => move.Known == 0 ? "—" : $"{move.Lower} of {move.Known}";
+}
+<div class="page-head"><div><span class="eyebrow">Research</span><h1>After bad news</h1>
+<p>The middle price change after each kind of bad news, from the first regular trading after it was known. In brackets: the change compared with the fund of the sector, or SPY.</p></div></div>
+@if (Model.Months.Count == 0) { <p class="empty-state">Nothing is measured yet. A story is measured after its fifth trading day.</p> }
+@foreach (var month in Model.Months.GroupBy(row => row.Month))
+{
+    <section class="panel" style="padding: 16px; margin-bottom: 14px;" data-news-month="@month.Key.ToString("yyyy-MM", text)">
+        <h2>@month.Key.ToString("MMMM yyyy", text)</h2>
+        <div class="table-scroll">
+            <table class="grid-table">
+                <caption class="visually-hidden">Prices after bad news in @month.Key.ToString("MMMM yyyy", text)</caption>
+                <thead><tr><th scope="col">Kind</th><th scope="col">Known</th><th scope="col" class="num">Stories</th><th scope="col" class="num">1 hour</th><th scope="col" class="num">1 day</th><th scope="col" class="num">5 days</th>
+                    <th scope="col" class="num">Lower after 5 days</th></tr></thead>
+                <tbody>
+                    @foreach (var row in month)
+                    {
+                        <tr><td>@TradingFlow.Web.Services.BadNewsPresenter.NameOf(row.Kind)</td><td title="@(row.IsLive ? "Recognised as it arrived" : "Read later; its publication counts as the moment it was known")">@(row.IsLive ? "live" : "older news")</td>
+                            <td class="num">@row.Moves.Count</td><td class="num">@Middle(row.Hour)</td><td class="num">@Middle(row.Day)</td><td class="num">@Middle(row.FiveDays)</td><td class="num">@Lower(row.FiveDays)</td></tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+        <details><summary>All stories: @month.Sum(row => row.Moves.Count)</summary>
+            <ul>
+                @foreach (var move in month.SelectMany(row => row.Moves).OrderByDescending(move => move.KnownAtUtc))
+                {
+                    <li>@TimeZoneInfo.ConvertTime(move.KnownAtUtc, TradingFlow.Web.Services.PreparationCalendarAdapter.Exchange).ToString("d MMM HH:mm", text) New York · @move.Symbol · @TradingFlow.Web.Services.BadNewsPresenter.NameOf(move.Kind) · @Percent(move.Hour) / @Percent(move.Day) / @Percent(move.FiveDays) · @move.Headline</li>
+                }
+            </ul>
+        </details>
+    </section>
+}

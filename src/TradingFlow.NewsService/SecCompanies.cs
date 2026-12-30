@@ -39,6 +39,9 @@ public sealed class SecCompanies(HttpClient httpClient, Func<string?> readContac
     /// <summary>The company's main ticker in Alpaca's spelling, for example GOOGL for GOOG, so all its share classes share one flag. An unknown one stays as it is.</summary>
     public string MainTickerOf(string symbol) => loaded?.MainTickers.GetValueOrDefault(symbol) ?? symbol;
 
+    /// <summary>The companies a provider named under an article, each once.</summary>
+    public string[] MainTickersOf(TradingFlow.Domain.Market.NewsArticle article) => article.Symbols.Select(symbol => MainTickerOf(NewsPipe.ToAlpacaName(symbol))).Distinct(StringComparer.Ordinal).ToArray();
+
     /// <summary>All share classes of the companies with these main tickers, so a flag stays found when the SEC changes its order.</summary>
     public string[] ShareClassesOf(IReadOnlyCollection<string> mainTickers) =>
         [.. mainTickers.Union(loaded?.MainTickers.Where(share => mainTickers.Contains(share.Value)).Select(share => share.Key) ?? [])];

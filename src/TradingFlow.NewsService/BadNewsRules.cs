@@ -1,7 +1,5 @@
-using System.Globalization;
-using System.Text;
-using System.Text.RegularExpressions;
 using TradingFlow.Domain.News;
+using static TradingFlow.NewsService.HeadlineRules;
 
 namespace TradingFlow.NewsService;
 
@@ -44,35 +42,19 @@ public static class BadNewsRules
     private static HandCheck[] HandChecked(int earlierRead, int earlierRight, int lastRead, int lastRight) =>
         [new("before bad-news-4", earlierRead, earlierRight), new("bad-news-4", lastRead, lastRight)];
 
-    // Only a guard: a headline is matched within microseconds.
-    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(2);
-
-    // Where a rule expects the company: at the start of its sentence part, at the group "who", or right before the group "role".
-    private sealed record Rule(BadNewsKind Kind, Regex Pattern, Regex? Except);
-
-    // What a company can guide for. A bare "forecast" may be an analyst's or a market's, so it needs one of these words before it.
-    private const string OwnWord = @"(?:(?:its|the|prior|previous|fy\s?\d{0,4}|fiscal|20\d\d|full.year|year|annual|q[1-4]|(?:first|second|third|fourth).(?:quarter|half)|quarter(?:ly)?|half.year|h[12]|sales|revenue|profit|earnings|eps|" +
-        @"adj(?:usted)?\.?|ebitda|growth|top.?line|bottom.?line|local|currency|(?:high(?:er)?|upper|top)\s+end\s+of|financial|core|organic|comparable|same.store|total|global|residential|operating|diluted|per.share|a?ffo|comp|unit|store|normalized|bookings|demand|gross|their|gaap|net|income|margin|free|cash|flow|production|delivery|and|&)\s+)";
-    private const string Own = @"(?:" + OwnWord + @"{0,7}(?:guidance|outlook|guide)|" + OwnWord + @"{1,7}forecasts?)\b";
     // Only companies give "guidance", so any subject may stand before it, but not costs, and no other action such as "cuts jobs, reaffirms guidance".
     private const string AnyGuidance = @"(?:(?!\b(?:costs?|capex|capital|expen\w*|tax|spending|debt|loss(?:es)?|dividends?|jobs|workforce|but|while|lifts?|boosts?|hikes?|confirms?|leaves?|backs?|holds?|narrow\w*|ups|improves?|tops?|increases?|exceeds?|stores|headcount|inventory|rates?|reaffirm\w*|affirm\w*|maintain\w*|reiterat\w*|keeps?|issues?|provid\w*|gives?|sets?|updates?|beats?|says|after|following|despite|as|on)\b)[^;:,]){1,60}\bguidance\b";
     // What a forecast is about, before a new number: "lowers FY26 EPS to $5".
     private const string NewNumber = @"(?:fy\s?\d{0,4}|fiscal|20\d\d|full.year|annual|q[1-4])\s+" + OwnWord + @"{0,6}(?<=\b(?:eps|sales|revenue|profit|earnings|income|ebitda|flow|margin|share)\s)(?:(?:view|range)\s+)?(?:to|from)\s+\W{0,3}\d";
-    private const string QuarterName = @"(?:q[1-4]|(?:first|second|third|fourth).quarter|quarterly)";
-    private const string Estimate = @"(?:estimates?|expectations?|forecasts?|views?|consensus|target)";
-    private const string Quarter = @"(?:(?:the|its|analysts?'?|street|wall|q[1-4]|(?:first|second|third|fourth).quarter|quarterly|fiscal|adjusted|adj\.?|core|diluted|normalized|gaap|non.gaap|20\d\d|fy\s?\d*|consensus)\s+){0,5}";
-    private const string Boss = @"(?:ceo|cfo|chief executive(?: officer)?|chief financial officer|finance chief(?! operating))";
     // A downgraded industry, but not a rating that is called "sector perform".
     private const string WholeSector = @"\bsectors?\b(?!.(?:out|under)?.?(?:perform|weight))";
     private const string Agency = @"(?:fda|ftc|doj|sec|cma|eu|european commission|justice department|food and drug administration|(?:[a-z]+ )?(?:regulators?|watchdog))";
     private const string Trial = @"(?:trials?|stud(?:y|ies))";
-    // Analysts' firms: a headline that starts with one speaks about another company.
-    private const string Broker = @"(?:bofa|bank of america|goldman|jp ?morgan|jefferies|morgan stanley|ubs|citi(?:group)?|barclays|wells fargo|bernstein|deutsche bank|keybanc|stifel|raymond james|evercore|piper sandler|rbc|hsbc|mizuho|td cowen|oppenheimer|truist|baird|needham|benchmark|wedbush|william blair|bmo|scotiabank|nomura|macquarie|analysts?)";
 
     // The next words may miss something, but not as the end of "revenue misses" or "the outlook falls short of".
     private const string NotSales = @"|(?<!\b(?:revenues?|sales|deliver\w*|shipments?|guid\w+|outlook|forecasts?|sees|expects?|projects?)\b(?:(?!\bbut\b)[^;,]){0,25})";
 
-    private static readonly Rule[] Rules =
+    private static readonly Rule<BadNewsKind>[] Rules =
     [
         Of(BadNewsKind.GuidanceCut, @"\b(?:lowers|lowered|lowering|cuts?|cutting|slash(?:es|ed)|trims?|trimmed|trimming|slashing|reduces?|reduced|reducing|withdraws?|withdrew|withdrawn|suspends?|suspended|pulls?)\s+(?:" + Own + "|" + NewNumber + "|" + AnyGuidance + @")" +
             @"|\b(?:guidance|outlook|(?:profit|sales|revenue|earnings|annual|year)\s+forecast)\s+(?:is\s+|was\s+)?(?:cut|cuts|lowered|withdrawn|slashed|reduced|withdrawal|reduction)\b|\bprofit warning\b|\bdown from (?:its |the )?(?:prior|previous) (?:guidance|outlook)\b",
@@ -121,86 +103,8 @@ public static class BadNewsRules
             @"\bmerger\b|\bacquisition\b|\bunion\b|\bwins?\b")
     ];
 
-    // Asked, imagined or advertised, and therefore not an event.
-    private static readonly Regex NotAnEvent = Pattern(@"\?|\b(?:could|might|may(?!\s+\d)|would|should|if|unless|whether|speculat\w*|rumou?rs?|preview|what to expect|not? longer|(?<!fda )(?:denies|denied)|never)\b" +
-        @"|\b(?:llp|law (?:firms?|offices?)|class action|(?:shareholder|securities|investor) investigations?|comments? on|shareholder (?:alert|rights)|investor (?:alert|notice|rights)|investors? (?:who|with|are)|on behalf of|pomerantz|levi & korsinsky|rosen|bragar|faruqi|kaplan fox|bronstein|schall|glancy|halper)\b");
-
-    // A leading remark is not the subject, and a part after one of these words has its own subject.
-    private static readonly Regex LeadingRemark = Pattern(@"^\s*(?:(?:correction|update|updated|breaking|exclusive|brief|watch|just in|report)\s*[:\-]\s*|reported\s[^,;]{3,30},\s+|why (?:is|are|did|has)\s+|shares of\s+)+");
-    private static readonly Regex PartStart = Pattern(@"\b(?:as|after|following|amid|because|while)\s+|[:;]\s+|\s[-–]\s+|^citing\s[^,;]{2,60},\s+");
-    // What a company is, before its name: "Gold Miner Newmont", "Coach Parent Tapestry".
-    private static readonly Regex Description = Pattern(@"\G(?:[\w'’.&-]+\s+){0,3}(?:miner|maker|parent|giant|owner|operator|retailer|chain|producer)\s+");
-    // One to three capitalised words, none of which can be a subject other than a company.
-    private static readonly Regex OtherName = new(@"^(?:(?!(?:The|Its?|Company|Firm|Co|Management|CEO|CFO|Retailer|Chain|Maker|Giant|Airline|Bank|Drug\w*|Trial|Study|Q[1-4]|Revenue|Sales|Earnings|Profit|Results?|Net|Adj\w*|Weak\w*|Strong|High\w*|Low\w*|Soft\w*|Slow\w*|" +
-        @"First|Second|Third|Fourth|Quarter\w*|Full|Annual|Reports?|Posts?|FDA|Demand|Costs?|Tariffs?|Also|Further|Again|Deeply|Sharply|And|Disappointing|Steep|Massive|Dismal|Unexpected|Major|Another|Mixed|Poor|Downbeat|Gloomy|Worse\w*|Wider\w*|Deep|Sudden|Fresh|Repeated|Significant|Sharp|Severe|Huge|Grim|Shock\w*|Bleak|Rare|Double|Fiscal|Quarterly|Core|Large|Small|Slight|Narrow|Two|Three|Straight|Board|New|Latest|Surprise|Big)\b)[A-Z][\w'’.&-]*\s+){1,3}$", RegexOptions.CultureInvariant, Limit);
-    private static readonly Regex NoNameBeforeRole = Pattern(@"(?:^|[;:,\-&]\s*|\b(?:of|as|after|its|the|a|and|to|on|ousts?|fires?|dismisses|digest|next|surprise|sudden|current|with|by|following|amid|over|from|when|announces?|announced|reports?|says?|names?|interim|deputy|co|longtime|long-time|founder|founding|president|chairman|chair|director|new|veteran|exits?|departure)\s+)$");
-    private static readonly Regex TickerInBrackets = new(@"\((?:(?:NASDAQ|NYSE|AMEX|NYSE American)\s*:\s*)?(?<ticker>[A-Z]{1,5}(?:[.\-][A-Z])?)\)", RegexOptions.CultureInvariant, Limit);
-
     /// <summary>All bad news in a headline, at most one finding for each company and kind.</summary>
-    public static IReadOnlyList<BadNewsFinding> Find(string headline, IReadOnlyCollection<string> symbols, CompanyNames names)
-    {
-        var text = WithoutAccents(EconomicNewsRuleClassifier.NormalizeText(headline));
-        if (text.Length == 0 || NotAnEvent.IsMatch(text)) return [];
-        var findings = new List<BadNewsFinding>();
-        foreach (var rule in Rules)
-        {
-            if (rule.Pattern.Match(text) is not { Success: true } match || rule.Except?.IsMatch(text) == true) continue;
-            if (FindCompany(rule.Kind, text, match, symbols, names) is { } symbol && !findings.Exists(finding => finding.Kind == rule.Kind && finding.Symbol == symbol))
-                findings.Add(new(symbol, rule.Kind, match.Value));
-        }
-
-        return findings;
-    }
-
-    // The place the rule names comes first. Otherwise the company that starts the sentence part, then the one that starts the headline.
-    private static string? FindCompany(BadNewsKind kind, string text, Match match, IReadOnlyCollection<string> symbols, CompanyNames names)
-    {
-        if (match.Groups["role"] is { Success: true } role)
-        {
-            if (names.FindBefore(text, role.Index, symbols) is { } before) return before;
-            // "Startup CEO" and "One Medical CEO" are other companies' chiefs, so only a chief without a name before may belong to the headline's company.
-            if (!NoNameBeforeRole.IsMatch(text[..role.Index])) return null;
-            if (Pattern(@"\G" + Boss + @"\b(?:,[^;]{0,60})?\s+of\s+").Match(text, role.Index) is { Success: true } of) return names.FindAt(text, of.Index + of.Length, symbols);
-        }
-
-        // "Stifel downgrades Casey's" starts with the wrong company, so a named place must decide. Only "X falls as its boss steps down as CEO" may go on.
-        // An FDA decision may name only the drug; then the provider's single stock is the company.
-        if (match.Groups["who"] is { Success: true } who && !match.Groups["role"].Success)
-            return names.FindAt(text, who.Index, symbols) ?? (match.Groups["drug"].Success && symbols.Count == 1 ? names.MainTickerOf(symbols.First()) : null);
-        foreach (var part in PartStart.Matches(text[..match.Index]).Reverse())
-        {
-            var from = part.Index + part.Length;
-            if (names.FindAt(text, from, symbols) is { } inPart) return inPart;
-            // "Nike falls after Lululemon cuts outlook": another name right before the action, even one that is not known, is not the headline's first company.
-            if ((kind is BadNewsKind.GuidanceCut or BadNewsKind.EarningsMiss) && OtherName.IsMatch(text[from..match.Index])) return null;
-        }
-
-        return FindAtStart(text, symbols, names);
-    }
-
-    /// <summary>The company a headline starts with and so speaks about, or null when that is unclear, a question or an advertisement.</summary>
-    public static string? FindCompanyAtStart(string headline, IReadOnlyCollection<string> symbols, CompanyNames names)
-    {
-        var text = WithoutAccents(EconomicNewsRuleClassifier.NormalizeText(headline));
-        return text.Length == 0 || NotAnEvent.IsMatch(text) ? null : FindAtStart(text, symbols, names);
-    }
-
-    // The company at the start, after a remark such as "Update:" or a description such as "Gold Miner", or in brackets.
-    private static string? FindAtStart(string text, IReadOnlyCollection<string> symbols, CompanyNames names)
-    {
-        var start = LeadingRemark.Match(text).Length;
-        if (names.FindAt(text, start, symbols) is { } atStart) return atStart;
-        if (Description.Match(text, start) is { Success: true } said && names.FindAt(text, start + said.Length, symbols) is { } described) return described;
-        return TickerInBrackets.Match(text) is { Success: true } bracket && names.MainTickerOf(bracket.Groups["ticker"].Value) is var ticker && symbols.Contains(ticker) ? ticker : null;
-    }
-
-    // "Estée Lauder" as the SEC writes it.
-    private static string WithoutAccents(string text) => text.All(Char.IsAscii) ? text
-        : String.Concat(text.Normalize(NormalizationForm.FormD).Where(letter => CharUnicodeInfo.GetUnicodeCategory(letter) != UnicodeCategory.NonSpacingMark));
-
-    // Builds one rule from its words and the words that rule it out.
-    private static Rule Of(BadNewsKind kind, string pattern, string? except = null) => new(kind, Pattern(pattern), except is null ? null : Pattern(except));
-
-    // Prepares an expression that ignores upper and lower case.
-    private static Regex Pattern(string pattern) => new(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, Limit);
+    public static IReadOnlyList<BadNewsFinding> Find(string headline, IReadOnlyCollection<string> symbols, CompanyNames names) =>
+        HeadlineRules.Find(Rules, headline, symbols, names, kind => kind is BadNewsKind.GuidanceCut or BadNewsKind.EarningsMiss)
+            .Select(finding => new BadNewsFinding(finding.Symbol, finding.Kind, finding.MatchedText)).ToArray();
 }

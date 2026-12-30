@@ -37,6 +37,24 @@
       "symbols": [ "GLD", "SLV", "USO" ]
     },
     {
+      "key": "oneil",
+      "name": "Swing 4 · O'Neil",
+      "description": "Fast-growing companies near their yearly high, saved from Finviz each evening.",
+      "screens": [
+        { "name": "O'Neil - growing companies", "tag": "growing company", "strategy": "technical.oneil-canslim@1.0.0" },
+        { "name": "O'Neil - near breakout", "tag": "near breakout", "strategy": "technical.oneil-canslim@1.0.0" }
+      ]
+    },
+    {
+      "key": "pullbacks",
+      "name": "Swing 5 · Rubber band and 21-EMA",
+      "description": "Large companies in a rising trend that have fallen back, saved from Finviz each evening. Signals only.",
+      "screens": [
+        { "name": "Rubber band - below the 20-day average (long)", "tag": "rubber band", "strategy": "technical.rubber-band-reclaim@2.0.0" },
+        { "name": "21-EMA - close to the 20-day average (long)", "tag": "21-EMA", "strategy": "technical.ema21-trend-pullback@3.1.0" }
+      ]
+    },
+    {
       "key": "opening-range",
       "name": "Intraday 1 · Opening range",
       "description": "The two funds on which the opening-range breakout was tested. From 09:50 New York its rules are checked after every five-minute candle. Signals only, no orders.",

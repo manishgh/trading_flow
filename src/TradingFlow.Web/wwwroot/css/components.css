@@ -209,6 +209,14 @@ select option {
 }
 .news-entry.news-compact-row .news-row-link:hover { border-color: var(--color-accent-400); }
 .news-entry.news-compact-row .news-row-link.is-related { border-style: dashed; color: var(--color-neutral-700); }
+/* News and price turns against held stocks, on every page below the header. */
+.held-alerts { margin: 10px 20px 0; padding: 10px 14px; border: 1px solid var(--bad-border); border-radius: 6px; background: var(--color-loss-surface); color: var(--color-text); font-size: 0.85rem; }
+.held-alerts[hidden] { display: none; }
+.held-alerts ul { max-height: 9.5rem; margin: 6px 0 0; padding: 0; overflow-y: auto; list-style: none; }
+.held-alerts-line { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 3px 0; }
+.held-alerts-words { min-width: 0; overflow-wrap: anywhere; }
+.held-alerts-line[data-tone="bad"] strong { color: var(--color-loss); }
+.held-alerts-problem { margin: 6px 0 0; }
 .news-fallback-notice { padding: 6px 10px; border: 1px solid var(--bad-border); border-radius: 6px; background: var(--color-loss-surface); color: var(--color-text); font-size: 0.8rem; }
 .news-entry.news-compact-row .news-row-more > summary {
   display: inline-flex; align-items: center; gap: 4px; font-size: 0.7rem; font-weight: 600;

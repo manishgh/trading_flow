@@ -38,7 +38,8 @@ public static class RuntimeHostedServiceRegistration
         })
             services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.StockListSender>(provider,
                 new LocalServices.StockListClient(pipe), new LocalServices.StockListTarget(service, configuration.GetValue<bool>(setting),
-                    service == "news" ? provider.GetRequiredService<Desk.SectorFundList>().Symbols : null)));
+                    // Beside a stock's news and its price moves; SPY stands for stocks whose sector is not known.
+                    [.. provider.GetRequiredService<Desk.SectorFundList>().Symbols, Desk.StockFunds.Market])));
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.BadNewsReader>(provider,
             TradingFlow.Domain.News.NewsStreamMessage.Pipe, LocalServices.LocalServicePipe.Candles, configuration.GetValue<bool>("NewsService:FollowOpenedGroups")));
         var isOn = new LocalServices.BeforeOpenSwitch(configuration.GetValue<bool>("CandleService:CollectOpenedGroups"), configuration.GetValue<bool>("NewsService:FollowOpenedGroups"));
@@ -47,6 +48,12 @@ public static class RuntimeHostedServiceRegistration
         services.AddSingleton(provider => ActivatorUtilities.CreateInstance<LocalServices.LocalServiceStatusReader>(provider,
             TradingFlow.Domain.News.NewsStreamMessage.Pipe, LocalServices.LocalServicePipe.Candles, isOn));
         services.AddSingleton<Desk.MorningReader>();
+        services.AddSingleton<Desk.IPositionStartReader, Desk.PositionStartReader>();
+        services.AddSingleton<Desk.IStockFunds, Desk.StockFunds>();
+        services.AddSingleton<LocalServices.IHeldStockWatch>(provider => ActivatorUtilities.CreateInstance<LocalServices.HeldStockWatch>(provider, isOn));
+        services.AddSingleton(provider => new LocalServices.PhoneMessages(provider.GetRequiredService<IHttpClientFactory>(),
+            new(configuration["PhoneAlerts:Topic"], configuration["PhoneAlerts:Server"] ?? "https://ntfy.sh")));
+        if (isOn is { News: true } or { Candles: true }) services.AddHostedService<LocalServices.HeldStockWorker>();
         services.AddSingleton<IHostedService>(provider => provider.GetServices<LocalServices.StockListSender>().First());
         services.AddSingleton<IHostedService>(provider => provider.GetServices<LocalServices.StockListSender>().Last());
         return services;
@@ -58,13 +65,17 @@ public static class RuntimeHostedServiceRegistration
     /// </summary>
     public static IServiceCollection AddStrategySignals(this IServiceCollection services, string databasePath, bool isEnabled)
     {
-        services.AddSingleton<TradingFlow.Domain.Signals.IStrategySignalStore>(_ => new TradingFlow.Data.Signals.SqliteStrategySignalStore(databasePath));
+        services.AddSingleton(_ => new TradingFlow.Data.Signals.SqliteStrategySignalStore(databasePath));
+        services.AddSingleton<TradingFlow.Domain.Signals.IStrategySignalStore>(provider => provider.GetRequiredService<TradingFlow.Data.Signals.SqliteStrategySignalStore>());
+        services.AddSingleton<TradingFlow.Domain.Signals.IHeldTurnStore>(provider => provider.GetRequiredService<TradingFlow.Data.Signals.SqliteStrategySignalStore>());
+        services.AddSingleton<TradingFlow.Domain.News.INewsPriceMoveStore>(provider => provider.GetRequiredService<TradingFlow.Data.Signals.SqliteStrategySignalStore>());
         services.AddSingleton<Signals.SignalFactReader>().AddSingleton<Signals.StrategySignalBook>().AddSingleton<Signals.IntradaySignalBook>()
             .AddSingleton<Signals.SignalMarkReader>().AddSingleton<Signals.StockSignals>().AddSingleton<Signals.BuyerNotes>();
         if (!isEnabled) return services;
         services.AddHostedService(provider => provider.GetRequiredService<Signals.StrategySignalBook>());
         services.AddHostedService(provider => provider.GetRequiredService<Signals.IntradaySignalBook>());
         services.AddHostedService<Signals.SignalOutcomeWriter>();
+        services.AddHostedService<Signals.NewsPriceMoveWriter>();
         return services;
     }
 

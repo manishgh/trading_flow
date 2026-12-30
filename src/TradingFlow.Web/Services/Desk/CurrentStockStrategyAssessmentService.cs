@@ -118,6 +118,9 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
         if (work.ProfileSha256 != PreparationJson.Hash(work.Profile) ||
             work.RequestSha256 != PreparationJson.Hash(work.Request))
             throw new InvalidDataException("The frozen strategy request or effective profile hash does not match its stored contents.");
+        // An attempt that ended with its host could not close its own run record.
+        if (context.Job.SnapshotJson is { } saved && PreparationJson.Read<StockStrategyAssessmentResponse>(saved).CandidateRunId is { } earlier)
+            await candidates.CloseRunAsync(earlier, "interrupted", clock.GetUtcNow(), token);
         await RequireAuthorizationAsync(work, token);
         var artifact = await RequireCurrentStrategyAsync(work.Request.Strategy, token);
         var runtime = new AuthorizedRuntimeStrategy(artifact.Identity, StrategySelectionMode.DiagnosticReplay,
@@ -133,6 +136,25 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
         var run = new ProductionRun { RunId = runId, UniverseSnapshotId = preview.UniverseSnapshotId, DecisionRunId = runId,
             Profile = "diagnostic_replay", Status = "running", StartedAtUtc = cutoff, ConfigHash = work.ProfileSha256,
             CodeVersion = CandidateWorkflowService.ResolveCodeIdentity() };
+        try
+        {
+            var results = await EvaluateAsync(context, work, runtime, run, batch, members, cutoff, token);
+            await RequireAuthorizationAsync(work, token);
+            await candidates.CloseRunAsync(runId, "completed", clock.GetUtcNow(), token);
+            return DurableJobCompletion.Completed(PreparationJson.Write(new StockStrategyAssessmentResponse(ContractVersions.VersionOne, runId, work.Request.Strategy, cutoff, results)), runId.ToString());
+        }
+        catch (Exception error)
+        {
+            // The caller's token may already be cancelled, and the record must still end.
+            await candidates.CloseRunAsync(runId, error is OperationCanceledException && token.IsCancellationRequested ? "cancelled" : "failed", clock.GetUtcNow(), CancellationToken.None);
+            throw;
+        }
+    }
+
+    /// <summary>Checks one stock after the other and saves the results so far after each of them.</summary>
+    private async Task<IReadOnlyList<StockStrategyAssessment>> EvaluateAsync(DurableJobExecutionContext context, Work work, AuthorizedRuntimeStrategy runtime, ProductionRun run,
+        StockStrategyEvidenceBatch batch, IReadOnlyList<ActiveDiscoveryAggregate> members, DateTimeOffset cutoff, CancellationToken token)
+    {
         var decisions = new StrategyCandidateDecisionOrchestrator(new StrategyDecisionKernel(), candidates);
         var results = new List<StockStrategyAssessment>();
         foreach (var symbol in work.Request.Symbols)
@@ -141,20 +163,19 @@ public sealed class CurrentStockStrategyAssessmentService(IDurableJobRepository 
             var member = members.SingleOrDefault(item => item.Symbol == symbol);
             var stock = batch.Stocks.GetValueOrDefault(symbol);
             if (member is null || member.ExpiresAtUtc <= cutoff)
-                results.Add(Missing(symbol, work.Request.Strategy, runId, "This stock is absent from the newly captured source membership."));
+                results.Add(Missing(symbol, work.Request.Strategy, run.RunId, "This stock is absent from the newly captured source membership."));
             else if (stock?.Missing is not null || stock?.Market is null || stock.Regime is null)
-                results.Add(Missing(symbol, work.Request.Strategy, runId, stock?.Missing ?? "Prepared market or regime evidence is missing."));
+                results.Add(Missing(symbol, work.Request.Strategy, run.RunId, stock?.Missing ?? "Prepared market or regime evidence is missing."));
             else if (StockStrategyEvidenceLoader.MissingAtDecision(runtime.Definition, stock, batch.Calendar, cutoff,
                 MarketEvidenceOperationalRules.ForExecutionTimingPolicy(runtime.AdmissionProfile.ExecutionTimingPolicy).RequiredAdjustmentPolicy) is { } stale)
-                results.Add(Missing(symbol, work.Request.Strategy, runId, stale));
+                results.Add(Missing(symbol, work.Request.Strategy, run.RunId, stale));
             else
                 results.Add(await EvaluateStockAsync(run, runtime, work.Profile, member, stock, batch, cutoff, decisions, token));
             await context.SaveSnapshotAsync(PreparationJson.Write(new StockStrategyAssessmentResponse(
-                ContractVersions.VersionOne, runId, work.Request.Strategy, cutoff, results.ToArray())), token);
+                ContractVersions.VersionOne, run.RunId, work.Request.Strategy, cutoff, results.ToArray())), token);
         }
-        await RequireAuthorizationAsync(work, token);
-        var response = new StockStrategyAssessmentResponse(ContractVersions.VersionOne, runId, work.Request.Strategy, cutoff, results);
-        return DurableJobCompletion.Completed(PreparationJson.Write(response), runId.ToString());
+
+        return results;
     }
 
     /// <summary>Assembles genuine source and provider evidence; only the shared kernel decides conditions, arming and triggering.</summary>

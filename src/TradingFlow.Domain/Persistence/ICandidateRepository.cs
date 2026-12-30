@@ -34,6 +34,10 @@ public interface ICandidateRepository
     Task<IReadOnlyList<CandidateTransitionRecord>> GetTransitionsAsync(
         Guid candidateId,
         CancellationToken cancellationToken = default);
+
+    /// <summary>Ends a run that is still marked as running. A run without any saved candidate has no record and is left alone.</summary>
+    /// <param name="status">"completed", "failed", "cancelled" or "interrupted".</param>
+    Task CloseRunAsync(Guid runId, string status, DateTimeOffset finishedAtUtc, CancellationToken cancellationToken = default) => Task.CompletedTask;
 }
 
 public sealed record CandidateTransitionAppendRequest(

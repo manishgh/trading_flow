@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Microsoft.Data.Sqlite;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.News;
 
@@ -44,9 +45,13 @@ public sealed partial class ArticleStore
                 AND NOT EXISTS (SELECT 1 FROM scores better WHERE better.article_sequence = a.sequence AND better.scorer <> $scorer)))
             ORDER BY EXISTS (SELECT 1 FROM json_each(a.symbols) named JOIN list_stocks l ON l.symbol = named.value) DESC, a.sequence DESC LIMIT $limit
             """, ("$since", Text(publishedSinceUtc)), ("$scorer", scorer), ("$limit", limit));
-        return ReadAll(command, row => new UnscoredArticle(row.GetInt64(0), new(row.GetString(1), row.GetString(2), row.GetString(3), Time(row.GetString(4)),
-            Symbols(row.GetString(5)), Optional(row, 6), Optional(row, 7), Optional(row, 8), Optional(row, 9))));
+        return ReadAll(command, ReadUnscored);
     }
+
+    // Maps the columns of an article with its text.
+    private static UnscoredArticle ReadUnscored(SqliteDataReader row) => new(row.GetInt64(0), new(row.GetString(1), row.GetString(2), row.GetString(3), Time(row.GetString(4)),
+        Symbols(row.GetString(5)), Optional(row, 6), Optional(row, 7), Optional(row, 8), Optional(row, 9)));
+
 
     /// <summary>Adds one score; the same scorer is stored only once for an article version.</summary>
     public void SaveScore(long articleSequence, decimal score, string scorer, string? shownText, DateTimeOffset scoredAtUtc)

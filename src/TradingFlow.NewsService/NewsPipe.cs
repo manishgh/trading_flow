@@ -41,9 +41,23 @@ public sealed class NewsPipe(ArticleStore store, NewsCollector collector, Articl
             store.SaveList(ReaderOf(context), name, null);
             return Results.NoContent();
         });
-        pipe.MapGet("/bad-news", ([FromServices] BadNewsFlagger flagger, string symbols) =>
+        pipe.MapGet("/bad-news", (HttpContext context, [FromServices] BadNewsFlagger flagger, string symbols) =>
             symbols.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) is { Length: > 0 and <= MostAtATime } asked
-                ? Results.Json(flagger.Read(asked.Select(ToAlpacaName).ToHashSet(StringComparer.Ordinal))) : Refusal(400, $"Name 1 to {MostAtATime} stocks, separated by commas."));
+                ? Results.Json(ForReader(context, flagger.Read(asked.Select(ToAlpacaName).ToHashSet(StringComparer.Ordinal)))) : Refusal(400, $"Name 1 to {MostAtATime} stocks, separated by commas."));
+        pipe.MapGet("/bad-news/history", ([FromServices] BadNewsFlagger flagger, DateTimeOffset since) => Results.Json(flagger.ReadHistory(since.ToUniversalTime())));
+        pipe.MapGet("/good-news", ([FromServices] GoodNewsFinder finder, string symbols) =>
+            NamesIn(symbols) is { Length: > 0 and <= MostAtATime } asked ? Results.Json(finder.Read(asked)) : Refusal(400, $"Name 1 to {MostAtATime} stocks, separated by commas."));
+        pipe.MapGet("/articles/{article:long}/worst-sentence", async ([FromServices] ArticleSentences sentences, long article, CancellationToken cancellationToken) =>
+        {
+            try
+            {
+                return Results.Json(await sentences.ReadAsync(article, cancellationToken));
+            }
+            catch (InvalidOperationException error)
+            {
+                return Refusal(503, error.Message);
+            }
+        });
         pipe.MapGet("/headlines", async ([FromServices] StockHeadlines headlines, NewsPipe news, string stocks, string? funds, CancellationToken cancellationToken) =>
             NamesIn(stocks) is { Length: > 0 and <= MostAtATime } asked && NamesIn(funds) is { Length: <= MostAtATime } askedFunds
                 ? Results.Json(news.WithScoringProblem(await headlines.ReadAsync(asked, askedFunds, cancellationToken))) : Refusal(400, $"Name 1 to {MostAtATime} stocks, separated by commas."));
@@ -56,6 +70,10 @@ public sealed class NewsPipe(ArticleStore store, NewsCollector collector, Articl
             : !settings.ReplacesSite ? Refusal(503, "The news service has not taken over from the site: NewsService:ReplacesSite is off.")
             : TypedResults.ServerSentEvents(news.StreamAsync(after, context.RequestAborted)));
     }
+
+    // The article's number is TradingFlow's own; the answer agreed with Market Predictor stays as it is.
+    private static BadNewsAnswer ForReader(HttpContext context, BadNewsAnswer answer) => ReaderOf(context) == TradingFlow ? answer
+        : answer with { Stories = answer.Stories.Select(story => story with { Article = null }).ToArray() };
 
     // Adds that good and bad come from the word list, unless a more important problem is named already.
     private StockHeadlineAnswer WithScoringProblem(StockHeadlineAnswer answer) => answer.Problem is null && scorer?.Problem is { } problem

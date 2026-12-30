@@ -76,7 +76,8 @@ public sealed partial class DeskGroupListTests
 
         await night.NewBook().RunOnceAsync(default);
         Assert.Single(await night.SignalsAsync());
-        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.1.0  checked", Long + "  checked", "technical.calm-breakout@1.1.0  checked", "technical.minervini-vcp@1.0.0  checked"], await night.NotesAsync());
+        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.1.0  checked", Long + "  checked", "technical.calm-breakout@1.1.0  checked", "technical.ema21-trend-pullback@3.1.0  checked",
+            "technical.minervini-vcp@1.0.0  checked", "technical.oneil-canslim@1.0.0  checked", "technical.rubber-band-reclaim@2.0.0  checked"], await night.NotesAsync());
     }
 
     [Fact]
@@ -93,7 +94,8 @@ public sealed partial class DeskGroupListTests
         night.Desk.Clock.Now = DateTimeOffset.Parse("2026-12-29T16:30:00Z");
         await night.Book.RunOnceAsync(default);
         await night.Book.RunOnceAsync(default);
-        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.1.0  not_checked", Long + "  not_checked", Long + " AAA too_late", Long + " BBB no_data", "technical.minervini-vcp@1.0.0  not_checked"], (await night.NotesAsync()).Where(note => !note.Contains("calm") && !note.Contains("parabolic")));
+        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.1.0  not_checked", Long + "  not_checked", Long + " AAA too_late", Long + " BBB no_data", "technical.minervini-vcp@1.0.0  not_checked"],
+            (await night.NotesAsync()).Where(note => note.Contains("bollinger") || note.Contains("minervini")));
         Assert.Equal([Long + " AAA,BBB", Long + " BBB"], night.Asked);
     }
 
@@ -398,8 +400,8 @@ public sealed partial class DeskGroupListTests
             calendar.Setup(item => item.LoadAsync(It.IsAny<DateOnly>(), It.IsAny<DateOnly>(), It.IsAny<CancellationToken>())).ReturnsAsync((DateOnly start, DateOnly end, CancellationToken _) =>
                 new PreparationCalendar(Now, "test", Enumerable.Range(0, end.DayNumber - start.DayNumber + 1).Select(start.AddDays).Select(day =>
                     new PreparationSession(day, StrategySignalTests.IsTrading(day), PreparationCalendarAdapter.Utc(day, new(9, 30)), PreparationCalendarAdapter.Utc(day, new(16, 0)))).ToArray()));
-            loader.Setup(item => item.LoadAsync(It.IsAny<BacktestRunConfig>(), It.IsAny<AuthorizedRuntimeStrategy>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync((BacktestRunConfig _, AuthorizedRuntimeStrategy strategy, IReadOnlyList<string> symbols, CancellationToken _) =>
+            loader.Setup(item => item.LoadAsync(It.IsAny<BacktestRunConfig>(), It.IsAny<AuthorizedRuntimeStrategy>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>(), It.IsAny<DateTimeOffset?>()))
+                .ReturnsAsync((BacktestRunConfig _, AuthorizedRuntimeStrategy strategy, IReadOnlyList<string> symbols, CancellationToken _, DateTimeOffset? _) =>
                 {
                     (symbols.Contains("GLD") ? AskedFunds : Asked).Add($"{strategy.Identity.StrategyId}@{strategy.Identity.SemanticVersion} {String.Join(',', symbols)}");
                     // Every candle carries the name of its stock, as Alpaca returns it.

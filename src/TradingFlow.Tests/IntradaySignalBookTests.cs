@@ -230,8 +230,8 @@ public sealed partial class DeskGroupListTests
             calendar.Setup(item => item.LoadAsync(It.IsAny<DateOnly>(), It.IsAny<DateOnly>(), It.IsAny<CancellationToken>())).ReturnsAsync((DateOnly start, DateOnly end, CancellationToken _) =>
                 new PreparationCalendar(Now, "test", Enumerable.Range(0, end.DayNumber - start.DayNumber + 1).Select(start.AddDays).Select(date =>
                     new PreparationSession(date, StrategySignalTests.IsTrading(date), OpeningRangeSignalTests.At("09:30", date), OpeningRangeSignalTests.At("16:00", date))).ToArray()));
-            loader.Setup(item => item.LoadAsync(It.IsAny<BacktestRunConfig>(), It.IsAny<AuthorizedRuntimeStrategy>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()))
-                .ReturnsAsync((BacktestRunConfig _, AuthorizedRuntimeStrategy strategy, IReadOnlyList<string> symbols, CancellationToken _) =>
+            loader.Setup(item => item.LoadAsync(It.IsAny<BacktestRunConfig>(), It.IsAny<AuthorizedRuntimeStrategy>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>(), It.IsAny<DateTimeOffset?>()))
+                .ReturnsAsync((BacktestRunConfig _, AuthorizedRuntimeStrategy strategy, IReadOnlyList<string> symbols, CancellationToken _, DateTimeOffset? _) =>
                 {
                     Requests++;
                     Assert.Equal(StrategySelectionMode.SignalsOnly, strategy.SelectionMode);

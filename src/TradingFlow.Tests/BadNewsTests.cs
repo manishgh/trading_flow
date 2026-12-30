@@ -6,10 +6,13 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using TradingFlow.Domain.Market;
 using TradingFlow.Domain.News;
+using TradingFlow.Engine.Indicators;
 using TradingFlow.NewsService;
 using TradingFlow.Web.Services;
+using TradingFlow.Web.Services.Desk;
 using TradingFlow.Web.Services.LocalServices;
 
 namespace TradingFlow.Tests;
@@ -57,6 +60,7 @@ public sealed class BadNewsTests : IDisposable
         flagger.Dispose();
         collector.Dispose();
         companies.Dispose();
+        Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
         Directory.Delete(dataRoot, true);
     }
 
@@ -172,7 +176,7 @@ public sealed class BadNewsTests : IDisposable
         var answer = flagger.Read(["CASY", "SF"]);
         var story = Assert.Single(answer.Stories);
         Assert.Equal(new("CASY", BadNewsKind.Downgrade, false, "Stifel Downgrades Casey's General Stores to Hold", "Benzinga", Start.AddMinutes(-1), Start,
-            Start.AddSeconds(3), IsLive: true, 2, new DateOnly(2026, 12, 30)), story);
+            Start.AddSeconds(3), IsLive: true, 2, new DateOnly(2026, 12, 30), 1), story);
         Assert.Contains(BadNewsKind.ExecutiveLeaves, answer.NotShown);
         Assert.Contains(store.ReadFlags(BadNewsRules.Version, ["CASY"], Start.AddDays(-1)), flag => flag.Kind == BadNewsKind.ExecutiveLeaves);
 
@@ -385,15 +389,110 @@ public sealed class BadNewsTests : IDisposable
     }
 
     [Fact]
+    public async Task HeldStocks_AreWatchedForNewsAndTurns_LongAndShort()
+    {
+        BadNewsStory Story(string symbol, BadNewsKind kind) => new(symbol, kind, kind.IsSerious(), $"{symbol} headline", "Benzinga", Start, Start, Start, true, 1, new(2027, 1, 25), kind == BadNewsKind.GuidanceCut ? 7 : 8);
+        var asked = new System.Collections.Concurrent.ConcurrentBag<string>();
+        await using var service = await StartAsync(settings.Pipe, app =>
+        {
+            app.MapGet("/v1/bad-news", (string symbols) =>
+            {
+                asked.Add("bad " + symbols);
+                return Results.Json(new BadNewsAnswer([Story("BRK.B", BadNewsKind.Downgrade), Story("CASY", BadNewsKind.GuidanceCut)], [], null));
+            });
+            // The article behind the guidance cut has a clear sentence; the minor flag is not asked about.
+            app.MapGet("/v1/articles/7/worst-sentence", () => Results.Json(new ArticleSentence("Demand has weakened sharply.")));
+            app.MapGet("/v1/good-news", () => Results.Json(new GoodNewsAnswer([new("NVDA", GoodNewsKind.GuidanceRaise, true, "Nvidia raises its outlook", null, Start, Start, new(2027, 1, 25))], [], null)));
+            app.MapGet("/v1/headlines", (string stocks) =>
+            {
+                asked.Add("good " + stocks);
+                return Results.Json(new StockHeadlineAnswer([new("SF", "Stifel raises its outlook", null, Start, Start, 0.8m), new("NVDA", "Nvidia raises its outlook", null, Start, Start, 0.8m)], null));
+            });
+            // The funds and most stocks are at rest, BRK.B broke yesterday's low, SF rose far above the price it was sold at, KBH has no candles yet.
+            app.MapGet("/v1/bars/latest", (string symbols, string timeframe) => symbols == "KBH" ? Results.StatusCode(404)
+                : Results.Text(Candles(symbols, timeframe == "1d" ? PriceTurnTests.Quiet(40) : PriceTurnTests.Day(10, 0, symbols switch { "BRK.B" => [95m, 95m], "SF" => [115m, 115m], _ => [100m, 100m] }))));
+        });
+        using var reader = Reader(settings.Pipe);
+        DeskHolding Holding(string symbol, decimal quantity) => new(symbol, quantity, 100m, null, null, null);
+        var account = new FakeAccount(new(true, "", Start, [Holding("BRK-B", 3), Holding("CASY", 10), Holding("SF", -5), Holding("NVDA", -1), Holding("KBH", 2)]));
+
+        using var store = new TradingFlow.Data.Signals.SqliteStrategySignalStore(Path.Combine(dataRoot, "held.db"));
+        using var watch = Watch(account, reader, store: store);
+        var answer = await watch.ReadAsync(default);
+        Assert.Equal(["bad BRK.B,CASY,KBH", "good SF,NVDA"], asked.Order());
+        Assert.Equal("Prices are not checked for a turn at the moment: KBH.", answer.Problem);
+        Assert.True(answer.IsWatched);
+        // A break together with checked news is serious, the minor flag itself is not. Gains given back are always serious. A headline judged by its tone never is.
+        Assert.Equal([("BRK.B", false, "Downgrade · 0 min"), ("BRK.B", true, "Price turned down"), ("CASY", true, "Guidance cut · 0 min"), ("NVDA", true, "Outlook raised, you are short · 0 min"), ("SF", true, "Gains given back, you are short"),
+                ("SF", false, "Good news, you are short"), ("SF", false, "Price turned up, you are short")],
+            answer.Alerts.OrderBy(alert => alert.Ticker, StringComparer.Ordinal).ThenBy(alert => alert.Title, StringComparer.Ordinal).Select(alert => (alert.Ticker, alert.IsSerious, alert.Title)));
+        Assert.All(answer.Alerts, alert => Assert.Contains("sends no order", alert.Detail));
+        Assert.StartsWith("From the article: Demand has weakened sharply. Serious", Assert.Single(answer.Alerts, alert => alert.Ticker == "CASY").Detail);
+        // The page remembers what was seen by this id, so it must not change while it is about the same thing, also after a restart of the site.
+        clock.Now = Start.AddHours(3);
+        using var restarted = Watch(account, reader, store: store);
+        Assert.Equal(answer.Alerts.Select(alert => alert.Id).Order(), (await restarted.ReadAsync(default)).Alerts.Select(alert => alert.Id).Order());
+        // After the sale the sign ends, and a new position starts without it.
+        using var sold = Watch(new FakeAccount(new(true, "", Start, [])), reader, store: store);
+        Assert.Empty((await sold.ReadAsync(default)).Alerts);
+        Assert.Empty(await store.ReadOpenTurnsAsync(default));
+    }
+
+    [Fact]
+    public async Task HeldStocks_ThatCannotBeWatched_AreNamed()
+    {
+        using var silent = Reader("no-such-pipe-" + Guid.NewGuid().ToString("N"));
+        DeskHolding[] holdings = [new("CASY", 10, null, null, null, null), new("SF", -5, null, null, null, null)];
+        var unwatched = await Watch(new FakeAccount(new(true, "", Start, holdings)), silent).ReadAsync(default);
+        Assert.False(unwatched.IsWatched);
+        var problem = unwatched.Problem;
+        Assert.Contains("so bad news is not checked", problem);
+        Assert.Contains("so good news about stocks you are short is not checked", problem);
+        Assert.Contains("not checked for a turn at the moment: CASY, SF", problem);
+        Assert.Contains("not watched at the moment. The account could not be read.", (await Watch(new FakeAccount(new(false, "The account could not be read.", Start, [])), silent).ReadAsync(default)).Problem);
+        var off = await Watch(new FakeAccount(new(true, "", Start, holdings)), silent, new(false, false)).ReadAsync(default);
+        Assert.Equal((0, null), (off.Alerts.Count, off.Problem));
+    }
+
+    // A site whose positions were all opened ten days ago, with SPY as the fund of every stock.
+    private HeldStockWatch Watch(IDeskAccountReader account, BadNewsReader reader, BeforeOpenSwitch? isOn = null, TradingFlow.Domain.Signals.IHeldTurnStore? store = null)
+    {
+        var starts = new Mock<IPositionStartReader>();
+        starts.Setup(source => source.ReadAsync(It.IsAny<IReadOnlyCollection<DeskHolding>>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((IReadOnlyCollection<DeskHolding> held, CancellationToken _) => held.ToDictionary(holding => holding.Symbol, _ => Start.AddDays(-10)));
+        return new(account, starts.Object, reader, new OneFund(), store ?? new TradingFlow.Data.Signals.SqliteStrategySignalStore(Path.Combine(dataRoot, "watch.db")), isOn ?? new(true, true),
+            new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()), clock, NullLogger<HeldStockWatch>.Instance);
+    }
+
+    // The candle service's answer about one stock.
+    private static string Candles(string symbol, PriceCandle[] bars) => System.Text.Json.JsonSerializer.Serialize(new { stocks = new Dictionary<string, object> { [symbol] = new { late = false, bars } } }, System.Text.Json.JsonSerializerOptions.Web);
+
+    // SPY for every stock.
+    private sealed class OneFund : IStockFunds
+    {
+        public Task<Func<string, string>> ReadAsync(CancellationToken cancellationToken) => Task.FromResult<Func<string, string>>(_ => StockFunds.Market);
+    }
+
+    // An account with fixed holdings.
+    private sealed class FakeAccount(DeskAccount account) : IDeskAccountReader
+    {
+        public Task<DeskAccount> ReadAsync(CancellationToken ct) => Task.FromResult(account);
+    }
+
+    [Fact]
     public void OnlyTheNewsServiceAndTheDeskKnowTheFlags_SoTheyReachNoOrder()
     {
         var source = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
-        string[] allowed = ["TradingFlow.NewsService/", "TradingFlow.Tests/", "TradingFlow.Domain/News/BadNews.cs", "TradingFlow.Web/BadNewsEndpoints.cs", "TradingFlow.Web/DeskEndpoints.cs",
+        string[] allowed = ["TradingFlow.NewsService/", "TradingFlow.Tests/", "TradingFlow.Domain/News/BadNews.cs", "TradingFlow.Domain/News/GoodNews.cs", "TradingFlow.Web/BadNewsEndpoints.cs", "TradingFlow.Web/DeskEndpoints.cs",
             "TradingFlow.Web/Services/BadNewsPresenter.cs", "TradingFlow.Web/Services/LocalServices/BadNewsReader.cs",
+            // The alerts about held stocks, on the page and in the phone app's list of messages.
+            "TradingFlow.Web/Services/LocalServices/HeldStock", "TradingFlow.Engine/Indicators/PriceTurns.cs", "TradingFlow.Research/Signals/PriceTurnStudy.cs", "TradingFlow.Cli/PriceTurnStudyCommand.cs", "TradingFlow.Web/TradingApiV1Endpoints.cs",
+            // The record of what prices did afterwards, and its page.
+            "TradingFlow.Domain/News/NewsPriceMove.cs", "TradingFlow.Data/Signals/SqliteStrategySignalStore", "TradingFlow.Domain/Signals/HeldTurn.cs", "TradingFlow.Web/Services/Signals/NewsPriceMove", "TradingFlow.Web/Pages/NewsRecord",
             // Shows only whether the check itself works.
             "TradingFlow.Web/Services/LocalServices/LocalServiceStatusReader.cs", "TradingFlow.Web/Services/RuntimeHostedServiceRegistration.cs"];
         var users = Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories).Select(path => (Path: path, Name: Path.GetRelativePath(source, path).Replace('\\', '/')))
-            .Where(file => !file.Name.Contains("/obj/") && !file.Name.Contains("/bin/") && !allowed.Any(file.Name.StartsWith) && File.ReadAllText(file.Path).Contains("BadNews")).Select(file => file.Name);
+            .Where(file => !file.Name.Contains("/obj/") && !file.Name.Contains("/bin/") && !allowed.Any(file.Name.StartsWith) && File.ReadAllText(file.Path) is var text && (text.Contains("BadNews") || text.Contains("GoodNews") || text.Contains("HeldStockWatch") || text.Contains("HeldStockAlert") || text.Contains("PriceTurns") || text.Contains("NewsPriceMove") || text.Contains("HeldTurn"))).Select(file => file.Name);
         Assert.True(File.Exists(Path.Combine(source, allowed[2])));
         Assert.Empty(users);
     }

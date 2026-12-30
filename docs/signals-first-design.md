@@ -66,6 +66,10 @@ model that finds the affected stocks by itself is not part of this proposal.
 +0.70. O'Neil 1.0.0 had -0.81 (10 trades), +0.23 (12) and +0.98 (1). Minervini is proposed because its 2020 loss was much smaller. The later versions 1.1.0 and 1.2.0 of both never
 finished a backtest over these periods.
 
+**Swing 4: O'Neil 1.0.0. Swing 5: rubber band 2.0.0 and 21-EMA 3.1.0** (user, 30 December 2026: "add them"). O'Neil uses the two saved Finviz screens that already existed; Swing 5 has two new ones in
+`configs/paper/strategy-finviz-screens.json`. Monthly results of rubber band and 21-EMA: [active-swing-baseline.md](research/active-swing-baseline.md). The nightly check asks for news before the checked day's end and counts it from its publication. The 21-EMA strategy uses news
+only for its way out, so its signal asks for none.
+
 **Intraday: ORB 1.2.0 as signals on QQQ and TQQQ only (result below); nothing for stocks yet.** The opening-range breakout (ORB) lost in all 12 runs of October 2026, from -0.13% to -18.74% in the month (versions 1.2.0, 2.0.0 and 2.1.0 on
 four groups of stocks). The other same-day methods in the project have no good result either. The proposal: the two intraday entries first show only stocks, news and volume without entry signals. ORB
 gets one of them if the 2026 test on QQQ and TQQQ, or a test on stocks with unusual opening volume, ends with a gain after costs.

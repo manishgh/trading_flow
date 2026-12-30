@@ -10,6 +10,8 @@ public sealed partial class ArticleTextFetcher
 {
     private const int MaxTextCharacters = 6000;
     private const int PreviewCharacters = 700;
+    // Shorter ones are captions, names and addresses.
+    private const int ShortestParagraph = 60;
     private static readonly TimeSpan RequestTimeout = TimeSpan.FromSeconds(6);
     private readonly HttpClient httpClient;
     private readonly ILogger<ArticleTextFetcher> logger;
@@ -50,7 +52,7 @@ public sealed partial class ArticleTextFetcher
             }
 
             var html = await response.Content.ReadAsStringAsync(cancellationToken);
-            return ExtractReadableText(html);
+            return IsFinviz(uri) ? ExtractPressRelease(html) : ExtractReadableText(html);
         }
         catch (OperationCanceledException exception) when (!cancellationToken.IsCancellationRequested)
         {
@@ -70,6 +72,16 @@ public sealed partial class ArticleTextFetcher
         var parts = new[] { summary?.Trim(), linkedText?.Trim() is { Length: > PreviewCharacters } text ? $"{text[..PreviewCharacters]}..." : linkedText?.Trim() }
             .Where(part => !String.IsNullOrEmpty(part)).ToArray();
         return parts.Length == 0 ? null : String.Join(" - ", parts);
+    }
+
+    // Finviz shows press releases on pages of its own. Their description is Finviz's slogan and not the article.
+    private static bool IsFinviz(Uri uri) => uri.Host.Equals("finviz.com", StringComparison.OrdinalIgnoreCase) || uri.Host.EndsWith(".finviz.com", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The paragraphs of a press release up to the company's description of itself and the legal remarks, or null when there are none.</summary>
+    internal static string? ExtractPressRelease(string html)
+    {
+        var paragraphs = Paragraphs(html).TakeWhile(text => !ReleaseEndRegex().IsMatch(text)).Where(text => text.Length >= ShortestParagraph).ToArray();
+        return paragraphs.Length == 0 ? null : Clamp(String.Join(" ", paragraphs));
     }
 
     private static string? ExtractReadableText(string html)
@@ -160,14 +172,13 @@ public sealed partial class ArticleTextFetcher
 
     private static string? ExtractParagraphText(string html)
     {
-        var paragraphs = ParagraphRegex()
-            .Matches(html)
-            .Select(match => NormalizeText(HtmlTagRegex().Replace(match.Groups["text"].Value, " ")))
-            .Where(text => !String.IsNullOrWhiteSpace(text) && text.Length >= 60)
-            .Take(8)
-            .ToArray();
+        var paragraphs = Paragraphs(html).Where(text => text.Length >= ShortestParagraph).Take(8).ToArray();
         return paragraphs.Length == 0 ? null : String.Join(" ", paragraphs);
     }
+
+    // The text of each paragraph without its formatting; empty ones are left out.
+    private static IEnumerable<string> Paragraphs(string html) =>
+        ParagraphRegex().Matches(html).Select(match => NormalizeText(HtmlTagRegex().Replace(match.Groups["text"].Value, " "))).OfType<string>().Where(text => text.Length > 0);
 
     private static string? NormalizeText(string? value)
     {
@@ -201,6 +212,10 @@ public sealed partial class ArticleTextFetcher
 
     [GeneratedRegex("content\\s*=\\s*[\"'](?<content>[^\"']+)[\"']", RegexOptions.IgnoreCase)]
     private static partial Regex ContentAttributeRegex();
+
+    // Where a release ends: the company's standard text, the legal remarks, or Finviz's own advertisement.
+    [GeneratedRegex("^(?:about (?!\\d|half |an? |one |two )(?:\\S+ ?){1,8}$|(?:cautionary |safe harbor|forward.looking)[^.]{0,120}$|this (?:press |news )?release (?:contains|includes|may contain) .{0,20}forward.looking|our premium service offers)", RegexOptions.IgnoreCase)]
+    private static partial Regex ReleaseEndRegex();
 
     [GeneratedRegex("<p\\b[^>]*>(?<text>[\\s\\S]*?)</p>", RegexOptions.IgnoreCase)]
     private static partial Regex ParagraphRegex();

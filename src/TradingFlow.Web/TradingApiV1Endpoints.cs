@@ -472,16 +472,20 @@ public static class TradingApiV1Endpoints
             };
         });
 
-        group.MapGet("/notifications", (
+        group.MapGet("/notifications", async (
             PaperJobService paperJobs,
             BacktestJobService backtestJobs,
-            MobileAutomationService automation) =>
+            MobileAutomationService automation,
+            Services.LocalServices.IHeldStockWatch heldStocks,
+            ILogger<Services.LocalServices.HeldStockWatch> logger,
+            CancellationToken cancellationToken) =>
         {
             var cutoff = DateTimeOffset.UtcNow.Subtract(MobileAutomationSessionStore.RetentionWindow);
             var notifications = paperJobs.List()
                 .Concat(backtestJobs.List())
                 .SelectMany(ToNotifications)
                 .Concat(automation.List().SelectMany(ToNotifications))
+                .Concat(ToNotifications(await ReadWatchAsync(heldStocks, logger, cancellationToken)))
                 .Where(item => item.Timestamp >= cutoff)
                 .OrderByDescending(item => item.Timestamp)
                 .Take(80)
@@ -766,6 +770,28 @@ public static class TradingApiV1Endpoints
                 job.RunName,
                 job.JobId);
         }
+    }
+
+    // News and price turns against held stocks, for the phone. A check that failed is an entry too, because its absence would look like good news.
+    // A failed watch is one message of its own and does not hide the others.
+    private static async Task<Services.LocalServices.HeldStockAlerts> ReadWatchAsync(Services.LocalServices.IHeldStockWatch watch, ILogger logger, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await watch.ReadAsync(cancellationToken);
+        }
+        catch (Exception error) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(error, "The held stocks could not be checked for the phone's list of messages.");
+            return new([], "Your stocks could not be checked for news and price turns at the moment.", false);
+        }
+    }
+
+    private static IEnumerable<MobileNotificationItem> ToNotifications(Services.LocalServices.HeldStockAlerts watch)
+    {
+        if (watch.Problem is { } problem) yield return new MobileNotificationItem(DateTimeOffset.UtcNow, "warning", "Watch of your stocks incomplete", problem, null, null);
+        foreach (var alert in watch.Alerts)
+            yield return new MobileNotificationItem(alert.KnownAtUtc, alert.IsSerious ? "error" : "warning", $"{alert.Ticker}: {alert.Title}", alert.Headline, null, null);
     }
 
     private static IEnumerable<MobileNotificationItem> ToNotifications(MobileAutomationSessionSnapshot session)

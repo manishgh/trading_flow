@@ -38,8 +38,9 @@ public sealed record StockStrategyEvidenceBatch(DateTimeOffset AsOfUtc,
 
 public interface IStockStrategyEvidenceLoader
 {
+    /// <param name="newsUntilUtc">The moment the news rules are checked for; null is now. A check of a finished day needs the news before that day's end.</param>
     Task<StockStrategyEvidenceBatch> LoadAsync(BacktestRunConfig profile, AuthorizedRuntimeStrategy strategy,
-        IReadOnlyList<string> symbols, CancellationToken token);
+        IReadOnlyList<string> symbols, CancellationToken token, DateTimeOffset? newsUntilUtc = null);
 }
 
 /// <summary>Collects existing provider/pipeline evidence; strategy conditions remain entirely in the shared kernel.</summary>
@@ -49,7 +50,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
 {
     /// <summary>Uses the profile's bounded pipeline and collection timeout; classification receipts precede the decision cutoff.</summary>
     public async Task<StockStrategyEvidenceBatch> LoadAsync(BacktestRunConfig profile, AuthorizedRuntimeStrategy runtime,
-        IReadOnlyList<string> symbols, CancellationToken token)
+        IReadOnlyList<string> symbols, CancellationToken token, DateTimeOffset? newsUntilUtc = null)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         deadline.CancelAfter(TimeSpan.FromSeconds(profile.Engine.TickerTimeoutSeconds));
@@ -64,7 +65,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         var rules = MarketEvidenceOperationalRules.ForExecutionTimingPolicy(runtime.AdmissionProfile.ExecutionTimingPolicy);
         var adjustment = rules.RequiredAdjustmentPolicy;
         var provider = factory.CreateProvider(profile, adjustment);
-        var newsProvider = StrategyCapabilityInspector.UsesNews(strategy) ? factory.CreateNewsProvider(profile) : null;
+        var newsProvider = StrategyCapabilityInspector.EntryNeedsNews(strategy) ? factory.CreateNewsProvider(profile) : null;
         try
         {
             if (provider is not IMarketSessionScheduleProvider schedules)
@@ -85,7 +86,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
             var eligibilities = needsBrokerEligibility
                 ? await LoadEligibilitiesAsync(profile, symbols.Where(market.TickerStates.ContainsKey).ToArray(), deadline.Token)
                 : null;
-            var news = await LoadNewsAsync(strategy, symbols, newsProvider, clock.GetUtcNow(), deadline.Token);
+            var news = await LoadNewsAsync(strategy, symbols, newsProvider, newsUntilUtc ?? clock.GetUtcNow(), deadline.Token);
             var vix = strategy.Regime is { IsActive: true, UsesVix: true }
                 ? await VixRegime.TryLoadLatestAsync(vixCloses, deadline.Token, DateOnly.FromDateTime(start.UtcDateTime))
                 : null;
@@ -218,7 +219,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
         IReadOnlyList<string> symbols, ICatalystProvider? provider, DateTimeOffset end, CancellationToken token)
     {
         var result = new Dictionary<string, CatalystQueryResult>(StringComparer.Ordinal);
-        if (!StrategyCapabilityInspector.UsesNews(strategy)) return result;
+        if (!StrategyCapabilityInspector.EntryNeedsNews(strategy)) return result;
         var start = end.AddHours(-(double)StrategyCapabilityInspector.RequiredNewsLookbackHours(strategy));
         if (provider is not ICatalystEvidenceProvider evidence)
         {
@@ -395,7 +396,7 @@ public sealed class StockStrategyEvidenceLoader(PaperRuntimeFactory factory, ICa
     internal static string? MissingNewsCoverage(StrategyDefinition strategy, CatalystQueryResult? query,
         IReadOnlyList<CatalystEvent> news, DateTimeOffset cutoff)
     {
-        if (!StrategyCapabilityInspector.UsesNews(strategy)) return null;
+        if (!StrategyCapabilityInspector.EntryNeedsNews(strategy)) return null;
         var requiredStart = cutoff.AddHours(-(double)StrategyCapabilityInspector.RequiredNewsLookbackHours(strategy));
         var required = $"Required publication window {requiredStart:O} through {cutoff:O} UTC.";
         var latest = news.Where(item => (item.DecisionAvailableAt ?? item.ReceivedAt) <= cutoff)

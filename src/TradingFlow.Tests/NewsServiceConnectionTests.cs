@@ -272,7 +272,7 @@ public sealed class NewsServiceConnectionTests : IDisposable
         return app;
     }
 
-    private ArticleScorer ScorerOf() => new(store, collector, new NewsSentimentAnalyzer(finbert), new(NullLogger<ArticleTextFetcher>.Instance), settings, TimeProvider.System, NullLogger<ArticleScorer>.Instance);
+    private ArticleScorer ScorerOf() => new(store, collector, new NewsSentimentAnalyzer(finbert), new(NullLogger<ArticleTextFetcher>.Instance), settings, new SecCompanies(new HttpClient(), () => null, TimeProvider.System), TimeProvider.System, NullLogger<ArticleScorer>.Instance);
 
     // The site's feed with only the parts that show the service's state.
     private static NewsFeedService Feed(SqliteNewsFeedRepository repository) => new(null!, null!, null!, repository, null!, null!, null!, null!, null!, TimeProvider.System,

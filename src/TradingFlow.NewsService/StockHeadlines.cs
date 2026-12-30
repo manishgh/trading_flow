@@ -59,7 +59,7 @@ public sealed class StockHeadlines(ArticleStore store, NewsCollector collector, 
     {
         try
         {
-            return BadNewsRules.FindCompanyAtStart(article.Headline, Tickers(article).Select(companies.MainTickerOf).Distinct().ToArray(), names);
+            return HeadlineRules.FindCompanyAtStart(article.Headline, Tickers(article).Select(companies.MainTickerOf).Distinct().ToArray(), names);
         }
         catch (RegexMatchTimeoutException)
         {

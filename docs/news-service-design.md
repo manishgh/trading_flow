@@ -529,6 +529,13 @@ and five days (point 2 above).
 **Tests on the final code:** 1,066 passed, 2 skipped (news, candles and lists 845; desk, pages, predictions and start-up 221); after the last three fixes the 94 tests of the flag and the news service again. The full suite was not run. The row labels were checked on
 a test page with sample flags; the signed-in desk was not opened, because that needs the user's sign-in.
 
+### Good news and article text (approved and written 30 December 2026, not installed)
+
+- `GoodNewsRules` reads headlines for eight kinds of good news, for stocks sold short. `ArticleTextRules` reads an article's text sentence by sentence with both sets of rules, when the article is scored.
+- Findings go to the table `rule_findings`, not to `flags`: Market Predictor receives every flag, and the agreed categories are bad news only.
+- `GET /v1/good-news?symbols=` gives only kinds that passed the hand check (90 right of at least 100) and names the others in `notShown`. None has passed yet. Findings from article text are not given out.
+- `GET /v1/articles/{number}/worst-sentence` gives the sentence FinBERT judges worst, at -0.5 or lower, or nothing. It is computed when asked. The article's own `score` does not change.
+
 ## Checks
 
 - Focused tests: versions are kept, received time is never moved back, restart continues without loss or

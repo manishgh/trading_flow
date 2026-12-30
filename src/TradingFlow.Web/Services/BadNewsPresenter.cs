@@ -44,6 +44,16 @@ public static class BadNewsPresenter
         return new(ticker, badges, lines);
     }
 
+    /// <summary>The alert about one story of a bought stock.</summary>
+    /// <param name="sentence">The article's worst sentence, when one is known.</param>
+    public static LocalServices.HeldStockAlert Alert(BadNewsStory story, DateTimeOffset now, string? sentence = null) => new(String.Create(Text, $"{story.Symbol}|{story.Kind}|{story.PublishedAtUtc.UtcDateTime:yyyyMMddHHmmss}"), story.Symbol, story.IsSerious,
+        $"{NameOf(story.Kind)} · {Age(now - story.PublishedAtUtc)}", story.Headline, $"{(sentence is null ? "" : $"From the article: {sentence} ")}{DetailOf(story)}. {NothingSold}", story.IsLive ? story.FlaggedAtUtc : story.PublishedAtUtc);
+
+    /// <summary>The alert about good news of a stock that is sold short.</summary>
+    public static LocalServices.HeldStockAlert Alert(GoodNewsStory story, DateTimeOffset now) => new(String.Create(Text, $"{story.Symbol}|{story.Kind}|{story.PublishedAtUtc.UtcDateTime:yyyyMMddHHmmss}"), story.Symbol, story.IsSerious,
+        $"{NameOf(story.Kind)}, you are short · {Age(now - story.PublishedAtUtc)}", story.Headline,
+        $"{(story.IsSerious ? "Serious" : "Minor")} · {story.Source ?? "unknown source"} · received {UiDisplayFormatter.FormatAuditInstant(story.ReceivedAtUtc)}. {NothingSold}", story.ReceivedAtUtc);
+
     // Several kinds in one sentence.
     private static string NamesOf(IEnumerable<BadNewsKind> kinds, string separator) => String.Join(separator, kinds.Select(kind => NameOf(kind).ToLowerInvariant()));
 
@@ -65,8 +75,21 @@ public static class BadNewsPresenter
     // How long ago, in the largest fitting unit.
     private static string Age(TimeSpan age) => age.TotalMinutes < 60 ? $"{Math.Max(0, (int)age.TotalMinutes)} min" : age.TotalHours < 48 ? $"{(int)age.TotalHours} h" : $"{(int)age.TotalDays} d";
 
-    // The words shown for a kind.
-    private static string NameOf(BadNewsKind kind) => kind switch
+    /// <summary>The words shown for a kind of good news.</summary>
+    private static string NameOf(GoodNewsKind kind) => kind switch
+    {
+        GoodNewsKind.TakeoverOffer => "Takeover offer",
+        GoodNewsKind.GuidanceRaise => "Outlook raised",
+        GoodNewsKind.DrugApproval => "Medicine approved",
+        GoodNewsKind.TrialSuccess => "Late trial succeeded",
+        GoodNewsKind.EarningsBeat => "Earnings beat",
+        GoodNewsKind.Upgrade => "Analyst upgrade",
+        GoodNewsKind.ContractWon => "Large contract won",
+        _ => "Share buyback"
+    };
+
+    /// <summary>The words shown for a kind of bad news.</summary>
+    internal static string NameOf(BadNewsKind kind) => kind switch
     {
         BadNewsKind.GuidanceCut => "Guidance cut",
         BadNewsKind.EarningsMiss => "Earnings miss",

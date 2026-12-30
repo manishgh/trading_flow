@@ -64,8 +64,11 @@ public sealed class SignalMarkReader(StrategySignalBook book, IStockStrategyEvid
     private async Task<(SignalMarks Marks, bool IsComplete)> CalculateAsync(string symbol, StrategyOnLists strategy, BacktestRunConfig profile, DateOnly today, CancellationToken cancellationToken)
     {
         var longer = profile with { TimeWindow = profile.TimeWindow with { WarmupLookbackDays = today.DayNumber - FirstDay.DayNumber + profile.TimeWindow.WarmupLookbackDays } };
-        var batch = await evidence.LoadAsync(longer, strategy.Strategy, [symbol], cancellationToken);
-        var rules = strategy.Strategy.Definition;
+        // A year of news per stock is not loaded; the marks say that the news rule is left out.
+        var needsNews = StrategyCapabilityInspector.EntryNeedsNews(strategy.Strategy.Definition);
+        var rules = needsNews ? strategy.Strategy.Definition with { EntryRules = strategy.Strategy.Definition.EntryRules with { VetoFreshNewsHours = null } } : strategy.Strategy.Definition;
+        var runtime = strategy.Strategy with { Definition = rules };
+        var batch = await evidence.LoadAsync(longer, runtime, [symbol], cancellationToken);
         var direction = rules.Direction.Equals("short", StringComparison.OrdinalIgnoreCase) ? "short" : "long";
         if (batch.Stocks.GetValueOrDefault(symbol)?.Market is null) return (new(strategy.Key, direction, [], "No candles were returned for this stock."), false);
         var (marks, unknown) = (new List<SignalMark>(), new List<string>());
@@ -73,13 +76,14 @@ public sealed class SignalMarkReader(StrategySignalBook book, IStockStrategyEvid
         foreach (var session in batch.Calendar.Values.Where(session => session.IsTradingDay && session.TradeDate >= FirstDay && StrategySignalBook.FinalAt(session.TradeDate) <= now).OrderBy(session => session.TradeDate))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var check = StrategyDayChecker.Check(strategy.Strategy, longer, symbol, batch, StrategySignalBook.FinalAt(session.TradeDate), isLive: false);
+            var check = StrategyDayChecker.Check(runtime, longer, symbol, batch, StrategySignalBook.FinalAt(session.TradeDate), isLive: false);
             if (check is { State: "signal", Day: { } day, Entry: { } entry, Stop: { } stop } && day == session.TradeDate) marks.Add(new(day, entry, stop, check.Target));
             else if (check.State == "missing") unknown.Add(check.Missing ?? "unknown reason");
         }
 
         return (new(strategy.Key, direction, marks, $"Days since {FirstDay:d MMM yyyy} on which all rules were met, calculated today. The stock may not have been on the evening list then. "
             + (rules.EntryRules.ExcludeDaysBeforeEarnings is null ? "Earnings dates are not checked." : "Earnings dates are known only since 6 Oct 2026; before that the earnings rule could not refuse a day.")
+            + (needsNews ? " News is not checked for earlier days." : "")
             + (rules.Execution.NextDayStopOrder is null ? "" : " The entry is a stop order for the next day; a mark does not say that it was filled.")
             + (direction == "short" ? " Whether the shares could be borrowed on those days is not known." : "")
             + (unknown.Count > 0 ? $" {unknown.Count} days could not be checked, the last one because: {unknown[^1]}" : "")), unknown.Count == 0);

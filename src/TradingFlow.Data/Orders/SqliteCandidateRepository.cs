@@ -62,6 +62,14 @@ public sealed class SqliteCandidateRepository(
         return existing ?? candidate;
     }
 
+    /// <inheritdoc />
+    public async Task CloseRunAsync(Guid runId, string status, DateTimeOffset finishedAtUtc, CancellationToken cancellationToken = default)
+    {
+        await using var context = await contextFactory.CreateDbContextAsync(cancellationToken);
+        await context.ProductionRuns.Where(run => run.RunId == runId && run.Status == "running")
+            .ExecuteUpdateAsync(update => update.SetProperty(run => run.Status, status).SetProperty(run => run.FinishedAtUtc, finishedAtUtc), cancellationToken);
+    }
+
     public async Task<CandidateRecord> ApplyDecisionAsync(
         ProductionRun run,
         Guid candidateId,

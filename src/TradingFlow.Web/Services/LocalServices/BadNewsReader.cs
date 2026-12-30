@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using TradingFlow.Domain.News;
+using TradingFlow.Engine.Indicators;
 
 namespace TradingFlow.Web.Services.LocalServices;
 
@@ -18,6 +19,31 @@ public sealed class BadNewsReader(string newsPipe, string candlePipe, bool isOn,
     // The first price after a piece of news is asked for once an hour, because a split or dividend changes it.
     private readonly ConcurrentDictionary<(string Symbol, DateTimeOffset KnownAt, long Hour), decimal> firstPrices = new();
     private string? lastProblem;
+
+    /// <summary>The bad news that still counts for some stocks; a service that does not answer is a problem in the answer, never an empty list.</summary>
+    public Task<BadNewsAnswer> ReadStoriesAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken) => AskAsync(tickers, cancellationToken);
+
+    /// <summary>Every story published since a moment, for measuring prices. A service that does not answer is an error here, because the measurement is tried again.</summary>
+    public async Task<BadNewsHistory> ReadHistoryAsync(DateTimeOffset since, CancellationToken cancellationToken)
+    {
+        using var response = await news.AskAsync(new(HttpMethod.Get, $"/v1/bad-news/history?since={Uri.EscapeDataString(since.UtcDateTime.ToString("O"))}"), HttpCompletionOption.ResponseContentRead, cancellationToken);
+        return (await response.Content.ReadFromJsonAsync<BadNewsHistory>(JsonSerializerOptions.Web, cancellationToken))!;
+    }
+
+    /// <summary>The good news that still counts, of the kinds whose rules were checked; a service that does not answer is a problem in the answer.</summary>
+    public async Task<GoodNewsAnswer> ReadGoodNewsAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken) =>
+        await TryAskAsync<GoodNewsAnswer>("/v1/good-news?symbols=", tickers, cancellationToken) ?? new([], [], "The news service does not answer, so good news about stocks you are short is not checked at the moment.");
+
+    /// <summary>The sentence of an article that speaks most clearly against its stock, or null when none does. An error means that it is not known yet.</summary>
+    public async Task<string?> ReadWorstSentenceAsync(long article, CancellationToken cancellationToken)
+    {
+        using var response = await news.AskAsync(new(HttpMethod.Get, $"/v1/articles/{article}/worst-sentence"), HttpCompletionOption.ResponseContentRead, cancellationToken);
+        return (await response.Content.ReadFromJsonAsync<ArticleSentence>(JsonSerializerOptions.Web, cancellationToken))?.Sentence;
+    }
+
+    /// <summary>The newest clearly good or bad headline about each stock; a service that does not answer is a problem in the answer.</summary>
+    public async Task<StockHeadlineAnswer> ReadHeadlinesAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken) =>
+        await TryAskAsync<StockHeadlineAnswer>("/v1/headlines?stocks=", tickers, cancellationToken) ?? new([], "The news service does not answer, so good news about stocks you are short is not checked at the moment.");
 
     /// <summary>What to show for each asked stock; a stock without anything to say is left out.</summary>
     public async Task<IReadOnlyList<StockBadNewsView>> ReadAsync(IReadOnlyCollection<string> tickers, IReadOnlySet<string> held, CancellationToken cancellationToken)
@@ -39,20 +65,24 @@ public sealed class BadNewsReader(string newsPipe, string candlePipe, bool isOn,
     }
 
     // A service that does not answer becomes a problem the page shows, never an empty list that looks like good news.
-    private async Task<BadNewsAnswer> AskAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken)
+    private async Task<BadNewsAnswer> AskAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken) =>
+        await TryAskAsync<BadNewsAnswer>("/v1/bad-news?symbols=", tickers, cancellationToken) ?? new([], [], "The news service does not answer, so bad news is not checked at the moment.");
+
+    // Asks the news service about some stocks; null when it does not answer.
+    private async Task<T?> TryAskAsync<T>(string address, IReadOnlyCollection<string> tickers, CancellationToken cancellationToken) where T : class
     {
         try
         {
-            using var response = await news.AskAsync(new(HttpMethod.Get, "/v1/bad-news?symbols=" + Uri.EscapeDataString(String.Join(',', tickers))),
+            using var response = await news.AskAsync(new(HttpMethod.Get, address + Uri.EscapeDataString(String.Join(',', tickers))),
                 HttpCompletionOption.ResponseContentRead, cancellationToken);
             lastProblem = null;
-            return (await response.Content.ReadFromJsonAsync<BadNewsAnswer>(JsonSerializerOptions.Web, cancellationToken))!;
+            return await response.Content.ReadFromJsonAsync<T>(JsonSerializerOptions.Web, cancellationToken);
         }
         catch (Exception error) when (!cancellationToken.IsCancellationRequested)
         {
-            if (lastProblem != error.Message) logger.LogWarning(error, "The bad-news flags could not be read.");
+            if (lastProblem != error.Message) logger.LogWarning(error, "The news service could not be asked about the stocks on the desk.");
             lastProblem = error.Message;
-            return new([], [], "The news service does not answer, so bad news is not checked at the moment.");
+            return null;
         }
     }
 
@@ -83,8 +113,8 @@ public sealed class BadNewsReader(string newsPipe, string candlePipe, bool isOn,
         }
     }
 
-    // The candle service's newest candles of one stock, adjusted for splits and dividends, oldest first; none while it is behind, because an old price must not look current.
-    private async Task<IReadOnlyList<PriceCandle>> ReadCandlesAsync(string symbol, string timeframe, int count, CancellationToken cancellationToken)
+    /// <summary>The candle service's newest candles of one stock, adjusted for splits and dividends, oldest first; none while it is behind, because an old price must not look current.</summary>
+    internal async Task<IReadOnlyList<PriceCandle>> ReadCandlesAsync(string symbol, string timeframe, int count, CancellationToken cancellationToken)
     {
         using var response = await candles.AskAsync(new(HttpMethod.Get, $"/v1/bars/latest?symbols={Uri.EscapeDataString(symbol)}&timeframe={timeframe}&count={count}&adjustment=all"),
             HttpCompletionOption.ResponseContentRead, cancellationToken);
@@ -95,6 +125,4 @@ public sealed class BadNewsReader(string newsPipe, string candlePipe, bool isOn,
 
     // Whether a sale would have been possible in the regular session; on a half day the last three hours count too.
     private static bool IsRegular(DateTimeOffset start) => TimeZoneInfo.ConvertTime(start, NewYork) is { TimeOfDay: var time } && time >= Open && time < Close;
-
-    private sealed record PriceCandle(DateTimeOffset Start, decimal Open, decimal Close);
 }

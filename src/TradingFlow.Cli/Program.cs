@@ -138,6 +138,13 @@ if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.SignalStudyCommand.Name, S
     return;
 }
 
+// How useful the price alerts about held stocks were on past candles.
+if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.PriceTurnStudyCommand.Name, StringComparison.Ordinal))
+{
+    Environment.ExitCode = await TradingFlow.Cli.PriceTurnStudyCommand.RunAsync(args[1..], Console.Out, CancellationToken.None);
+    return;
+}
+
 // Point-in-time daily screen over a published as-traded bar dataset.
 if (args.Length > 0 && args[0].Equals(TradingFlow.Cli.DailyScreenCommand.Name, StringComparison.Ordinal))
 {

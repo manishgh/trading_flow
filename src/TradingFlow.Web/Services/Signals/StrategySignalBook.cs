@@ -210,7 +210,7 @@ public sealed class StrategySignalBook(DeskSources desk, StrategyArtifactCatalog
     private async Task<IReadOnlyList<StockDayCheck>> LoadAsync(StrategyOnLists strategy, BacktestRunConfig profile, string[] symbols, DateTimeOffset asOfUtc, CancellationToken cancellationToken)
     {
         var tickers = symbols.Select(AlpacaSymbolMapper.ToCanonicalSymbol).ToArray();
-        var batch = await evidence.LoadAsync(profile, strategy.Strategy, tickers, cancellationToken);
+        var batch = await evidence.LoadAsync(profile, strategy.Strategy, tickers, cancellationToken, asOfUtc);
         return tickers.Select(ticker => StrategyDayChecker.Check(strategy.Strategy, profile, ticker, batch, asOfUtc, isLive: true) with { Symbol = DeskSources.SameStock(ticker) }).ToArray();
     }
 

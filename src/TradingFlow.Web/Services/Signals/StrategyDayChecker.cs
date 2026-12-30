@@ -100,13 +100,18 @@ public static class StrategyDayChecker
         var setupKey = StrategyDecisionRequestAssembler.CreateSetupKey(definition.StrategyId, definition.Timeframe, day.Timestamp);
         var expires = asOfUtc.AddDays(1);
         var universe = new StrategyEligibilityEvidence(true, "desk_list", $"desk-list:{symbol}", asOfUtc, "{\"displayOnly\":true}");
-        return StrategyDecisionRequestAssembler.Create(strategy, symbol, stock.Market!.BarsByTimeframe, stock.Market.SnapshotsByTimeframe, stock.News, asOfUtc,
+        return StrategyDecisionRequestAssembler.Create(strategy, symbol, stock.Market!.BarsByTimeframe, stock.Market.SnapshotsByTimeframe, stock.News.Select(KnownWhenPublished).ToArray(), asOfUtc,
             // The kernel wants a saved candidate, as the backtest's journal makes one. Here nothing is ordered, so the saved evening list stands for it.
             StrategyDecisionRequestAssembler.CreateBacktestDiscovery(symbol, setupKey, asOfUtc, expires) with { IsPersisted = true }, universe, regime, StrategyCandidateState.DataWarming, 0, setupKey, asOfUtc, expires,
             WarmupDays(definition, profile), StrategyDecisionRequestAssembler.CreateDeterministicId(new { setupKey, symbol, strategy.Identity }), stock.ReferenceBars, stock.ReferenceSessions,
             stock.DrawdownContext, sessionSchedules: batch.Calendar,
             earningsContext: EarningsContextResolver.Resolve(definition, symbol, day.Timestamp, asOfUtc, batch.Earnings, batch.Calendar, isLive));
     }
+
+    // The check runs after the day it is about, so it receives the day's news later than the day's end. It places no order; news counts from its publication on, or a stock with news would pass as one without.
+    // The label says that this moment is a rule of this check and was not observed.
+    private static CatalystEvent KnownWhenPublished(CatalystEvent news) => news with { ReceivedAt = news.Timestamp, DecisionAvailableAt = news.Timestamp,
+        AvailabilityEvidence = "day_check_counts_from_publication", DecisionAvailabilityEvidence = "day_check_counts_from_publication" };
 
     // Puts the decision, all rules and the price lines together.
     private static StockDayCheck Describe(StrategyDefinition strategy, string symbol, string direction, StockStrategyEvidence stock, IReadOnlyList<OhlcvBar> days, StrategyEligibilityEvidence regime,

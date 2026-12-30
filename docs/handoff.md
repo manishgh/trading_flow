@@ -4,7 +4,7 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; their history is in git.
 
-**Last updated:** 30 December 2026, 15:05 Europe/Berlin.
+**Last updated:** 30 December 2026, 16:30 Europe/Berlin.
 
 ## Current state
 
@@ -147,6 +147,35 @@ Two independent reviews: eight findings, all changed (refusals counted per numbe
 **Computer restart at 13:55 on 30 December:** the three backtests in progress were lost and started again from the beginning (`.tmp/run-2026/run3.sh`, then the Minervini comparison). The site stopped itself at 13:57, because its database stayed locked for about half a
 minute while all programs started; it was started again at 13:59. Cause of the lock not found.
 
+## Lists, assessment repair, alerts and prices after bad news (installed 30 December 2026, 18:32 Berlin)
+
+The user allowed the tests again on 30 December, one small group at a time; backtests stay off. All related C# tests (six groups) and 60 browser tests pass. Two tests had to be corrected themselves (an expected article number, a missing sign-in);
+no product fault was found by them. The full suite was not run. Site and news service were installed together. Copies from before: `bin-before-alerts-20261230`, `news-service-bin-before-alerts-20261230`, databases
+`backups/news-before-alerts-20261230.db` and `backups/tradingflow-before-alerts-20261230.db`. After the start 970 prices after bad news were saved, and the check of old headlines for good news runs in the background.
+Still off or missing: phone messages (no topic is set), all kinds of good news (none is checked on 100 examples), the measurement of the alerts (the user has not chosen a period).
+
+- **Desk lists** for O'Neil, rubber band and 21-EMA: `configs/desk-groups.json`, `configs/paper/strategy-finviz-screens.json`.
+- **Stock assessments now close their run record** (`CurrentStockStrategyAssessmentService.cs`, `CloseRunAsync`).
+- **Alerts about held stocks, new design** (approved by the user with "Approve the design"; all five parts are written, tested and installed):
+  - *Article text:* `ArticleTextFetcher.cs` read Finviz's slogan instead of the press release; of 402 such articles since 20 December, 386 had a score of exactly 0. It now takes the release's paragraphs. Earlier scores stay.
+  - *Alert rules:* `PriceTurns.cs` (Engine), `HeldStockWatch.cs`, `PositionStartReader.cs`, tables HeldTurns, HeldTurnEnds, HeldAlertMessages. Known limit: after a stock split the saved level of an open sign is out of date.
+  - *Phone:* `HeldStockWorker.cs`, `PhoneMessages.cs`; off until the user sets `PhoneAlerts:Topic` in `appsettings.local.json`.
+  - *Measurement:* command `research-price-turn-study` (`PriceTurnStudy.cs`, `PriceTurnStudyCommand.cs`). It has no default period or stocks; the user chooses both. It refuses January 2024 to October 2025. A rule is
+    dropped when it is not at least 5 points better than random moments, allowing for chance, or gives more than 2 alerts per position and month; under 100 alerts it is not proven.
+  - *Good news and article text:* `GoodNewsRules.cs` (good-news-1), `ArticleTextRules.cs` (article-text-1), table `rule_findings`, kept apart from the flags that Market Predictor reads. Every kind stays hidden until 90 of 100
+    findings are checked by hand. The first start reads all stored headlines (about 119,000) once. `ArticleSentences.cs` finds an article's worst sentence with FinBERT for serious alerts only.
+  - The bad-news rules themselves did not change; the parts they share with the new rules moved to `HeadlineRules.cs`.
+  - *Two independent reviews (plan, code) by reading only, 30 December, 17:45 Berlin.* All findings are repaired and compile, except one: an open price sign's level is not adjusted after a stock split. Main repairs: the measurement
+    compares with other days of the month instead of the alert's own day; the trend rule stays silent when the trend broke before the purchase; the best price of the purchase day is kept; a sold and rebought stock gets its new
+    start; Market Predictor's answer from `/v1/bad-news` stays exactly as agreed, because its reader refuses unknown fields. The repairs themselves were not reviewed again.
+  - The measurement needs about seven months of prices before its first day, so it can cover periods until early December 2023 or from about mid-2026.
+- **Prices after bad news** (`NewsPriceMoves.cs`, `NewsPriceMoveWriter.cs`, page Research > After bad news, news service address `/v1/bad-news/history`). It needs the
+  site and the news service installed together.
+- **Removing the strategies the user does not keep** is mapped but not started: product code for `rsi2_oversold`, `rsi2_overbought`, `catalyst_vwap_breakdown` and `news_orb`, and about 44 test files that use the
+  retired strategy files. Many of these tests check shared rules for fills, costs and risk, so they have to move to kept strategies, and that needs test runs.
+- **Backtest queue** (`.tmp/audit-2026/queue.sh`): stopped during `parabolic-short-1.0.0-2026-test-no-entry-day-stop`. Still owed: that run, calm breakout without the stop on the entry day, the repeat of
+  Minervini, and 26 runs of the outside audit.
+
 ## 2026 backtests with the user's costs (requested 30 December 2026)
 
 Window 2 January to 30 October 2026, 100,000 dollars, 0.5% risk per trade, at most 3 new trades a day and 10 open positions, candles already stored. Costs: 0.001 dollar per share on each purchase and sale and 1 dollar per order.
@@ -202,13 +231,14 @@ written down before under "New exits to test". No earnings dates are stored for 
 **Deleted by mistake on 30 December, 07:10 Berlin:** Claude removed `.tmp/run-2026/marks-data` (48 MB) with its test programs. It held the original Alpaca answers (daily candles and trading calendar) that the chart-mark check downloaded that
 morning, with their receipts. Provider answers need the user's approval first. The candles can be downloaded again; the receipts of that morning cannot be restored. The stored candles, the backtests and the comparison files are not affected.
 
-## Read interface for Market Predictor (approved and built 30 December 2026; candle part not installed yet)
+## Read interface for Market Predictor (approved, built and installed 30 December 2026)
 
 How to use it: [market-predictor-read-interface/README.md](market-predictor-read-interface/README.md); differences from the design: "As built" in [market-predictor-read-interface-design.md](market-predictor-read-interface-design.md).
 
 - **Installed 30 December, 09:44 Berlin:** news history (news service) and the record of sale decisions (site). The news service is filling Alpaca news from 1 October on; at 09:47 it had reached 4 November. After a start it needs about 40 seconds before
   it answers its first question. Copies from before: `bin-before-read-interface-20261230`, `news-service-bin-before-read-interface-20261230`; databases `backups/news-before-read-interface-20261230.db` and `backups/tradingflow-before-read-interface-20261230.db`.
-- **To install after 02:00 on 31 December and after Market Predictor's night:** the candle service (daily candles in one file, how a session arrived). A restart before that would interrupt the first complete live session. Back up `candle-service/journal/minutes.db` first.
+- **Candle service installed 30 December, 18:22 Berlin,** earlier than planned because the user asked for it: Market Predictor's training had not started. Its live connection was away for less than half a minute; every one-minute candle of the 219 stocks from
+  the opening until 18:28 came live, none had to be downloaded again. Copies from before: `candle-service-bin-before-read-interface-20261230`, `backups/candle-minutes-before-read-interface-20261230.db`. The contract for Market Predictor is the README named above.
 - **Off:** `CandleService:LiveScoringMayReadSealedDays`. The user has not decided it. Before it is switched on, the exception must be written into `operating-boundaries.md`.
 - **Reviews:** quant and code review, three rounds. Fixed: a failed read of later earnings dates would have stopped sales before a report; the desk's calendar ended too early for holidays ahead; damaged lines in the decision file stopped the reading; a session's
   answer came before its day file existed. Not taken: news from 9 July (the approved design covers the 61 sessions from 1 October).
@@ -952,7 +982,6 @@ For Codex: [provider-contract-inventory.md](provider-contract-inventory.md) list
 
 ## Open issues that need their own task
 
-- **Stock assessments never end their run record** (`CurrentStockStrategyAssessmentService.cs`, about line 131).
 - **The buyer gets no S&P 500 list.** Since Market Predictor's commit `ec1a1b2` (23 December) its address `/v1/research/cohorts/latest-shadow` accepts only `midcap_liquid`; the site
   still asks for `sp500` and gets HTTP 422. No S&P 500 stock can be bought automatically, and the desk entries for S&P 500 and earnings picks stay empty. Mid-cap is not affected. A
   proposal is in `signals-first-design.md`.

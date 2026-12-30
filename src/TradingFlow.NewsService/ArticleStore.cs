@@ -68,7 +68,7 @@ public sealed partial class ArticleStore(string databasePath)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(databasePath)!);
         using var connection = Connect(SqliteOpenMode.ReadWriteCreate);
-        using var command = Command(connection, null, Schema + ScoreSchema + ListSchema + FlagSchema + CheckSchema);
+        using var command = Command(connection, null, Schema + ScoreSchema + ListSchema + FlagSchema + CheckSchema + FindingSchema);
         command.ExecuteNonQuery();
         using var transaction = connection.BeginTransaction();
         AddEarlierHoles(transaction, DateTimeOffset.UtcNow);

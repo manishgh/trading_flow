@@ -38,5 +38,15 @@
     "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1109",
     "name": "Parabolic - up over 20% in a week, above 15 dollars (short)",
     "filters": "ind_stocksonly,cap_midover,sh_price_o15,sh_avgvol_o1000,sh_relvol_o2,ta_perf_1w20o,ta_sma20_pa"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1110",
+    "name": "Rubber band - below the 20-day average (long)",
+    "filters": "ind_stocksonly,cap_largeover,sh_price_o20,sh_avgvol_o1000,ta_volatility_mo3,ta_sma20_pb,ta_sma50_pa"
+  },
+  {
+    "id": "5b0f3c1e-6a51-4c0e-9d3b-0a7d2f4c1111",
+    "name": "21-EMA - close to the 20-day average (long)",
+    "filters": "ind_stocksonly,cap_largeover,sh_price_o20,sh_avgvol_o1000,ta_volatility_mo3,ta_sma20_0to5-a,ta_sma20_sa50,ta_sma50_pa,ta_sma200_pa"
   }
 ]

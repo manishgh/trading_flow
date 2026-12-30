@@ -72,10 +72,49 @@ public sealed class CurrentStockStrategyAssessmentTests
         Assert.True(Assert.Single((await h.Service.ReadAsync("operator", accepted.JobId, default)).Result!.Stocks,
             item => item.Symbol == "RGTI").Expired);
         await using var db = h.Database.CreateDbContext();
+        var run = await db.ProductionRuns.SingleAsync(item => item.RunId == result.CandidateRunId);
+        Assert.Equal("completed", run.Status);
+        Assert.NotNull(run.FinishedAtUtc);
         Assert.Single(await db.Wishlists.ToArrayAsync());
         Assert.True((await db.Wishlists.SingleAsync()).IsObserved);
         Assert.Empty(await db.WishlistSignals.ToArrayAsync());
         Assert.Empty(await db.OrderIntents.ToArrayAsync());
+    }
+
+    /// <summary>The run record of a check that fails half-way must end too, with the time and the true outcome.</summary>
+    [Fact]
+    public async Task AFailedAssessment_ClosesItsRunAsFailed()
+    {
+        await using var h = await Harness.CreateAsync();
+        // The operator's rights change while the stocks are checked, so the last test of them refuses.
+        h.BeforeSourceCapture = () => h.Stamp = "changed";
+        var accepted = await h.Service.StartAsync("operator", h.Request("rights", ["RGTI"]), default);
+        await h.ProcessAsync();
+        h.Stamp = "stamp";
+        Assert.Equal("failed", (await h.Service.ReadAsync("operator", accepted.JobId, default)).Status);
+        await using var db = h.Database.CreateDbContext();
+        var run = await db.ProductionRuns.SingleAsync(item => item.Profile == "diagnostic_replay");
+        Assert.Equal("failed", run.Status);
+        Assert.NotNull(run.FinishedAtUtc);
+    }
+
+    /// <summary>A site that stopped half-way could not close its run; the next attempt of the same job does it.</summary>
+    [Fact]
+    public async Task ANewAttempt_ClosesTheRunOfAnInterruptedOne()
+    {
+        await using var h = await Harness.CreateAsync();
+        var accepted = await h.Service.StartAsync("operator", h.Request("stopped", ["RGTI"]), default);
+        await h.ProcessAsync();
+        await using var db = h.Database.CreateDbContext();
+        var first = await db.ProductionRuns.AsNoTracking().SingleAsync(item => item.Profile == "diagnostic_replay");
+        await db.ProductionRuns.ExecuteUpdateAsync(update => update.SetProperty(item => item.Status, "running").SetProperty(item => item.FinishedAtUtc, (DateTimeOffset?)null));
+        await db.Jobs.Where(item => item.Id == accepted.JobId).ExecuteUpdateAsync(update => update.SetProperty(item => item.Status, "queued").SetProperty(item => item.FinishedAt, (DateTimeOffset?)null));
+        Assert.True(await h.ProcessAsync());
+        var runs = await db.ProductionRuns.AsNoTracking().Where(item => item.Profile == "diagnostic_replay").ToDictionaryAsync(item => item.RunId);
+        Assert.Equal(2, runs.Count);
+        Assert.Equal("interrupted", runs[first.RunId].Status);
+        Assert.NotNull(runs[first.RunId].FinishedAtUtc);
+        Assert.Equal("completed", runs.Values.Single(item => item.RunId != first.RunId).Status);
     }
 
     /// <summary>An incomplete news query or missing benchmark cannot become an eligible strategy candidate.</summary>
@@ -248,6 +287,7 @@ public sealed class CurrentStockStrategyAssessmentTests
         public string FinvizSource { get; private set; } = String.Empty;
         public string? LastSourceKind;
         public Action? BeforeSourceCapture;
+        public string Stamp = "stamp";
         private readonly MemoryCache cache = new(new MemoryCacheOptions());
         private readonly string root = Path.Combine(Path.GetTempPath(), "tradingflow-strategy-observation", Guid.NewGuid().ToString("N"));
         /// <summary>Shares one fixed clock between collection and source-refresh fixtures.</summary>
@@ -288,7 +328,7 @@ public sealed class CurrentStockStrategyAssessmentTests
                     });
                 var discovery = new UniverseDiscoveryService(source.Object, h.Database.Discovery, h.Database.Workflows, h.Database.Workflows, h.Clock);
                 var auth = new Mock<IPreparationAuthorization>();
-                auth.Setup(item => item.StampAsync("operator", It.IsAny<CancellationToken>())).ReturnsAsync("stamp");
+                auth.Setup(item => item.StampAsync("operator", It.IsAny<CancellationToken>())).ReturnsAsync(() => h.Stamp);
                 h.Recorded = new DeskStrategyAssessmentService(h.Database, h.Database.Queries(h.Clock), h.Database.Queries(h.Clock), artifacts, h.cache, h.Clock);
                 h.Service = new(h.Jobs, new(1, 1), profiles, artifacts, new StrategyIdentityResolver(profiles), auth.Object,
                     sources, discovery, h.Database.Discovery, h.Database.Candidates, h.Evidence, h.Recorded, h.Clock);
@@ -346,7 +386,7 @@ public sealed class CurrentStockStrategyAssessmentTests
         public string? Missing;
         public int Calls;
         /// <summary>Supplies deliberately insufficient but genuine fixture bars to verify the shared warming decision, without provider traffic.</summary>
-        public Task<StockStrategyEvidenceBatch> LoadAsync(BacktestRunConfig profile, AuthorizedRuntimeStrategy strategy, IReadOnlyList<string> symbols, CancellationToken token)
+        public Task<StockStrategyEvidenceBatch> LoadAsync(BacktestRunConfig profile, AuthorizedRuntimeStrategy strategy, IReadOnlyList<string> symbols, CancellationToken token, DateTimeOffset? newsUntilUtc = null)
         {
             Calls++;
             var original = StrategyDecisionKernelTests.CreateRequest();

@@ -59,7 +59,7 @@ If Market Predictor is stopped or does not cover a stock, the page says so and w
 
 ## Choose a list on the Desk and sort it
 
-- **Group** shows a short list: Market Predictor, your own groups, two swing and two intraday entries. **Show all lists…**, the last entry, adds all other lists. The entries are set in `configs/desk-groups.json`.
+- **Group** shows a short list: Market Predictor, your own groups, five swing and two intraday entries. **Show all lists…**, the last entry, adds all other lists. The entries are set in `configs/desk-groups.json`.
 - Stocks you hold stand first in every group, marked `held`. A joined entry marks each stock with the list it comes from, for example `long` or `Mid-cap`.
 - **Sort** orders the whole list, not only the shown page. **Volume today vs normal** compares today's shares with the median full day of 20 trading days, so all values are small early in the day. **Largest price move** counts moves up and down alike.
 - Stocks stay on their page until you press **↻** or open a list again. A new day and a newly saved Finviz list are sorted anew.
@@ -86,9 +86,37 @@ Press **Before the open** on the Desk, or choose it under **Sort**. It works for
 - **Before the open** puts stocks with news that moves them first, then signals, then near stocks (the nearest entry first), then the rest.
 - **QQQ and TQQQ** (group "Intraday 1 · Opening range") are checked during the trading day after every five-minute candle. `Near long` names the price a five-minute candle must close beyond; `Signal long 10:35` names the time the rules were met. On 1m to 1h charts an arrow marks the candle.
 - **Group "Swing 3 · Calm breakout and parabolic short"** works with a stop order for the next trading day, one cent beyond the signal day's highest or lowest price. The text of the signal names the order, the stop, the targets and what to do when nothing was filled. The averages move every day, so look the targets up again each evening. Since version 1.1.0 there is no signal when earnings are due within 5 trading days or when less than 20 million dollars are traded on a normal day. The calm breakout also needs a rising market; the funds GLD, SLV and USO keep version 1.0.0 without that rule. The parabolic short needs a first target at least 1.5 times the risk away. An open position is not watched for earnings: look at the date yourself. Version 1.1.0 is not backtested.
+- **Group "Swing 4 · O'Neil"** shows companies with growing profits near their yearly high. The signal is a daily close above a price base.
+- **Group "Swing 5 · Rubber band and 21-EMA"** shows large companies in a long rise that fell back a little. The rubber band signals when a sharply fallen stock closes above the high of the day before; the 21-EMA strategy when the price leaves its 21-day average upwards with more volume. A stock with any news on the signal day or in the 48 hours before that day gives no rubber-band signal; without an answer about news the stock waits. The evening list leaves out stocks that already rose above their 20-day average in one strong day, so a few rubber-band signals are missed. The arrows for earlier days do not check news.
 - **Research, Signal record** keeps every signal as it was saved before the open, and later the prices after 1, 5 and 21 trading days and whether the stop or the target came first. Each strategy version and month stands alone.
 - The check runs at about 06:05 Berlin. Until then the desk shows the results of the day before, and after an update of the site nothing until the check has run again.
 - These are rules, not advice, and they place no orders. Minervini 1.0.0 has little evidence so far. The short strategy is shown only; whether shares can be borrowed is asked of Alpaca at the check. The Bollinger short (1.1.0) gives no signal when earnings are due within 5 trading days or while the price is above its 50-day average; skip the trade when the stock opens more than half of the stop distance lower or more than about a third of it higher.
+
+## Alerts about the stocks you hold
+
+A box at the top of every page names news and price turns against a stock in the paper account. An alert stays until you press **Seen** on this device. **Alerts off** in the header hides the box.
+
+- **Bought stock, news:** the bad-news flags (guidance cut, earnings miss, share sale, downgrade). For serious news the alert also shows the article's worst sentence, once FinBERT has read the text.
+- **Stock sold short, news:** a clearly good headline about the company, judged by its wording. Eight kinds of good news (takeover offer, raised outlook, medicine approval, late trial success, earnings beat, upgrade,
+  large contract, share buyback) have rules of their own; each kind appears only after at least 90 of 100 examples were checked and right. None has been checked yet.
+- **The price turned** (for a short the other way round; a "daily move" is the average daily range of 22 days):
+  - **Break during the day:** two 15-minute closes in a row after 10:00 New York at least a quarter of a daily move below yesterday's low, while the stock is half a daily move weaker than its sector fund.
+  - **Trend break:** the first daily close at least a quarter of a daily move below the 21-day average.
+  - **Gains given back:** two 15-minute closes more than three daily moves below the best price since you bought.
+- Each price rule speaks once and stays silent until the price has recovered.
+- **Red** means gains given back, serious bad news, or a price break with bad news of the last three trading days. Everything else is amber.
+- If something could not be read, the box says which stocks are not watched. The limits of the price rules are judgement and have not been measured on past prices.
+- The alerts send no order and do not replace a stop order.
+
+### Messages on your phone
+
+The site checks every minute, also when no page is open, and sends red alerts through the free app **ntfy**. A message says only that there is a serious alert, never which stock.
+
+1. Install **ntfy** on the phone and subscribe to a new topic. Choose a long, random name: anybody who knows it can read and send messages there.
+2. Put the same name into `appsettings.local.json` of the site: `"PhoneAlerts": { "Topic": "your-long-random-name" }`, and restart the site. Without it nothing is sent.
+3. While you hold stocks, the site also leaves a message at ntfy that says "your stocks are not watched". During regular trading it is moved on every five minutes, so it arrives about 15 minutes after the laptop sleeps or the site stops. After the close it waits for 15 minutes after the next opening, unless that is more than three days away.
+
+While the laptop is off nothing is checked. Only a stop order at Alpaca protects a stock then.
 
 ## See what the automatic paper buyer does
 

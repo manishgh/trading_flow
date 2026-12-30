@@ -20,14 +20,16 @@ public sealed partial class DeskGroupListTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-29T15:00:00Z");
     private static readonly string[] SwingScreens = ["Bollinger - near 20-day high (long)", "Bollinger - near 20-day low (short)", "Minervini - price trend", "Minervini - growing companies",
-        "Calm breakout - quiet near the high (long)", "Parabolic - up over 20% in a week, above 15 dollars (short)"];
+        "Calm breakout - quiet near the high (long)", "Parabolic - up over 20% in a week, above 15 dollars (short)", "O'Neil - growing companies", "O'Neil - near breakout",
+        "Rubber band - below the 20-day average (long)", "21-EMA - close to the 20-day average (long)"];
 
     [Fact]
-    public async Task TheShortList_HasEightEntries_AndHidesNothingForGood()
+    public async Task TheShortList_HasTenEntries_AndHidesNothingForGood()
     {
         await using var desk = await Desk.CreateAsync();
         var catalog = await desk.Sources.CatalogAsync(default);
-        Assert.Equal(["Market Predictor", "long", "volatile", "Swing 1 · Bollinger squeeze", "Swing 2 · Minervini", "Swing 3 · Calm breakout and parabolic short", "Intraday 1 · Opening range", "Intraday 2 · Busiest stocks"],
+        Assert.Equal(["Market Predictor", "long", "volatile", "Swing 1 · Bollinger squeeze", "Swing 2 · Minervini", "Swing 3 · Calm breakout and parabolic short", "Swing 4 · O'Neil",
+            "Swing 5 · Rubber band and 21-EMA", "Intraday 1 · Opening range", "Intraday 2 · Busiest stocks"],
             catalog.Where(source => source.IsOnShortList).Select(source => source.Name));
         Assert.Contains(catalog, source => source.Key == "all" && !source.IsOnShortList);
         Assert.Equal(SwingScreens.Order(), catalog.Where(source => source.Key.StartsWith("saved:")).Select(source => source.Name).Order());

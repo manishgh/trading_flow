@@ -15,7 +15,7 @@
     // Streamlined 5-workspace architecture: Desk, Trading, Research, Catalysts, and System.
     var destination = IsCurrent("/Desk", "/Wishlists", "/Chart") ? "Desk"
         : IsCurrent("/Orders", "/OrderTicket", "/Paper", "/PaperJob") ? "Trading"
-        : IsCurrent("/Strategies", "/Backtests", "/SignalRecord", "/Audit") ? "Research"
+        : IsCurrent("/Strategies", "/Backtests", "/SignalRecord", "/NewsRecord", "/Audit") ? "Research"
         : IsCurrent("/Earnings", "/News") ? "Catalysts"
         : IsCurrent("/Operations", "/Diagnostics", "/AccountLossReview") ? "System" : "Desk";
     var destinations = new[] {
@@ -34,7 +34,7 @@
             ("Strategy runs", "/Paper", new[] { "/Paper", "/PaperJob" }) },
         "Research" => new[] { ("Strategies", "/Strategies", new[] { "/Strategies" }),
             ("Backtest Lab", "/Backtests", new[] { "/Backtests" }),
-            ("Signal record", "/SignalRecord", new[] { "/SignalRecord" }), ("Decision Audit", "/Audit", new[] { "/Audit" }) },
+            ("Signal record", "/SignalRecord", new[] { "/SignalRecord" }), ("After bad news", "/NewsRecord", new[] { "/NewsRecord" }), ("Decision Audit", "/Audit", new[] { "/Audit" }) },
         "Catalysts" => new[] { ("Earnings", "/Earnings", new[] { "/Earnings" }), ("News", "/News", new[] { "/News" }) },
         "System" => isAdmin
             ? new[] { ("Health & Evidence", "/Operations", new[] { "/Operations" }), ("Diagnostics", "/Diagnostics", new[] { "/Diagnostics" }), ("Account loss review", "/AccountLossReview", new[] { "/AccountLossReview" }) }
@@ -210,6 +210,10 @@
             </div>
         </div>
     }
+    @if (signedIn)
+    {
+        <section id="HeldStockAlerts" class="held-alerts" role="status" aria-label="Alerts about stocks you hold" hidden></section>
+    }
     <main id="main-content" class="shell @ViewData["MainClass"]" tabindex="-1">
         @if (signedIn && subTabs.Length > 1)
         {
@@ -237,6 +241,7 @@
         <script src="~/js/account-strip.js" asp-append-version="true" defer></script>
         <script src="~/js/workspace-status.js" asp-append-version="true" defer></script>
         <script src="~/js/regime-pulse.js" asp-append-version="true" defer></script>
+        <script src="~/js/held-stock-alerts.js" asp-append-version="true" defer></script>
     }
     @await RenderSectionAsync("Scripts", required: false)
 </body>
