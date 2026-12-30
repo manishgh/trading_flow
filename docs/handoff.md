@@ -177,6 +177,28 @@ September 0.00% (one trade open at the month's end), October +0.23% (2 closed, 1
 
 The comparison files are in `V:/trading_flow/data/research/swing-2026-tenth-cent/chart-mark-comparison`. With 7 signals each, the Bollinger short and Minervini results say little about the strategies.
 
+**Calm breakout 1.0.0, cautious reading** (stop counts on the entry day too; daily replay, so the order of prices within a day is unknown; 193 closed trades, 3 open at the end; average win 1.73 times the risk, average loss 1.07):
+
+| Month | Result | Closed trades | Won |
+|---|---:|---:|---:|
+| January | +3.88% | 20 | 9 |
+| February | +2.16% | 15 | 7 |
+| March | +2.43% | 21 | 8 |
+| April | -1.92% | 20 | 9 |
+| May | +3.80% | 13 | 5 |
+| June | +3.95% | 18 | 7 |
+| July | -8.20% | 28 | 8 |
+| August | -1.22% | 19 | 8 |
+| September | -2.48% | 15 | 5 |
+| October | +0.33% | 24 | 7 |
+
+### Backtests of the outside audit's proposals (user request 30 December 2026, queued)
+
+26 runs, one version and one year each, one after another, after the 2026 runs: Bollinger short, calm breakout and parabolic short 1.0.0 and 1.1.0 on 2022 and 2023; Minervini and O'Neil 1.0.0, 1.1.0 and 1.2.0 on 2019 and 2021, and O'Neil
+1.0.0 with at most 15% instead of 10% below the yearly high. Same costs as above. Settings, copies of the rules and logs: `V:/trading_flow/data/research/audit-proposals-2026-12-30`. The rule for keeping a Minervini or O'Neil version is the one
+written down before under "New exits to test". No earnings dates are stored for these years, so the runs do not test the earnings protection of 1.1.0. Parabolic short 1.0.0 pays no borrowing cost, 1.1.0 pays 5% per year.
+`.tmp/run-2026/audit.sh` runs them; `guard.ps1` pauses them at the opening (15:28 to 15:50) and from 21:50 to 01:00 Berlin. Afterwards: clean-up of old documents and unused code, a check of the site and the push to GitHub.
+
 **Deleted by mistake on 30 December, 07:10 Berlin:** Claude removed `.tmp/run-2026/marks-data` (48 MB) with its test programs. It held the original Alpaca answers (daily candles and trading calendar) that the chart-mark check downloaded that
 morning, with their receipts. Provider answers need the user's approval first. The candles can be downloaded again; the receipts of that morning cannot be restored. The stored candles, the backtests and the comparison files are not affected.
 
