@@ -352,12 +352,6 @@ public sealed class ResearchEvidenceJobService : IDurableJobHandler
 
         if (request.From > request.To)
             throw new ArgumentException($"Start date {request.From:yyyy-MM-dd} cannot follow end date {request.To:yyyy-MM-dd}.");
-        if (ResearchObservationBoundary.IncludesDocumentedHoldout(request.From, request.To))
-        {
-            throw new InvalidOperationException(
-                $"The requested screen window ({request.From:yyyy-MM-dd} to {request.To:yyyy-MM-dd}) overlaps the protected " +
-                "holdout period (2024-01-01 to 2025-10-31). Choose dates outside the documented holdout window so the published screen can be previewed and backtested.");
-        }
         if (request.SplitLookbackSessions is <= 0)
             throw new ArgumentException("SplitLookbackSessions must be positive when specified.");
 

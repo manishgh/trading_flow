@@ -117,7 +117,7 @@ check during the day.
   A test compares both for every strategy of the catalogue on many days.
 - **Near** means that only the breakout itself is still open. The desk then names the price that the next close must pass.
 - **A split** inside the days a strategy reads: the stock is not checked, with that reason. Backtests leave these days out too. A dividend moves a signal's stop and target together with the older candles.
-- **Marks** in the daily chart start on 1 November 2025, because earlier days are kept back for tests. Before 6 October 2026 no earnings dates were saved, so the earnings rule could not refuse a day.
+- **Marks** in the daily chart cover the last two years, about as many days as the chart reads at once. Before 6 October 2026 no earnings dates were saved, so the earnings rule could not refuse a day.
   Whether shares could be borrowed is known only for today, so marks of a short strategy do not check it. A test runs the real backtest on made-up days and compares its entries with these checks.
 - **Signal record** (page Research, "Signal record"): own tables in the operator database, `StrategySignals`, `StrategySignalOutcomes` and `StrategyDayNotes`. The database itself refuses changes and deletions; a
   corrected later price is added as a new revision. `WishlistSignals` is not used, because its entries can be changed. A signal seen only after the open is noted and not counted.

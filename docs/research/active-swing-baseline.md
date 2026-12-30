@@ -1,7 +1,7 @@
 # Active Swing Strategy Baseline & Holdout Status
 
 **Updated:** 19 December 2026  
-**Holdout Status (`2024–2025`):** **Unopened / Sealed** (`0` economic results emitted; Q4-2025 corporate-action partition `corporate-actions-actions-20251001` spans `2025-11-01`).  
+**Holdout Status (`2024–2025`):** **No result calculated yet for these strategies** (`0` economic results emitted; Q4-2025 corporate-action partition `corporate-actions-actions-20251001` spans `2025-11-01`). Since 30 December 2026 each study, screen or backtest gets the period the user chooses for it. Only a study registered earlier with this held-back period keeps it for its own backtests; a new study does not have it. Once a strategy was tried on them, they no longer count as an untouched test of that strategy.  
 **Catalog Scope:** Pure Swing-only lineup (`5` active strategies; all failed/superseded intraday ORB, News-ORB, PEAD, and older swing variants pruned on 19 December 2026).  
 **Reporting Convention (8 October 2026):** All performance tables below are strictly **monthly** and **separate** by exact strategy identity, semantic version, and batch window, using **America/New_York** source-session dates and **month-opening equity**, showing **Marked-to-Market (MTM)** and **Realized** monthly percentages separately. No accumulated-period percentage returns or pooled-strategy returns are shown; partial months are labeled explicitly.
 

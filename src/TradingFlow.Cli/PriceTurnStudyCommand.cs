@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Text.Json;
 using TradingFlow.Backtesting;
 using TradingFlow.Domain.Market;
-using TradingFlow.Domain.Research;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Configuration;
 using TradingFlow.Engine.Indicators;
@@ -13,7 +12,7 @@ namespace TradingFlow.Cli;
 
 /// <summary>
 /// Measures the price alerts about held stocks on past candles: <c>research-price-turn-study --config run.yaml --stocks AAPL=XLK,JPM=XLF --from yyyy-MM-dd --to yyyy-MM-dd
-/// --hold-days 21 --out folder</c>. The period and the stocks have no default, because the user chooses them. The locked months are refused.
+/// --hold-days 21 --out folder</c>. The period and the stocks have no default, because the user chooses them.
 /// </summary>
 public static class PriceTurnStudyCommand
 {
@@ -47,8 +46,6 @@ public static class PriceTurnStudyCommand
         // Calendar days that surely hold the trading days needed before and after the period.
         var (first, last) = (request.From.AddDays(-PriceTurnStudy.SettleDays * 7 / 5 - 10), request.To.AddDays(PriceTurnStudy.JudgeDays * 7 / 5 + 6));
         if (request.To < request.From) throw new ArgumentException("--to is before --from.");
-        if (ResearchObservationBoundary.IncludesDocumentedHoldout(first, last))
-            throw new ArgumentException($"The study would read {first:yyyy-MM-dd} to {last:yyyy-MM-dd}, which touches the locked months January 2024 to October 2025.");
         var path = Path.Combine(request.OutFolder, ResultFile);
         if (File.Exists(path)) throw new IOException($"{path} exists. A finished measurement is never replaced; choose another folder.");
         Directory.CreateDirectory(request.OutFolder);

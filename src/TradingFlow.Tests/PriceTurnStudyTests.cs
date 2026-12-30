@@ -51,12 +51,14 @@ public sealed class PriceTurnStudyTests
     [Theory]
     [InlineData("2023-12-01", "2023-12-29")]
     [InlineData("2025-11-10", "2026-02-01")]
-    public async Task TheLockedMonths_AreRefusedBeforeAnyCandleIsRead(string from, string to)
+    public async Task NoMonthIsRefused_TheUserChoosesThePeriod(string from, string to)
     {
-        var request = PriceTurnStudyCommand.Parse(["--config", "run.yaml", "--stocks", "aapl=xlk", "--from", from, "--to", to, "--hold-days", "21", "--out", "never-written"]);
+        using var folder = new TemporaryFolder();
+        var request = PriceTurnStudyCommand.Parse(["--config", "run.yaml", "--stocks", "aapl=xlk", "--from", from, "--to", to, "--hold-days", "21", "--out", Path.Combine(folder.Path, "study")]);
         Assert.Equal("XLK", request.Funds["AAPL"]);
-        await Assert.ThrowsAsync<ArgumentException>(() => PriceTurnStudyCommand.RunAsync(request, new NoProvider(), TextWriter.Null, default));
-        Assert.False(Directory.Exists(request.OutFolder));
+        // The study asks for candles at once, also for January 2024 to October 2025, which it used to refuse.
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => PriceTurnStudyCommand.RunAsync(request, new NoProvider(), TextWriter.Null, default));
+        Assert.Equal(NoProvider.Asked, error.Message);
     }
 
     [Fact]
@@ -74,7 +76,9 @@ public sealed class PriceTurnStudyTests
     // Fails the test when candles are asked for.
     private sealed class NoProvider : IMarketDataProvider
     {
+        public const string Asked = "Candles were asked for.";
+
         public IAsyncEnumerable<OhlcvBar> GetBarsAsync(IReadOnlyCollection<string> tickers, IReadOnlyCollection<string> timeframes, DateTimeOffset start, DateTimeOffset end, CancellationToken cancellationToken) =>
-            throw new InvalidOperationException("No candle may be read.");
+            throw new InvalidOperationException(Asked);
     }
 }

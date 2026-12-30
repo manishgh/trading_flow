@@ -169,7 +169,7 @@ advance before the base as depth. It rejected 1,843 of the 2,980 high-volume day
 **How the winner is chosen, fixed before any of these results was seen:** compare on 2020, 2022 and 2023 with the same screen
 rules. Among versions with at least 20 closed trades there and a positive average result per trade after costs, keep the one
 with the highest average in R (R is the amount risked). If none qualifies, keep the highest average among versions with at least
-10 trades and mark it unproven. 2026 is only a check, because the changes came from looking at it. 2024 to October 2025 stays sealed.
+10 trades and mark it unproven. 2026 is only a check, because the changes came from looking at it. No fixed period is closed any more (30 December 2026).
 
 Run files: `V:/trading_flow/data/research/minervini-oneil-comparison-2026-12-22`.
 
@@ -196,7 +196,7 @@ The user stopped the 2022 run before any result was read and asked to optimise t
 the exits. For each strategy keep the version with the highest average R per closed trade after costs over those two years, if
 that average is positive and above 1.0.0's. Otherwise keep 1.0.0 and mark it unproven. Fewer than 10 trades means unproven
 either way. The user then cut the test to fewer years, and then stopped every backtest, so
-1.1.0 and 1.2.0 have never completed one. No version is chosen; the user decides which to keep. 2024 to October 2025 stays sealed.
+1.1.0 and 1.2.0 have never completed one. No version is chosen; the user decides which to keep. No fixed period is closed any more (30 December 2026).
 
 **State at 19:12 on 22 December:** nothing is running. The user then asked for 1.1.0 and 1.2.0 on 2026; both runs started at 18:27 and
 ended without results when the user killed all processes because memory reached 94%. Do not restart them without the user's word,

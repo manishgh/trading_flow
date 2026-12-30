@@ -170,9 +170,9 @@ public sealed class EvidenceCatalogMarketDataProviderTests
         var protectedCutoffUtc = Open.AddHours(6); // 2026-10-01T19:30:00Z, strictly between 13:45Z and RequestedEndUtc
         Assert.True(fiveMinutePartition.MaximumSourceTimestampUtc < protectedCutoffUtc);
         Assert.True(protectedCutoffUtc < fiveMinutePartition.Provenance.RequestedEndUtc);
-        var devProvider = provider.BeforeProtectedObservations(protectedCutoffUtc);
+        using var boundary = ResearchObservationBoundary.Enter(protectedCutoffUtc);
         var devBars = new List<OhlcvBar>();
-        await foreach (var bar in devProvider.GetBarsAsync(
+        await foreach (var bar in provider.GetBarsAsync(
             ["ABC"], ["5m"], Open, fiveMinutePartition.Provenance.RequestedEndUtc.AddDays(1), default))
         {
             devBars.Add(bar);
@@ -454,26 +454,17 @@ public sealed class EvidenceCatalogMarketDataProviderTests
                 await File.ReadAllBytesAsync(Assert.Single(baseZzzCapture.Evidence.Responses).PayloadPath),
                 await File.ReadAllBytesAsync(Assert.Single(outOfScopeZzz.Evidence.Responses).PayloadPath));
             Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(2, count));
-
-            // BeforeProtectedObservations returns an isolated instance with its own unfiltered cache unaffected by the parent's scope.
-            var devProvider = scoped.BeforeProtectedObservations(day2.AddHours(2));
-            var devZzz = await ReadAllBarsAsync(devProvider, "ZZZ", "5m", start, end);
-            Assert.Equal(baseZzzCapture.Bars, devZzz);
-            Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(3, count));
-            var devAaa = await ReadAllBarsAsync(devProvider, "AAA", "5m", start, end);
-            Assert.Equal(baseAaaCapture.Bars, devAaa);
-            Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(3, count));
         }
 
         // Disposing the scope clears the scoped cache: the next read decodes each partition once unfiltered, and a subsequent
         // read for another symbol hits that restored unfiltered cache without decoding again.
         var afterDisposeAaa = await scoped.CaptureHistoricalBarsAsync("AAA", "5m", start, end, 100, default);
         Assert.Equal(baseAaaCapture.Bars, afterDisposeAaa.Bars);
-        Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(4, count));
+        Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(3, count));
 
         var afterDisposeZzz = await scoped.CaptureHistoricalBarsAsync("ZZZ", "5m", start, end, 100, default);
         Assert.Equal(baseZzzCapture.Bars, afterDisposeZzz.Bars);
-        Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(4, count));
+        Assert.All(countingReader.PartitionReads.Values, count => Assert.Equal(3, count));
     }
 
     // Provenance validation still inspects every row in a read partition before symbol-scope filtering, so an out-of-bounds

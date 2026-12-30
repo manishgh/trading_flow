@@ -20,7 +20,7 @@ Generated run artifacts and local databases are not documentation.
 
 ## Latest Research Audits
 
-- [Active Swing Strategy Baseline](research/active-swing-baseline.md) — monthly baselines of 19 December 2026 for five swing strategies (`2020`, `2022`, `2023`, `May–Oct 2026`), and `2024–2025` untouched holdout status.
+- [Active Swing Strategy Baseline](research/active-swing-baseline.md) — monthly baselines of 19 December 2026 for five swing strategies (`2020`, `2022`, `2023`, `May–Oct 2026`).
 - [Handoff](handoff.md) — the one standing handoff: current state, evidence, open issues and next actions. Dated handoff and review notes are not kept; see git history.
 
 ## Code-Referenced Specifications

@@ -8,6 +8,8 @@ unverified results as done. Dated handoff and review notes are not kept; the lon
 
 ## Current state
 
+**No fixed test period in TradingFlow any more** (user, 30 December): the signal study, the price-turn study, the screen builder and the stock preview take every period the user chooses, and the chart marks cover the last two years instead of starting on 1 November 2025. A backtest that is registered with its own held-back period still keeps that period itself.
+
 **The candle and news services block nothing any more** (user, 30 December). Both were installed at 23:20 Berlin; copies from before: `candle-service-bin-before-no-blocks-20261230`, `news-service-bin-before-no-blocks-20261230`. 273 tests of both services pass; two independent reviews, all findings worked in. After the installation the candle service goes through about 8,900 older files of Market Predictor that the old rule kept back; until it is done it answers file requests with "still going through these files". The live candles and the news are not affected. No real 410-day request was made (user: a short check is enough).
 
 - **Branch `main`.** Everything is committed and pushed to GitHub (30 December, user order). The 43 old program copies in the site folder were deleted the same day (user order, 2.4 GB); one earlier copy of the site and of each service remains.
@@ -67,7 +69,7 @@ Results of the runs of 2026, and the rule for choosing between the Minervini and
 - The S&P 500 part buys nothing (`AllowNewEntries` false).
 
 **Services**
-- Both serve TradingFlow and Market Predictor. For Market Predictor they only answer reading requests; TradingFlow's own stream stays private.
+- Both serve TradingFlow and Market Predictor. They answer reading requests of both; no stream and no period is kept back.
 - A stock is collected while a stock group, a saved Finviz list, a registration or a holding needs it.
 
 ## Off or missing, waiting for the user

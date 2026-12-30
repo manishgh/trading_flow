@@ -76,38 +76,18 @@ public sealed class SignalStudyCommandTests
         Assert.Contains($"\"{SignalStudyOutcomes.SplitAtEntryCount}\": 1", manifest);
     }
 
-    // A window reaching past the development years (or before them) is refused before any bar is read.
+    // Every year may be studied, but the eligible list must cover the whole window; otherwise the study is refused before any bar is read.
     [Theory]
     [InlineData("2018-06-01", "2024-01-31")]
     [InlineData("2016-06-01", "2018-09-28")]
-    public async Task WindowOutsideTheDevelopmentYears_IsRefused(string from, string to)
+    public async Task AWindowTheEligibleListDoesNotCover_IsRefused(string from, string to)
     {
         using var market = new SyntheticEvidenceCatalog();
         using var output = new TemporaryFolder();
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(market, output.Path, SignalStudyEntry.NextOpen,
             DateOnly.Parse(from), DateOnly.Parse(to)));
-        Assert.Contains("development years", error.Message);
+        Assert.Contains("does not cover", error.Message);
         Assert.False(File.Exists(Path.Combine(output.Path, "study", SignalStudyCommand.ManifestFileName)));
-    }
-
-    /// <summary>A screen advertising protected membership is refused from its manifest before the invalid member bytes could be opened.</summary>
-    [Fact]
-    public async Task ProtectedMembership_IsRefusedBeforeOpeningPublishedObservations()
-    {
-        using var market = new SyntheticEvidenceCatalog();
-        using var output = new TemporaryFolder();
-        var screen = await PublishScreenAsync(Path.Combine(output.Path, "screen"), "bars", "splits", "sessions");
-        var manifest = System.Text.Json.Nodes.JsonNode.Parse(await File.ReadAllTextAsync(screen.ManifestPath))!;
-        manifest["to"] = "2024-01-05";
-        await File.WriteAllTextAsync(screen.ManifestPath, manifest.ToJsonString());
-        await File.WriteAllTextAsync(Path.Combine(screen.Folder, "eligible.csv"), "deliberately unreadable protected fixture");
-        var registry = TradingFlow.Data.Evidence.Governance.SqliteResearchTrialRegistry.OpenLocal(output.Path);
-        var provider = market.Provider(new(market.CatalogPath, market.ObjectRoot, screen.RankedListSha256, "bars", "sessions", [], [], "splits"));
-        var request = new SignalStudyCommand.Request(market.CatalogPath, market.ObjectRoot, screen.Folder, "bars", "splits", [],
-            SignalStudyEntry.NextOpen, 10m, From, To, Path.Combine(output.Path, "study"));
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => SignalStudyCommand.RunAsync(request, provider, registry, TextWriter.Null, default));
-        Assert.Contains("protected dates", error.Message);
-        Assert.Empty((await registry.ReadLedgerAsync(default)).Trials);
     }
 
     // Separate destinations retain separate trial identities while the same rule and evidence produce identical study tables.

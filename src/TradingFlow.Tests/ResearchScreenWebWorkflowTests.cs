@@ -315,7 +315,7 @@ public sealed class ResearchScreenWebWorkflowTests
         var noCredsService = fixture.CreateJobService(fakeRunner, alpacaKeyId: "", alpacaSecretKey: "");
         var credsService = fixture.CreateJobService(fakeRunner, alpacaKeyId: "test-key", alpacaSecretKey: "test-secret");
 
-        // 1. Security & input validation: reject path traversal, missing ExchangeSessionsDatasetId, and holdout overlap.
+        // 1. Security & input validation: reject path traversal, and missing ExchangeSessionsDatasetId.
         await Assert.ThrowsAsync<ArgumentException>(() => credsService.StartBuildScreenAsync(
             new BuildResearchScreenHttpRequest("../escape", barsId, actionsId, windowFrom, windowTo, ExchangeSessionsDatasetId: sessionsId), default));
         await Assert.ThrowsAsync<ArgumentException>(() => credsService.StartBuildScreenAsync(
@@ -324,9 +324,6 @@ public sealed class ResearchScreenWebWorkflowTests
             new BuildResearchScreenHttpRequest("valid-screen", barsId, actionsId, windowFrom, windowTo, ExchangeSessionsDatasetId: sessionsId, ExclusionListKey: "screens:../secret.txt"), default));
         await Assert.ThrowsAsync<ArgumentException>(() => credsService.StartBuildScreenAsync(
             new BuildResearchScreenHttpRequest("missing-sessions", barsId, actionsId, windowFrom, windowTo, ExchangeSessionsDatasetId: null), default));
-        var holdoutError = await Assert.ThrowsAsync<InvalidOperationException>(() => credsService.StartBuildScreenAsync(
-            new BuildResearchScreenHttpRequest("holdout-screen", barsId, actionsId, new DateOnly(2025, 6, 1), new DateOnly(2025, 9, 30), ExchangeSessionsDatasetId: sessionsId), default));
-        Assert.Contains("2024-01-01", holdoutError.Message, StringComparison.Ordinal);
         await Assert.ThrowsAsync<ArgumentException>(() => credsService.StartCollectFiveMinuteBarsAsync(
             new CollectMinuteBarsHttpRequest("../escape.json", new string('a', 64)), default));
 

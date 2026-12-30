@@ -176,6 +176,15 @@ public sealed partial class DeskGroupListTests
         var marks = await reader.ReadAsync("AAA", Long, default);
         Assert.Equal(new DateOnly(2026, 12, 28), Assert.Single(marks!.Marks).Day);
         Assert.Equal("long", marks.Direction);
+        // No fixed first day: the marks go back two years from today.
+        Assert.StartsWith("Days since 29 Dec 2024 ", marks.Note);
+        Assert.True(night.LastLookbackDays > SignalMarkReader.DaysBack);
+        // Old days that can never be checked do not make the page load everything again after five minutes.
+        Assert.Contains("could not be checked", marks.Note);
+        var asked = night.Asked.Count;
+        night.Desk.Clock.Now = Final.AddHours(1);
+        await reader.ReadAsync("AAA", Long, default);
+        Assert.Equal(asked, night.Asked.Count);
     }
 
     [Fact]
@@ -401,8 +410,9 @@ public sealed partial class DeskGroupListTests
                 new PreparationCalendar(Now, "test", Enumerable.Range(0, end.DayNumber - start.DayNumber + 1).Select(start.AddDays).Select(day =>
                     new PreparationSession(day, StrategySignalTests.IsTrading(day), PreparationCalendarAdapter.Utc(day, new(9, 30)), PreparationCalendarAdapter.Utc(day, new(16, 0)))).ToArray()));
             loader.Setup(item => item.LoadAsync(It.IsAny<BacktestRunConfig>(), It.IsAny<AuthorizedRuntimeStrategy>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>(), It.IsAny<DateTimeOffset?>()))
-                .ReturnsAsync((BacktestRunConfig _, AuthorizedRuntimeStrategy strategy, IReadOnlyList<string> symbols, CancellationToken _, DateTimeOffset? _) =>
+                .ReturnsAsync((BacktestRunConfig profile, AuthorizedRuntimeStrategy strategy, IReadOnlyList<string> symbols, CancellationToken _, DateTimeOffset? _) =>
                 {
+                    LastLookbackDays = profile.TimeWindow.WarmupLookbackDays;
                     (symbols.Contains("GLD") ? AskedFunds : Asked).Add($"{strategy.Identity.StrategyId}@{strategy.Identity.SemanticVersion} {String.Join(',', symbols)}");
                     // Every candle carries the name of its stock, as Alpaca returns it.
                     StockStrategyEvidenceBatch BatchOf(string symbol) => StrategySignalTests.Batch(strategy, StrategySignalTests.Squeeze(false).Select(bar => bar with { Ticker = symbol }).ToArray(), false);
@@ -421,6 +431,9 @@ public sealed partial class DeskGroupListTests
 
         /// <summary>The same for the fixed funds of the third swing entry, which are checked besides its lists.</summary>
         public List<string> AskedFunds { get; } = [];
+
+        /// <summary>How many days back the newest request for candles went.</summary>
+        public int LastLookbackDays { get; private set; }
 
         public StrategySignalBook Book { get; }
 

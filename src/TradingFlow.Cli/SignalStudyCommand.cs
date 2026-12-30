@@ -27,11 +27,6 @@ public static class SignalStudyCommand
 {
     public const string Name = "research-signal-study";
 
-    /// <summary>The development years a study may read (2.2 point 4); later years stay unopened for the holdout and paper.</summary>
-    public static readonly DateOnly DevelopmentFrom = new(2017, 1, 1);
-    /// <summary>The last date of the development years.</summary>
-    public static readonly DateOnly DevelopmentTo = new(2023, 12, 31);
-
     /// <summary>The manifest file written beside the reports.</summary>
     public const string ManifestFileName = "signal-study-manifest.json";
 
@@ -66,7 +61,7 @@ public static class SignalStudyCommand
     public static async Task<string> RunAsync(Request request, EvidenceCatalogMarketDataProvider provider,
         SqliteResearchTrialRegistry registry, TextWriter output, CancellationToken cancellationToken)
     {
-        RequireStudyWindow(request.From, request.To);
+        if (request.From > request.To) throw new ArgumentException("--to is before --from.");
         var (screen, screenSha, membershipSha) = PublishedResearchScreen.ReadDefinition(request.ScreenFolder);
         RequireScreenInputs(request, screen);
         if (request.WarmupBars <= 0 || request.CostBps is < 0m or >= 10_000m)
@@ -75,11 +70,8 @@ public static class SignalStudyCommand
         if (variants.Length == 0 || variants.Select(variant => FileStem(variant.Label)).Distinct(StringComparer.OrdinalIgnoreCase).Count() != variants.Length)
             throw new InvalidDataException("Select at least one exact signal-study variant, with distinct output names.");
         var folder = Path.GetFullPath(request.OutFolder);
-        var protectedEnd = ResearchObservationBoundary.DocumentedHoldoutEndExclusive;
-        var hasDeclaredHoldout = await provider.CanDeclareSignalStudyHoldoutAsync(ProviderConfig(request, screen, membershipSha),
-            NewYorkMidnight(protectedEnd.AddDays(-1)), cancellationToken);
-        var frozen = FreezeStudy(request, screenSha, membershipSha, screen.Inputs.ExchangeSessionsDatasetId!, variants, folder,
-            hasDeclaredHoldout ? protectedEnd : null);
+        provider.RequireStudyInputs(ProviderConfig(request, screen, membershipSha));
+        var frozen = FreezeStudy(request, screenSha, membershipSha, screen.Inputs.ExchangeSessionsDatasetId!, variants, folder);
         var path = Path.Combine(folder, ManifestFileName);
         using var outputOwner = AcquireOutputOwner(folder);
         return await registry.RunDirectAsync(frozen, "study", (start, token) =>
@@ -124,7 +116,6 @@ public static class SignalStudyCommand
             return RecoverPublishedStudy(request, start, registrationPath, manifestPath);
         await WriteExactAsync(registrationPath, Json(start.Binding), cancellationToken);
         var screen = PublishedResearchScreen.Read(request.ScreenFolder, screenSha);
-        provider = provider.BeforeProtectedObservations(NewYorkMidnight(DevelopmentTo.AddDays(1)));
         var membership = screen.ToMembership(request.From, request.To);
         var pool = screen.PoolSymbols(request.From, request.To);
         var proposedDataStart = request.From.AddDays(-(int)Math.Ceiling(request.WarmupBars * 1.5) - 10);
@@ -195,7 +186,7 @@ public static class SignalStudyCommand
 
     /// <summary>Freezes actual dataset identities and analyzer parameters without reading any price outcomes.</summary>
     private static FrozenResearchStart FreezeStudy(Request request, string screenSha, string membershipSha, string calendarId,
-        IReadOnlyList<Variant> variants, string folder, DateOnly? protectedEnd)
+        IReadOnlyList<Variant> variants, string folder)
     {
         var code = ResearchFileStart.EngineCodeSha256(typeof(SignalStudyAnalyzer).Assembly, typeof(SignalStudyCommand).Assembly);
         var passRules = new SignalStudyPassRules();
@@ -205,9 +196,6 @@ public static class SignalStudyCommand
         {
             new("development", NewYorkMidnight(request.From), NewYorkMidnight(request.To.AddDays(1)), TimeSpan.Zero)
         };
-        var holdoutStart = DevelopmentTo.AddDays(1);
-        if (protectedEnd is { } holdoutEnd)
-            partitions.Add(new("holdout", NewYorkMidnight(holdoutStart), NewYorkMidnight(holdoutEnd), TimeSpan.Zero));
         var frozenVariants = variants.Select(variant => new FrozenResearchVariant(variant.Identity.ContentSha256, variant.Identity.StrategyId,
             $"Signals from {variant.Label} exceed the equal-weight eligible-stock return after frozen costs and require the declared sample and robustness criteria.",
             variant.Identity.ContentSha256,
@@ -245,21 +233,11 @@ public static class SignalStudyCommand
         }
     }
 
-    // Refuses a window outside the development years, so the holdout and the latest data stay unopened.
-    private static void RequireStudyWindow(DateOnly from, DateOnly to)
-    {
-        if (from > to || from < DevelopmentFrom || to > DevelopmentTo)
-            throw new InvalidOperationException($"The study window {from:yyyy-MM-dd} to {to:yyyy-MM-dd} must lie inside the development years " +
-                $"{DevelopmentFrom:yyyy-MM-dd} to {DevelopmentTo:yyyy-MM-dd}; later dates stay unopened for the holdout.");
-    }
-
     // The named datasets must be the ones the published screen was built from, with an exchange-session dataset.
     private static void RequireScreenInputs(Request request, ResearchScreenManifest screen)
     {
-        if (screen.To > DevelopmentTo)
-            throw new InvalidOperationException("The published eligible list contains protected dates. Publish an eligible list confined to the development years before running the study.");
         if (request.From < screen.From || request.To > screen.To)
-            throw new InvalidOperationException("The published eligible list does not cover the requested development window.");
+            throw new InvalidOperationException("The published eligible list does not cover the requested study window.");
         var inputs = screen.Inputs;
         if (screen.RankingRules is not null || inputs.DailyBarsDatasetId != request.BarsDatasetId || inputs.CorporateActionsDatasetId != request.ActionsDatasetId ||
             inputs.ExchangeSessionsDatasetId is null)

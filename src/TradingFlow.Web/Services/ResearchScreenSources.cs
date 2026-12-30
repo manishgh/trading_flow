@@ -31,16 +31,6 @@ public sealed class ResearchScreenSources(ProjectPaths paths, IEvidenceCatalog? 
     public PublishedResearchScreen Read(string key, string? expectedManifestSha256 = null) =>
         PublishedResearchScreen.Read(FolderForKey(key), expectedManifestSha256);
 
-    /// <summary>Protects unopened membership when showing an unregistered stock source preview.</summary>
-    public PublishedResearchScreen ReadForPreview(string key)
-    {
-        var folder = FolderForKey(key);
-        var (manifest, sha, _) = PublishedResearchScreen.ReadDefinition(folder);
-        if (ResearchObservationBoundary.IncludesDocumentedHoldout(manifest.From, manifest.To))
-            throw new InvalidOperationException("This eligible or ranked list includes protected dates. Select a separately published development-only screen.");
-        return PublishedResearchScreen.Read(folder, sha);
-    }
-
     /// <summary>Resolves the published folder without reading membership.</summary>
     private string FolderForKey(string key)
     {

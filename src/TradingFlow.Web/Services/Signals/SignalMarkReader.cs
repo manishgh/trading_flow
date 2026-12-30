@@ -28,8 +28,8 @@ public sealed record SignalMarks(string Strategy, string Direction, IReadOnlyLis
 /// </summary>
 public sealed class SignalMarkReader(StrategySignalBook book, IStockStrategyEvidenceLoader evidence, ConfigCatalogService profiles, IMemoryCache cache, TimeProvider clock) : IDisposable
 {
-    // Earlier days are kept back for tests (docs/operating-boundaries.md), so the chart must not show results for them.
-    internal static readonly DateOnly FirstDay = new(2025, 11, 1);
+    // About as many days as the daily chart reads at once (500 candles). It only limits the work for one stock; no period is left out.
+    internal const int DaysBack = 730;
     private static readonly TimeSpan Lifetime = TimeSpan.FromHours(6);
     // An answer with missing facts is asked again soon.
     private static readonly TimeSpan ShortLifetime = TimeSpan.FromMinutes(5);
@@ -60,11 +60,12 @@ public sealed class SignalMarkReader(StrategySignalBook book, IStockStrategyEvid
     /// <summary>Releases the lock.</summary>
     public void Dispose() => gate.Dispose();
 
-    // Loads enough days before the first mark for the longest average, then checks day by day. The second value is false when a fact was missing on some day.
+    // Loads enough days before the first mark for the longest average, then checks day by day. The second value is false when asking again soon can change the answer.
     private async Task<(SignalMarks Marks, bool IsComplete)> CalculateAsync(string symbol, StrategyOnLists strategy, BacktestRunConfig profile, DateOnly today, CancellationToken cancellationToken)
     {
-        var longer = profile with { TimeWindow = profile.TimeWindow with { WarmupLookbackDays = today.DayNumber - FirstDay.DayNumber + profile.TimeWindow.WarmupLookbackDays } };
-        // A year of news per stock is not loaded; the marks say that the news rule is left out.
+        var first = today.AddDays(-DaysBack);
+        var longer = profile with { TimeWindow = profile.TimeWindow with { WarmupLookbackDays = DaysBack + profile.TimeWindow.WarmupLookbackDays } };
+        // Two years of news per stock is not loaded; the marks say that the news rule is left out.
         var needsNews = StrategyCapabilityInspector.EntryNeedsNews(strategy.Strategy.Definition);
         var rules = needsNews ? strategy.Strategy.Definition with { EntryRules = strategy.Strategy.Definition.EntryRules with { VetoFreshNewsHours = null } } : strategy.Strategy.Definition;
         var runtime = strategy.Strategy with { Definition = rules };
@@ -72,20 +73,23 @@ public sealed class SignalMarkReader(StrategySignalBook book, IStockStrategyEvid
         var direction = rules.Direction.Equals("short", StringComparison.OrdinalIgnoreCase) ? "short" : "long";
         if (batch.Stocks.GetValueOrDefault(symbol)?.Market is null) return (new(strategy.Key, direction, [], "No candles were returned for this stock."), false);
         var (marks, unknown) = (new List<SignalMark>(), new List<string>());
-        var now = clock.GetUtcNow();
-        foreach (var session in batch.Calendar.Values.Where(session => session.IsTradingDay && session.TradeDate >= FirstDay && StrategySignalBook.FinalAt(session.TradeDate) <= now).OrderBy(session => session.TradeDate))
+        var (now, isComplete) = (clock.GetUtcNow(), true);
+        var days = batch.Calendar.Values.Where(session => session.IsTradingDay && session.TradeDate >= first && StrategySignalBook.FinalAt(session.TradeDate) <= now).OrderBy(session => session.TradeDate).ToArray();
+        foreach (var session in days)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var check = StrategyDayChecker.Check(runtime, longer, symbol, batch, StrategySignalBook.FinalAt(session.TradeDate), isLive: false);
+            // A fact that is only late, or a missing newest day, can still arrive. A day before the stock's listing or near a split never can.
+            if (check.State == "missing" && (check.Rules.Count > 0 || session == days[^1])) isComplete = false;
             if (check is { State: "signal", Day: { } day, Entry: { } entry, Stop: { } stop } && day == session.TradeDate) marks.Add(new(day, entry, stop, check.Target));
             else if (check.State == "missing") unknown.Add(check.Missing ?? "unknown reason");
         }
 
-        return (new(strategy.Key, direction, marks, $"Days since {FirstDay:d MMM yyyy} on which all rules were met, calculated today. The stock may not have been on the evening list then. "
+        return (new(strategy.Key, direction, marks, $"Days since {first:d MMM yyyy} on which all rules were met, calculated today. The stock may not have been on the evening list then. "
             + (rules.EntryRules.ExcludeDaysBeforeEarnings is null ? "Earnings dates are not checked." : "Earnings dates are known only since 6 Oct 2026; before that the earnings rule could not refuse a day.")
             + (needsNews ? " News is not checked for earlier days." : "")
             + (rules.Execution.NextDayStopOrder is null ? "" : " The entry is a stop order for the next day; a mark does not say that it was filled.")
             + (direction == "short" ? " Whether the shares could be borrowed on those days is not known." : "")
-            + (unknown.Count > 0 ? $" {unknown.Count} days could not be checked, the last one because: {unknown[^1]}" : "")), unknown.Count == 0);
+            + (unknown.Count > 0 ? $" {unknown.Count} days could not be checked, the last one because: {unknown[^1]}" : "")), isComplete);
     }
 }

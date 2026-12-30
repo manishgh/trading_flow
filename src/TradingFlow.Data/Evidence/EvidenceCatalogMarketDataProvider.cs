@@ -44,8 +44,8 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
     private readonly object scopeGate = new();
     private readonly List<PreparedSymbolScopeHandle> activeScopes = [];
     private volatile PartitionCacheScope cacheScope = new(new PartitionCache(CachedRowLimit), null);
-    private DateTimeOffset? firstProtectedObservation;
-    private DateTimeOffset? ProtectedCutoff => firstProtectedObservation ?? ResearchObservationBoundary.Current;
+    // Only a run that registered a held-back period of its own has a cutoff.
+    private static DateTimeOffset? ProtectedCutoff => ResearchObservationBoundary.Current;
 
     /// <summary>
     /// Creates the adapter over a dataset lookup and partition reader; the lookup must return the committed manifest for an ID.
@@ -86,10 +86,6 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
     public string HistoricalEndpointIdentity => "tradingflow-evidence-catalog-v1";
     public string HistoricalParserVersion => "evidence-catalog-market-bars-v2";
     public string HistoricalCalendarIdentity => "evidence-catalog-exchange-sessions:" + config.ExchangeSessionsDatasetId;
-
-    /// <summary>Creates a development reader with a separate cache and a physical holdout boundary.</summary>
-    public EvidenceCatalogMarketDataProvider BeforeProtectedObservations(DateTimeOffset firstProtectedObservationUtc) =>
-        new(config, getDataset, reader, archive) { firstProtectedObservation = firstProtectedObservationUtc };
 
     /// <summary>
     /// Restricts cached partition retention to <paramref name="symbols"/> until the returned handle is disposed, resetting
@@ -134,15 +130,12 @@ public sealed class EvidenceCatalogMarketDataProvider : IMarketDataProvider, IMa
         return union;
     }
 
-    /// <summary>Verifies the bound study inputs and reads only manifest metadata about the documented protected price window.</summary>
-    public async Task<bool> CanDeclareSignalStudyHoldoutAsync(EvidenceCatalogProviderConfig expected, DateTimeOffset protectedLastDayUtc,
-        CancellationToken token)
+    /// <summary>Refuses a signal study whose datasets or eligible list differ from the ones this provider was opened with.</summary>
+    public void RequireStudyInputs(EvidenceCatalogProviderConfig expected)
     {
         if (config.DailyDatasetId != expected.DailyDatasetId || config.ExchangeSessionsDatasetId != expected.ExchangeSessionsDatasetId ||
             config.CorporateActionsDatasetId != expected.CorporateActionsDatasetId || config.RankedListSha256 != expected.RankedListSha256)
             throw new InvalidDataException("The study provider does not match the frozen eligible-list inputs.");
-        var bars = await RequireDatasetAsync(config.DailyDatasetId, EvidenceDatasetKind.MarketBarsAsTraded, token);
-        return bars.Partitions.Any(partition => partition.MaximumSourceTimestampUtc >= protectedLastDayUtc);
     }
 
     /// <summary>Returns the stored bars of each stock and timeframe in [start, end), in time order, from the frozen datasets only.</summary>
