@@ -12,7 +12,9 @@ public sealed record NextDayStopOrderRules(
     string? HalfAt = null,
     string? RestAt = null,
     decimal? SellAllAtrAboveSma10 = null,
-    decimal? TrailEma10AfterR = null)
+    decimal? TrailEma10AfterR = null,
+    // Smallest distance of the first target in multiples of the risk. Omitted when null, so that existing strategies keep their identity.
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] decimal? MinFirstTargetR = null)
 {
     public const string Ema10 = "ema10";
     public const string Sma10 = "sma10";
@@ -35,7 +37,7 @@ public sealed record NextDayStopOrderRules(
         var isHalves = HalfAt is Ema10 or Sma10 && RestAt is Ema10 or Sma10 && HalfAt != RestAt;
         if (isHalves == SellAllAtrAboveSma10 is not null || !isHalves && (HalfAt ?? RestAt) is not null)
             throw new InvalidOperationException($"{name} needs either half_at and rest_at ({Ema10} and {Sma10}) or sell_all_atr_above_sma10.");
-        if (SellAllAtrAboveSma10 is <= 0m || TrailEma10AfterR is <= 0m) throw new InvalidOperationException($"{name} needs distances above zero.");
+        if (SellAllAtrAboveSma10 is <= 0m || TrailEma10AfterR is <= 0m || MinFirstTargetR is <= 0m) throw new InvalidOperationException($"{name} needs distances above zero.");
         if (strategy.Direction == "short" && (SellAllAtrAboveSma10 ?? TrailEma10AfterR) is not null)
             throw new InvalidOperationException($"{name}.sell_all_atr_above_sma10 and trail_ema10_after_r are for long positions.");
     }
@@ -68,6 +70,10 @@ public sealed record NextDayStopOrderRules(
         var (now, then) = (Edge(isShort, day), entry + (isShort ? TicksBeyondRange : -TicksBeyondRange) * Tick);
         return Math.Abs(now - then) < Tick ? 1m : now / then;
     }
+
+    /// <summary>How far the target that is reached first, the nearer one, is from the entry, as a multiple of the distance between entry and stop; zero without such a distance.</summary>
+    public static decimal NearestTargetR(decimal entry, decimal stop, (decimal First, decimal Last) targets) =>
+        entry == stop ? 0m : Math.Min(Math.Abs(targets.First - entry), Math.Abs(targets.Last - entry)) / Math.Abs(entry - stop);
 
     /// <summary>The first and the last target with the evening's averages; null when an average is missing.</summary>
     public (decimal First, decimal Last)? Targets(decimal? ema10, decimal? sma10, decimal atr)

@@ -18,6 +18,8 @@ public sealed class NextDayStopSignalTests
 {
     private const string CalmKey = "technical.calm-breakout@1.0.0";
     private const string SteepKey = "technical.parabolic-short@1.0.0";
+    private const string NewCalmKey = "technical.calm-breakout@1.1.0";
+    private const string NewSteepKey = "technical.parabolic-short@1.1.0";
     private static readonly SimpleYamlReader Reader = new();
 
     [Fact]
@@ -68,6 +70,67 @@ public sealed class NextDayStopSignalTests
         Assert.Equal("open", check.State);
         Assert.Null(check.Entry);
         Assert.Contains("a target lies before the entry", Assert.Single(check.Rules, rule => !rule.Passed).Measured);
+    }
+
+    /// <summary>Version 1.1.0 asks for a first target at least 1.5 times the risk away; the same day is a signal under 1.0.0. The refusal names the measured distance.</summary>
+    [Fact]
+    public void AFirstTargetThatIsTooNear_IsNoSignal_InTheNewVersion()
+    {
+        var bars = Steep();
+        var far = Check(NewSteepKey, bars);
+        Assert.True(far.State == "signal", $"{far.Missing} {String.Join("; ", far.Rules.Where(rule => !rule.Passed))}");
+        Assert.DoesNotContain("Earnings dates are not checked", far.Plan);
+        Assert.Contains("The first target is", far.Plan);
+
+        // A wider day puts the order closer to the averages.
+        bars[^1] = bars[^1] with { Low = bars[^1].Low - 3m };
+        var old = Check(SteepKey, bars);
+        Assert.Equal("signal", old.State);
+        var gain = NextDayStopOrderRules.NearestTargetR(old.Entry!.Value, old.Stop!.Value, (old.Target!.Value, 0m));
+        Assert.InRange(gain, 0.01m, 1.49m);
+        var near = Check(NewSteepKey, bars);
+        Assert.Equal(("open", null), (near.State, near.Entry));
+        Assert.Equal(FormattableString.Invariant($"first target too near ({gain:0.00} times the risk, needed 1.5)"), Assert.Single(near.Rules, rule => !rule.Passed).Measured);
+        // The rest can be nearer than the first half, and an order without a risk has no such number.
+        Assert.Equal((2m, 0m), (NextDayStopOrderRules.NearestTargetR(100m, 105m, (80m, 90m)), NextDayStopOrderRules.NearestTargetR(100m, 100m, (90m, 80m))));
+    }
+
+    /// <summary>A short order 10% below the close lies where the SEC limits short sales: 1.0.0 only warns, 1.1.0 gives no signal, like its backtest.</summary>
+    [Fact]
+    public void AnOrderBelowTheShortSaleLimit_IsNoSignal_InTheNewVersion()
+    {
+        var bars = Steep();
+        bars[^1] = bars[^1] with { Close = bars[^1].Low / 0.9m + 0.1m, High = bars[^1].Low / 0.9m + 0.5m };
+        var warned = Check(SteepKey, bars);
+        Assert.Equal("signal", warned.State);
+        Assert.Contains("where short sales are limited", warned.Plan);
+        var refused = Check(NewSteepKey, bars);
+        Assert.Equal("open", refused.State);
+        Assert.Contains("next day order below short sale limit", refused.Rules.Where(rule => !rule.Passed).Select(rule => rule.Measured));
+    }
+
+    /// <summary>The new calm breakout needs a rising market and no near report, and its full sale lies further away; the old one, which the funds keep, asks for neither.</summary>
+    [Fact]
+    public void TheNewCalmBreakout_NeedsARisingMarket_AndNoReportSoon()
+    {
+        var bars = Calm();
+        var signal = Check(NewCalmKey, bars);
+        Assert.True(signal.State == "signal", $"{signal.Missing} {String.Join("; ", signal.Rules.Where(rule => !rule.Passed))}");
+        Assert.Equal(bars[^10..].Average(bar => bar.Close) + 5m * signal.DayRange!.Value, signal.Target!.Value, 3);
+        Assert.DoesNotContain("today's target comes before that", signal.Plan);
+        Assert.Contains(signal.Rules, rule => rule.Rule == "Market: SPY above its rising 50-day average, QQQ too for Nasdaq stocks");
+
+        var falling = Check(NewCalmKey, bars, isFalling: true);
+        Assert.Equal("open", falling.State);
+        Assert.StartsWith("Market:", Assert.Single(falling.Rules, rule => !rule.Passed).Rule);
+        Assert.Equal("signal", Check(CalmKey, bars, isFalling: true).State);
+
+        foreach (var (key, example) in new[] { (NewCalmKey, bars), (NewSteepKey, Steep()) })
+        {
+            var soon = Check(key, example, earningsAhead: true);
+            Assert.Equal("open", soon.State);
+            Assert.StartsWith("No earnings within 5 trading days", Assert.Single(soon.Rules, rule => !rule.Passed).Rule);
+        }
     }
 
     /// <summary>Every limit belongs to the allowed side; one step beyond it the rule is not met. A value that cannot be measured is not met either.</summary>
@@ -152,7 +215,7 @@ public sealed class NextDayStopSignalTests
     [Fact]
     public void Settings_SurviveWritingAndReading_AndLeaveOtherStrategiesUnchanged()
     {
-        foreach (var key in new[] { CalmKey, SteepKey })
+        foreach (var key in new[] { CalmKey, SteepKey, NewCalmKey, NewSteepKey })
         {
             var strategy = StrategySignalTests.Runtime(key).Definition;
             var read = ReadText(RunConfigWriter.SerializeStrategyYaml(strategy));
@@ -169,6 +232,7 @@ public sealed class NextDayStopSignalTests
     [InlineData("    extension_from: close", "    extension_from: open", "extension_from")]
     [InlineData("    max_range_atr: 0.75", "    max_rnage_atr: 0.75", "max_rnage_atr")]
     [InlineData("    ticks_beyond_range: 1", "    ticks_beyond_range: 0", "ticks_beyond_range")]
+    [InlineData("    ticks_beyond_range: 1", "    ticks_beyond_range: 1\n    min_first_target_r: 0", "above zero")]
     [InlineData("    sell_all_atr_above_sma10: 3.5", "    half_at: ema10", "half_at and rest_at")]
     [InlineData("  profit_target_mode: none", "  profit_target_mode: r_multiple", "its own targets")]
     [InlineData("  next_day_stop_order:\n    ticks_beyond_range: 1\n    sell_all_atr_above_sma10: 3.5\n    trail_ema10_after_r: 2.0\n", "", "next-day stop order")]
@@ -249,10 +313,12 @@ public sealed class NextDayStopSignalTests
         return StrategySignalTests.Bars("ABC", prices);
     }
 
-    private static StockDayCheck Check(string key, OhlcvBar[] bars)
+    private static StockDayCheck Check(string key, OhlcvBar[] bars, bool isFalling = false, bool earningsAhead = false)
     {
         var runtime = StrategySignalTests.Runtime(key);
-        return StrategyDayChecker.Check(runtime, StrategySignalTests.Profile(), "ABC", StrategySignalTests.Batch(runtime, bars, false), StrategySignalBook.FinalAt(StrategySignalTests.LastDay), isLive: true);
+        var batch = StrategySignalTests.Batch(runtime, bars, isFalling);
+        if (earningsAhead) batch = batch with { Earnings = TradingFlow.Data.Earnings.InMemoryEarningsScheduleLookup.Create([new("ABC", new(2026, 12, 31), TradingFlow.Domain.Earnings.EarningsReleaseWindow.Unknown, DateTimeOffset.UnixEpoch)]) };
+        return StrategyDayChecker.Check(runtime, StrategySignalTests.Profile(), "ABC", batch, StrategySignalBook.FinalAt(StrategySignalTests.LastDay), isLive: true);
     }
 
     // The reason with which the shared rule code refuses a day of this shape, or null.

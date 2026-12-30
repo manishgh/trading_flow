@@ -106,9 +106,9 @@ exit by distance from the average were not found in the strategy settings or the
 Sources: [Cooper 1999](https://ideas.repec.org/a/oup/rfinst/v12y1999i4p901-35.html), [Gervais, Kaniel, Mingelgrin 2001](https://sites.duke.edu/sgervais/?p=64),
 [SEC on Rule 201](https://www.sec.gov/divisions/marketreg/rule201faq.htm), [Finviz relative volume, user forum](https://usethinkscript.com/threads/finviz-relative-volume.7109/post-71673).
 
-## Proposed versions 1.1.0 (written 30 December 2026, waits for the user's approval)
+## Versions 1.1.0 (approved and built 30 December 2026)
 
-From the audit of another assistant and our own check above. Nothing of this is built. Versions 1.0.0 stay as they are for comparison until the new ones are checked.
+From the audit of another assistant and our own check above. Versions 1.0.0 stay as they are for comparison. The Desk uses 1.1.0, for the funds calm breakout 1.0.0. Neither 1.1.0 is backtested.
 
 | Change | Calm breakout (long) | Parabolic short | Work |
 |---|---|---|---|
@@ -116,10 +116,11 @@ From the audit of another assistant and our own check above. Nothing of this is 
 | At least 20 million dollars traded per day on average | yes | yes | settings |
 | Smallest share price | Finviz list already asks for 20 dollars | raise the Finviz list from 5 to 15 dollars | settings |
 | Company size | Finviz list already asks for 10 billion dollars | at least 2 billion dollars in the Finviz list | settings |
-| Market rule: SPY above its rising 50-day average, QQQ too for Nasdaq stocks | yes for stocks; GLD, SLV and USO keep 1.0.0 | no | settings, one more strategy for the funds |
+| Market rule: SPY above its rising 50-day average, QQQ too for Nasdaq stocks | yes for stocks; GLD, SLV and USO keep 1.0.0 | no | settings, one more Desk setting for the funds |
 | First target at least 1.5 times the risk away, otherwise no signal | no | yes | small general rule in the program |
 | Sale at 3.5 average daily ranges above the 10-day average | raise to 5.0, so that the following stop can start | - | settings |
 | SEC limit after a fall of 10%, and a borrowing cost of 5% per year | - | yes | settings |
 
 - **Not proposed:** selling before earnings while a position is open. These two setups refuse every other rule for selling, so it needs program code; with signals only, the user decides that.
+- **What the 1.5 rule removes:** of the 48 filled trades of version 1.0.0 in the cautious 2026 run, 18 had a first target at least 1.5 times the risk away (11 of them won), counted from the saved daily candles. This is a count of old trades, no backtest of 1.1.0: with fewer orders per day others could have been filled.
 - **The number 5.0** is a first guess, not a result. It must be compared with 3.5 on years that the user chooses.

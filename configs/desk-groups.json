@@ -28,11 +28,11 @@
     {
       "key": "calm-and-parabolic",
       "name": "Swing 3 · Calm breakout and parabolic short",
-      "description": "Quiet large companies near their 20-day high (long) and stocks after a steep rise (short), saved from Finviz each evening, and the funds GLD, SLV and USO. Signals only, never backtested.",
+      "description": "Quiet large companies near their 20-day high (long) and stocks after a steep rise (short), saved from Finviz each evening, and the funds GLD, SLV and USO. Signals only. The funds follow calm breakout 1.0.0, which has no rule about the stock market.",
       "noStrategyCheck": "The rules of this list run by themselves every night. Select a stock group or another swing list to run other checks.",
       "screens": [
-        { "name": "Calm breakout - quiet near the high (long)", "tag": "long", "strategy": "technical.calm-breakout@1.0.0" },
-        { "name": "Parabolic - up over 20% in a week (short)", "tag": "short", "strategy": "technical.parabolic-short@1.0.0" }
+        { "name": "Calm breakout - quiet near the high (long)", "tag": "long", "strategy": "technical.calm-breakout@1.1.0", "symbolsStrategy": "technical.calm-breakout@1.0.0" },
+        { "name": "Parabolic - up over 20% in a week, above 15 dollars (short)", "tag": "short", "strategy": "technical.parabolic-short@1.1.0" }
       ],
       "symbols": [ "GLD", "SLV", "USO" ]
     },

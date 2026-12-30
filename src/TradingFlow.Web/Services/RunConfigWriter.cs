@@ -924,7 +924,8 @@ public sealed class RunConfigWriter
         yaml.AppendLine("  next_day_stop_order:");
         if (order.HalfAt is { } half) yaml.AppendLine($"    half_at: {half}");
         if (order.RestAt is { } rest) yaml.AppendLine($"    rest_at: {rest}");
-        AppendNumbers(yaml, ("ticks_beyond_range", order.TicksBeyondRange), ("sell_all_atr_above_sma10", order.SellAllAtrAboveSma10), ("trail_ema10_after_r", order.TrailEma10AfterR));
+        AppendNumbers(yaml, ("ticks_beyond_range", order.TicksBeyondRange), ("sell_all_atr_above_sma10", order.SellAllAtrAboveSma10), ("trail_ema10_after_r", order.TrailEma10AfterR),
+            ("min_first_target_r", order.MinFirstTargetR));
     }
 
     // Writes the values of a block that are set.

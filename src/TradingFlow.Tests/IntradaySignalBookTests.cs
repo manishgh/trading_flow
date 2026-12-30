@@ -170,6 +170,26 @@ public sealed partial class DeskGroupListTests
         Assert.Equal([" not_checked", "QQQ no_data", "TQQQ no_data"], await day.NotesAsync());
     }
 
+    /// <summary>A strategy for fixed stocks needs such stocks, and it cannot also be the one for a list.</summary>
+    [Theory]
+    [InlineData("bollinger-squeeze", "technical.calm-breakout@1.0.0", "has no such stocks")]
+    [InlineData("calm-and-parabolic", "technical.minervini-vcp@1.0.0", "for lists and for fixed stocks only")]
+    public void AStrategyForFixedStocks_IsRefusedWhereItCannotBeMeant(string key, string strategy, string reason)
+    {
+        var path = Path.GetTempFileName();
+        try
+        {
+            var settings = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(Path.Combine(TestRepository.FindRoot(), DeskGroupList.RelativePath)))!;
+            settings["groups"]!.AsArray().Single(group => (string?)group!["key"] == key)!["screens"]![0]!["symbolsStrategy"] = strategy;
+            File.WriteAllText(path, settings.ToJsonString());
+            Assert.Contains(reason, Assert.Throws<InvalidDataException>(() => DeskGroupList.Load(path)).Message);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     /// <summary>One strategy in two groups would leave the second group's stocks unchecked, so the settings are refused.</summary>
     [Fact]
     public void ASameDayStrategy_BelongsToOneGroup()

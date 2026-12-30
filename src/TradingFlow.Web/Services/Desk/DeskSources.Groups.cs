@@ -3,8 +3,8 @@ using TradingFlow.Domain.Wishlists;
 
 namespace TradingFlow.Web.Services.Desk;
 
-/// <summary>A saved Finviz screen on which a strategy's rules are checked every night; <paramref name="Strategy"/> is its "id@version". <paramref name="Symbols"/> are the entry's fixed stocks or funds, which are checked too.</summary>
-public sealed record StrategyScreen(DeskSource? Screen, string Name, string GroupName, string Strategy, IReadOnlyList<string> Symbols);
+/// <summary>A saved Finviz screen on which a strategy's rules are checked every night; <paramref name="Strategy"/> is its "id@version". <paramref name="Symbols"/> are the entry's fixed stocks or funds, which are checked too, or alone when <paramref name="IsForSymbolsOnly"/>.</summary>
+public sealed record StrategyScreen(DeskSource? Screen, string Name, string GroupName, string Strategy, IReadOnlyList<string> Symbols, bool IsForSymbolsOnly = false);
 
 /// <summary>The entries of the short group list and their stocks.</summary>
 public sealed partial class DeskSources
@@ -45,7 +45,14 @@ public sealed partial class DeskSources
     {
         var saved = (await CatalogAsync(ct)).Where(source => source.Key.StartsWith("saved:", StringComparison.Ordinal)).ToLookup(source => source.Name, StringComparer.OrdinalIgnoreCase);
         return ShortGroups.SelectMany(group => group.Screens.Where(screen => screen.Strategy is not null)
-            .Select(screen => new StrategyScreen(saved[screen.Name].FirstOrDefault(), screen.Name, group.Name, screen.Strategy!, group.Symbols))).ToArray();
+            .SelectMany(screen => ChecksOf(group, screen, saved[screen.Name].FirstOrDefault()))).ToArray();
+    }
+
+    // One check for the list and the fixed stocks together, or one for each when the settings name a second strategy for the fixed stocks.
+    private static IEnumerable<StrategyScreen> ChecksOf(DeskGroup group, DeskGroupScreen screen, DeskSource? saved)
+    {
+        yield return new(saved, screen.Name, group.Name, screen.Strategy!, screen.SymbolsStrategy is null ? group.Symbols : []);
+        if (screen.SymbolsStrategy is { } other) yield return new(saved, screen.Name, group.Name, other, group.Symbols, IsForSymbolsOnly: true);
     }
 
     /// <summary>The entries whose fixed stocks are checked with a same-day strategy.</summary>

@@ -22,6 +22,11 @@ public sealed class KeptStrategyIdentityTests
     [InlineData("technical.rubber-band-reclaim", "2.0.0", "b43a0d0f01de6ec3c1b8f6d1bfbdccb0b7f206462b238ed3ac9bb5d6e0f0a5df")]
     [InlineData("technical.ema21-trend-pullback", "3.1.0", "d69853290d13cf0d7b1a4bd2456e88af83e2746d43a088eb4442051b29a18de5")]
     [InlineData("technical.minervini-vcp", "1.0.0", "895f2d20fa04da13628277b165f15473a5e2c60a7cd5a5072a35cd60b1deb9db")]
+    // 1.0.0 as the signal record of 30 December 2026 names it.
+    [InlineData("technical.calm-breakout", "1.0.0", "cf7f0f019610282f473364987061b937552725dcf3f8cd0e2ecb719a693941d4")]
+    [InlineData("technical.calm-breakout", "1.1.0", "6eaa8c12da72dc8535bb6d2b9597f86ba2147792294be494fe556da5265ada90")]
+    [InlineData("technical.parabolic-short", "1.0.0", "d48aefacab71600cb15e64ff9d49d2b001affa52c4118f9a78a06c70f7519922")]
+    [InlineData("technical.parabolic-short", "1.1.0", "7c58317c666447f501d85e6ee990837b4b70cab901d92a368951fcfcb7f87a12")]
     public void PhaseTwoOptions_PreserveExistingCatalogRules(string id, string version, string expectedHash)
     {
         var artifact = Assert.Single(CreateCatalog().GetSnapshot().ExecutableArtifacts,

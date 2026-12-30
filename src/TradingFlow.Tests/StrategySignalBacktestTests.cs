@@ -21,7 +21,9 @@ public sealed class StrategySignalBacktestTests
     [InlineData("technical.bollinger-squeeze-breakdown@1.1.0", true)]
     [InlineData("technical.minervini-vcp@1.0.0", false)]
     [InlineData("technical.calm-breakout@1.0.0", false)]
+    [InlineData("technical.calm-breakout@1.1.0", false)]
     [InlineData("technical.parabolic-short@1.0.0", true)]
+    [InlineData("technical.parabolic-short@1.1.0", true)]
     public async Task ABacktest_EntersOnTheDayAfterEachSignal(string key, bool isShort)
     {
         var original = StrategySignalTests.Runtime(key);

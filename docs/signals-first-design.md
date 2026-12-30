@@ -148,6 +148,9 @@ Rules and our check of them: [parabolic-short-and-calm-breakout-plan.md](parabol
   (`BacktestRunner.NextDayStop.cs`, `ChronologicalBacktestExecutionCoordinator.NextDayStop.cs`); tests use a copy under its own name.
 - **Tighter lists than the links (Claude's choice).** Measured over 22 trading days in October 2026 the calm breakout's link gives about 426 stocks an evening and 43 signals a day. The list therefore uses the filters of the Bollinger list:
   stocks only, large companies, price over 20 dollars, usual movement over 3%. The parabolic list only adds "stocks only" and "price over 5 dollars" (about 13 stocks an evening). GLD, SLV and USO are checked together with the lists; a night whose list was not saved checks them neither.
+- **Versions 1.1.0 (user approval 30 December 2026).** What changed: end of [parabolic-short-and-calm-breakout-plan.md](parabolic-short-and-calm-breakout-plan.md). New general settings: `min_first_target_r` in `execution.next_day_stop_order`
+  (no signal when the first target of the evening is nearer than this many times the risk), and `symbolsStrategy` in `configs/desk-groups.json` (the fixed funds of a list follow their own strategy). The funds keep calm breakout 1.0.0.
+  The parabolic list now asks for 15 dollars and a company of 2 billion dollars; it is a new saved screen with its own name, because the program never changes a screen that is already saved.
 - **Signal record.** The later prices start from the fill of the order: its own price during the day, the open when that is already beyond it, or "the next day did not reach the entry, no trade". The first target counts as it stood on the signal's evening, for the short only one half of the position. Notes say when short sales were probably limited (order 10% below the close or lower) and when a dividend moved the prices.
 
 ## Decisions for the user

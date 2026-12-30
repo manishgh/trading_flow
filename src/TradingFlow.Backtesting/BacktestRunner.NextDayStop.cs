@@ -49,11 +49,4 @@ public sealed partial class BacktestRunner
             plan.InitialStopPrice, 0m, distance, bars[entryIndex - 1].Volume);
         return (candidate with { PlanningReferencePrice = candidate.EntryPrice, NextDayStop = new(strategy.Execution.NextDayStopOrder!, averages) }, entryIndex);
     }
-
-    /// <summary>
-    /// Whether the SEC's Rule 201 would limit the short sale when the price reaches the order, so that no fill can be counted on. Only for strategies that
-    /// follow the rule (execution.enforce_sec_rule_201); an opening below the limit is checked separately.
-    /// </summary>
-    private static bool IsNextDayShortSaleLimited(StrategyDefinition strategy, StrategyOrderPlan plan, OhlcvBar signalDay) =>
-        strategy.Execution is { NextDayStopOrder: not null, EnforceSecRule201: true } && plan.Direction.Equals("short", StringComparison.OrdinalIgnoreCase) && NextDayStopOrderRules.IsShortSaleLimited(plan.TriggerReferencePrice, signalDay.Close);
 }

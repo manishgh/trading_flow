@@ -24,7 +24,7 @@ public sealed class OpeningRangeSignalTests
     public void TheCatalogue_ShowsIt_AndRefusesItEverywhereElse()
     {
         var catalog = StrategySignalTests.Catalog;
-        Assert.Equal(["technical.calm-breakout@1.0.0", Key, "technical.parabolic-short@1.0.0"], catalog.GetSelectable(StrategySelectionMode.SignalsOnly).Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}").Order());
+        Assert.Equal(["technical.calm-breakout@1.0.0", "technical.calm-breakout@1.1.0", Key, "technical.parabolic-short@1.0.0", "technical.parabolic-short@1.1.0"], catalog.GetSelectable(StrategySelectionMode.SignalsOnly).Select(item => $"{item.Identity.StrategyId}@{item.Identity.SemanticVersion}").Order());
         var artifact = StrategySignalTests.SignalsOnly(Key);
         Assert.Equal(new StrategyArtifactIdentity("technical.opening-range-breakout", "1.2.0", "bc73189a1c26ae2741402c2ad84a3a3e88aec709d43253590f7c7fb3c6fdbcc4"), artifact.Identity);
         Assert.Equal((3m, 2.4m, 2), (artifact.ResolvedStrategy.ExitRules.TargetRMultiple, artifact.ResolvedStrategy.ExitRules.ContinuationProtection!.ActivationR,

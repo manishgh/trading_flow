@@ -240,6 +240,36 @@
         "horizon": "swing",
         "warmupSessions": 100
       }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/parabolic-short.bt-v1-1.yaml",
+      "strategyId": "technical.parabolic-short",
+      "semanticVersion": "1.1.0",
+      "lifecycle": "research",
+      "enabled": false,
+      "disabledReason": "Signals only: paper and live trading refuse a stop order for the next day that sells in parts. Backtests use a copy under its own name.",
+      "signalsOnly": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 30 December 2026: 1.0.0 plus no signal within 5 trading days of earnings, 20 million dollars traded per day, a first target at least 1.5 times the risk away, the SEC limit after a fall of 10% and a borrowing cost of 5% per year. Not backtested yet.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 100
+      }
+    },
+    {
+      "sourcePath": "configs/backtest/strategies/calm-breakout.bt-v1-1.yaml",
+      "strategyId": "technical.calm-breakout",
+      "semanticVersion": "1.1.0",
+      "lifecycle": "research",
+      "enabled": false,
+      "disabledReason": "Signals only: paper and live trading refuse a stop order for the next day that sells in parts. Backtests use a copy under its own name.",
+      "signalsOnly": true,
+      "admissionProfileId": "swing-daily-v2-as-traded-research-v1",
+      "reason": "Approved 30 December 2026: 1.0.0 plus no signal within 5 trading days of earnings, 20 million dollars traded per day, a rising market, and the full sale at 5.0 instead of 3.5 usual day ranges above the 10-day average. Not backtested yet.",
+      "research": {
+        "horizon": "swing",
+        "warmupSessions": 100
+      }
     }
   ]
 }

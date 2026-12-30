@@ -1024,7 +1024,8 @@ public sealed class SimpleYamlReader
         const string section = "execution.next_day_stop_order";
         if (!HasSection(map, section)) return null;
         return new(RequireInt(map, section + ".ticks_beyond_range"), OptionalNullableString(map, section + ".half_at"), OptionalNullableString(map, section + ".rest_at"),
-            OptionalDecimal(map, section + ".sell_all_atr_above_sma10"), OptionalDecimal(map, section + ".trail_ema10_after_r"));
+            OptionalDecimal(map, section + ".sell_all_atr_above_sma10"), OptionalDecimal(map, section + ".trail_ema10_after_r"),
+            OptionalDecimal(map, section + ".min_first_target_r"));
     }
 
     // Whether the file has the block itself or any key inside it.

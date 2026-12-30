@@ -413,12 +413,10 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
         var isShort = side == PlannedOrderSide.Short;
         var entryPrice = stopOrder?.EntryPrice(isShort, executionBars[confirmationIndex]) ?? triggerSnapshot.CurrentPrice;
         var targets = stopOrder?.Targets(triggerSnapshot.Ema10, triggerSnapshot.Sma10, signal.CurrentAtr);
-        if (stopOrder is not null && (targets is not { } planned || (isShort ? Math.Max(planned.First, planned.Last) >= entryPrice : Math.Min(planned.First, planned.Last) <= entryPrice)))
+        if (stopOrder is not null && NextDayOrderRejection(request.Strategy, isShort, entryPrice, executionBars[confirmationIndex].Close, targets) is { } orderRejection)
         {
-            // The price would already be past a target when the order fills, so the plan has no gain to aim for.
-            const string reason = "a_target_lies_before_the_entry";
-            AddRule(rules, "trigger", reason, false, "next_day_stop_order", new { entryPrice, targets });
-            return Finish(StrategyCandidateState.Armed, direction, signal, noEntryReason: reason);
+            AddRule(rules, "trigger", orderRejection, false, "next_day_stop_order", new { entryPrice, targets });
+            return Finish(StrategyCandidateState.Armed, direction, signal, noEntryReason: orderRejection);
         }
 
         var initialStop = stopResolver.Resolve(new StrategyInitialStopRequest(
@@ -438,6 +436,14 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
                 stopContextIndex,
                 triggerSnapshot.CurrentPrice
             });
+            return Finish(StrategyCandidateState.Armed, direction, signal, noEntryReason: reason);
+        }
+
+        if (stopOrder?.MinFirstTargetR is { } least && NextDayStopOrderRules.NearestTargetR(entryPrice, invalidationPrice, targets!.Value) is var gain && gain < least)
+        {
+            // The planned gain is too small for the risk, so the order is not worth placing. Reports count refusals by the text before the bracket.
+            var reason = FormattableString.Invariant($"first_target_too_near ({gain:0.00} times the risk, needed {least:0.##})");
+            AddRule(rules, "trigger", reason, false, "next_day_stop_order", new { entryPrice, invalidationPrice, targets });
             return Finish(StrategyCandidateState.Armed, direction, signal, noEntryReason: reason);
         }
 
@@ -508,6 +514,16 @@ public sealed class StrategyDecisionKernel : IStrategyDecisionKernel
         }
         Move(ref currentState, StrategyCandidateState.Triggered, "execution_trigger_satisfied", asOfUtc, transitions);
         return Finish(StrategyCandidateState.Triggered, direction, signal, orderPlan);
+    }
+
+    /// <summary>
+    /// Why the stop order for the next day would make no sense at its price, or null. Either a target already lies before the entry, so there is no gain to
+    /// aim for, or a short sale would be placed where the SEC limits it, when the strategy follows that rule. The nearer target must lie beyond the entry too.
+    /// </summary>
+    private static string? NextDayOrderRejection(StrategyDefinition strategy, bool isShort, decimal entryPrice, decimal close, (decimal First, decimal Last)? targets)
+    {
+        if (targets is not { } planned || (isShort ? Math.Max(planned.First, planned.Last) >= entryPrice : Math.Min(planned.First, planned.Last) <= entryPrice)) return "a_target_lies_before_the_entry";
+        return strategy.Execution.EnforceSecRule201 && isShort && NextDayStopOrderRules.IsShortSaleLimited(entryPrice, close) ? "next_day_order_below_short_sale_limit" : null;
     }
 
     /// <summary>

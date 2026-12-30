@@ -20,6 +20,9 @@ public sealed record StrategyOnLists(AuthorizedRuntimeStrategy Strategy, string 
 
     /// <summary>Stocks or funds that are checked together with the lists; a night without its list checks them neither.</summary>
     public IReadOnlyList<string> Symbols { get; init; } = [];
+
+    /// <summary>Whether only <see cref="Symbols"/> are checked. The lists then only say whether the evening was saved.</summary>
+    public bool IsForSymbolsOnly { get; init; }
 }
 
 /// <summary>What one strategy says about one stock of its evening list.</summary>
@@ -121,7 +124,7 @@ public sealed class StrategySignalBook(DeskSources desk, StrategyArtifactCatalog
         var known = rounds.GetValueOrDefault(strategy.Key) is { } round && round.Day == moment.Day && round.ListSavedAtUtc == saved ? round : null;
         // A failed save is tried again on its own; the candles are not loaded a second time for it.
         if (known is { IsSaved: false }) known = await SaveRoundAsync(strategy, known, moment, cancellationToken);
-        var namesOf = lists.SelectMany(list => list.AllSymbols.Select(symbol => (Symbol: DeskSources.SameStock(symbol), list.Source.Name)))
+        var namesOf = (strategy.IsForSymbolsOnly ? [] : lists).SelectMany(list => list.AllSymbols.Select(symbol => (Symbol: DeskSources.SameStock(symbol), list.Source.Name)))
             .Concat(strategy.Symbols.Select(symbol => (Symbol: DeskSources.SameStock(symbol), Name: strategy.GroupName))).ToLookup(item => item.Symbol, item => item.Name, StringComparer.Ordinal);
         var open = Unanswered(namesOf.Select(stock => stock.Key), known?.Checks);
         if (known is not null && !IsDue(known, open.Length, moment, now)) return;
@@ -296,6 +299,6 @@ public sealed class StrategySignalBook(DeskSources desk, StrategyArtifactCatalog
 
         return new(new(artifact.Identity, mode, artifact.ResolvedStrategy, artifact.AdmissionProfile), screens.First().GroupName,
             screens.Select(item => item.Screen).OfType<DeskSource>().ToArray()) { LostScreens = screens.Where(item => item.Screen is null).Select(item => item.Name).ToArray(),
-            Symbols = screens.SelectMany(item => item.Symbols).Distinct(StringComparer.Ordinal).ToArray() };
+            Symbols = screens.SelectMany(item => item.Symbols).Distinct(StringComparer.Ordinal).ToArray(), IsForSymbolsOnly = screens.All(item => item.IsForSymbolsOnly) };
     }
 }

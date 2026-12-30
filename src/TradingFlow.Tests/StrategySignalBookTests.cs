@@ -33,6 +33,18 @@ public sealed partial class DeskGroupListTests
     private static readonly DateTimeOffset EveningList = DateTimeOffset.Parse("2026-12-28T21:30:00Z");
     private const string Long = "technical.bollinger-squeeze-breakout@1.2.0";
 
+    /// <summary>The evening list follows the new calm breakout, and only the funds follow the old one, which has no market rule.</summary>
+    [Fact]
+    public async Task TheFundsOfAList_CanFollowTheirOwnStrategy()
+    {
+        await using var night = await Night.CreateAsync();
+        night.Desk.Screens["Calm breakout - quiet near the high (long)"] = ["AAA"];
+        night.Desk.Clock.Now = Final;
+        await night.Book.RunOnceAsync(default);
+        Assert.Equal([Long + " AAA,BBB", "technical.calm-breakout@1.1.0 AAA"], night.Asked.Order());
+        Assert.Equal(["technical.calm-breakout@1.0.0 GLD,SLV,USO", "technical.parabolic-short@1.1.0 GLD,SLV,USO"], night.AskedFunds.Order());
+    }
+
     [Fact]
     public async Task Signals_AreSavedOnce_BeforeTheOpen_AlsoAfterARestart()
     {
@@ -46,7 +58,7 @@ public sealed partial class DeskGroupListTests
         await night.Book.RunOnceAsync(default);
         await night.Book.RunOnceAsync(default);
         Assert.Equal([Long + " AAA,BBB"], night.Asked);
-        Assert.Equal(["technical.calm-breakout@1.0.0 GLD,SLV,USO", "technical.parabolic-short@1.0.0 GLD,SLV,USO"], night.AskedFunds.Order());
+        Assert.Equal(["technical.calm-breakout@1.0.0 GLD,SLV,USO", "technical.parabolic-short@1.1.0 GLD,SLV,USO"], night.AskedFunds.Order());
         var saved = Assert.Single(await night.SignalsAsync()).Signal;
         Assert.Equal(("AAA", new DateOnly(2026, 12, 28), "long", "technical.bollinger-squeeze-breakout", "1.2.0"), (saved.Symbol, saved.Day, saved.Direction, saved.StrategyId, saved.StrategyVersion));
         Assert.Equal(StrategySignalTests.Runtime(Long).Identity.ContentSha256, saved.StrategySha256);
@@ -64,7 +76,7 @@ public sealed partial class DeskGroupListTests
 
         await night.NewBook().RunOnceAsync(default);
         Assert.Single(await night.SignalsAsync());
-        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.1.0  checked", Long + "  checked", "technical.minervini-vcp@1.0.0  checked"], await night.NotesAsync());
+        Assert.Equal(["technical.bollinger-squeeze-breakdown@1.1.0  checked", Long + "  checked", "technical.calm-breakout@1.1.0  checked", "technical.minervini-vcp@1.0.0  checked"], await night.NotesAsync());
     }
 
     [Fact]

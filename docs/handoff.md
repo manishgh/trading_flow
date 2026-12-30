@@ -4,7 +4,7 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; their history is in git.
 
-**Last updated:** 30 December 2026, 10:40 Europe/Berlin.
+**Last updated:** 30 December 2026, 14:45 Europe/Berlin.
 
 ## Current state
 
@@ -129,7 +129,18 @@ The user asked to verify `strategy-configuration-audit.md`. No strategy, setting
 **Bollinger short 1.1.0 (user approval 30 December, settings only):** 1.0.0 plus no entry within 5 trading days of earnings, sale before earnings, price below the 50-day average, opening-gap limits 0.50R and 0.35R, stop on the entry day. The Desk list
 "Swing 1" uses it; 1.0.0 stays for comparison and in its paper settings. File `bollinger-squeeze-breakdown.bt-v1-1.yaml`. **Not backtested.** We know earnings dates only since they were first stored on 6 October 2026, so a backtest cannot show the effect of the earnings rule before that; its run settings must also name `earnings_calendar_path`, otherwise a backtest skips the rule with a warning only.
 Tests: all 373 affected tests passed (one old count was corrected first). Reviews: two independent ones, no fault in the rules or the code; they corrected the date above and two documents. Known limit: the gap limits and the sale before earnings are in the user guide, not in the text of a signal.
-Proposed changes for calm breakout and parabolic short: end of [parabolic-short-and-calm-breakout-plan.md](parabolic-short-and-calm-breakout-plan.md); they wait for the user's approval.
+
+**Calm breakout 1.1.0 and parabolic short 1.1.0 (user approval 30 December):** what changed: end of [parabolic-short-and-calm-breakout-plan.md](parabolic-short-and-calm-breakout-plan.md). Files `calm-breakout.bt-v1-1.yaml`, `parabolic-short.bt-v1-1.yaml`; Desk list "Swing 3" uses them, the funds GLD, SLV
+and USO keep calm breakout 1.0.0. New general settings: `min_first_target_r` (nearer target at least this many times the risk away) and `symbolsStrategy` in `configs/desk-groups.json`. When a strategy follows SEC rule 201, an order 10% below the close is now refused by the shared
+decision code instead of the backtest alone. 1.0.0 is unchanged (content hashes pinned in `KeptStrategyIdentityTests`). The parabolic list is a new saved Finviz screen ("..., above 15 dollars (short)"), first read on 30 December at 22:30 Berlin; the old screen stays saved until the user deletes it.
+**Installed 30 December, 14:36 Berlin** (programs before it: `bin-before-setups-1-1-20261230`). 255 affected tests passed. The site checked 41 stocks with calm breakout 1.1.0 and the 3 funds with 1.0.0 for 29 December: no signals. The market rule of 1.1.0 is not met on that day: SPY closed at 736.27,
+below its 50-day average of 737.41, and that average is falling. While that stays so, no stock can give a calm breakout signal.
+**Seen after the restart:** the news service gave no answer from 14:36 to 14:43, because the site's start and the running backtest read drive V: at the same time (about 150 MB per second). It answered again as soon as the backtest was paused. Pause or finish backtests before a restart of the site.
+**Not backtested.** Of the 48 trades of parabolic short 1.0.0 (2026, cautious), 18 meet the new smallest first target; 11 of these won.
+Two independent reviews: eight findings, all changed (refusals counted per number, limit of short sales only in the backtest, the nearer target, the saved screen, 1.0.0 not pinned, three texts).
+
+**Second version of Antigravity's audit (30 December, 14:27):** it withdrew the points we refuted and lists the ideas already tested here. Checked and right: O'Neil asks for at most 10% below the yearly high, the evening list "O'Neil - growing companies" for at most 15%. Its three proposals are backtests
+(Bollinger short 1.1.0; the two setups 1.1.0; Minervini and O'Neil 1.1.0 and 1.2.0); the years are the user's decision. A five-minute replay of the two setups, which it asks for, is not possible yet: the program fills their order in the daily replay only.
 
 **Computer restart at 13:55 on 30 December:** the three backtests in progress were lost and started again from the beginning (`.tmp/run-2026/run3.sh`, then the Minervini comparison). The site stopped itself at 13:57, because its database stayed locked for about half a
 minute while all programs started; it was started again at 13:59. Cause of the lock not found.

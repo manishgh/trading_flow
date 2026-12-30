@@ -1,0 +1,81 @@
+# Parabolic short 1.1.0, swing (user approval 30 December 2026). The rules of 1.0.0 (docs/parabolic-short-and-calm-breakout-plan.md) plus:
+# - no signal when earnings are due within 5 trading days;
+# - at least 20 million dollars traded on a normal day (the evening list also asks for 15 dollars and a company of 2 billion dollars);
+# - the first target at least 1.5 times the risk away;
+# - no signal after a fall of 10%, when the SEC limits short sales, and a borrowing cost of 5% per year in backtests;
+#   an order that itself lies 10% below the close is no signal either.
+# Written before any backtest of 1.1.0. Signals only on the site; paper and live trading refuse the strategy.
+strategy_id: technical.parabolic-short
+strategy_name: Parabolic Short V1.1 (swing, short, signals only)
+source: user_specification_2026_12_29_v1_1
+version: 2
+timeframe: 1d
+direction: short
+entry_rules:
+  setup_type: momentum
+  enable_short: true
+  short_setup_type: momentum
+  min_entry_rsi: 0.0
+  max_entry_rsi: 100.0
+  trend_filter: none
+  macd_filter: none
+  min_volume_spike: 0.0
+  volume_confirmation_mode: none
+  require_price_above_bb_middle: false
+  require_macd_histogram_positive: false
+  require_price_above_vwap: false
+  require_price_above_ema20: false
+  require_price_above_ema50: false
+  require_ema20_above_ema50: false
+  require_price_above_sma200: false
+  require_price_below_vwap_for_short: false
+  require_macd_bearish_for_short: false
+  max_vwap_extension_atr:
+  require_positive_news: false
+  min_average_dollar_volume: 20000000
+  exclude_days_before_earnings: 5
+  daily_shape:
+    min_average_volume: 1000000
+    min_volume_vs_average: 2.0
+    extension_from: high
+    min_extension_atr: 3.0
+    min_rising_closes: 3
+confluence:
+  enabled: false
+  timeframe: 1d
+  ema_period: 200
+  macd_filter: none
+exit_rules:
+  stop_atr_multiple: 1.5
+  target_r_multiple: 1.0
+  max_hold_hours: 10000.0
+  enable_atr_trailing_stop: false
+  trailing_stop_atr_multiple: 2.0
+  trailing_activation_r: 1.0
+  exit_on_close_below_ema20: false
+  exit_on_close_below_vwap: false
+  exit_on_macd_histogram_negative: false
+  min_hold_bars_before_technical_exit: 1
+  initial_stop_mode: atr
+  # The targets are in execution.next_day_stop_order.
+  profit_target_mode: none
+execution:
+  timeframe: 1d
+  slippage_bps: 5.0
+  opening_gap_policy: keep_and_exit_next_open
+  next_day_stop_order:
+    ticks_beyond_range: 1
+    half_at: ema10
+    rest_at: sma10
+    min_first_target_r: 1.5
+  short_borrow_apr_pct: 5.0
+  enforce_sec_rule_201: true
+session:
+  exchange_timezone: America/New_York
+  quiet_minutes_after_open: 0
+  close_buffer_minutes: 30
+  friday_close_buffer_minutes: 30
+research:
+  horizon: swing
+  # Enough for the longest average and for Wilder's ATR, and short enough for stocks listed a few months ago.
+  warmup_sessions: 100

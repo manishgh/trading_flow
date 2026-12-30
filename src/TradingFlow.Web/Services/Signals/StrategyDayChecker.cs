@@ -133,11 +133,11 @@ public static class StrategyDayChecker
         var risk = Math.Abs(plan.TriggerReferencePrice - plan.InitialStopPrice);
         decimal? target = plan.ProfitTargetMode == "r_multiple" ? plan.TriggerReferencePrice + (direction == "short" ? -1m : 1m) * risk * plan.TargetRMultiple : plan.ProfitTargetReferencePrice;
         return new(symbol, day, state, direction, rules, null, last.Close, plan.TriggerReferencePrice, plan.InitialStopPrice, target, snapshot.Atr, asOfUtc, decision.SemanticDecisionSha256, spy)
-        { Plan = strategy.Execution.NextDayStopOrder is { } order ? DescribePlan(order, plan, risk, snapshot, last.Close) : null };
+        { Plan = strategy.Execution.NextDayStopOrder is { } order ? DescribePlan(strategy, order, plan, risk, snapshot, last.Close) : null };
     }
 
     // The next day's stop order and the way out in one paragraph, with the averages of the evening.
-    private static string DescribePlan(NextDayStopOrderRules order, StrategyOrderPlan plan, decimal risk, IndicatorSnapshot day, decimal close)
+    private static string DescribePlan(StrategyDefinition strategy, NextDayStopOrderRules order, StrategyOrderPlan plan, decimal risk, IndicatorSnapshot day, decimal close)
     {
         var isShort = plan.Direction == "short";
         var targets = order.Targets(day.Ema10, day.Sma10, day.Atr ?? 0m)!.Value;
@@ -146,7 +146,7 @@ public static class StrategyDayChecker
         var way = order.SellAllAtrAboveSma10 is { } distance ? FormattableString.Invariant($"Sell everything at {targets.First:0.00}, {distance:0.##} usual day ranges above the 10-day average.")
             : FormattableString.Invariant($"{(isShort ? "Buy back" : "Sell")} half at {targets.First:0.00} ({AverageName(order.HalfAt)}) and the rest at {targets.Last:0.00} ({AverageName(order.RestAt)}).");
         var trail = order.TrailEma10AfterR is { } gain ? FormattableString.Invariant($" From a gain of {gain:0.##} times the risk the stop follows the {AverageName(NextDayStopOrderRules.Ema10)}{(gain * risk >= Math.Abs(targets.First - plan.TriggerReferencePrice) ? "; today's target comes before that, so only when the average has risen" : "")}.") : "";
-        return FormattableString.Invariant($"{entry} {way}{trail} The averages move every day. Earnings dates are not checked. The first target is {(risk > 0m ? Math.Abs(targets.First - plan.TriggerReferencePrice) / risk : 0m):0.0} times the risk away.");
+        return FormattableString.Invariant($"{entry} {way}{trail} The averages move every day.{(strategy.EntryRules.ExcludeDaysBeforeEarnings is null ? " Earnings dates are not checked." : "")} The first target is {NextDayStopOrderRules.NearestTargetR(plan.TriggerReferencePrice, plan.InitialStopPrice, targets):0.0} times the risk away.");
     }
 
     private static string AverageName(string? average) => average == NextDayStopOrderRules.Ema10 ? "10-day exponential average" : "10-day average";

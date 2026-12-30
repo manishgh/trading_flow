@@ -22,6 +22,7 @@ public sealed class StrategyArtifactCatalogTests
                 "technical.bollinger-squeeze-breakout@1.2.0",
                 // Evening signals only (30 December 2026); disabled for everything else, as the parabolic short below.
                 "technical.calm-breakout@1.0.0",
+                "technical.calm-breakout@1.1.0",
                 "technical.ema21-trend-pullback@3.1.0",
                 "technical.minervini-vcp@1.0.0",
                 "technical.minervini-vcp@1.1.0",
@@ -32,6 +33,7 @@ public sealed class StrategyArtifactCatalogTests
                 // Signals on QQQ and TQQQ only (29 December 2026); disabled for everything else.
                 "technical.opening-range-breakout@1.2.0",
                 "technical.parabolic-short@1.0.0",
+                "technical.parabolic-short@1.1.0",
                 "technical.rubber-band-reclaim@2.0.0"
             },
             snapshot.ExecutableArtifacts

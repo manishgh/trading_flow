@@ -20,7 +20,7 @@ public sealed partial class DeskGroupListTests
 {
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-12-29T15:00:00Z");
     private static readonly string[] SwingScreens = ["Bollinger - near 20-day high (long)", "Bollinger - near 20-day low (short)", "Minervini - price trend", "Minervini - growing companies",
-        "Calm breakout - quiet near the high (long)", "Parabolic - up over 20% in a week (short)"];
+        "Calm breakout - quiet near the high (long)", "Parabolic - up over 20% in a week, above 15 dollars (short)"];
 
     [Fact]
     public async Task TheShortList_HasEightEntries_AndHidesNothingForGood()

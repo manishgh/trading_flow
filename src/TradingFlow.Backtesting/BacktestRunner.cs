@@ -2151,12 +2151,6 @@ public sealed partial class BacktestRunner(
                     break;
                 }
 
-                if (IsNextDayShortSaleLimited(strategy, canonicalOrderPlan, executionBars[Math.Max(0, plannedEntryIndex - 1)]))
-                {
-                    lastReason = "next_day_order_below_short_sale_limit";
-                    break;
-                }
-
                 // SEC Rule 201: if the D+1 opening print itself gaps down >= 10% from session D's close, Rule 201 is
                 // immediately active at the open so a next-open market short entry is refused.
                 if (strategy.Execution.EnforceSecRule201 &&
