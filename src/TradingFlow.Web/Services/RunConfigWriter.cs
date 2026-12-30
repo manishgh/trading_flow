@@ -398,6 +398,7 @@ public sealed class RunConfigWriter
             throw new InvalidOperationException("The paper profile must declare portfolio.max_concurrent_positions before applying the common account limit.");
         }
 
+        SimpleYamlReader.RequireNoRemovedNewsFiles(baseConfigPath);
         var baseConfig = yamlReader.ReadBacktestRun(baseConfigPath);
         var effectiveNewsEnabled = newsEnabled ?? baseConfig.News.Enabled;
         var tempName = SanitizeRunName(

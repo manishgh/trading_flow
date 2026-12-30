@@ -70,9 +70,8 @@ public sealed class TechnicalExecutionEngine
     }
 
     /// <summary>
-    /// Refuses, before any order work, a strategy that uses rules only the daily backtest replay implements: a decision schedule
-    /// (paper and live do not yet pass the exchange calendar's next session), the entry-factor exit (the paper position
-    /// guardian does not apply it, so a position without a stop or target would never be sold) and a stop order for the next day.
+    /// Refuses, before any order work, a strategy that uses rules only the daily backtest replay implements: a moving stop of a
+    /// short strategy and a stop order for the next day.
     /// </summary>
     public static void RequireNoBacktestOnlyRules(StrategyDefinition strategy)
     {

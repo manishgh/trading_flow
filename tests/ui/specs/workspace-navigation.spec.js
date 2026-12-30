@@ -31,7 +31,7 @@ for (const width of [390, 1024, 1440]) {
     // Research sub-tabs link Strategies, Backtest Lab, and Decision Audit cleanly.
     await navigation().getByRole('link', { name: 'Research', exact: true }).click();
     const researchViews = page.getByRole('navigation', { name: 'Research views' });
-    await expect(researchViews.getByRole('link')).toHaveText(['Strategies', 'Backtest Lab', 'Signal record', 'Decision Audit']);
+    await expect(researchViews.getByRole('link')).toHaveText(['Strategies', 'Backtest Lab', 'Signal record', 'After bad news', 'Decision Audit']);
     await researchViews.getByRole('link', { name: 'Backtest Lab', exact: true }).click();
     await expect(page).toHaveURL(/\/Backtests$/);
     await expect(navigation().getByRole('link', { name: 'Research', exact: true })).toHaveAttribute('aria-current', 'page');

@@ -26,6 +26,10 @@ public sealed class EffectiveRunSettingsTests
             TradingFlow.Backtesting.BacktestRunInputFiles.ResolveForResearchRegistration(fixture.ProfilePath, run)).Message, StringComparison.Ordinal);
         Assert.Contains("engine.evidence_manifest_path", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
             new TradingFlow.Backtesting.BacktestRunner(fixture.Reader, TestStrategies.Catalog(fixture.Reader)).RunAsync(fixture.ProfilePath, default))).Message, StringComparison.Ordinal);
+        var workflow = new WorkflowRunConfiguration(fixture.Catalog, fixture.Writer, fixture.Reader,
+            Moq.Mock.Of<TradingFlow.Domain.Execution.IOperationalTradingLimitStore>());
+        Assert.Contains("engine.evidence_manifest_path", (await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            workflow.GetBacktestConfigurationHashAsync(Path.GetFileName(fixture.ProfilePath), default))).Message, StringComparison.Ordinal);
     }
 
     // A generated run binds its profile's exact thresholds and permits no cadence override.

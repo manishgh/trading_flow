@@ -343,10 +343,18 @@ public sealed class WorkflowRunConfiguration(ConfigCatalogService catalog, RunCo
         return Task.CompletedTask;
     }
 
-    /// <summary>Require an explicit server profile so missing input cannot silently choose a different mode's settings.</summary>
-    private static RunConfigSummary SelectConfig(IReadOnlyList<RunConfigSummary> configs, string? key) =>
-        (!String.IsNullOrWhiteSpace(key) ? configs.SingleOrDefault(item => item.FileName == key) : null)
-        ?? throw new InvalidOperationException("Select a server catalog configuration explicitly.");
+    /// <summary>
+    /// Require an explicit server profile so missing input cannot silently choose a different mode's settings. A profile that names the
+    /// news files of removed strategies is refused here, because the settings written for the run no longer contain those lines.
+    /// </summary>
+    private static RunConfigSummary SelectConfig(IReadOnlyList<RunConfigSummary> configs, string? key)
+    {
+        var selected = (!String.IsNullOrWhiteSpace(key) ? configs.SingleOrDefault(item => item.FileName == key) : null)
+            ?? throw new InvalidOperationException("Select a server catalog configuration explicitly.");
+        SimpleYamlReader.RequireNoRemovedNewsFiles(selected.Path);
+        return selected;
+    }
+
     /// <summary>Requires the complete strategy identity rather than resolving a mutable display alias.</summary>
     private static StrategyOption SelectStrategy(IReadOnlyList<StrategyOption> options, StrategyReference identity) =>
         options.SingleOrDefault(item => item.Identity.StrategyId == identity.StrategyId && item.Identity.SemanticVersion == identity.SemanticVersion &&
