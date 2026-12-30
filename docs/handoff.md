@@ -4,15 +4,14 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; the longer history of this file is in git.
 
-**Last updated:** 30 December 2026, 23:03 Europe/Berlin.
+**Last updated:** 30 December 2026, 23:25 Europe/Berlin.
 
 ## Current state
 
-**Candle service source and remote update.** Release build and all 47 tests in CandleServiceTests and CandleCollectionTests passed. The installed candle process still runs the prior binary. Preserve collection, pending snapshots and operator data. Before rollout check operational exposure, active work and memory. Verify the catalogue reindex, the raw daily cut for January 2024 through October 2025 and a 410-day Market Predictor request under its own identity after installation. No source data deleted.
+**The candle and news services block nothing any more** (user, 30 December). Both were installed at 23:20 Berlin; copies from before: `candle-service-bin-before-no-blocks-20261230`, `news-service-bin-before-no-blocks-20261230`. 273 tests of both services pass; two independent reviews, all findings worked in. After the installation the candle service goes through about 8,900 older files of Market Predictor that the old rule kept back; until it is done it answers file requests with "still going through these files". The live candles and the news are not affected. No real 410-day request was made (user: a short check is enough).
 
 - **Branch `main`.** Everything is committed and pushed to GitHub (30 December, user order). The 43 old program copies in the site folder were deleted the same day (user order, 2.4 GB); one earlier copy of the site and of each service remains.
-- **Site** `http://127.0.0.1:10088`, **news service** `10090`, **candle service** `10091`. Site installed on 30 December at 19:50 Berlin with the removal of the strategies (copy from before: `bin-before-strategy-removal-20261230`); news service at 18:32 and candle service at 18:22 the same day.
-  Both services run on code from before the removal; their own code did not change.
+- **Site** `http://127.0.0.1:10088`, **news service** `10090`, **candle service** `10091`. Site installed on 30 December at 19:50 Berlin with the removal of the strategies (copy from before: `bin-before-strategy-removal-20261230`); news service and candle service at 23:20 the same day.
 - **Paper trading is on, real-money trading is off** (user, 23 December).
 - **Automatic orders:** only Market Predictor's picks are bought automatically on paper, as a test. TradingFlow's own strategies give signals on the Desk and place no orders. Do not start a paper run of one.
 - **Alpaca is always right.** What it no longer holds, the user has closed; no step waits for a confirmation of that.
