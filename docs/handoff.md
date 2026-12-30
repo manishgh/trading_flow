@@ -4,9 +4,11 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; the longer history of this file is in git.
 
-**Last updated:** 30 December 2026, 20:00 Europe/Berlin.
+**Last updated:** 30 December 2026, 23:03 Europe/Berlin.
 
 ## Current state
+
+**Candle service source and remote update.** Release build and all 47 tests in CandleServiceTests and CandleCollectionTests passed. The installed candle process still runs the prior binary. Preserve collection, pending snapshots and operator data. Before rollout check operational exposure, active work and memory. Verify the catalogue reindex, the raw daily cut for January 2024 through October 2025 and a 410-day Market Predictor request under its own identity after installation. No source data deleted.
 
 - **Branch `main`.** Everything is committed and pushed to GitHub (30 December, user order). The 43 old program copies in the site folder were deleted the same day (user order, 2.4 GB); one earlier copy of the site and of each service remains.
 - **Site** `http://127.0.0.1:10088`, **news service** `10090`, **candle service** `10091`. Site installed on 30 December at 19:50 Berlin with the removal of the strategies (copy from before: `bin-before-strategy-removal-20261230`); news service at 18:32 and candle service at 18:22 the same day.
@@ -75,7 +77,7 @@ Results of the runs of 2026, and the rule for choosing between the Minervini and
 - **Measurement of the alerts** (`research-price-turn-study`): the user chooses the period and the stocks. It needs about seven months of prices before its first day.
 - **Good news and four kinds of bad news** stay hidden until 100 examples of each were checked by hand and at least 90 were right.
 - **Selling on bad news** by the automatic buyer: only after the prices after bad news were measured, a test on a period the user chooses, and the user's approval.
-- **Live scoring on sealed days** for Market Predictor (`CandleService:LiveScoringMayReadSealedDays`) is off. Before it is switched on, the exception must be written into `operating-boundaries.md`.
+- **Candle history.** The owner removed the Market Predictor reader's blanket date exclusion. Experiment splits stay in Market Predictor. TradingFlow's separate holdout remains. Verify the reindex and daily history after installation.
 - **Bad-news rules:** the next 31 new guidance-cut flags should be read by hand; under the newest rules only 69 examples were checked, 62 of them right.
 - **Backtest queue** (`.tmp/audit-2026/queue.sh`): stopped. Still owed: parabolic short 1.0.0 and calm breakout 1.0.0 for 2026 without the stop on the entry day, the repeat of Minervini, and 26 runs of the outside audit.
 

@@ -417,7 +417,7 @@ public sealed class CandleCollectionTests : IDisposable
         alpaca.Day("NEW", Tuesday, 15, adjustment: "all");
         alpaca.Day("NEW", Wednesday, 30, adjustment: "raw");
         alpaca.Day("NEW", Wednesday, 15, adjustment: "all");
-        using var snapshots = Snapshots(out _);
+        using var snapshots = Snapshots();
         await snapshots.StartAsync(default);
         var id = IdOf(snapshots.Start(Reader.MarketPredictor, new(["NEW", "AAPL", "GAP", "NONE", "aapl"], Wednesday, 2)));
         Assert.Equal(429, Assert.Throws<RequestRefused>(() => snapshots.Start(Reader.MarketPredictor, new(["AAPL"], Wednesday, 2))).Status);
@@ -436,23 +436,20 @@ public sealed class CandleCollectionTests : IDisposable
         await snapshots.StopAsync(default);
     }
 
-    [Fact]
-    public async Task ADailySnapshot_OfSealedDays_NeedsThePurpose_TheUsersYes_AndTheNewestDays()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("live_scoring")]
+    [InlineData("training")]
+    public async Task MarketPredictorOwnsItsDates_TradingFlowKeepsItsHoldout(string? purpose)
     {
         clock.Now = At(Wednesday, 17, 0);
         await parts.Days.RefreshAsync(default);
-        using var snapshots = Snapshots(out var configuration);
-        Assert.Equal(403, Refused(new(["AAPL"], Wednesday, 410)));
-        Assert.Equal(403, Refused(new(["AAPL"], Wednesday, 410, "live scoring")));
-        configuration["CandleService:LiveScoringMayReadSealedDays"] = "true";
-        Assert.Equal(403, Refused(new(["AAPL"], Wednesday, 410, "training")));
-        Assert.Equal(403, Refused(new(["AAPL"], new(2026, 11, 30), 410, "live scoring")));
-        Assert.Equal(403, Refused(new(["AAPL"], Wednesday, 411, "live scoring")));
+        using var snapshots = Snapshots();
         Assert.Equal(403, Assert.Throws<RequestRefused>(() => snapshots.Start(Reader.TradingFlow, new(["AAPL"], new(2025, 10, 31), 5, "live scoring"))).Status);
         Assert.Equal(400, Refused(new(["AAPL"], Wednesday, 1_000_000)));
         Assert.Equal(400, Refused(new(["AAPL"], Thursday, 5)));
         Assert.Equal(400, Refused(new([], Wednesday, 5)));
-        Assert.NotNull(snapshots.Start(Reader.MarketPredictor, new(["AAPL"], Wednesday, 410, "live scoring")));
+        Assert.NotNull(snapshots.Start(Reader.MarketPredictor, new(["AAPL"], Wednesday, 410, purpose)));
 
         int Refused(SnapshotRequest request) => Assert.Throws<RequestRefused>(() => snapshots.Start(Reader.MarketPredictor, request)).Status;
     }
@@ -462,7 +459,7 @@ public sealed class CandleCollectionTests : IDisposable
     {
         clock.Now = At(Wednesday, 9, 26);
         await parts.Days.RefreshAsync(default);
-        using var snapshots = Snapshots(out _);
+        using var snapshots = Snapshots();
         Assert.Contains("session", snapshots.WhyNotNow());
         clock.Now = At(Wednesday, 9, 24);
         Assert.Null(snapshots.WhyNotNow());
@@ -472,7 +469,7 @@ public sealed class CandleCollectionTests : IDisposable
         Assert.Null(snapshots.WhyNotNow());
 
         var id = IdOf(snapshots.Start(Reader.MarketPredictor, new(["AAPL"], Tuesday, 1)));
-        using var restarted = Snapshots(out _);
+        using var restarted = Snapshots();
         Assert.Contains("restarted", restarted.Read(Reader.MarketPredictor, id));
         Assert.Contains("\"failed\"", restarted.Read(Reader.MarketPredictor, id));
         Assert.Contains("\"loading\"", snapshots.Read(Reader.MarketPredictor, id));
@@ -529,11 +526,10 @@ public sealed class CandleCollectionTests : IDisposable
     }
 
     // The bulk download with its own settings, as after a start of the service.
-    private DailySnapshots Snapshots(out IConfigurationRoot configuration)
+    private DailySnapshots Snapshots()
     {
-        configuration = new ConfigurationBuilder().AddInMemoryCollection().Build();
         var requests = new StockRequests(new(new(alpaca), new(new ConfigurationBuilder().Build(), _ => "test"), clock), clock, NullLogger<StockRequests>.Instance);
-        return new(requests, parts.Days, parts.Collector, SettingsOf(), configuration, clock, NullLogger<DailySnapshots>.Instance);
+        return new(requests, parts.Days, parts.Collector, SettingsOf(), clock, NullLogger<DailySnapshots>.Instance);
     }
 
     private CandleServiceSettings SettingsOf() => new() { DataRoot = root, MarketPredictorRoot = root, CalendarDataset = "unused", Series = [], HistoryCut = new() { Dataset = "unused", Periods = [] } };

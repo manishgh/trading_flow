@@ -66,7 +66,7 @@ public sealed class CandleFiles(CandleServiceSettings settings, CandleCatalogue 
         var series = SeriesOf(timeframe, adjustment);
         if (!IsSensible(year)) throw new RequestRefused(400, "Give a year such as 2023.");
         var period = new DayPeriod(new(year, 1, 1), new(year, 12, 31));
-        if (period.From >= reader.Sealed.From && period.Until <= reader.Sealed.Until) throw Closed(reader);
+        if (reader.Sealed is not null && period.From >= reader.Sealed.From && period.Until <= reader.Sealed.Until) throw Closed(reader);
         var stock = symbol.Trim().ToUpperInvariant();
         var (found, changed) = FindParts(reader, stock, period, series, []);
         Withheld[] withheld = [.. FindWithheld(reader, series), .. CountChanged(changed)];
@@ -229,5 +229,5 @@ public sealed class CandleFiles(CandleServiceSettings settings, CandleCatalogue 
         FileInventory.LayoutOf(series.Sources.Single(source => source.Name == file.Source)), series.Adjustment, filter, file.Rows, symbolRows, file.Sha256!, file.ReceivedUntilUtc);
 
     private static RequestRefused Closed(Reader reader) => new(403,
-        $"This touches {reader.Sealed.From:yyyy-MM-dd} to {reader.Sealed.Until:yyyy-MM-dd}, which is sealed for {reader.Name} so that finished work can be tested on unseen prices.");
+        $"This touches {reader.Sealed!.From:yyyy-MM-dd} to {reader.Sealed!.Until:yyyy-MM-dd}, which is sealed for {reader.Name} so that finished work can be tested on unseen prices.");
 }

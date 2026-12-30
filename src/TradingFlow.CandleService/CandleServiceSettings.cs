@@ -57,12 +57,6 @@ public sealed record CandleServiceSettings
     /// <summary>The most stocks that are collected minute by minute.</summary>
     public int MaximumStocks { get; init; } = 1_000;
 
-    /// <summary>
-    /// Whether a reader may get daily candles of days that are sealed for it when it names live scoring as the purpose. Off until the user allows it; it is
-    /// read from the settings file at each request, so allowing it needs no restart.
-    /// </summary>
-    public bool LiveScoringMayReadSealedDays { get; init; }
-
     /// <summary>Loading history waits while more of the computer's memory than this is in use.</summary>
     public int PauseAtMemoryPercent { get; init; } = 88;
 

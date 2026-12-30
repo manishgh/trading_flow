@@ -116,11 +116,10 @@ expected and written positions, also when none is held.
 2. **True arrival before 20 December, and earlier texts before 23 December,** are unknown. Refilled articles stay marked `refill`. Alpaca gives only the newest text and reports no deletions.
 3. **Finviz** before 22 December and from 24 December 19:49 to 28 December 20:15 UTC cannot be recovered. A study with Alpaca only is not affected.
 4. **Company at an earlier date** and permanent security ids do not exist here. Market Predictor's own company list has to supply them.
-5. **Sealed days.** 410 calendar days before 29 December start on 14 November 2025 and cross Market Predictor's sealed period (to 8 July 2026). Its nightly scoring already uses such days. The snapshot would allow them only with the
-   purpose `live scoring`, log each one, and refuse the file for training. **This is a new exception and needs the user's yes.** The same limit of purpose cannot be enforced by the program once the file is open; Codex has to enforce it.
+5. **Date selection.** Market Predictor owns the experiment dates. The service supplies current lookbacks and retained history without applying a research holdout to this reader. TradingFlow's separate restrictions continue to apply.
 6. **Bid, ask and trades for comparison windows.** Proposal: Market Predictor keeps its present downloader for them in the first version, because Trading Flow has none and nothing is then collected twice. Codex should confirm.
 7. **Earnings (N5):** consensus before the release and the true release time have no source here. Filings have form, items, SEC time and link, but no chain of amendments.
-8. **Older training files** (before 29 May 2024) remain available through the existing dataset requests. News for those years is not part of this first version.
+8. **Retained candle files** remain available through the existing dataset requests. News for those years is not part of this first version.
 9. **First full live session:** at the earliest 30 December, if the computer runs from before 15:30 until 22:00 (Berlin). SPY and 24 shortlisted stocks are registered.
 
 ## Points where Codex's review changed this design

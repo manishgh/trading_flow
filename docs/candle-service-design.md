@@ -239,20 +239,13 @@ A sealed period is kept unseen so a finished strategy or model can be tested on 
 | Project | Sealed | Source |
 |---|---|---|
 | TradingFlow | 1 Jan 2024 to 31 Oct 2025 | `ResearchObservationBoundary.cs:9-10` |
-| Market Predictor | 29 May 2024 to 8 Jul 2026 | `features/panel.py:25`, `core/run_config.py` |
+| Market Predictor | None at the service | Experiment dates are defined in Market Predictor |
 
-- File and dataset requests touching January 2024 to October 2025 are refused for both readers. Market Predictor is also
-  refused its own longer period. There is no "ignore" option in a request.
-- **Many existing files mix sealed and open years**, including the main daily dataset. Their paths are withheld. For
-  daily history the service offers the existing cut `4127d911ee` (2016 to 29 December 2023, 13.9 million rows).
-  From 1 November 2025 it writes a new file from the existing rows, keeping their original download times.
-- The MP one-minute files above lie almost wholly inside its sealed period, so they cannot be offered for training.
-- **Conflict:** MP already trained up to 28 May 2024, five months inside TradingFlow's sealed period. See decision 3.
-- **Live use needs some sealed prices.** Market Predictor's nightly scoring reads 410 days back, to November 2025, inside
-  its own sealed period. TradingFlow's 260 trading days now start in December 2025, which is open, but its loader asks
-  for 560 days and charts show more. `bars/latest` may return such candles for live calculation and display only: at
-  most 600 days, registered stocks only, each request logged, no file path.
-- This prevents mistakes; it is not a lock. A program can still open a file directly, so both apps keep their own checks.
+TradingFlow cannot request files that overlap its own holdout, even via dataset IDs from another reader. The raw daily archive uses separate files for January 2024 through October 2025 and for the surrounding dates. Catalogue entries previously withheld solely because of dates are inspected again. Original file and receipt checks still apply.
+
+### Review of reader access
+
+The plan reviewer found that old date-only catalogue refusals could survive a policy change. The file inventory now rechecks those entries against source checksums. Market Predictor owns the separate removal of its client-side date filters. The code reviewer identified an obsolete log variable and a gap in raw daily coverage. The service logs the job flag and uses the existing history writer for the gap. All 47 focused Release tests passed. The initial scan may take longer because formerly withheld files are inspected. Verify it after installation before relying on coverage.
 
 ## Gaps and failures
 
@@ -365,10 +358,7 @@ files only: it downloads nothing, and neither app reads from it yet.
 
 **What it cannot give out yet**
 
-- 1,514 of Market Predictor's 1,677 five-minute files and 7,392 of its 11,459 one-minute files hold days that are sealed for both
-  readers. Cutting out their open months needs the user's approval.
-- TradingFlow's daily candles of January to 28 May 2024 exist as raw prices only in the mixed file set, so Market Predictor does
-  not get them as raw prices. It has them as adjusted prices in its own files.
+- Earlier counts of withheld minute files predate the change of reader policy. Recheck the catalogue after the first scan.
 - A renamed company can appear under both names with the same history (FB and META, PCLN and BKNG), so a dataset with
   `"symbols": "all"` counts it twice. `layouts.json` warns about it; removing duplicates is a later step.
 - A dataset lists files; it does not copy them. If a file is rewritten later, its datasets are refused (409) and no longer readable.
@@ -414,7 +404,7 @@ adjusted\1d | 5m | 1m \year\...                                               Al
 - Expected size: 4 to 6 GB, at the 20 to 35 bytes a row measured above.
 - **Originals stay.** Every copied row is compared with its original. Nothing is deleted without a separate approval that names the folder.
 - **Sealed months are not copied.** They stay in the original files, and the files of the store then never mix open and sealed months.
-  Most of Market Predictor's 1-minute rows are inside its sealed period, so far fewer than 81 million will be copied now.
+  Market Predictor determines the dates for each study.
 - **Two sources for the same candle:** both are compared, differences are listed, and the row says which source it came from.
 - Prepared copies that belong to one backtest (`backtest\normalized`, `V:\tf`) are not sources. They can be made again.
 
@@ -502,7 +492,6 @@ Two independent reviews per step: one against this plan, one for code and design
 1. **Approve this design, starting with step 1**, which only reads existing files.
 2. **Stocks with one-minute candles.** Recommended: the roughly 300 TradingFlow already streams, plus any list Market Predictor
    registers. All 12,000 stocks would need about 40 times the space.
-3. **Sealed months.** Recommended: let Market Predictor alone read January to 28 May 2024, because it already trained on them, and
-   record that exception; and allow the live-use exception described above. Everything else stays refused.
+3. **Date ownership.** Market Predictor selects its own experiment dates. Any new restriction requires explicit owner approval.
 4. **When a daily candle is known in Market Predictor.** Recommended: 15 minutes after the real close, for training and
    nightly scoring. Its saved models were built with the 15 minutes; the nightly job runs hours later, so its choice of candles should not change.

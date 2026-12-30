@@ -58,8 +58,8 @@ public sealed class CandleServiceTests : IDisposable
     [InlineData("tradingflow", "2025-10-31", false)]
     [InlineData("tradingflow", "2025-11-01", true)]
     [InlineData("market-predictor", "2024-05-28", true)]
-    [InlineData("market-predictor", "2024-05-29", false)]
-    [InlineData("market-predictor", "2026-07-08", false)]
+    [InlineData("market-predictor", "2024-05-29", true)]
+    [InlineData("market-predictor", "2026-07-08", true)]
     [InlineData("market-predictor", "2026-07-09", true)]
     public void SealedPeriods_AreExactForEachReader(string reader, string day, bool isOpen) =>
         Assert.Equal(!isOpen, TradingFlow.CandleService.Reader.Find(reader)!.IsSealed(DateOnly.Parse(day)));
@@ -89,20 +89,25 @@ public sealed class CandleServiceTests : IDisposable
 
         var answer = files.Find(CandleService.Reader.MarketPredictor, "AAPL", "1d", 2024, "raw");
         Assert.Single(answer.Files);
-        Assert.Equal(["Sealed for this reader"], answer.Gaps.Select(gap => gap.Reason));
+        Assert.Equal([Trades], answer.Gaps.Select(gap => gap.Reason));
         Assert.Equal(403, Refused(() => files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2024, "raw")));
         Assert.Equal(404, Refused(() => files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2023, "raw")));
     }
 
     [Fact]
-    public async Task AFileMixingSealedAndOpenDaysForEveryone_IsNeverOpenedOrGivenOut()
+    public async Task MixedFiles_AreReindexedForMarketPredictor_AndStillWithheldFromTradingFlow()
     {
         var path = await DailyFileAsync("mixed", ("AAPL", new(2023, 1, 2), new(2026, 10, 30)));
         await RoundAsync();
 
         var known = catalogue.ListFiles("daily")[path];
-        Assert.Equal((CandleFiles.HoldsSealedDays, null, 0L), (known.Problem, known.Sha256, known.Rows));
-        Assert.Equal(1, inventory.States["daily"].NotGivenOut);
+        Assert.Null(known.Problem);
+        Assert.NotNull(known.Sha256);
+        catalogue.Save(known with { Problem = CandleFiles.HoldsSealedDays, Sha256 = null, Rows = 0 }, []);
+        await RoundAsync();
+        var restored = Assert.Single(files.Find(CandleService.Reader.MarketPredictor, "AAPL", "1d", 2025, "raw").Files);
+        Assert.Equal(known.Sha256, restored.Sha256);
+        Assert.Equal(0, inventory.States["daily"].NotGivenOut);
         Assert.Equal(404, Refused(() => files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2026, "raw")));
     }
 

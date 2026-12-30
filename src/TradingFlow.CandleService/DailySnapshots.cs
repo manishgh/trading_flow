@@ -22,17 +22,13 @@ internal sealed record SnapshotJob(string Id, string Reader, DateOnly From, Date
 /// collected stocks: one job at a time, a request a second at most, never while new minutes are being read and never around the trading session.
 /// </summary>
 public sealed class DailySnapshots(
-    StockRequests alpaca, TradingDays days, MinuteCollector minutes, CandleServiceSettings settings, IConfiguration configuration, TimeProvider clock, ILogger<DailySnapshots> logger) : BackgroundService
+    StockRequests alpaca, TradingDays days, MinuteCollector minutes, CandleServiceSettings settings, TimeProvider clock, ILogger<DailySnapshots> logger) : BackgroundService
 {
     private const string Contract = "daily-snapshot.v1";
-    private const string LiveScoring = "live scoring";
     private const int MostStocks = 3_000;
     // So many stocks and 410 calendar days fit into one page of Alpaca's answer.
     private const int StocksPerRequest = 30;
     private const int MostAttempts = 5;
-    // Live scoring looks at the present; an older last day would open sealed days for another use.
-    private const int NewestDays = 5;
-    private const int MostScoringDays = 410;
     private static readonly TimeSpan BetweenRequests = TimeSpan.FromSeconds(1.5);
     private static readonly TimeSpan PauseAfterFailure = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan AroundSession = TimeSpan.FromMinutes(5);
@@ -64,10 +60,9 @@ public sealed class DailySnapshots(
         if (request.CalendarDays is not > 0 || request.CalendarDays > until.DayNumber - days.All[0].Day.DayNumber)
             throw new RequestRefused(400, $"Calendar_days must be at least 1 and reach back to {days.All[0].Day:yyyy-MM-dd} at most.");
         var from = until.AddDays(-request.CalendarDays.Value);
-        var isSealed = !reader.MayRead(from, until);
-        if (isSealed) RequireLiveScoring(reader, request, until, finished);
+        if (!reader.MayRead(from, until)) throw new RequestRefused(403, $"This period includes days reserved for {reader.Name}.");
         var job = new SnapshotJob($"daily-{until:yyyyMMdd}-{Guid.NewGuid():N}", reader.Name, from, until,
-            [.. request.Stocks.Select(StockName.Read).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], request.Purpose, isSealed, now);
+            [.. request.Stocks.Select(StockName.Read).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], request.Purpose, false, now);
         lock (starting)
         {
             if (current is { } running) throw new RequestRefused(429, $"The snapshot {running.Id} is being loaded. Ask again when it is finished.");
@@ -77,7 +72,7 @@ public sealed class DailySnapshots(
         }
 
         logger.LogInformation("{Reader} asked for the daily snapshot {Id}: {Stocks} stocks from {From} to {Until}. Purpose={Purpose} SealedDays={SealedDays}",
-            reader.Name, job.Id, job.Stocks.Length, from, until, request.Purpose, isSealed);
+            reader.Name, job.Id, job.Stocks.Length, from, until, request.Purpose, job.HasSealedDays);
         return new { contract = Contract, id = job.Id, state = "loading" };
     }
 
@@ -202,15 +197,6 @@ public sealed class DailySnapshots(
         var missing = trading.Keys.Where(day => day >= first && !both.Contains(day)).Order().ToArray();
         var isAdjustedAfter = adjusted.Length > 0 && ExchangeDays.NewYorkDay(adjusted[^1].Start) == last && adjusted[^1].Close != raw[^1].Close;
         return new(symbol, missing.Length > 0 ? "missing days" : first > trading.Keys.Min() ? "starts later" : "complete", first, last, missing.Length > 0 ? missing : null, isAdjustedAfter);
-    }
-
-    // Sealed days are given out for Market Predictor's live scoring only, only when the user allowed it, only up to the present and no further back than it needs.
-    private void RequireLiveScoring(Reader reader, SnapshotRequest request, DateOnly until, DateOnly[] finished)
-    {
-        if (request.Purpose != LiveScoring || reader != Reader.MarketPredictor) throw new RequestRefused(403, $"This period has sealed days. They are given out only to Market Predictor and with the purpose \"{LiveScoring}\".");
-        if (!configuration.GetValue<bool>("CandleService:LiveScoringMayReadSealedDays")) throw new RequestRefused(403, "This period has sealed days, and the user has not allowed them for live scoring yet.");
-        if (request.CalendarDays > MostScoringDays) throw new RequestRefused(403, $"Live scoring may read sealed days only for {MostScoringDays} calendar days.");
-        if (!finished.TakeLast(NewestDays).Contains(until)) throw new RequestRefused(403, $"Live scoring may read sealed days only up to one of the newest {NewestDays} trading days.");
     }
 
     // Keeps the reason of a failure; when even that is impossible the snapshot shows as failed after a restart.

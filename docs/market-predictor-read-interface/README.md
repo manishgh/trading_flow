@@ -9,7 +9,7 @@ Installed on 30 December 2026. Nothing here places an order.
 - Errors come as `{"error": "..."}`: 400 the question is wrong, 403 not for this reader, 404 not known or not registered, 409 a limit or an old cursor, 429 another job runs, 503 starting, loading or stopped: ask again later.
 - **Known rule** (`market-predictor.v1`): a one-minute candle counts as known 30 seconds after its end, a 5-minute, 15-minute or hourly one after 60 seconds, a daily one 15 minutes after the exchange close, or when it was really
   received if that was later. Use `available_at_utc`; do not calculate it again.
-- **Sealed for Market Predictor: 29 May 2024 to 8 July 2026.** Files and datasets that touch these days are refused. Only the latest daily candles (section 5) reach into them, for live calculation, never for training or testing.
+- Market Predictor owns experiment dates. The candle reader has no research date exclusion. It still checks the exchange calendar, file integrity and reader identity. Use fixed datasets for history beyond the daily snapshot calendar.
 
 [schemas.json](schemas.json) describes the answers of sections 1 to 4, [examples.json](examples.json) shows each one with made-up values. Design and limits: [market-predictor-read-interface-design.md](../market-predictor-read-interface-design.md).
 
@@ -28,7 +28,7 @@ News before 20 December 2026 is marked `refill`: its true arrival is unknown, an
 
 ## 2. Daily candles of many stocks: pipe `tradingflow-candles`
 
-`POST /v1/daily-snapshots` with `stocks` (at most 3,000), `until`, `calendar_days` (at most 410 with sealed days) and `purpose`. It answers 202 with an `id`; ask `GET /v1/daily-snapshots/{id}` until `state` is `ready` or `failed`.
+`POST /v1/daily-snapshots` with `stocks` (at most 3,000), `until`, `calendar_days` (within the loaded exchange calendar) and `purpose`. It answers 202 with an `id`; ask `GET /v1/daily-snapshots/{id}` until `state` is `ready` or `failed`.
 2,166 stocks with 410 calendar days take about 5 minutes. One job at a time: a second request gets 429. Around the trading session a job is accepted but waits; `waiting_for` says for what. After a restart of the
 service an unfinished job is `failed`: ask for a new one.
 
@@ -36,7 +36,7 @@ service an unfinished job is `failed`: ask for a new one.
 - `stocks` has one result for each stock. `missing days` names the days; a stock is never left out silently.
 - Rows come twice: `raw` as traded and `all` with every split and dividend that Alpaca knew at the download. `adjusted_after_until` is true for a stock whose adjusted price already contains a later one.
 - `known` is a rule, not an observation: end of the candle plus 15 minutes.
-- **Days inside Market Predictor's sealed period are refused** until the user allows them for live scoring (setting `CandleService:LiveScoringMayReadSealedDays`, now off).
+- The purpose is recorded for audit. Market Predictor normally uses 410 days for current scoring.
 
 ## 3. How one session arrived: pipe `tradingflow-candles`
 

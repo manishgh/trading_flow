@@ -165,7 +165,8 @@ public sealed class FileInventory(
 
     // A file with the same size and change time was already inspected; one that could not be read is tried again.
     private static bool IsUnchanged(string path, IReadOnlyDictionary<string, KnownFile> known) =>
-        known.TryGetValue(path, out var file) && file.LastDay != default && new FileInfo(path) is { Exists: true } now && now.Length == file.Length && now.LastWriteTimeUtc == file.ModifiedUtc.UtcDateTime;
+        known.TryGetValue(path, out var file) && file.LastDay != default && file.Problem != CandleFiles.HoldsSealedDays
+        && new FileInfo(path) is { Exists: true } now && now.Length == file.Length && now.LastWriteTimeUtc == file.ModifiedUtc.UtcDateTime;
 
     /// <summary>The name of the column format a source's files use.</summary>
     public static string LayoutOf(SourceSettings source) => source.Kind switch

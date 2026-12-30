@@ -6,6 +6,12 @@ Start with the [Documentation Index](docs/README.md), [Code Map](docs/code-map.m
 
 ---
 
+## Who decides which candle dates are usable
+
+Market Predictor chooses and records its training, validation and test dates for each experiment. Candle Service supplies the requested history, including the lookback for current scoring. Access to a file never makes its contents eligible for training or establishes when a candle was known.
+
+**Opus, Codex and all other contributors must get explicit owner approval before adding or changing any date restriction on a shared data reader.** Never infer a service restriction from a model's test window. This applies to defaults, file selection, catalogue entries, IPC requests and client libraries. Report real gaps and preserve timestamps, revisions, checksums and reader isolation. TradingFlow's existing research holdout continues to apply to TradingFlow.
+
 ## Core Design Principles
 
 - **One Shared Decision Brain:** Backtest, paper, and future live modes execute the exact same indicator (`Skender.Stock.Indicators`), signal (`SignalGenerator`), evaluation (`BasicStrategyEvaluator` + `StrategyDecisionKernel`), risk/order planning (`OrderSubmissionService`), and technical exit (`TechnicalExecutionEngine`) path.
