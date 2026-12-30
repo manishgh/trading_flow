@@ -115,7 +115,7 @@
    "id": "daily-20261228-example",
    "state": "ready",
    "purpose": "live scoring",
-   "has_sealed_days": true,
+   "has_sealed_days": false,
    "from": "2025-11-13",
    "until": "2026-12-28",
    "trading_days": 281,

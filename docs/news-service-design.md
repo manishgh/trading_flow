@@ -214,10 +214,8 @@ because its model was built with it.
 with all article versions. Large history is read directly from those files, not through the service. A
 dataset id lists exact files and checksums, so a training run can be repeated on the same data.
 
-**Sealed periods.** TradingFlow keeps January 2024 to October 2025 unseen; Market Predictor keeps 29 May 2024
-to 8 July 2026 unseen. The service refuses a dataset that touches the asking project's sealed period. Neither
-app's existing checks are removed. Decision 3 in `docs/candle-service-design.md` (Market Predictor's use of January to
-May 2024) applies to news as well, so both services follow the same rule.
+**Every day is given out.** The service gives every reader all stored news and the live stream, whatever its date (user, 30 December 2026). A backtest
+or training run chooses its own days after it has the data.
 
 ## How it is built
 
@@ -313,7 +311,7 @@ news until it is sold, and a sale because of bad news is possible.
 - **Each daily file holds what was received that day**, so a late article never changes a finished file.
 - **Old news is copied in**, marked `imported`, in files of its own. Text that was overwritten before cannot be recovered. The originals stay until you
   approve deleting them, dataset by dataset.
-- **Sealed months are not copied**; they stay in the originals. Programs get live news through the service and open only the files it names.
+- **All months are copied.** Programs get live news through the service and open only the files it names.
 - **When news counts as known.** Live news: when it was received, scored and flagged, whichever is latest. Old news: its published or updated time,
   whichever is later, plus a fixed delay, marked `modelled`. SEC filings always use the received time; without one they are left out of tests.
 
@@ -539,7 +537,7 @@ a test page with sample flags; the signed-in desk was not opened, because that n
 ## Checks
 
 - Focused tests: versions are kept, received time is never moved back, restart continues without loss or
-  duplicates, refill overlap, incomplete coverage is reported, each reader's exact format, sealed periods.
+  duplicates, refill overlap, incomplete coverage is reported, each reader's exact format.
 - Market Predictor's format is tested in both languages against the same sample file.
 - **Accuracy of the event rules:** 300 headlines drawn at random, including some with no event, labelled by hand
   before the rules are tuned. A type is shown only if at least 90 of 100 labelled hits are right; others

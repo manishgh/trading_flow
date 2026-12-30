@@ -421,9 +421,9 @@ public sealed class CandleCollectionTests : IDisposable
         await snapshots.StartAsync(default);
         var id = IdOf(snapshots.Start(Reader.MarketPredictor, new(["NEW", "AAPL", "GAP", "NONE", "aapl"], Wednesday, 2)));
         Assert.Equal(429, Assert.Throws<RequestRefused>(() => snapshots.Start(Reader.MarketPredictor, new(["AAPL"], Wednesday, 2))).Status);
-        Assert.Equal(404, Assert.Throws<RequestRefused>(() => snapshots.Read(Reader.TradingFlow, id)).Status);
+        Assert.Equal(404, Assert.Throws<RequestRefused>(() => snapshots.Read("daily-unknown")).Status);
         JsonElement manifest;
-        while ((manifest = JsonDocument.Parse(snapshots.Read(Reader.MarketPredictor, id)).RootElement).GetProperty("state").GetString() == "loading") await Task.Delay(50);
+        while ((manifest = JsonDocument.Parse(snapshots.Read(id)).RootElement).GetProperty("state").GetString() == "loading") await Task.Delay(50);
 
         Assert.Equal("ready", manifest.GetProperty("state").GetString());
         Assert.Equal(["AAPL complete False", "GAP missing days False", "NEW starts later True", "NONE no candles False"], manifest.GetProperty("stocks").EnumerateArray()
@@ -437,19 +437,18 @@ public sealed class CandleCollectionTests : IDisposable
     }
 
     [Theory]
-    [InlineData(null)]
-    [InlineData("live_scoring")]
-    [InlineData("training")]
-    public async Task MarketPredictorOwnsItsDates_TradingFlowKeepsItsHoldout(string? purpose)
+    [InlineData("market-predictor", null)]
+    [InlineData("market-predictor", "live_scoring")]
+    [InlineData("tradingflow", "training")]
+    public async Task BothReaders_GetEveryPeriodThatTheServiceCanLoad(string name, string? purpose)
     {
         clock.Now = At(Wednesday, 17, 0);
         await parts.Days.RefreshAsync(default);
         using var snapshots = Snapshots();
-        Assert.Equal(403, Assert.Throws<RequestRefused>(() => snapshots.Start(Reader.TradingFlow, new(["AAPL"], new(2025, 10, 31), 5, "live scoring"))).Status);
         Assert.Equal(400, Refused(new(["AAPL"], Wednesday, 1_000_000)));
         Assert.Equal(400, Refused(new(["AAPL"], Thursday, 5)));
         Assert.Equal(400, Refused(new([], Wednesday, 5)));
-        Assert.NotNull(snapshots.Start(Reader.MarketPredictor, new(["AAPL"], Wednesday, 410, purpose)));
+        Assert.NotNull(snapshots.Start(Reader.Find(name)!, new(["AAPL"], Wednesday, 410, purpose)));
 
         int Refused(SnapshotRequest request) => Assert.Throws<RequestRefused>(() => snapshots.Start(Reader.MarketPredictor, request)).Status;
     }
@@ -470,9 +469,9 @@ public sealed class CandleCollectionTests : IDisposable
 
         var id = IdOf(snapshots.Start(Reader.MarketPredictor, new(["AAPL"], Tuesday, 1)));
         using var restarted = Snapshots();
-        Assert.Contains("restarted", restarted.Read(Reader.MarketPredictor, id));
-        Assert.Contains("\"failed\"", restarted.Read(Reader.MarketPredictor, id));
-        Assert.Contains("\"loading\"", snapshots.Read(Reader.MarketPredictor, id));
+        Assert.Contains("restarted", restarted.Read(id));
+        Assert.Contains("\"failed\"", restarted.Read(id));
+        Assert.Contains("\"loading\"", snapshots.Read(id));
     }
 
     [Fact]

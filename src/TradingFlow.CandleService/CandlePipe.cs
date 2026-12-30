@@ -20,12 +20,12 @@ public static class CandlePipe
             Results.Json(ServiceHealth.Read(inventory, collection?.Read()), CandleFiles.Json));
         var pipe = app.MapGroup("/v1").AddEndpointFilter(AnswerOnPipeAsync);
         pipe.MapGet("/layouts", () => Results.File(Path.Combine(AppContext.BaseDirectory, "layouts.json"), "application/json"));
-        pipe.MapGet("/files", (HttpContext context, CandleFiles files, string symbol, string timeframe, int year, string? adjustment) =>
-            Results.Json(files.Find(ReaderOf(context), symbol, timeframe, year, adjustment ?? "raw"), CandleFiles.Json));
+        pipe.MapGet("/files", (CandleFiles files, string symbol, string timeframe, int year, string? adjustment) =>
+            Results.Json(files.Find(symbol, timeframe, year, adjustment ?? "raw"), CandleFiles.Json));
         pipe.MapPost("/datasets", async (HttpContext context, CandleFiles files) => Results.Text(files.CreateDataset(ReaderOf(context),
             await JsonSerializer.DeserializeAsync<DatasetRequest>(context.Request.Body, CandleFiles.Json, context.RequestAborted)
                 ?? throw new RequestRefused(400, "The request is empty."), context.RequestAborted), "application/json"));
-        pipe.MapGet("/datasets/{id}", (HttpContext context, CandleFiles files, string id) => Results.Text(files.ReadDataset(ReaderOf(context), id), "application/json"));
+        pipe.MapGet("/datasets/{id}", (CandleFiles files, string id) => Results.Text(files.ReadDataset(id), "application/json"));
         return pipe;
     }
 

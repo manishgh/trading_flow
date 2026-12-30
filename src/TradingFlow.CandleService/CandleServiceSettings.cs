@@ -25,7 +25,7 @@ public sealed record SeriesSettings
 /// <summary>A period of whole days, both included.</summary>
 public sealed record DayPeriod(DateOnly From, DateOnly Until);
 
-/// <summary>The open periods to copy out of a daily dataset whose files also hold sealed months.</summary>
+/// <summary>The periods to copy out of a daily dataset.</summary>
 public sealed record HistoryCutSettings
 {
     public required string Dataset { get; init; }

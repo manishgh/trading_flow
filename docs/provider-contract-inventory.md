@@ -6,9 +6,8 @@ Claude changes the services; Codex changes Market Predictor's readers. Nothing h
 ## Connection, the same for both services
 
 - Windows named pipes `tradingflow-news` and `tradingflow-candles`, plain web requests under `/v1`. Only the signed-in Windows user can open them.
-- Every request names its program: header `X-Reader: market-predictor`. This name decides delays and sealed periods. It is no password: every program of the same Windows user could use it, so it does not
-  protect the sealed files on disk.
-- An error is `{"error": "one sentence"}`: 400 wrong request, 401 no program name, 403 not for this program, 404 browser port, 503 file or service not usable. **An error or an empty answer never means "no news" or "no trades".**
+- Every request names its program: header `X-Reader: market-predictor`. This name decides only when a candle counts as known; it closes no data. It is no password.
+- An error is `{"error": "one sentence"}`: 400 wrong request, 401 no program name, 404 browser port, 503 file or service not usable. **An error or an empty answer never means "no news" or "no trades".**
 
 ## Monitor answer (Market Predictor gives it, the automatic buyer reads it)
 
@@ -48,7 +47,7 @@ Any other or missing value stops purchases; sales and stops go on. A new package
 | `coverage` | Periods read per source, gaps with reason | Only in `/v1/health` |
 
 **What Market Predictor's reader lacks, to build on the service side (stage 4):** articles for a list of stocks and a period, as known at a given time, with all versions and gaps; a running connection from a given `sequence`.
-`/v1/tradingflow/stream` answers 403 to every other program and must not be used under Trading Flow's name. Its news also runs only over the last five days.
+`/v1/tradingflow/stream` is open to both programs. It begins with the articles of the last five days and then sends new ones as they arrive; older news comes from `/v1/history`.
 
 **Times differ.** Market Predictor treats an article as known at the later of publication and update. The service knows the real arrival. The service will send all three; which one counts is compared on five nights first.
 
@@ -67,7 +66,7 @@ Each candle has: start, end, open, high, low, close, volume, average price, numb
 - **Known at:** `available_basis` is `received` for a real arrival and `modelled` for a later download (end of the candle plus 30 s for 1m, 60 s for 5m, 15 min after the exchange close for 1d for Market Predictor).
 - **Correction:** a second row for the same stock and start with a higher `sequence`; the old row stays.
 - **Splits and dividends:** stored prices are as traded (`raw`). `all` is calculated at the time of the question, so an old adjusted price can change later. Market Predictor's nightly run uses adjusted daily prices.
-- **Sealed for Market Predictor:** 29 May 2024 to 8 July 2026; a file that holds even one such day is not given out.
+- **No closed days:** every day of every undamaged file in the service's list of sources is given out. Market Predictor's own `later_years\adjusted.parquet` (adjusted daily candles after 28 May 2024) is not in that list; `POST /v1/daily-snapshots` loads such candles for about the last 560 days.
 
 **What Market Predictor's reader lacks:** daily candles for its about 2,170 stocks over 410 calendar days as adjusted prices with the version of the splits and dividends used. The service collects only listed stocks, and
 `actions_version` is empty for files it did not adjust itself. Spin-offs that Alpaca missed are corrected only in Market Predictor (`spinoff_adjustments.py`).

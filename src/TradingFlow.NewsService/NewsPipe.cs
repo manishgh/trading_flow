@@ -24,7 +24,7 @@ public sealed class NewsPipe(ArticleStore store, NewsCollector collector, Articl
     private static readonly TimeSpan LookInterval = TimeSpan.FromSeconds(1);
     private static readonly TimeSpan StatusInterval = TimeSpan.FromSeconds(30);
 
-    /// <summary>Adds the requests for the stock lists and TradingFlow's open connection.</summary>
+    /// <summary>Adds the requests for the stock lists, stored news and the open connection for new articles. Both programs may use all of them.</summary>
     public static void Map(WebApplication app)
     {
         var pipe = app.MapGroup("/v1").AddEndpointFilter(AnswerOnPipeAsync);
@@ -66,8 +66,7 @@ public sealed class NewsPipe(ArticleStore store, NewsCollector collector, Articl
         pipe.MapGet("/history/categories", ([FromServices] NewsHistory history) => Results.Json(history.ReadCategories(), NewsHistory.Json));
         // Without the live connection and scores nothing new would arrive, while the site believes that it gets its news from here.
         pipe.MapGet("/tradingflow/stream", (HttpContext context, NewsPipe news, NewsServiceSettings settings, long? after) =>
-            ReaderOf(context) != TradingFlow ? Refusal(403, "This connection is TradingFlow's.")
-            : !settings.ReplacesSite ? Refusal(503, "The news service has not taken over from the site: NewsService:ReplacesSite is off.")
+            !settings.ReplacesSite ? Refusal(503, "The news service has not taken over from the site: NewsService:ReplacesSite is off.")
             : TypedResults.ServerSentEvents(news.StreamAsync(after, context.RequestAborted)));
     }
 

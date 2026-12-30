@@ -29,13 +29,6 @@ internal static class CandleFileReader
         return (Convert.ToHexStringLower(SHA256.HashData(content)), tally.Stocks);
     }
 
-    /// <summary>The first and last day of a Parquet file from its summary block, without reading any candle.</summary>
-    public static async Task<(DateOnly First, DateOnly Last)> ReadPeriodAsync(string path, string layout, CancellationToken cancellationToken)
-    {
-        var (first, last) = await ReadTimesAsync(path, Columns[layout].Start, cancellationToken);
-        return (ExchangeDays.NewYorkDay(first), ExchangeDays.NewYorkDay(last));
-    }
-
     /// <summary>When the last candle of a file written by this service was downloaded.</summary>
     public static async Task<DateTimeOffset> ReadReceivedUntilAsync(string path, CancellationToken cancellationToken) =>
         (await ReadTimesAsync(path, "received_utc_us", cancellationToken)).Last;

@@ -33,8 +33,8 @@ public sealed class SessionAnswers(CandleFiles files, MinuteStore store, MinuteG
     internal async Task<string> ReadAsync(Reader reader, DateOnly date, string datasetId, CancellationToken cancellationToken)
     {
         if (!store.IsOpen || !days.IsLoaded) throw new RequestRefused(503, "The service is starting.");
-        // This also checks that the reader may see the days and that no file changed since the dataset was fixed.
-        var dataset = JsonSerializer.Deserialize<DatasetAnswer>(files.ReadDataset(reader, datasetId), CandleFiles.Json)!;
+        // This also checks that no file changed since the dataset was fixed.
+        var dataset = JsonSerializer.Deserialize<DatasetAnswer>(files.ReadDataset(datasetId), CandleFiles.Json)!;
         if (dataset is not { Timeframe: "1m", Adjustment: "raw" } || date != dataset.From || date != dataset.To) throw new RequestRefused(400, "Name a dataset of one-minute candles as traded for exactly this day.");
         var path = PathOf(date, datasetId, "session");
         if (File.Exists(path)) return await File.ReadAllTextAsync(path, cancellationToken);

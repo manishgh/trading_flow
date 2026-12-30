@@ -8,7 +8,7 @@ using static TradingFlow.CandleService.StoredTime;
 namespace TradingFlow.CandleService;
 
 /// <summary>
-/// Copies the open months out of the daily research files, which also hold sealed months, into files of their own.
+/// Copies configured periods out of the daily research files into files of their own.
 /// Download times are kept, and each candle gets the real exchange close as its end.
 /// </summary>
 public sealed class HistoryCutWriter(CandleServiceSettings settings, EvidenceDatasets datasets, ILogger<HistoryCutWriter> logger)
@@ -35,10 +35,10 @@ public sealed class HistoryCutWriter(CandleServiceSettings settings, EvidenceDat
     {
         var missing = settings.HistoryCut.Periods.Select(period => (Period: period, Path: PathOf(folder, period))).Where(cut => !File.Exists(cut.Path)).ToArray();
         if (missing.Length == 0) return;
-        if (missing.FirstOrDefault(cut => Reader.All.All(reader => !reader.MayRead(cut.Period.From, cut.Period.Until))) is { Path: not null } closed)
-            throw new InvalidOperationException($"{closed.Path} would mix sealed and open months.");
         var source = await datasets.ListFilesAsync(settings.HistoryCut.Dataset, cancellationToken);
-        foreach (var (period, path) in missing) await WriteAsync(source, period, path, days, cancellationToken);
+        // The research files are large; those without a day of the period are left closed.
+        foreach (var (period, path) in missing)
+            await WriteAsync([.. source.Where(file => ExchangeDays.NewYorkDay(file.FirstUtc) <= period.Until && ExchangeDays.NewYorkDay(file.LastUtc) >= period.From)], period, path, days, cancellationToken);
     }
 
     // Writes one period, one block of candles for each research file.

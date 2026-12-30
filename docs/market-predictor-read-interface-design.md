@@ -36,7 +36,7 @@ of its duplicate collectors and tests once the comparison agrees.
 | C2 adjusted prices of one named moment | **No:** adjusted prices are kept in memory and read again every hour, and `DailyPrices.Adjust` takes the next day's factor if one is missing | Yes for daily candles: both series downloaded together and stored |
 | C3 both times | Yes: end, received, and known-for-this-reader | Yes, stated once more in the file |
 | C4 one answer for a session | In several requests | Yes |
-| C5 sealed days | Refused | Unchanged; the 410 days need a decision, see below |
+| C5 closed days | Refused until 30 December | None; every day is given out |
 | D1 record of decisions | **Never stored** | Yes, from the day it is installed |
 | D2 bid, ask and trades | Not stored | The quote used at a decision. Windows for comparison: see "Not solved" |
 | D3, D4 research and evaluation | Codex | Codex |
@@ -116,7 +116,7 @@ expected and written positions, also when none is held.
 2. **True arrival before 20 December, and earlier texts before 23 December,** are unknown. Refilled articles stay marked `refill`. Alpaca gives only the newest text and reports no deletions.
 3. **Finviz** before 22 December and from 24 December 19:49 to 28 December 20:15 UTC cannot be recovered. A study with Alpaca only is not affected.
 4. **Company at an earlier date** and permanent security ids do not exist here. Market Predictor's own company list has to supply them.
-5. **Date selection.** Market Predictor owns the experiment dates. The service supplies current lookbacks and retained history without applying a research holdout to this reader. TradingFlow's separate restrictions continue to apply.
+5. **Date selection.** Market Predictor owns the experiment dates. The service supplies current lookbacks and retained history without closing any day for any reader.
 6. **Bid, ask and trades for comparison windows.** Proposal: Market Predictor keeps its present downloader for them in the first version, because Trading Flow has none and nothing is then collected twice. Codex should confirm.
 7. **Earnings (N5):** consensus before the release and the true release time have no source here. Filings have form, items, SEC time and link, but no chain of amendments.
 8. **Retained candle files** remain available through the existing dataset requests. News for those years is not part of this first version.
@@ -147,7 +147,7 @@ Differences from the text above:
   adjusted prices contain a later split or dividend.
 - Coverage records have no "recovery" field. Holes of Alpaca since 1 October are closed automatically.
 - Decisions are written when they change, plus a line every 5 minutes and one after the close. When a gap in the minutes was noticed is not stored.
-- Sealed days: a setting, off. Before it is switched on, the exception must be written into [operating-boundaries.md](operating-boundaries.md).
+- `has_sealed_days` in the snapshot is always false; the service closes no days. The field stays because Market Predictor reads it.
 - Both older months (November, December) are for diagnosis; they are no evidence for a promotion.
 - Period from 9 July: not taken. The approved design covers the 61 sessions from 1 October; `NewsService:OlderNewsFrom` changes it.
 

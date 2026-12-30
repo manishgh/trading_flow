@@ -52,50 +52,36 @@ public sealed class CandleServiceTests : IDisposable
 
     public void Dispose() => Directory.Delete(root, true);
 
-    [Theory]
-    [InlineData("tradingflow", "2023-12-31", true)]
-    [InlineData("tradingflow", "2024-01-01", false)]
-    [InlineData("tradingflow", "2025-10-31", false)]
-    [InlineData("tradingflow", "2025-11-01", true)]
-    [InlineData("market-predictor", "2024-05-28", true)]
-    [InlineData("market-predictor", "2024-05-29", true)]
-    [InlineData("market-predictor", "2026-07-08", true)]
-    [InlineData("market-predictor", "2026-07-09", true)]
-    public void SealedPeriods_AreExactForEachReader(string reader, string day, bool isOpen) =>
-        Assert.Equal(!isOpen, TradingFlow.CandleService.Reader.Find(reader)!.IsSealed(DateOnly.Parse(day)));
-
     [Fact]
     public async Task Files_CountTheStocksCandles_AndExplainEachMissingDay()
     {
         var path = await DailyFileAsync("a", ("AAPL", new(2023, 1, 2), new(2023, 12, 29)), ("MSFT", new(2023, 3, 1), new(2023, 12, 29)));
         await RoundAsync();
 
-        var apple = files.Find(CandleService.Reader.TradingFlow, "aapl", "1d", 2023, "raw");
+        var apple = files.Find("aapl", "1d", 2023, "raw");
         Assert.True(apple.Complete);
         var file = Assert.Single(apple.Files);
         Assert.Equal((path, 260L, 478L, "market-predictor"), (file.Path, file.SymbolRows!.Value, file.Rows, file.Layout));
         Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path))), file.Sha256);
 
-        var microsoft = files.Find(CandleService.Reader.TradingFlow, "MSFT", "1d", 2023, "raw");
+        var microsoft = files.Find("MSFT", "1d", 2023, "raw");
         Assert.False(microsoft.Complete);
         Assert.Equal([new Gap(new(2023, 1, 2), new(2023, 2, 28), Trades)], microsoft.Gaps);
     }
 
     [Fact]
-    public async Task AFileWithSealedDays_IsOnlyForTheReaderThatMaySeeAllOfIt()
+    public async Task EveryYear_IsGivenOut_AndOnlyDaysWithoutCandlesAreGaps()
     {
-        await DailyFileAsync("to-may-2024", ("AAPL", new(2023, 1, 2), new(2024, 5, 28)));
+        await DailyFileAsync("all-years", ("AAPL", new(2023, 1, 2), new(2026, 10, 30)));
         await RoundAsync();
 
-        var answer = files.Find(CandleService.Reader.MarketPredictor, "AAPL", "1d", 2024, "raw");
-        Assert.Single(answer.Files);
-        Assert.Equal([Trades], answer.Gaps.Select(gap => gap.Reason));
-        Assert.Equal(403, Refused(() => files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2024, "raw")));
-        Assert.Equal(404, Refused(() => files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2023, "raw")));
+        foreach (var year in new[] { 2023, 2024, 2025, 2026 }) Assert.Single(files.Find("AAPL", "1d", year, "raw").Files);
+        Assert.Empty(files.Find("AAPL", "1d", 2024, "raw").Gaps);
+        Assert.Empty(files.Find("AAPL", "1d", 2025, "raw").Gaps);
     }
 
     [Fact]
-    public async Task MixedFiles_AreReindexedForMarketPredictor_AndStillWithheldFromTradingFlow()
+    public async Task AFileKeptBackByAnEarlierVersion_IsInspectedAgainAndGivenOut()
     {
         var path = await DailyFileAsync("mixed", ("AAPL", new(2023, 1, 2), new(2026, 10, 30)));
         await RoundAsync();
@@ -103,12 +89,11 @@ public sealed class CandleServiceTests : IDisposable
         var known = catalogue.ListFiles("daily")[path];
         Assert.Null(known.Problem);
         Assert.NotNull(known.Sha256);
-        catalogue.Save(known with { Problem = CandleFiles.HoldsSealedDays, Sha256 = null, Rows = 0 }, []);
+        catalogue.Save(known with { Problem = "The file also holds sealed days.", Sha256 = null, Rows = 0 }, []);
         await RoundAsync();
-        var restored = Assert.Single(files.Find(CandleService.Reader.MarketPredictor, "AAPL", "1d", 2025, "raw").Files);
+        var restored = Assert.Single(files.Find("AAPL", "1d", 2025, "raw").Files);
         Assert.Equal(known.Sha256, restored.Sha256);
         Assert.Equal(0, inventory.States["daily"].NotGivenOut);
-        Assert.Equal(404, Refused(() => files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2026, "raw")));
     }
 
     [Fact]
@@ -116,7 +101,7 @@ public sealed class CandleServiceTests : IDisposable
     {
         await DailyFileAsync("open", ("AAPL", new(2026, 1, 1), new(2026, 10, 30)));
         await RoundAsync();
-        var gap = Assert.Single(files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2026, "raw").Gaps);
+        var gap = Assert.Single(files.Find("AAPL", "1d", 2026, "raw").Gaps);
         Assert.Equal((new DateOnly(2026, 10, 31), new DateOnly(2026, 12, 31)), (gap.From, gap.Until));
         Assert.StartsWith("Not checked", gap.Reason);
     }
@@ -129,7 +114,7 @@ public sealed class CandleServiceTests : IDisposable
         await RoundAsync();
 
         Assert.Equal(("ready", 2, 1), (inventory.States["daily"].State, inventory.States["daily"].Files, inventory.States["daily"].NotGivenOut));
-        Assert.Single(files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2023, "raw").Files);
+        Assert.Single(files.Find("AAPL", "1d", 2023, "raw").Files);
     }
 
     [Fact]
@@ -139,11 +124,11 @@ public sealed class CandleServiceTests : IDisposable
         string Line(string time) => $$"""{"ticker":"AAPL","timestamp":"2026-10-28T{{time}}:00+00:00","close":1}""" + "\n";
         File.WriteAllText(path, Line("14:30") + Line("14:31") + "{\"ticker\":\"AAPL\",\"timest");
         await RoundAsync();
-        Assert.Equal(2, files.Find(CandleService.Reader.TradingFlow, "AAPL", "1m", 2026, "mixed").Files.Single().SymbolRows);
+        Assert.Equal(2, files.Find("AAPL", "1m", 2026, "mixed").Files.Single().SymbolRows);
 
         File.WriteAllText(path, Line("14:30") + Line("14:31") + Line("14:32"));
         await RoundAsync();
-        Assert.Equal(3, files.Find(CandleService.Reader.TradingFlow, "AAPL", "1m", 2026, "mixed").Files.Single().SymbolRows);
+        Assert.Equal(3, files.Find("AAPL", "1m", 2026, "mixed").Files.Single().SymbolRows);
     }
 
     [Fact]
@@ -156,40 +141,44 @@ public sealed class CandleServiceTests : IDisposable
         var dataset = JsonSerializer.Deserialize<DatasetAnswer>(fixedText, CandleFiles.Json)!;
 
         Assert.Equal(fixedText, files.CreateDataset(CandleService.Reader.TradingFlow, request));
-        Assert.Equal(fixedText, files.ReadDataset(CandleService.Reader.TradingFlow, dataset.Id!));
+        Assert.Equal(fixedText, files.ReadDataset(dataset.Id!));
         Assert.Equal([("MSFT", new DateOnly(2023, 1, 2), new DateOnly(2023, 6, 30))], dataset.Gaps.Select(gap => (gap.Symbol!, gap.From, gap.Until)));
         Assert.Equal(("tradingflow.v1", 1800), (dataset.Clock, dataset.KnownAfterSeconds));
         Assert.Contains("\"received_until_utc\":null", fixedText);
-        Assert.Equal(404, Refused(() => files.ReadDataset(CandleService.Reader.TradingFlow, "..\\catalogue")));
+        Assert.Equal(404, Refused(() => files.ReadDataset("..\\catalogue")));
 
         File.AppendAllText(path, "x");
-        Assert.Equal(409, Refused(() => files.ReadDataset(CandleService.Reader.TradingFlow, dataset.Id!)));
+        Assert.Equal(409, Refused(() => files.ReadDataset(dataset.Id!)));
     }
 
     [Fact]
-    public async Task Datasets_RefuseSealedMonths_AlsoWhenAnotherReaderFixedThem()
+    public async Task Datasets_OfAnyPeriod_AreMadeForBothReaders()
     {
-        await DailyFileAsync("to-may-2024", ("AAPL", new(2023, 1, 2), new(2024, 5, 28)));
+        await DailyFileAsync("all-years", ("AAPL", new(2023, 1, 2), new(2026, 10, 30)));
         await RoundAsync();
-        var request = Request("\"all\"", new(2023, 1, 1), new(2024, 5, 28));
-        Assert.Equal(403, Refused(() => files.CreateDataset(CandleService.Reader.TradingFlow, request)));
-
-        var id = JsonSerializer.Deserialize<DatasetAnswer>(files.CreateDataset(CandleService.Reader.MarketPredictor, request), CandleFiles.Json)!.Id!;
-        Assert.Equal(403, Refused(() => files.ReadDataset(CandleService.Reader.TradingFlow, id)));
+        foreach (var reader in CandleService.Reader.All)
+        {
+            var text = files.CreateDataset(reader, Request("\"all\"", new(2024, 1, 1), new(2025, 12, 31)));
+            var dataset = JsonSerializer.Deserialize<DatasetAnswer>(text, CandleFiles.Json)!;
+            Assert.Equal((1, 0, 0), (dataset.Files.Count, dataset.Gaps.Count, dataset.NotGivenOut.Count));
+            Assert.Equal(text, files.ReadDataset(dataset.Id!));
+        }
     }
 
     [Fact]
     public async Task AFileThatIsNotGivenOut_IsNamedAsAReason_NeverAsNoTrades()
     {
         await DailyFileAsync("a", ("AAPL", new(2023, 1, 2), new(2023, 6, 30)));
-        await DailyFileAsync("mixed", ("MSFT", new(2023, 6, 1), new(2024, 6, 28)));
+        var broken = Path.Combine(root, "daily", "0-broken.parquet");
+        File.WriteAllText(broken, "not a candle file");
         await RoundAsync();
+        var problem = catalogue.ListFiles("daily")[broken].Problem!;
 
-        var gap = Assert.Single(files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2023, "raw").Gaps);
-        Assert.Contains(CandleFiles.HoldsSealedDays, gap.Reason);
+        var gap = Assert.Single(files.Find("AAPL", "1d", 2023, "raw").Gaps);
+        Assert.Contains(problem, gap.Reason);
         var dataset = JsonSerializer.Deserialize<DatasetAnswer>(files.CreateDataset(CandleService.Reader.TradingFlow, Request("\"all\"", new(2023, 1, 1), new(2023, 6, 30))), CandleFiles.Json)!;
         Assert.Empty(dataset.Gaps);
-        Assert.Equal([new Withheld(new(2023, 6, 1), new(2024, 6, 28), 1, CandleFiles.HoldsSealedDays)], dataset.NotGivenOut);
+        Assert.Equal([new Withheld(null, null, 1, problem)], dataset.NotGivenOut);
     }
 
     [Fact]
@@ -217,7 +206,7 @@ public sealed class CandleServiceTests : IDisposable
         {
             Assert.Equal("attention", ServiceHealth.Read(inventory).Status);
             Assert.False(await inventory.TryRoundAsync(default));
-            Assert.Equal(503, Refused(() => files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2023, "raw")));
+            Assert.Equal(503, Refused(() => files.Find("AAPL", "1d", 2023, "raw")));
         }
         finally
         {
@@ -234,7 +223,7 @@ public sealed class CandleServiceTests : IDisposable
 
     [Fact]
     public void BeforeAllFilesWereGoneThrough_NothingIsAnswered() =>
-        Assert.Equal(503, Refused(() => files.Find(CandleService.Reader.TradingFlow, "AAPL", "1d", 2023, "raw")));
+        Assert.Equal(503, Refused(() => files.Find("AAPL", "1d", 2023, "raw")));
 
     [Fact]
     public async Task WithoutTheDrive_NothingIsCreated()
@@ -267,7 +256,6 @@ public sealed class CandleServiceTests : IDisposable
         var rows = await ParquetSerializer.DeserializeAsync<CutRow>(target);
         Assert.Equal([("A", 201.14, 1.234567), ("B", 1.1, 1.234567)], rows.Data.Select(row => (row.Symbol!, row.Close, row.AveragePrice!.Value)));
         Assert.All(rows.Data, row => Assert.Equal((Microseconds(new(2025, 11, 3, 21, 0, 0, TimeSpan.Zero)), Microseconds(received)), (row.End, row.Received)));
-        Assert.Equal((new DateOnly(2025, 11, 3), new DateOnly(2025, 11, 3)), await CandleFileReader.ReadPeriodAsync(target, "candle-service", default));
         Assert.Equal(received, await CandleFileReader.ReadReceivedUntilAsync(target, default));
         await Assert.ThrowsAsync<InvalidDataException>(() => writer.WriteAsync([file with { Sha256 = "other" }], new(new(2025, 11, 1), new(2026, 7, 8)), target + "2", inventory.Days!, default));
         Assert.False(File.Exists(target + "2"));
@@ -298,7 +286,9 @@ public sealed class CandleServiceTests : IDisposable
             return pipe;
         } }) { BaseAddress = new("http://localhost") };
         const string request = "/v1/files?symbol=AAPL&timeframe=1d&year=2023";
-        var unnamed = await program.GetAsync(request);
+        // Files are given to everybody; only a dataset needs the name, because it says when that program treats a candle as known.
+        Assert.Equal(HttpStatusCode.OK, (await program.GetAsync(request)).StatusCode);
+        var unnamed = await program.PostAsync("/v1/datasets", new StringContent("""{"timeframe":"1d","symbols":"all","from":"2023-01-01","to":"2023-12-31"}"""));
         Assert.True(unnamed.StatusCode == HttpStatusCode.Unauthorized, await unnamed.Content.ReadAsStringAsync());
         program.DefaultRequestHeaders.Add(CandleService.Reader.Header, "tradingflow");
         var answer = await program.GetFromJsonAsync<JsonElement>(request);

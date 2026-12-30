@@ -21,8 +21,8 @@ It places no orders, makes no predictions and takes no strategy decisions.
 | TradingFlow | Its screens and charts, and last of all its live trading prices, come from the service instead of its own Alpaca connection |
 | You | One more background program, about 10 GB a year of new files for 300 stocks, and a page showing gaps |
 
-**You decide** (details at the end): approve step 1; which stocks get one-minute candles; how sealed months are
-handled; and when a daily candle counts as known.
+**You decide** (details at the end): approve step 1; which stocks get one-minute candles;
+and when a daily candle counts as known.
 
 ## What exists today
 
@@ -232,20 +232,12 @@ event: late
 data: {"symbols":["AAPL"],"newest_end":"2026-12-23T15:32:00Z","reason":"connection lost"}
 ```
 
-### Sealed periods
+### Every day is given out
 
-A sealed period is kept unseen so a finished strategy or model can be tested on it honestly.
-
-| Project | Sealed | Source |
-|---|---|---|
-| TradingFlow | 1 Jan 2024 to 31 Oct 2025 | `ResearchObservationBoundary.cs:9-10` |
-| Market Predictor | None at the service | Experiment dates are defined in Market Predictor |
-
-TradingFlow cannot request files that overlap its own holdout, even via dataset IDs from another reader. The raw daily archive uses separate files for January 2024 through October 2025 and for the surrounding dates. Catalogue entries previously withheld solely because of dates are inspected again. Original file and receipt checks still apply.
-
-### Review of reader access
-
-The plan reviewer found that old date-only catalogue refusals could survive a policy change. The file inventory now rechecks those entries against source checksums. Market Predictor owns the separate removal of its client-side date filters. The code reviewer identified an obsolete log variable and a gap in raw daily coverage. The service logs the job flag and uses the existing history writer for the gap. All 47 focused Release tests passed. The initial scan may take longer because formerly withheld files are inspected. Verify it after installation before relying on coverage.
+The service gives every reader all days and files it has. It knows no closed period and asks for no purpose (user, 30 December 2026: provider
+services never block data). Which days are for training, validation or testing is decided inside a single backtest or training run, after it has
+the data. A request is refused only when it cannot be answered: a damaged or changed file, an invalid or too large request, data still loading.
+Files that an earlier version kept back because of their dates are inspected again after the update; until that scan is finished the health page shows it.
 
 ## Gaps and failures
 
@@ -294,7 +286,7 @@ One new C# project, `src/TradingFlow.CandleService` (.NET 10). No cloud, message
 | Added | Job |
 |---|---|
 | Journal and finished-file writer; catalogue | Storage above |
-| Registrations, gaps, datasets, sealed-period check | Rules above |
+| Registrations, gaps, datasets | Rules above |
 | `CandleServiceMarketDataProvider` in TF | Replaces the Alpaca provider behind the existing `IMarketDataProvider` |
 | Stream client in TF | Plugs into the existing `IAlpacaMarketStateStreamClientFactory`, so the calculation code stays unchanged |
 | One reader file in MP | A separate change under that project's own rules |
@@ -324,7 +316,7 @@ Each step has a setting that returns to the old way. Old collectors are switched
 
 | Step | What is built | Old collector switched off | Check before moving on |
 |---|---|---|---|
-| 1 | List existing files, sealed-period check, health, `files` and `datasets` | None | Random stocks and months from 2018 to 2026 (chosen by the user) match the files; sealed months are refused |
+| 1 | List existing files, health, `files` and `datasets` | None | Random stocks and months from 2018 to 2026 (chosen by the user) match the files |
 | 2 | Collect daily and one-minute candles beside the apps | None | Five sessions; memory; no 406 error; news stream unaffected |
 | 3 | Market Predictor: training datasets, then nightly prices | `alpaca_bars_fetcher.py`, then the candle half of `alpaca_incremental` | Five nights with identical prices |
 | 4 | TradingFlow screens, charts, earnings and nightly prices | Direct Alpaca reads listed above, except the protective one | Five sessions with identical values |
@@ -350,7 +342,6 @@ files only: it downloads nothing, and neither app reads from it yet.
 
 - The named pipe replaces the local web connection and the access keys (user's choice).
 - `complete` for minute files means that every trading day has candles; single missing minutes are not checked yet.
-- A year that is only partly sealed is answered with its open files, and the sealed days are listed as a gap.
 - Answers name files that are not given out (`not_given_out`, and in the reason of a gap), so a missing day is never explained by a guess.
 - A dataset carries `known_after_seconds`, the delay from the table above. One-hour candles have none in that table, so it is empty.
 - Files made by this service store times as whole microseconds. For time columns the Parquet library writes wrong summaries, and
@@ -403,8 +394,7 @@ adjusted\1d | 5m | 1m \year\...                                               Al
 
 - Expected size: 4 to 6 GB, at the 20 to 35 bytes a row measured above.
 - **Originals stay.** Every copied row is compared with its original. Nothing is deleted without a separate approval that names the folder.
-- **Sealed months are not copied.** They stay in the original files, and the files of the store then never mix open and sealed months.
-  Market Predictor determines the dates for each study.
+- **All months are copied.** Each backtest or training run chooses its own dates.
 - **Two sources for the same candle:** both are compared, differences are listed, and the row says which source it came from.
 - Prepared copies that belong to one backtest (`backtest\normalized`, `V:\tf`) are not sources. They can be made again.
 
@@ -477,7 +467,7 @@ nothing that had to be fixed and 6 smaller points; 5 are fixed since, which no r
 
 Small, focused tests: received time is never moved back; a correction keeps the first row; the same dataset id gives the same
 bytes; restart continues without loss or duplicates; each gap reason; half days and clock changes; adjusted prices around a split
-and a dividend; sealed periods refused for each reader; two owners can never both connect; late data blocks new entries
+and a dividend; every period is given to each reader; two owners can never both connect; late data blocks new entries
 in both paper engines. Each reader's format is tested in C# and Python against one sample file.
 Two independent reviews per step: one against this plan, one for code and design.
 
@@ -492,6 +482,6 @@ Two independent reviews per step: one against this plan, one for code and design
 1. **Approve this design, starting with step 1**, which only reads existing files.
 2. **Stocks with one-minute candles.** Recommended: the roughly 300 TradingFlow already streams, plus any list Market Predictor
    registers. All 12,000 stocks would need about 40 times the space.
-3. **Date ownership.** Market Predictor selects its own experiment dates. Any new restriction requires explicit owner approval.
+3. **Date ownership.** Market Predictor selects its own experiment dates. The service restricts no dates for any reader.
 4. **When a daily candle is known in Market Predictor.** Recommended: 15 minutes after the real close, for training and
    nightly scoring. Its saved models were built with the 15 minutes; the nightly job runs hours later, so its choice of candles should not change.

@@ -245,7 +245,8 @@ public sealed class NewsServiceConnectionTests : IDisposable
         other.DefaultRequestHeaders.Remove("X-Reader");
         Assert.Equal(HttpStatusCode.Unauthorized, (await other.GetAsync("/v1/registrations")).StatusCode);
         other.DefaultRequestHeaders.Add("X-Reader", "market-predictor");
-        Assert.Equal(HttpStatusCode.Forbidden, (await other.GetAsync("/v1/tradingflow/stream")).StatusCode);
+        using var stream = await other.GetAsync("/v1/tradingflow/stream", HttpCompletionOption.ResponseHeadersRead);
+        Assert.Equal(HttpStatusCode.OK, stream.StatusCode);
     }
 
     [Theory]

@@ -6,11 +6,11 @@ Start with the [Documentation Index](docs/README.md), [Code Map](docs/code-map.m
 
 ---
 
-## Who decides which candle dates are usable
+## The candle and news services never block data
 
-Market Predictor chooses and records its training, validation and test dates for each experiment. Candle Service supplies the requested history, including the lookback for current scoring. Access to a file never makes its contents eligible for training or establishes when a candle was known.
+Both services are providers: they give Trading Flow and Market Predictor everything they have, old and live, for every date. They refuse a request only when they cannot answer it: a damaged or changed file, an invalid or too large request, data still loading.
 
-**Opus, Codex and all other contributors must get explicit owner approval before adding or changing any date restriction on a shared data reader.** Never infer a service restriction from a model's test window. This applies to defaults, file selection, catalogue entries, IPC requests and client libraries. Report real gaps and preserve timestamps, revisions, checksums and reader isolation. TradingFlow's existing research holdout continues to apply to TradingFlow.
+A single backtest or training run decides, after it has the data, which days it uses for training, validation and testing. That choice holds for that run only. **No contributor may add a date, purpose or reader restriction to a provider service, its settings, its files or its client code.** Real gaps, receipt times, corrections and checksums are always reported.
 
 ## Core Design Principles
 

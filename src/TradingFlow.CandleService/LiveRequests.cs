@@ -94,8 +94,7 @@ public sealed class LiveRequests(
     }
 
     /// <summary>
-    /// The newest candles of registered stocks, oldest first, for live calculation and display. Daily candles reach back 560 days, which
-    /// touches sealed months; the approved design allows that here only, and every such request is logged.
+    /// The newest candles of registered stocks, oldest first, for live calculation and display. Daily candles reach back 560 days.
     /// </summary>
     internal object ReadLatest(Reader reader, string symbols, string timeframe, int count, string adjustment)
     {

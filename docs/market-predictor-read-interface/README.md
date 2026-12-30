@@ -6,7 +6,7 @@ Installed on 30 December 2026. Nothing here places an order.
 
 - Two Windows named pipes on this computer that speak HTTP/1.1: `tradingflow-candles` and `tradingflow-news`. On every request: `Host: localhost` and `X-Reader: market-predictor`. Times are UTC.
 - Only the registrations in section 5 change anything, and only Market Predictor's own lists.
-- Errors come as `{"error": "..."}`: 400 the question is wrong, 403 not for this reader, 404 not known or not registered, 409 a limit or an old cursor, 429 another job runs, 503 starting, loading or stopped: ask again later.
+- Errors come as `{"error": "..."}`: 400 the question is wrong, 404 not known or not registered, 409 a limit or an old cursor, 429 another job runs, 503 starting, loading or stopped: ask again later.
 - **Known rule** (`market-predictor.v1`): a one-minute candle counts as known 30 seconds after its end, a 5-minute, 15-minute or hourly one after 60 seconds, a daily one 15 minutes after the exchange close, or when it was really
   received if that was later. Use `available_at_utc`; do not calculate it again.
 - Market Predictor owns experiment dates. The candle reader has no research date exclusion. It still checks the exchange calendar, file integrity and reader identity. Use fixed datasets for history beyond the daily snapshot calendar.
@@ -85,7 +85,7 @@ It also has `available_at_utc` and `available_basis`; `average_price`, `trade_co
 
 ## 6. Stored candles for training: pipe `tradingflow-candles`
 
-- `GET /v1/files?symbol=SPY&timeframe=1d&year=2026&adjustment=raw`: the files, their checksums, and `gaps` with the reason for every period that is missing or sealed.
+- `GET /v1/files?symbol=SPY&timeframe=1d&year=2026&adjustment=raw`: the files, their checksums, and `gaps` with the reason for every period that is missing.
 - `POST /v1/datasets` with `timeframe`, `symbols` (names, or the word `all`), `from`, `to`, `adjustment`: a fixed list of files with an id. The same id always means the same content. `GET /v1/datasets/{id}` reads it again.
 - `GET /v1/layouts` explains the columns of each kind of file. Open the files yourself, read only.
 
@@ -101,7 +101,7 @@ It also has `available_at_utc` and `available_basis`; `average_price`, `trade_co
 - `/v1/bad-news` answers `stories`, `notShown`, `problem` and `missingNews`. An empty `stories` means "no bad news" only if `problem` is null, `missingNews` names no period you need, and the stock is on a list. Kinds in `notShown` are not checked enough yet and never appear.
 - The fields of a story will not change without a new agreement: `symbol`, `kind`, `isSerious`, `headline`, `source`, `publishedAtUtc`, `receivedAtUtc`, `flaggedAtUtc`, `isLive`, `headlines`, `countsUntil`.
 - `score` comes from FinBERT on the headline, from -1 to 1.
-- Trading Flow's own news stream is private; Market Predictor gets 403 there.
+- The live news stream `GET /v1/tradingflow/stream` is open to Market Predictor too: scored articles as they arrive. Its message format is Trading Flow's and can change; `/v1/history` stays the agreed one.
 
 ## 8. Not available
 

@@ -2,12 +2,13 @@ namespace TradingFlow.CandleService;
 
 /// <summary>
 /// Goes through every configured source, inspects files it has not seen or that changed, and remembers what they hold.
-/// Files that mix sealed and open days for every reader are only noted, never opened beyond their summary block.
 /// </summary>
 public sealed class FileInventory(
     CandleServiceSettings settings, CandleCatalogue catalogue, EvidenceDatasets datasets, HistoryCutWriter historyCut,
     TimeProvider clock, ILogger<FileInventory> logger, TradingDays? collectedDays = null) : BackgroundService
 {
+    // Until 30 December 2026 files with certain days were kept back with this note; such a file is inspected again.
+    private const string OldNote = "The file also holds sealed days.";
     private static readonly TimeSpan RepeatInterval = TimeSpan.FromHours(1);
     private static readonly TimeSpan RetryInterval = TimeSpan.FromMinutes(1);
     private readonly Dictionary<string, SourceState> states = settings.Series.SelectMany(series => series.Sources)
@@ -17,7 +18,7 @@ public sealed class FileInventory(
     public sealed record SourceState(string State, int Files, int NotGivenOut, string? Problem);
 
     /// <summary>A file as its source lists it. Expected values are known only for research datasets.</summary>
-    private sealed record ListedFile(string Path, DayPeriod? Period = null, string? Sha256 = null, DateTimeOffset? ReceivedUntilUtc = null);
+    private sealed record ListedFile(string Path, string? Sha256 = null, DateTimeOffset? ReceivedUntilUtc = null);
 
     /// <summary>The exchange calendar, once it could be read.</summary>
     public ExchangeDays? Days { get; internal set; }
@@ -116,7 +117,7 @@ public sealed class FileInventory(
 
         if (catalogue.IsFinished(source) && known.Keys.All(path => IsUnchanged(path, known))) return known.Keys.Select(path => new ListedFile(path)).ToArray();
         var files = await datasets.ListFilesAsync(source.Location, cancellationToken);
-        return files.Select(file => new ListedFile(file.Path, new(ExchangeDays.NewYorkDay(file.FirstUtc), ExchangeDays.NewYorkDay(file.LastUtc)), file.Sha256, file.ReceivedUntilUtc)).ToArray();
+        return files.Select(file => new ListedFile(file.Path, file.Sha256, file.ReceivedUntilUtc)).ToArray();
     }
 
     // Inspects one file and stores the result; a file that cannot be read is stored with its problem and not given out.
@@ -127,13 +128,6 @@ public sealed class FileInventory(
         try
         {
             var layout = LayoutOf(source);
-            var period = listed.Period ?? (source.Kind == "live-cache" ? null : await ReadPeriodAsync(listed.Path, layout, cancellationToken));
-            if (period is not null && !Reader.All.Any(reader => reader.MayRead(period.From, period.Until)))
-            {
-                catalogue.Save(file with { FirstDay = period.From, LastDay = period.Until, Problem = CandleFiles.HoldsSealedDays }, []);
-                return;
-            }
-
             var (sha256, stocks) = await CandleFileReader.InspectAsync(listed.Path, layout, cancellationToken);
             if (listed.Sha256 is not null && listed.Sha256 != sha256) throw new InvalidDataException("The file no longer matches its checksum.");
             if (layout == "candle-service") file = file with { ReceivedUntilUtc = await CandleFileReader.ReadReceivedUntilAsync(listed.Path, cancellationToken) };
@@ -156,16 +150,9 @@ public sealed class FileInventory(
         return (days.Min(), days.Max());
     }
 
-    // Reads the period of a Parquet file from its summary block.
-    private static async Task<DayPeriod> ReadPeriodAsync(string path, string layout, CancellationToken cancellationToken)
-    {
-        var (first, last) = await CandleFileReader.ReadPeriodAsync(path, layout, cancellationToken);
-        return new(first, last);
-    }
-
     // A file with the same size and change time was already inspected; one that could not be read is tried again.
     private static bool IsUnchanged(string path, IReadOnlyDictionary<string, KnownFile> known) =>
-        known.TryGetValue(path, out var file) && file.LastDay != default && file.Problem != CandleFiles.HoldsSealedDays
+        known.TryGetValue(path, out var file) && file.LastDay != default && file.Problem != OldNote
         && new FileInfo(path) is { Exists: true } now && now.Length == file.Length && now.LastWriteTimeUtc == file.ModifiedUtc.UtcDateTime;
 
     /// <summary>The name of the column format a source's files use.</summary>

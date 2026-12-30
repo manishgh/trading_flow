@@ -15,7 +15,7 @@ public sealed record SnapshotRequest(string[]? Stocks, DateOnly? Until, int? Cal
 public sealed record SnapshotStock(string Symbol, string Result, DateOnly? FirstDay, DateOnly? LastDay, IReadOnlyList<DateOnly>? MissingDays, bool AdjustedAfterUntil);
 
 /// <summary>A snapshot that is asked for: its number, who asked, and the exact question.</summary>
-internal sealed record SnapshotJob(string Id, string Reader, DateOnly From, DateOnly Until, string[] Stocks, string? Purpose, bool HasSealedDays, DateTimeOffset AskedAtUtc);
+internal sealed record SnapshotJob(string Id, string Reader, DateOnly From, DateOnly Until, string[] Stocks, string? Purpose, DateTimeOffset AskedAtUtc);
 
 /// <summary>
 /// Downloads daily candles of up to 3,000 stocks at once into one file that never changes, as traded and as adjusted for splits and dividends. It does not touch the
@@ -46,7 +46,7 @@ public sealed class DailySnapshots(
     {
         pipe.MapPost("/daily-snapshots", async (HttpContext context, DailySnapshots snapshots) => Results.Json(snapshots.Start(CandlePipe.ReaderOf(context),
             await JsonSerializer.DeserializeAsync<SnapshotRequest>(context.Request.Body, CandleFiles.Json, context.RequestAborted)), CandleFiles.Json, statusCode: 202));
-        pipe.MapGet("/daily-snapshots/{id}", (HttpContext context, DailySnapshots snapshots, string id) => Results.Text(snapshots.Read(CandlePipe.ReaderOf(context), id), "application/json"));
+        pipe.MapGet("/daily-snapshots/{id}", (DailySnapshots snapshots, string id) => Results.Text(snapshots.Read(id), "application/json"));
     }
 
     /// <summary>Accepts one job, or refuses it with the reason. A second request while one is being loaded has to come again later.</summary>
@@ -60,9 +60,8 @@ public sealed class DailySnapshots(
         if (request.CalendarDays is not > 0 || request.CalendarDays > until.DayNumber - days.All[0].Day.DayNumber)
             throw new RequestRefused(400, $"Calendar_days must be at least 1 and reach back to {days.All[0].Day:yyyy-MM-dd} at most.");
         var from = until.AddDays(-request.CalendarDays.Value);
-        if (!reader.MayRead(from, until)) throw new RequestRefused(403, $"This period includes days reserved for {reader.Name}.");
         var job = new SnapshotJob($"daily-{until:yyyyMMdd}-{Guid.NewGuid():N}", reader.Name, from, until,
-            [.. request.Stocks.Select(StockName.Read).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], request.Purpose, false, now);
+            [.. request.Stocks.Select(StockName.Read).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)], request.Purpose, now);
         lock (starting)
         {
             if (current is { } running) throw new RequestRefused(429, $"The snapshot {running.Id} is being loaded. Ask again when it is finished.");
@@ -71,16 +70,17 @@ public sealed class DailySnapshots(
             jobs.Writer.TryWrite(job);
         }
 
-        logger.LogInformation("{Reader} asked for the daily snapshot {Id}: {Stocks} stocks from {From} to {Until}. Purpose={Purpose} SealedDays={SealedDays}",
-            reader.Name, job.Id, job.Stocks.Length, from, until, request.Purpose, job.HasSealedDays);
+        logger.LogInformation("{Reader} asked for the daily snapshot {Id}: {Stocks} stocks from {From} to {Until}. Purpose={Purpose}",
+            reader.Name, job.Id, job.Stocks.Length, from, until, request.Purpose);
         return new { contract = Contract, id = job.Id, state = "loading" };
     }
 
-    /// <summary>The state of a snapshot of this reader: loading with its progress, failed with the reason, or ready with its list of contents.</summary>
-    internal string Read(Reader reader, string id)
+    /// <summary>The state of a snapshot, whichever program asked for it: loading with its progress, failed with the reason, or ready with its list of contents.</summary>
+    internal string Read(string id)
     {
-        if (!id.All(letter => Char.IsAsciiLetterOrDigit(letter) || letter == '-') || !File.Exists(PathOf(id, "request.json")) || ReadJob(id) is var job && job.Reader != reader.Name)
+        if (!id.All(letter => Char.IsAsciiLetterOrDigit(letter) || letter == '-') || !File.Exists(PathOf(id, "request.json")))
             throw new RequestRefused(404, "There is no snapshot with this id.");
+        var job = ReadJob(id);
         // Read before the files: a job that ends in between has written its list by then.
         var running = current;
         if (File.Exists(PathOf(id, "manifest.json"))) return File.ReadAllText(PathOf(id, "manifest.json"));
@@ -122,7 +122,7 @@ public sealed class DailySnapshots(
         var checksum = Convert.ToHexStringLower(await SHA256.HashDataAsync(file, cancellationToken));
         FixedDatasets.SaveOnce(PathOf(job.Id, "manifest.json"), JsonSerializer.Serialize(new
         {
-            contract = Contract, id = job.Id, state = "ready", purpose = job.Purpose, has_sealed_days = job.HasSealedDays, from = job.From, until = job.Until, trading_days = trading.Count,
+            contract = Contract, id = job.Id, state = "ready", purpose = job.Purpose, has_sealed_days = false, from = job.From, until = job.Until, trading_days = trading.Count,
             stocks_sha256 = Convert.ToHexStringLower(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(job.Stocks))), feed = "sip", asked_at_utc = job.AskedAtUtc, finished_at_utc = clock.GetUtcNow(),
             names_of = job.Until, adjustment = "Rows with adjustment \"raw\" are as traded. Rows with \"all\" contain every split and dividend Alpaca knew at their received_utc_us.",
             known = new { rule = reader.Clock, seconds_after_end = reader.KnownAfterSeconds["1d"], basis = "modelled: the candles were downloaded later, so only end_utc_us plus these seconds says when a program could have known them" },

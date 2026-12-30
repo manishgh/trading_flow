@@ -18,7 +18,7 @@ unverified results as done. Dated handoff and review notes are not kept; the lon
 - **Alpaca is always right.** What it no longer holds, the user has closed; no step waits for a confirmation of that.
 - **Held on paper** (read on 29 December): ABNB 15 shares (stop 171.23) and BDX 13 shares (stop 196.59).
 - **Backtests are off** until the user allows them again. Tests run one small group at a time, because memory is short.
-- The period January 2024 to October 2025 stays sealed for TradingFlow.
+- **The candle and news services block nothing** (user, 30 December). A backtest or training run chooses its own days.
 - **Who does what:** Claude writes TradingFlow and the two services, Codex writes Market Predictor, research and reviews go to other agents.
 - **Data** is on `V:\trading_flow\data`; a second site on the same database (port 5088) must not be started.
 
@@ -77,7 +77,6 @@ Results of the runs of 2026, and the rule for choosing between the Minervini and
 - **Measurement of the alerts** (`research-price-turn-study`): the user chooses the period and the stocks. It needs about seven months of prices before its first day.
 - **Good news and four kinds of bad news** stay hidden until 100 examples of each were checked by hand and at least 90 were right.
 - **Selling on bad news** by the automatic buyer: only after the prices after bad news were measured, a test on a period the user chooses, and the user's approval.
-- **Candle history.** The owner removed the Market Predictor reader's blanket date exclusion. Experiment splits stay in Market Predictor. TradingFlow's separate holdout remains. Verify the reindex and daily history after installation.
 - **Bad-news rules:** the next 31 new guidance-cut flags should be read by hand; under the newest rules only 69 examples were checked, 62 of them right.
 - **Backtest queue** (`.tmp/audit-2026/queue.sh`): stopped. Still owed: parabolic short 1.0.0 and calm breakout 1.0.0 for 2026 without the stop on the entry day, the repeat of Minervini, and 26 runs of the outside audit.
 
