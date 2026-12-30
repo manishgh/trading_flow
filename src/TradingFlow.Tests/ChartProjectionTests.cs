@@ -371,7 +371,64 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         Assert.Equal(clock.Now, revised.Quiet[fixture.Removed.Value]);
         Assert.DoesNotContain(fixture.Late.Value, revised.Quiet.Keys);
         Assert.Equal(clock.Now, revised.Bars[fixture.Late.Value].RetrievedAtUtc);
+        // One corrected minute is no change of the price basis, so the averages stay on the whole chart.
+        Assert.Empty(revised.BasisBreaks);
     }
+
+    // Alpaca corrects single minutes later; a split or a dividend changes every price of the days before it.
+    [Theory]
+    [InlineData("one of three minutes corrected", true, new[] { 100d, 100d, 100d, 101d, 100d, 100d })]
+    [InlineData("a single shared minute, corrected by a few cents", true, new[] { 182.68, 182.70 })]
+    [InlineData("a single shared minute of a cheap stock, corrected by one cent", true, new[] { 5.00, 5.01 })]
+    [InlineData("a dividend of a cheap stock", false, new[] { 5.00, 4.95 })]
+    [InlineData("a split of all minutes", false, new[] { 100d, 50d, 101d, 50.5, 102d, 51d })]
+    [InlineData("a dividend of half a percent", false, new[] { 100d, 99.5, 101d, 100.495 })]
+    public void ThePriceBasis_IsTheSame_UnlessMostPricesOfADayDiffer(string why, bool isSame, double[] closes)
+    {
+        var start = ChartBarProjector.At(new DateOnly(2026, 11, 13), new TimeOnly(10, 0));
+        var pairs = Enumerable.Range(0, closes.Length / 2).Select(index => Pair(start.AddMinutes(index), (decimal)closes[2 * index], (decimal)closes[2 * index + 1])).ToArray();
+        Assert.True(isSame == ChartHistorySource.HaveSamePriceBasis(pairs, new DateOnly(2026, 11, 14)), why);
+    }
+
+    // The many equal minutes of the day after a split must not hide the changed day before it.
+    [Fact]
+    public void ThePriceBasis_IsJudgedForEachDay()
+    {
+        var before = ChartBarProjector.At(new DateOnly(2026, 11, 12), new TimeOnly(15, 0));
+        var after = ChartBarProjector.At(new DateOnly(2026, 11, 13), new TimeOnly(10, 0));
+        var same = Enumerable.Range(0, 30).Select(minute => Pair(after.AddMinutes(minute), 50m, 50m)).ToArray();
+        var today = new DateOnly(2026, 11, 13);
+        Assert.False(ChartHistorySource.HaveSamePriceBasis([], today));
+        Assert.True(ChartHistorySource.HaveSamePriceBasis(same, today));
+        Assert.False(ChartHistorySource.HaveSamePriceBasis([Pair(before, 100m, 50m), .. same], today));
+        Assert.False(ChartHistorySource.HaveSamePriceBasis(same.Select(pair => (pair.Left, pair.Right with { DataFeed = "iex" })), today));
+        // A split never changes the prices of the current day, so a large correction of a single minute today is no new basis.
+        Assert.True(ChartHistorySource.HaveSamePriceBasis([Pair(after, 100m, 90m)], today));
+        Assert.False(ChartHistorySource.HaveSamePriceBasis([Pair(after, 100m, 90m)], today.AddDays(1)));
+    }
+
+    // Stored live minutes that start today, or that a dividend changed on an earlier day, leave no gap in the averages.
+    [Theory]
+    [InlineData(0, 100, 100, true)]
+    [InlineData(-1, 100, 100, true)]
+    [InlineData(-1, 104, 100, false)]
+    public async Task StoredLiveMinutes_LeaveNoBreak(int day, int storedClose, int shownClose, bool keepsStored)
+    {
+        var date = new DateOnly(2026, 11, 13);
+        var clock = new MutableChartClock(ChartBarProjector.At(date, new TimeOnly(10, 3)));
+        var opening = ChartBarProjector.At(date.AddDays(day), new TimeOnly(9, 30));
+        var fixture = new ArchivedMinuteFixture(clock);
+        var store = new Mock<ICandleStore>();
+        store.Setup(item => item.ReadBarsAsync(It.IsAny<CandleStoreReadRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([BarAt(opening, "1m", storedClose).Bar, BarAt(opening.AddMinutes(1), "1m", storedClose).Bar]);
+        var batch = await fixture.CreateSource(store.Object).ReadAsync("TEST", false, date, default);
+        Assert.Empty(batch.BasisBreaks);
+        Assert.Equal(shownClose, batch.Bars[opening].Bar.Close);
+        // The download has no candle for the second minute: the stored one stays only when the other prices agree.
+        Assert.Equal(keepsStored, batch.Bars.ContainsKey(opening.AddMinutes(1)));
+    }
+
+    private static (OhlcvBar Left, OhlcvBar Right) Pair(DateTimeOffset time, decimal left, decimal right) => (BarAt(time, "1m", left).Bar, BarAt(time, "1m", right).Bar);
 
     // Wait for the actual early close and settling delay, then reuse its final overlap through the weekend.
     [Fact]
@@ -784,8 +841,8 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         public DateTimeOffset? Late { get; set; }
 
         // Exercise the production archived source path without contacting the provider.
-        public ChartHistorySource CreateSource() =>
-            new(new Lazy<IMarketDataProvider>(() => CreateProvider(new ChartHistoryFixture())), NullCandleStore.Instance,
+        public ChartHistorySource CreateSource(ICandleStore? stored = null) =>
+            new(new Lazy<IMarketDataProvider>(() => CreateProvider(new ChartHistoryFixture())), stored ?? NullCandleStore.Instance,
                 clock, TimeSpan.FromMinutes(3), NullLogger.Instance);
 
         // Present the same archived test source to the full chart series reader and the cache tests.
@@ -852,6 +909,8 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
         public int CalendarReads { get; private set; }
         public DateOnly? FailOnce { get; set; }
         public DateOnly? Pivot { get; set; }
+        public DateOnly? Halved { get; set; }
+        public DateOnly? CorrectedClose { get; set; }
         public DateOnly? RevisedVolume { get; set; }
         public DateOnly? ConflictingDaily { get; set; }
         public DateOnly? Missing { get; set; }
@@ -888,6 +947,8 @@ public sealed partial class ChartProjectionTests(ITestOutputHelper output)
                 {
                     var bar = BarAt(ChartBarProjector.At(date, TimeOnly.MinValue), "1d", 100m).Bar;
                     if (date == Pivot) bar = bar with { High = 110m };
+                    if (date == CorrectedClose) bar = bar with { Close = 101m };
+                    if (date <= Halved) bar = bar with { Open = 50m, High = 50.5m, Low = 49.5m, Close = 50m };
                     if (date == RevisedVolume) bar = bar with { Volume = 175m };
                     yield return bar;
                     if (date == ConflictingDaily) yield return bar with { High = 120m };

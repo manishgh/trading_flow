@@ -212,7 +212,7 @@ public sealed partial class ChartSeriesService(
         var view = $"{revision}:{first.Bar.Timestamp.UtcTicks}:{last.EndUtc.UtcTicks}:{visible.Count}:{beforeUtc?.UtcTicks}";
         var profile = $"{key.Interval}:{key.SessionView}:{key.Indicators}";
         var calculated = await indicators.ReadAsync(new ChartCalculationKey(historyKey, profile, view),
-            workToken => ChartStudyProjection.Calculate(key, studies, history, crossDaily, Merge(history, canonical, key.Symbol),
+            workToken => ChartStudyProjection.Calculate(key, studies, history, crossDaily, Merge(history, canonical, key.Symbol, asOf),
                 visible, warm, last.EndUtc, beforeUtc ?? asOf, asOf, revision, workToken), source.IsActive, token);
         return calculated ?? studies.Select(study =>
             study.Unavailable("Chart indicators are busy. Retry this selection shortly.", "retry")).ToArray();
@@ -268,7 +268,7 @@ public sealed partial class ChartSeriesService(
         {
             return ProjectWeekly(key.Symbol, history, cutoff, asOf);
         }
-        var merged = Merge(history, canonical, key.Symbol);
+        var merged = Merge(history, canonical, key.Symbol, asOf);
         var daily = key.Interval == "1d";
         var projected = daily
             ? projector.Daily(merged.Bars.Values, merged.BasisBreaks, cutoff, asOf)
@@ -292,29 +292,21 @@ public sealed partial class ChartSeriesService(
             SessionVolumes: daily ? null : ChartSessionVolumes.Read(projector, merged, visible, cutoff, asOf));
     }
 
-    // Join canonical 1m versions only through matching overlap. When the proof
+    // Join canonical 1m versions only through minutes that both sources have on the same price basis. When the proof
     // fails, live prices remain visible with an explicit basis boundary.
-    private static MergedChartSource Merge(ChartHistoryBatch history, ChartCanonicalSession? canonical, string symbol)
+    internal static MergedChartSource Merge(ChartHistoryBatch history, ChartCanonicalSession? canonical, string symbol, DateTimeOffset asOf)
     {
         var bars = new Dictionary<DateTimeOffset, ChartSourceBar>(history.Bars);
         var quiet = new Dictionary<DateTimeOffset, DateTimeOffset>(history.Quiet);
         var breaks = history.BasisBreaks.ToHashSet();
-        // Legacy versions without a receipt or verified backfill coverage stay excluded.
-        // Verified REST-backfilled canonical bars carry CoverageVerifiedThroughUtc so they bridge
-        // the history settlement window to live WebSocket bars on the same verified price basis.
-        var incoming = canonical?.Bars.Where(bar => bar.KnownAtUtc is not null &&
-            ChartHistorySource.Compatible(bar, symbol, "1m")).ToArray() ?? [];
-        var backfilled = canonical?.Bars.Where(bar => bar.KnownAtUtc is null &&
-            bar.CoverageVerifiedThroughUtc is not null &&
-            ChartHistorySource.Compatible(bar, symbol, "1m")).ToArray() ?? [];
-        var combined = backfilled.Length == 0 ? incoming
-            : incoming.Length == 0 ? backfilled
-            : backfilled.Concat(incoming).OrderBy(bar => bar.Timestamp).ToArray();
+        var today = ChartBarProjector.NewYorkDate(asOf);
+        var combined = SelectLiveMinutes(canonical, bars, symbol, today);
         if (combined.Length > 0)
         {
             var first = combined[0].Timestamp;
-            var overlap = combined.Where(bar => bars.ContainsKey(bar.Timestamp)).ToArray();
-            var verified = overlap.Length > 0 && overlap.All(bar => ChartHistorySource.SamePrices(bar, bars[bar.Timestamp].Bar));
+            // The current day is never adjusted, so its live minutes always fit.
+            var verified = ChartBarProjector.NewYorkDate(first) == today ||
+                ChartHistorySource.HaveSamePriceBasis(PairWithDownload(combined, bars), today);
             if (bars.Count > 0 && !verified)
             {
                 if (bars.Keys.Any(utc => utc < first))
@@ -337,7 +329,7 @@ public sealed partial class ChartSeriesService(
                     quiet.Remove(stamp);
                 }
             }
-            foreach (var bar in backfilled)
+            foreach (var bar in combined.Where(bar => bar.KnownAtUtc is null))
             {
                 if (!bars.ContainsKey(bar.Timestamp))
                 {
@@ -345,7 +337,7 @@ public sealed partial class ChartSeriesService(
                     quiet.Remove(bar.Timestamp);
                 }
             }
-            foreach (var bar in incoming)
+            foreach (var bar in combined.Where(bar => bar.KnownAtUtc is not null))
             {
                 bars[bar.Timestamp] = ChartHistorySource.Source(bar, "canonical_stream", bar.KnownAtUtc!.Value, TimeSpan.FromMinutes(1));
                 quiet.Remove(bar.Timestamp);
@@ -361,6 +353,26 @@ public sealed partial class ChartSeriesService(
         }
         return new MergedChartSource(bars, quiet, breaks);
     }
+
+    /// <summary>
+    /// The usable live minutes in time order: received from the stream, or loaded by it with proven coverage. Live minutes of an earlier day were never
+    /// adjusted for a later split or dividend, so where the download of that day differs, only the download counts.
+    /// </summary>
+    private static OhlcvBar[] SelectLiveMinutes(ChartCanonicalSession? canonical, IReadOnlyDictionary<DateTimeOffset, ChartSourceBar> downloaded,
+        string symbol, DateOnly today)
+    {
+        var live = canonical?.Bars.Where(bar => (bar.KnownAtUtc is not null || bar.CoverageVerifiedThroughUtc is not null) &&
+            ChartHistorySource.Compatible(bar, symbol, "1m")).OrderBy(bar => bar.Timestamp).ToArray() ?? [];
+        return live.GroupBy(bar => ChartBarProjector.NewYorkDate(bar.Timestamp))
+            .Where(day => day.Key == today || !PairWithDownload(day, downloaded).Any() ||
+                ChartHistorySource.HaveSamePriceBasis(PairWithDownload(day, downloaded), today))
+            .SelectMany(day => day).ToArray();
+    }
+
+    // The minutes that both the live stream and the download have.
+    private static IEnumerable<(OhlcvBar Live, OhlcvBar Downloaded)> PairWithDownload(IEnumerable<OhlcvBar> live,
+        IReadOnlyDictionary<DateTimeOffset, ChartSourceBar> downloaded) =>
+        live.Where(bar => downloaded.ContainsKey(bar.Timestamp)).Select(bar => (bar, downloaded[bar.Timestamp].Bar));
 
     // Window sizes follow the selected context, with a single-session 1m page.
     private static IReadOnlyList<ChartCompletedBar> SelectVisible(

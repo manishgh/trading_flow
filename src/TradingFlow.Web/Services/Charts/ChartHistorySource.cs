@@ -240,7 +240,9 @@ internal sealed class ChartHistorySource(
         foreach (var bar in stored.Where(bar => Compatible(bar, symbol, interval)).TakeLast(daily ? MaximumDaily : MaximumMinutes))
         {
             var utc = bar.Timestamp.ToUniversalTime();
-            if (daily && state.DailyConflicts.Contains(ChartBarProjector.NewYorkDate(utc))) continue;
+            var date = ChartBarProjector.NewYorkDate(utc);
+            // A day whose download is complete needs no stored minutes any more.
+            if (daily ? state.DailyConflicts.Contains(date) : state.Acquired.Contains(date)) continue;
             if (!state.Bars.TryGetValue(utc, out var prior) || bar.KnownAtUtc is { } received && received > prior.AvailableAtUtc)
             {
                 state.Bars[utc] = Source(bar, "shared_store", materialized, TimeSpan.Zero);
@@ -358,7 +360,8 @@ internal sealed class ChartHistorySource(
             // Keep completed rows between queued repair dates in the same coherent response.
             // Dropping them would make retained candles look like unverified islands after a revision.
             var confirmed = ReadDailyResponse(projector, state, loaded, asOf, retrieved);
-            MergeHistory(state.Bars, confirmed, retrieved, state.Breaks, allowVolumeRevision: true);
+            DropUnprovedStoredBars(state.Bars, confirmed, dates[0], dates[^1], retrieved);
+            MergeHistory(state.Bars, confirmed, retrieved, state.Breaks);
             var observed = confirmed.Keys.Select(ChartBarProjector.NewYorkDate).ToHashSet();
             foreach (var date in dates)
             {
@@ -422,6 +425,7 @@ internal sealed class ChartHistorySource(
                 var loaded = await FetchAsync(symbol, "1m", read.Start, read.End, expected, cancellationToken);
                 var retrieved = clock.GetUtcNow().ToUniversalTime();
                 var bars = loaded.Bars.Where(bar => projector.Segment(bar.Timestamp) is not null).ToDictionary(bar => bar.Timestamp);
+                DropUnprovedStoredBars(state.Bars, bars, read.Date, read.Date, retrieved);
                 var responseThrough = ApplyMinuteEvidence(state, read, loaded, bars, expected, retrieved);
                 MergeHistory(state.Bars, bars, retrieved, state.Breaks);
                 var through = AdvanceMinuteProof(state, read, prior?.VerifiedThroughUtc, responseThrough);
@@ -614,41 +618,40 @@ internal sealed class ChartHistorySource(
         }
     }
 
-    // Prefer one coherent retrieved batch. A mismatch isolates the retained and
-    // replacement series instead of authorizing an overlay across their seam.
-    private static void MergeHistory(Dictionary<DateTimeOffset, ChartSourceBar> history,
-        IReadOnlyDictionary<DateTimeOffset, OhlcvBar> retrieved, DateTimeOffset retrievedAt, HashSet<DateTimeOffset> breaks,
-        bool allowVolumeRevision = false)
+    /// <summary>
+    /// Remove the stored live candles of the read days from this chart when the download does not show the same prices, or has none of their minutes.
+    /// The download replaces them, so no gap in the averages is needed. Candles of the current day stay: a split or dividend never changes them.
+    /// The stored files are not touched.
+    /// </summary>
+    private static void DropUnprovedStoredBars(Dictionary<DateTimeOffset, ChartSourceBar> history,
+        IReadOnlyDictionary<DateTimeOffset, OhlcvBar> retrieved, DateOnly first, DateOnly last, DateTimeOffset retrievedAt)
     {
-        if (retrieved.Count == 0)
+        var today = ChartBarProjector.NewYorkDate(retrievedAt);
+        if (retrieved.Count == 0 || first == today) return;
+        var stored = history.Where(item => item.Value.SourceKind == "shared_store" &&
+            ChartBarProjector.NewYorkDate(item.Key) is var date && date >= first && date <= last).ToArray();
+        if (HaveSamePriceBasis(stored.Where(item => retrieved.ContainsKey(item.Key)).Select(item => (item.Value.Bar, retrieved[item.Key])), today)) return;
+        foreach (var (stamp, _) in stored) history.Remove(stamp);
+    }
+
+    // Take over one coherent download. When it is on another price basis than an earlier download of the same candles,
+    // mark both ends of the replaced part, so no average is drawn across them.
+    private static void MergeHistory(Dictionary<DateTimeOffset, ChartSourceBar> history,
+        IReadOnlyDictionary<DateTimeOffset, OhlcvBar> retrieved, DateTimeOffset retrievedAt, HashSet<DateTimeOffset> breaks)
+    {
+        var overlapping = retrieved.Where(item => history.ContainsKey(item.Key)).OrderBy(item => item.Key).ToArray();
+        // A split or dividend always changes the earliest day, so for daily candles that one decides and a corrected close of a later day is harmless.
+        var deciding = overlapping.Take(overlapping.FirstOrDefault().Value?.Timeframe == "1d" ? 1 : overlapping.Length).ToArray();
+        if (deciding.Length > 0 && !HaveSamePriceBasis(deciding.Select(item => (history[item.Key].Bar, item.Value)),
+                ChartBarProjector.NewYorkDate(retrievedAt)))
         {
-            return;
-        }
-        var overlapping = retrieved.Where(item => history.ContainsKey(item.Key)).ToArray();
-        var provenJoin = overlapping.Length > 0 && overlapping.All(item => allowVolumeRevision
-            ? SameAdjustedPrices(history[item.Key].Bar, item.Value) : SamePrices(history[item.Key].Bar, item.Value));
-        if (!provenJoin)
-        {
-            var incompatible = overlapping.Length > 0;
             var first = retrieved.Keys.Min();
             var last = retrieved.Keys.Max();
-            if (history.Any(item => item.Key < first && (incompatible || item.Value.SourceKind == "shared_store")))
-            {
-                breaks.Add(first);
-            }
-            var after = history.Where(item => item.Key > last && (incompatible || item.Value.SourceKind == "shared_store"))
-                .Select(item => item.Key).Order().FirstOrDefault();
-            if (after != default)
-            {
-                breaks.Add(after);
-            }
-
-            // Mark retained islands as isolated when a compatible join cannot be proved.
-            var retained = history.Keys.Where(stamp => stamp > first && stamp < last && !retrieved.ContainsKey(stamp)).ToArray();
-            foreach (var stamp in retained)
-            {
-                breaks.Add(stamp);
-            }
+            if (history.Keys.Any(stamp => stamp < first)) breaks.Add(first);
+            var after = history.Keys.Where(stamp => stamp > last).Order().FirstOrDefault();
+            if (after != default) breaks.Add(after);
+            // Earlier candles inside the replaced part that the download does not contain stand alone.
+            breaks.UnionWith(history.Keys.Where(stamp => stamp > first && stamp < last && !retrieved.ContainsKey(stamp)));
         }
         foreach (var (utc, bar) in retrieved)
         {
@@ -659,14 +662,30 @@ internal sealed class ChartHistorySource(
         }
     }
 
+    /// <summary>
+    /// Whether two sources give the candles they share on the same price basis. A split or a dividend changes every price of the days before it, while Alpaca's later
+    /// corrections change single candles. So on every shared New York day the closes of at least half of the candles must agree within 0.1% or one cent; a smaller
+    /// adjustment cannot be seen on the chart. Each day counts alone. The current day is never adjusted, so there only the feed must agree. Without a shared
+    /// candle nothing is proven.
+    /// </summary>
+    internal static bool HaveSamePriceBasis(IEnumerable<(OhlcvBar Left, OhlcvBar Right)> shared, DateOnly today)
+    {
+        var days = shared.GroupBy(pair => ChartBarProjector.NewYorkDate(pair.Left.Timestamp),
+            pair => HaveSameLabels(pair.Left, pair.Right) && (ChartBarProjector.NewYorkDate(pair.Left.Timestamp) == today ||
+                Math.Abs(pair.Left.Close - pair.Right.Close) <= Allowed(pair.Right.Close))).ToArray();
+        return days.Length > 0 && days.All(day => day.Count(agrees => agrees) * 2 >= day.Count());
+
+        // The largest difference that is no change of the basis. One cent is the smallest price step of stocks from $1.
+        static decimal Allowed(decimal close) => close >= 1m ? Math.Max(close * 0.001m, 0.01m) : close * 0.001m;
+    }
+
     // Matching labels alone cannot prove a source join.
     internal static bool SamePrices(OhlcvBar left, OhlcvBar right) =>
-        SameAdjustedPrices(left, right) && left.Volume == right.Volume;
-
-    // A matching native daily overlap can prove its price basis even when a later revision changes volume.
-    private static bool SameAdjustedPrices(OhlcvBar left, OhlcvBar right) =>
         left.Open == right.Open && left.High == right.High && left.Low == right.Low &&
-        left.Close == right.Close &&
+        left.Close == right.Close && left.Volume == right.Volume && HaveSameLabels(left, right);
+
+    // The same feed and the same way of adjusting for splits and dividends.
+    private static bool HaveSameLabels(OhlcvBar left, OhlcvBar right) =>
         left.DataFeed.Equals(right.DataFeed, StringComparison.OrdinalIgnoreCase) &&
         left.AdjustmentPolicy.Equals(right.AdjustmentPolicy, StringComparison.OrdinalIgnoreCase);
 

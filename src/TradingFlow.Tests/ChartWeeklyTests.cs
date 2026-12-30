@@ -190,7 +190,7 @@ public sealed partial class ChartProjectionTests
         Assert.Single(provider.Requests);
     }
 
-    // A matching price overlap establishes the basis of a volume correction. A later price mismatch does not.
+    // A corrected volume or high of one day is taken over. Prices on another basis, as after a split, are not joined.
     [Fact]
     public async Task WeeklyDailyRevisionUpdatesVolumeAndOmitsAnUnprovedPriceJoin()
     {
@@ -216,6 +216,19 @@ public sealed partial class ChartProjectionTests
         Assert.Empty(revised.Evidence.BasisBreaks);
 
         provider.Pivot = date.AddDays(-3);
+        clock.Now = clock.Now.AddMinutes(31);
+        var corrected = (await series.ReadAsync(WeeklyKey, null, default)).Snapshot;
+        Assert.Equal((revised.Bars[^1].SessionDate, 110d), (corrected.Bars[^1].SessionDate, (double)corrected.Bars[^1].High));
+        Assert.Empty(corrected.Evidence.BasisBreaks);
+
+        // Only the latest close corrected: a split would have changed the day before as well.
+        provider.CorrectedClose = date.AddDays(-3);
+        clock.Now = clock.Now.AddMinutes(31);
+        var closeCorrected = (await series.ReadAsync(WeeklyKey, null, default)).Snapshot;
+        Assert.Equal(101d, (double)closeCorrected.Bars[^1].Close);
+        Assert.Empty(closeCorrected.Evidence.BasisBreaks);
+
+        provider.Halved = date.AddDays(-3);
         clock.Now = clock.Now.AddMinutes(31);
         var split = (await series.ReadAsync(WeeklyKey, null, default)).Snapshot;
         Assert.DoesNotContain(split.Bars, bar => bar.SessionDate == revised.Bars[^1].SessionDate);

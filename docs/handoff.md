@@ -81,8 +81,15 @@ What it does: [signals-first-design.md](signals-first-design.md), "Stage 7 as bu
 - **Reviews:** code and trading review. Fixed: a bid above the ask counts as far apart, the age belongs to the trade, a lost connection marks the price as old, "no last trade" is said, sector funds name the last trade.
 - **Known:** a last trade from before new news can hide a gap, because bid and ask then moved without a trade; the mark shows the time and the buttons show bid and ask. Saved signals still store the middle (`SignalFactReader`).
 - **Below the chart** the indicators show only name and value; the reason for a missing value is in the tooltip. Not reviewed separately, because it only shortens a text.
-- **Open: missing averages on intraday charts** (ABNB, FTNT, HOG, ANET on 30 December). `ChartSeriesService.Merge` accepts the live minutes only when every minute that both sources have is the same, volume included, and at least one is in both. One minute that
-  Alpaca corrected later, or a stock with a single live minute, then removes the daily averages from the whole chart after that minute. The daily chart is not affected. The correction needs the user's yes.
+- **Missing averages on intraday charts: corrected (approved 30 December).** The daily averages vanished when one minute differed between two sources, volume included; the mark then stayed until the site restarted.
+  `ChartHistorySource.HaveSamePriceBasis` now decides: on each shared day at least half of the closes must agree within 0.1% or one cent. Minutes of the current day always belong together, because a split or dividend changes only earlier days.
+  Stored or streamed live minutes of an earlier day that do not fit the download are left out of the chart (`DropUnprovedStoredBars`, `SelectLiveMinutes`; the stored files stay). For daily candles the earliest shared day decides.
+  Two downloads on different price bases are still separated. Not covered: when the download of an earlier day fails, its stored live minutes are shown unchecked until the next successful download.
+  Checks: 177 chart tests and 341 page, desk and quote tests passed; reviewed twice by one reviewer for code and once by another for trading. Installed at 12:39, program before it in `bin-before-averages-20261230`; ABNB, ANET, FTNT, HOG and six others show all three averages on 1m and 5m.
+- **Found by the reviewers, not changed (older faults):** after a split or a dividend above 0.1%, the site keeps its loaded daily and minute candles and reads only the last two days again, so SMA 50 and SMA 200 can be missing or old prices can join new ones until the site restarts;
+  an uncorrected live minute wins over Alpaca's later correction in VWAP and volume profile; `SharesBasis` for relative volume still demands identical minutes.
+- **Warm-up service (user's question, 30 December):** the program was removed from the repository earlier (commit `1ca42b9`), but the System page still shows its row, and `WarmupServiceClient`, its `/api/v1/warmup` addresses and the phone page still call port 53120. The candle and news services do its work.
+  Proposed to the user: remove these remains and show the state of the candle and news services (`/v1/health` on their pipes) instead.
 - **Tests:** 332 C# tests of the desk, quotes, morning view and signals; 24 page tests; browser tests of the desk: 69, then the short-list file again with 1 more. Site installed at 12:18 and 12:24, programs before it in `bin-before-last-trade-20261230`.
 
 ## Backtest of the two setups (requested 30 December 2026: "just 2026")

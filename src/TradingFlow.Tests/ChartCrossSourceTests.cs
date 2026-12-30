@@ -154,6 +154,29 @@ public sealed class ChartCrossSourceTests
         Assert.Equal(14, rejected.BaselineSampleCount);
     }
 
+    // A corrected minute of today and live minutes of a day before a dividend must not end the averages; only the download of the earlier day counts.
+    [Theory]
+    [InlineData(100, 90, true)]
+    [InlineData(104, 100, false)]
+    public void LiveMinutes_JoinTheDownload_WithoutABreak(int liveYesterday, int liveToday, bool usesLiveYesterday)
+    {
+        var (days, projector) = Sessions(new TimeOnly(16, 0));
+        var (yesterday, today) = (projector.Regular(days[19])!.StartUtc, projector.Regular(days[20])!.StartUtc);
+        var download = new[] { yesterday, today }.ToDictionary(time => time, time => Source(time, "1m", 100, 10, time.AddMinutes(1)));
+        var live = new ChartCanonicalSession(1, 1, [Live(yesterday, liveYesterday), Live(today, liveToday), Live(today.AddMinutes(5), liveToday)],
+            new HashSet<DateTimeOffset>(), false, null);
+        var merged = ChartSeriesService.Merge(Batch(projector, days[19..], download), live, "TEST", today.AddMinutes(6));
+        Assert.Empty(merged.BasisBreaks);
+        Assert.Equal((100m, usesLiveYesterday ? "canonical_stream" : "fixture"), (merged.Bars[yesterday].Bar.Close, merged.Bars[yesterday].SourceKind));
+        Assert.Equal((decimal)liveToday, merged.Bars[today].Bar.Close);
+        // On the next day the same live minutes are of an earlier day, so a changed price there is not taken from the stream.
+        var later = ChartSeriesService.Merge(Batch(projector, days[19..], download), live, "TEST", today.AddDays(1));
+        Assert.Empty(later.BasisBreaks);
+        Assert.Equal(100m, later.Bars[today].Bar.Close);
+
+        static OhlcvBar Live(DateTimeOffset time, decimal close) => Source(time, "1m", close, 12, time.AddMinutes(1)).Bar with { KnownAtUtc = time.AddMinutes(1) };
+    }
+
     // Supply 21 scheduled New York sessions and no holiday guesses.
     private static (DateOnly[] Dates, ChartBarProjector Projector) Sessions(TimeOnly close)
     {
