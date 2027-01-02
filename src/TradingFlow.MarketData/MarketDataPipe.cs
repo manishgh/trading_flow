@@ -55,7 +55,8 @@ public static class MarketDataPipe
                 .RemoveAllLoggers()
                 .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
                 {
-                    AllowAutoRedirect = false,
+                    // Cboe sends readers of its public VIX files on to a second host; no key goes with that request.
+                    AllowAutoRedirect = provider == MarketDataProvider.Cboe,
                     AutomaticDecompression = provider == MarketDataProvider.Alpaca ? DecompressionMethods.None : DecompressionMethods.All,
                     PooledConnectionLifetime = TimeSpan.FromMinutes(10),
                     ConnectTimeout = TimeSpan.FromSeconds(5),

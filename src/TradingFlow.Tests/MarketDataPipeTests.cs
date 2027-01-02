@@ -157,6 +157,20 @@ public sealed class MarketDataPipeTests
         Assert.Equal("https://fred.stlouisfed.org/graph/fredgraph.csv?coed=2024-02-01&cosd=2024-01-01&id=DFF", publicAccess.Authorize(days).Url);
     }
 
+    // Without a key FRED's public file is read; its status is passed on and an error gives no body.
+    [Theory]
+    [InlineData(HttpStatusCode.OK, "observation_date,DFF")]
+    [InlineData(HttpStatusCode.NotFound, "")]
+    public async Task PublicFredFile_IsPassedOnWithItsStatus(HttpStatusCode status, string expected)
+    {
+        using var provider = new StubHandler((_, _) => Task.FromResult(Response(status, "observation_date,DFF")));
+        var config = new ConfigurationBuilder().Build();
+        var transport = new MarketDataTransport(new StubFactory(provider), new(AlpacaCredentials(config), config, _ => null), TimeProvider.System) { UsesSystemCurl = false };
+        var receipt = await transport.FetchAsync(MarketDataRoutes.Resolve(MarketDataPipeKind.News, new("fred", "DFF", [], null)), CancellationToken.None);
+        Assert.Equal(((int)status, expected, "https://fred.stlouisfed.org/graph/fredgraph.csv"), (receipt.Status, Encoding.UTF8.GetString(receipt.Body.Span), receipt.ProviderPath));
+        Assert.Equal(1, provider.Calls);
+    }
+
     // The exact approved FINRA body fields are forwarded only to the short-interest endpoint.
     [Fact]
     public async Task FinraReceivesTypedFiltersAndOffset()

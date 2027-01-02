@@ -37,13 +37,17 @@ public static class FredSeriesFile
     /// built-in <c>curl.exe</c> (OpenSSL TLS) when <paramref name="allowSystemCurlFallback"/> is enabled. 4xx statuses and
     /// caller cancellations throw immediately.
     /// </summary>
-    public static async Task<FredDownload> DownloadAsync(HttpClient http, string seriesId, DateTimeOffset requestedAtUtc,
-        CancellationToken cancellationToken, DateOnly? from = null, bool allowSystemCurlFallback = true, bool preferSystemCurl = false)
+    public static Task<FredDownload> DownloadAsync(HttpClient http, string seriesId, DateTimeOffset requestedAtUtc,
+        CancellationToken cancellationToken, DateOnly? from = null, bool allowSystemCurlFallback = true, bool preferSystemCurl = false) =>
+        DownloadAsync(http, Url(seriesId, from), requestedAtUtc, allowSystemCurlFallback, preferSystemCurl, cancellationToken);
+
+    /// <summary>The same for a graph CSV address that the caller has built, for example with a last day too.</summary>
+    public static async Task<FredDownload> DownloadAsync(HttpClient http, Uri url, DateTimeOffset requestedAtUtc,
+        bool allowSystemCurlFallback, bool preferSystemCurl, CancellationToken cancellationToken)
     {
         // On Windows, .NET (Schannel) TLS to FRED can hang without honouring its 10-second cancellation, while Windows'
         // own curl.exe answers in about half a second. Hosts pass preferSystemCurl to try curl first; if curl fails, the
         // HttpClient path (with curl as its fallback) is used. Non-Windows hosts never use curl (TryGetSystemCurlPath).
-        var url = Url(seriesId, from);
         if ((preferSystemCurl || systemCurlPreferred) && allowSystemCurlFallback && TryGetSystemCurlPath(url, out var preferredCurl))
         {
             try

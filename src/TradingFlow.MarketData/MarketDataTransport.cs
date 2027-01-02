@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
+using TradingFlow.Data.Reference;
 
 namespace TradingFlow.MarketData;
 
@@ -19,6 +20,9 @@ internal sealed class MarketDataTransport(IHttpClientFactory clients, MarketData
     private readonly Dictionary<MarketDataProvider, MarketDataProviderPace> pace = Enum.GetValues<MarketDataProvider>()
         .ToDictionary(provider => provider, provider => new MarketDataProviderPace(clock, Interval(provider)));
 
+    /// <summary>Whether FRED's public file is read with Windows' own curl first; tests switch it off, because it goes around their HTTP client.</summary>
+    internal bool UsesSystemCurl { get; init; } = true;
+
     // Each provider has a separate connection pool and the page collector has no shared queue with live subscriptions.
     internal static string ClientName(MarketDataProvider provider) => "market-data-pages-" + provider;
 
@@ -28,6 +32,12 @@ internal sealed class MarketDataTransport(IHttpClientFactory clients, MarketData
         var authorized = authentication.Authorize(page);
         using var client = clients.CreateClient(ClientName(page.Provider));
         var providerPace = pace[page.Provider];
+        if (page.Provider == MarketDataProvider.Fred && authorized.Secrets.Length == 0)
+        {
+            await providerPace.WaitAsync(cancellationToken);
+            return await ReadFredFileAsync(client, page, authorized, cancellationToken);
+        }
+
         for (var attempt = 1; attempt <= 3; attempt++)
         {
             await providerPace.WaitAsync(cancellationToken);
@@ -50,6 +60,26 @@ internal sealed class MarketDataTransport(IHttpClientFactory clients, MarketData
         }
 
         throw Unavailable();
+    }
+
+    // .NET's connection to FRED's public file often hangs, so TradingFlow's own FRED reader is used, which knows a second way.
+    private async Task<ProviderReceipt> ReadFredFileAsync(HttpClient client, ProviderPage page, AuthorizedPage authorized, CancellationToken cancellationToken)
+    {
+        ProviderReceipt Receipt(int status, byte[] body) => new(status, body, Hash(body), clock.GetUtcNow().UtcDateTime,
+            new Uri(authorized.Url).GetLeftPart(UriPartial.Path), new Dictionary<string, string>());
+        try
+        {
+            var file = await FredSeriesFile.DownloadAsync(client, new Uri(authorized.Url), clock.GetUtcNow(), UsesSystemCurl, UsesSystemCurl, cancellationToken);
+            return file.Bytes.Length > page.MaxBodyBytes ? throw Oversized() : Receipt(file.HttpStatus, file.Bytes);
+        }
+        catch (HttpRequestException error) when (error.StatusCode is { } status)
+        {
+            return Receipt((int)status, []);
+        }
+        catch (Exception error) when (error is HttpRequestException or IOException or OperationCanceledException && !cancellationToken.IsCancellationRequested)
+        {
+            throw Unavailable();
+        }
     }
 
     // Reads only the request's fixed data endpoint. Credentials are scoped to this request.

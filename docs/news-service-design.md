@@ -545,6 +545,7 @@ It passes one page of a provider on unchanged, with its SHA-256 value, the time 
 - **Refused:** an unknown dataset or parameter, a page over its size limit (16 to 64 MB), and a fifth request at the same time (503, ask again). No day or period is refused.
 - **Economic data without a FRED key:** the public file is read, which has no older states of a number; a request for those is answered with 503.
 - **Changed in the review:** TradingFlow may read too; prices corrected for splits only or dividends only are passed on; the public FRED file gets the asked first and last day.
+  The first real requests showed two more faults: Cboe answers with a redirect, which is now followed, and .NET gets no answer from FRED's public file, so TradingFlow's own FRED reader is used (Windows' curl first).
 
 ## Checks
 
