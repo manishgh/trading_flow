@@ -477,6 +477,8 @@ Two independent reviews per step: one against this plan, one for code and design
 - Refilled candles show what Alpaca says later, not what we would have seen live.
 - `available_at_utc` for old data is an estimate. No true received times exist for it.
 
+`POST /v1/market-data` passes original Alpaca pages on: see "Original provider pages" in [news-service-design.md](news-service-design.md).
+
 ## Decisions for you
 
 1. **Approve this design, starting with step 1**, which only reads existing files.

@@ -38,6 +38,9 @@ public sealed record DeskGroup
     /// <summary>The "signals only" strategy whose rules are checked on <see cref="Symbols"/> during the trading day, as "id@version", or null for none.</summary>
     public string? Strategy { get; init; }
 
+    /// <summary>Whether the desk shows the last earnings and the newest good news beside the rules of the entry's strategies. It changes no signal.</summary>
+    public bool ShowsCatalyst { get; init; }
+
     /// <summary>Whether the entry holds Market Predictor's mid-cap list and S&amp;P 500 picks.</summary>
     public bool MarketPredictor { get; init; }
 

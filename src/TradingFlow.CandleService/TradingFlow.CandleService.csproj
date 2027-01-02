@@ -11,6 +11,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="TradingFlow.Tests" />
     <ProjectReference Include="..\TradingFlow.Alpaca\TradingFlow.Alpaca.csproj" />
+    <ProjectReference Include="..\TradingFlow.MarketData\TradingFlow.MarketData.csproj" />
     <ProjectReference Include="..\TradingFlow.Data\TradingFlow.Data.csproj" />
     <ProjectReference Include="..\TradingFlow.Domain\TradingFlow.Domain.csproj" />
     <ProjectReference Include="..\TradingFlow.Engine\TradingFlow.Engine.csproj" />

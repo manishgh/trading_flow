@@ -4,7 +4,7 @@ using TradingFlow.Domain.News;
 namespace TradingFlow.NewsService;
 
 /// <summary>One good headline with the time from which it was known.</summary>
-public sealed record StoredGoodNews(string Symbol, GoodNewsKind Kind, string Headline, string? Publisher, DateTimeOffset PublishedAtUtc, DateTimeOffset ReceivedAtUtc);
+public sealed record StoredGoodNews(string Symbol, GoodNewsKind Kind, string Headline, string? Publisher, DateTimeOffset PublishedAtUtc, DateTimeOffset ReceivedAtUtc, string? Link);
 
 public sealed partial class ArticleStore
 {
@@ -53,13 +53,13 @@ public sealed partial class ArticleStore
         using var connection = Connect();
         // The "+" makes SQLite start with the few findings of the asked stocks, as for the flags.
         using var command = Command(connection, null, $"""
-            SELECT f.symbol, f.kind, a.headline, a.publisher, a.published_at_utc, MIN(first.received_at_utc)
+            SELECT f.symbol, f.kind, a.headline, a.publisher, a.published_at_utc, MIN(first.received_at_utc), a.link
             FROM rule_findings f JOIN article_versions a ON a.sequence = f.article_sequence
             JOIN article_versions first ON first.provider = a.provider AND first.article_id = a.article_id
             WHERE f.rules = $rules AND f.symbol IN (SELECT value FROM json_each($symbols)) AND +a.published_at_utc >= $since AND {IsLatestVersion}
             GROUP BY f.article_sequence, f.symbol, f.kind ORDER BY a.published_at_utc
             """, ("$rules", GoodNewsRules.Version), ("$symbols", JsonSerializer.Serialize(symbols)), ("$since", Text(publishedSinceUtc)));
-        return ReadAll(command, row => new StoredGoodNews(row.GetString(0), Enum.Parse<GoodNewsKind>(row.GetString(1)), row.GetString(2), Optional(row, 3), Time(row.GetString(4)), Time(row.GetString(5))));
+        return ReadAll(command, row => new StoredGoodNews(row.GetString(0), Enum.Parse<GoodNewsKind>(row.GetString(1)), row.GetString(2), Optional(row, 3), Time(row.GetString(4)), Time(row.GetString(5)), Optional(row, 6)));
     }
 
     /// <summary>One stored article version, or null.</summary>

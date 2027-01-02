@@ -157,6 +157,19 @@ Rules and our check of them: [parabolic-short-and-calm-breakout-plan.md](parabol
   The parabolic list now asks for 15 dollars and a company of 2 billion dollars; it is a new saved screen with its own name, because the program never changes a screen that is already saved.
 - **Signal record.** The later prices start from the fill of the order: its own price during the day, the open when that is already beyond it, or "the next day did not reach the entry, no trade". The first target counts as it stood on the signal's evening, for the short only one half of the position. Notes say when short sales were probably limited (order 10% below the close or lower) and when a dividend moved the prices.
 
+### Catalyst beside the Minervini and O'Neil signals (user order, 2 January 2027)
+
+The user trades; the strategies only give signals. Both methods look for a reason behind a breakout, such as strong earnings, so the desk shows it beside the rules. It changes no signal, and no order, signal record or backtest reads it.
+
+- **Settings only.** `"showsCatalyst": true` on a group in `configs/desk-groups.json`; today `minervini` and `oneil`. It applies to every stock on which the group's strategies were checked, also without a signal.
+- **Last earnings.** The newest report of the last 100 days from the saved Finviz calendar; while its result is not saved yet, the desk says so and names the one before. It gives earnings per share against the estimate of the same kind (without special items where saved), sales against the estimate, and the price move Finviz gives for one day. A miss is shown too.
+  The growth against the year before is not saved (results start in June 2026); three of the four evening lists ask for more than 25%.
+- **Good news.** The newest event of each kind in the last three months, at most three, with its age, source and link. The news service gives kinds whose rules were not checked by hand only when asked for every kind
+  (`GET /v1/good-news?symbols=&everyKind=true`) and still names them in `notShown`; the desk then adds "not checked by hand yet; read the article". At the start that is every kind.
+- **Measured on 2 January 2027:** since 29 September the rules found 898 analyst upgrades, 438 buybacks, 332 raised outlooks, 211 contracts, 94 drug approvals, 74 takeover offers, 34 trial successes and 1 earnings beat. The headlines
+  seldom say "beat" in a clear form, so earnings come from the calendar.
+- **Honest when it does not know.** "No good news found", "News check incomplete" and "Earnings not checked" are different lines.
+
 ## Decisions for the user
 
 1. The two swing and two intraday strategies.

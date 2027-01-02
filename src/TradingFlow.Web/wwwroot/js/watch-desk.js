@@ -699,7 +699,7 @@
         el('strategy-block').hidden=!selectedStrategyChoice();text('observation',observationLabel(row));renderStrategyChecks(row);
         window.TradingFlowPredictions.renderLines(el('predictions'),row.membership.symbol);
         el('predictions-block').hidden=!el('predictions').childElementCount;
-        window.TradingFlowSignals.renderRules(el('signals'),row.signals);
+        window.TradingFlowSignals.renderRules(el('signals'),row.signals,row.membership.symbol);
         el('signals-block').hidden=!row.signals?.length;
         window.TradingFlowPredictions.showLines(el('bad-news'),window.TradingFlowBadNews.get(row.membership.symbol)?.lines??[]);
         el('bad-news-block').hidden=!el('bad-news').childElementCount;

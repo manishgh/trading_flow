@@ -5,7 +5,7 @@ namespace TradingFlow.NewsService;
 
 /// <summary>
 /// Reads every stored headline with the rules for good news and answers which of it still counts for a stock. All findings are stored, so that they can be checked by hand;
-/// only kinds that passed that check are given out. It only reports: no order code reads it.
+/// without asking for every kind only those that passed that check are given out. It only reports: no order code reads it.
 /// </summary>
 public sealed class GoodNewsFinder(ArticleStore store, NewsCollector collector, SecCompanies companies, TimeProvider clock, ILogger<GoodNewsFinder> logger) : BackgroundService
 {
@@ -18,6 +18,7 @@ public sealed class GoodNewsFinder(ArticleStore store, NewsCollector collector, 
     private static readonly TimeZoneInfo NewYork = TimeZoneInfo.FindSystemTimeZoneById("America/New_York");
     // The company news. Other sources write about whole markets, and the SEC's filings have no headline of their own.
     private static readonly string[] Providers = ["alpaca", "finviz"];
+    private static readonly IReadOnlySet<GoodNewsKind> EveryKind = Enum.GetValues<GoodNewsKind>().ToHashSet();
     private long? readUntil;
     private string? problem = "The stored news has not been checked for good news yet.";
 
@@ -60,16 +61,20 @@ public sealed class GoodNewsFinder(ArticleStore store, NewsCollector collector, 
     /// <summary>The good news of these stocks that still counts today, newest first, of the kinds that passed the check.</summary>
     public GoodNewsAnswer Read(IReadOnlyCollection<string> symbols) => Read(symbols, GoodNewsRules.Checked);
 
+    /// <summary>The good news of every kind of the last three months, newest first, also when it no longer counts. NotShown still names the kinds whose rules were not checked by hand.</summary>
+    public GoodNewsAnswer ReadEveryKind(IReadOnlyCollection<string> symbols) =>
+        Read(symbols, EveryKind, isOlderToo: true) with { NotShown = EveryKind.Except(GoodNewsRules.Checked).ToArray() };
+
     // The same for given kinds, so that a test can see what an answer looks like once kinds are checked.
-    internal GoodNewsAnswer Read(IReadOnlyCollection<string> symbols, IReadOnlySet<GoodNewsKind> shown)
+    internal GoodNewsAnswer Read(IReadOnlyCollection<string> symbols, IReadOnlySet<GoodNewsKind> shown, bool isOlderToo = false)
     {
         var now = clock.GetUtcNow();
         var asked = symbols.ToLookup(companies.MainTickerOf, StringComparer.Ordinal);
         var stories = shown.Count == 0 ? [] : store.ReadGoodNews(companies.ShareClassesOf(asked.Select(company => company.Key).ToHashSet()), now - LongestCount)
             .Where(news => shown.Contains(news.Kind)).Select(news => news with { Symbol = companies.MainTickerOf(news.Symbol) })
-            .GroupBy(news => (news.Symbol, news.Kind)).SelectMany(ToStories).Where(story => story.CountsUntil >= DayOf(now))
+            .GroupBy(news => (news.Symbol, news.Kind)).SelectMany(ToStories).Where(story => isOlderToo || story.CountsUntil >= DayOf(now))
             .SelectMany(story => asked[story.Symbol].Select(symbol => story with { Symbol = symbol })).OrderByDescending(story => story.PublishedAtUtc).ToArray();
-        return new(stories, Enum.GetValues<GoodNewsKind>().Where(kind => !shown.Contains(kind)).ToArray(), problem ?? collector.ProblemOf(Providers));
+        return new(stories, EveryKind.Except(shown).ToArray(), problem ?? collector.ProblemOf(Providers));
     }
 
     // A headline that takes the rules too long gets no answer, so that it cannot stop the check of all later ones.
@@ -95,7 +100,7 @@ public sealed class GoodNewsFinder(ArticleStore store, NewsCollector collector, 
             var day = DayOf(news.PublishedAtUtc);
             var isNew = before is not { } last || day.DayNumber - last.DayNumber > (news.Kind.IsSerious() ? SameEventDays : 0);
             before = day;
-            if (isNew) yield return new(news.Symbol, news.Kind, news.Kind.IsSerious(), news.Headline, news.Publisher, news.PublishedAtUtc, news.ReceivedAtUtc, BadNewsFlagger.AddWeekdays(day, news.Kind.TradingDays()));
+            if (isNew) yield return new(news.Symbol, news.Kind, news.Kind.IsSerious(), news.Headline, news.Publisher, news.PublishedAtUtc, news.ReceivedAtUtc, BadNewsFlagger.AddWeekdays(day, news.Kind.TradingDays()), news.Link);
         }
     }
 

@@ -159,6 +159,9 @@
   .workspace-app .watch-desk :is(button,select,a.btn,input:not([type=checkbox])){min-height:44px!important}
 }
 .watch-signal+.watch-signal{margin-top:12px}
+.watch-signal-catalyst{margin:6px 0}
+.watch-signal-catalyst p{margin:4px 0 0}
+.watch-signal-catalyst small{display:block}
 .watch-signal-rules{list-style:none;margin:6px 0 0;padding:0;font-size:12px;line-height:1.5}
 .watch-signal-rules li{display:flex;gap:6px}
 .watch-signal-rules li[data-passed="true"] .watch-signal-mark{color:var(--color-gain,#24785a)}

@@ -47,8 +47,7 @@ public static class DeskEndpoints
         // Marks for the chart: moments at which a strategy of the desk's settings had all rules met. Reading them starts no strategy and no order.
         group.MapGet("/signals/{symbol}", async (string symbol, string strategy, StockSignals signals, CancellationToken ct) =>
         {
-            var stock = DeskSources.SameStock(symbol.Trim().ToUpperInvariant());
-            if (stock.Length is 0 or > 12 || !stock.All(character => Char.IsAsciiLetterOrDigit(character) || character == '.')) return Results.BadRequest(new { message = "This is not a stock symbol." });
+            if (ReadStock(symbol) is not { } stock) return NotAStock();
             try
             {
                 return await signals.ReadMarksAsync(stock, strategy, ct) is { } found ? Results.Ok(found) : Results.NotFound(new { message = "The desk's settings do not name this strategy, or it was not checked yet." });
@@ -58,6 +57,9 @@ public static class DeskEndpoints
                 return Results.Json(new { message = "The marks could not be calculated now." }, statusCode: StatusCodes.Status503ServiceUnavailable);
             }
         });
+        // The last earnings and the newest good news of one stock, as information beside its signal. No signal and no order reads it.
+        group.MapGet("/catalyst/{symbol}", async (string symbol, CatalystReader catalysts, CancellationToken ct) =>
+            ReadStock(symbol) is { } stock ? Results.Ok(await catalysts.ReadAsync(stock, ct)) : NotAStock());
         app.MapBadNewsEndpoints();
         // Display quotes for the visible stocks travel on their own socket, so a slow snapshot cannot delay them.
         app.MapHub<DeskQuoteHub>(DeskQuoteHub.Path, options =>
@@ -68,6 +70,13 @@ public static class DeskEndpoints
             options.TransportMaxBufferSize = 64 * 1024;
         }).RequireAuthorization();
     }
+
+    // A stock in the spelling of the services, or null when the text cannot be one.
+    private static string? ReadStock(string symbol) => DeskSources.SameStock(symbol.Trim().ToUpperInvariant()) is { Length: > 0 and <= 12 } stock
+        && stock.All(character => Char.IsAsciiLetterOrDigit(character) || character == '.') ? stock : null;
+
+    private static IResult NotAStock() => Results.BadRequest(new { message = "This is not a stock symbol." });
+
     public sealed record ImportScreen(string Name, string Url);
     public sealed record FollowStock(string Source, string Symbol, Guid WishlistId);
     public sealed record AddStock(string? Symbol, Guid WishlistId);

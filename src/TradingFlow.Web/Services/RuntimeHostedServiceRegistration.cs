@@ -70,7 +70,7 @@ public static class RuntimeHostedServiceRegistration
         services.AddSingleton<TradingFlow.Domain.Signals.IHeldTurnStore>(provider => provider.GetRequiredService<TradingFlow.Data.Signals.SqliteStrategySignalStore>());
         services.AddSingleton<TradingFlow.Domain.News.INewsPriceMoveStore>(provider => provider.GetRequiredService<TradingFlow.Data.Signals.SqliteStrategySignalStore>());
         services.AddSingleton<Signals.SignalFactReader>().AddSingleton<Signals.StrategySignalBook>().AddSingleton<Signals.IntradaySignalBook>()
-            .AddSingleton<Signals.SignalMarkReader>().AddSingleton<Signals.StockSignals>().AddSingleton<Signals.BuyerNotes>();
+            .AddSingleton<Signals.SignalMarkReader>().AddSingleton<Signals.StockSignals>().AddSingleton<Signals.BuyerNotes>().AddSingleton<Signals.CatalystReader>();
         if (!isEnabled) return services;
         services.AddHostedService(provider => provider.GetRequiredService<Signals.StrategySignalBook>());
         services.AddHostedService(provider => provider.GetRequiredService<Signals.IntradaySignalBook>());

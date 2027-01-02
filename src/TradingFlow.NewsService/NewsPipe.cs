@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Mvc;
+using TradingFlow.MarketData;
 using TradingFlow.Domain.News;
 
 namespace TradingFlow.NewsService;
@@ -27,6 +28,7 @@ public sealed class NewsPipe(ArticleStore store, NewsCollector collector, Articl
     /// <summary>Adds the requests for the stock lists, stored news and the open connection for new articles. Both programs may use all of them.</summary>
     public static void Map(WebApplication app)
     {
+        app.MapMarketDataPages();
         var pipe = app.MapGroup("/v1").AddEndpointFilter(AnswerOnPipeAsync);
         pipe.MapGet("/registrations", (HttpContext context, ArticleStore store) => Results.Json(new { lists = store.ReadLists(ReaderOf(context)) }));
         pipe.MapPut("/registrations/{name}", (HttpContext context, ArticleStore store, string name, StockListRequest request) =>
@@ -45,8 +47,8 @@ public sealed class NewsPipe(ArticleStore store, NewsCollector collector, Articl
             symbols.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries) is { Length: > 0 and <= MostAtATime } asked
                 ? Results.Json(ForReader(context, flagger.Read(asked.Select(ToAlpacaName).ToHashSet(StringComparer.Ordinal)))) : Refusal(400, $"Name 1 to {MostAtATime} stocks, separated by commas."));
         pipe.MapGet("/bad-news/history", ([FromServices] BadNewsFlagger flagger, DateTimeOffset since) => Results.Json(flagger.ReadHistory(since.ToUniversalTime())));
-        pipe.MapGet("/good-news", ([FromServices] GoodNewsFinder finder, string symbols) =>
-            NamesIn(symbols) is { Length: > 0 and <= MostAtATime } asked ? Results.Json(finder.Read(asked)) : Refusal(400, $"Name 1 to {MostAtATime} stocks, separated by commas."));
+        pipe.MapGet("/good-news", ([FromServices] GoodNewsFinder finder, string symbols, bool everyKind = false) =>
+            NamesIn(symbols) is { Length: > 0 and <= MostAtATime } asked ? Results.Json(everyKind ? finder.ReadEveryKind(asked) : finder.Read(asked)) : Refusal(400, $"Name 1 to {MostAtATime} stocks, separated by commas."));
         pipe.MapGet("/articles/{article:long}/worst-sentence", async ([FromServices] ArticleSentences sentences, long article, CancellationToken cancellationToken) =>
         {
             try

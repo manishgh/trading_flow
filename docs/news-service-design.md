@@ -532,7 +532,19 @@ a test page with sample flags; the signed-in desk was not opened, because that n
 - `GoodNewsRules` reads headlines for eight kinds of good news, for stocks sold short. `ArticleTextRules` reads an article's text sentence by sentence with both sets of rules, when the article is scored.
 - Findings go to the table `rule_findings`, not to `flags`: Market Predictor receives every flag, and the agreed categories are bad news only.
 - `GET /v1/good-news?symbols=` gives only kinds that passed the hand check (90 right of at least 100) and names the others in `notShown`. None has passed yet. Findings from article text are not given out.
+  With `&everyKind=true` it gives every kind of the last three months, also news that no longer counts, and `notShown` names the unchecked ones (2 January 2027, for the catalyst on the Desk).
 - `GET /v1/articles/{number}/worst-sentence` gives the sentence FinBERT judges worst, at -0.5 or lower, or nothing. It is computed when asked. The article's own `score` does not change.
+
+### Original provider pages (written by Codex, reviewed by Claude on 2 January 2027)
+
+Both services answer `POST /v1/market-data` on their pipes, for both programs. The library `src/TradingFlow.MarketData` holds the code once, because the candle service needs the same request for other data.
+It passes one page of a provider on unchanged, with its SHA-256 value, the time it was received and the provider's HTTP status. Nothing is stored. The caller names a dataset, never an address, and never sees a key.
+
+- **News service:** `alpaca_news`, `alpaca_corporate_actions`, `fred`, `cboe_vix`, `sec_tickers`, `sec_submissions`, `sec_submission_history`, `sec_companyfacts`, `sec_filing_document`, `finviz_screener`, `finra_short_volume`, `finra_short_interest`, `spy_holdings`, `fed_press`.
+- **Candle service:** `alpaca_bars`, `alpaca_quotes`, `alpaca_trades`, `alpaca_opra_snapshots`.
+- **Refused:** an unknown dataset or parameter, a page over its size limit (16 to 64 MB), and a fifth request at the same time (503, ask again). No day or period is refused.
+- **Economic data without a FRED key:** the public file is read, which has no older states of a number; a request for those is answered with 503.
+- **Changed in the review:** TradingFlow may read too; prices corrected for splits only or dividends only are passed on; the public FRED file gets the asked first and last day.
 
 ## Checks
 

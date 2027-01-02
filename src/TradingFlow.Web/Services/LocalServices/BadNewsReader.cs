@@ -34,6 +34,10 @@ public sealed class BadNewsReader(string newsPipe, string candlePipe, bool isOn,
     public async Task<GoodNewsAnswer> ReadGoodNewsAsync(IReadOnlyCollection<string> tickers, CancellationToken cancellationToken) =>
         await TryAskAsync<GoodNewsAnswer>("/v1/good-news?symbols=", tickers, cancellationToken) ?? new([], [], "The news service does not answer, so good news about stocks you are short is not checked at the moment.");
 
+    /// <summary>The good news of every kind of the last three months about one stock, also of kinds that were not checked by hand; NotShown names those. A service that is off or does not answer is a problem in the answer.</summary>
+    public async Task<GoodNewsAnswer> ReadEveryGoodNewsAsync(string ticker, CancellationToken cancellationToken) => !isOn ? new([], [], "The news service is switched off, so no good news is shown.")
+        : await TryAskAsync<GoodNewsAnswer>("/v1/good-news?everyKind=true&symbols=", [ticker], cancellationToken) ?? new([], [], "The news service does not answer, so no good news is shown at the moment.");
+
     /// <summary>The sentence of an article that speaks most clearly against its stock, or null when none does. An error means that it is not known yet.</summary>
     public async Task<string?> ReadWorstSentenceAsync(long article, CancellationToken cancellationToken)
     {

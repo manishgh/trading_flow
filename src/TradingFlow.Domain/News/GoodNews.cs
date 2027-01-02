@@ -6,10 +6,10 @@ namespace TradingFlow.Domain.News;
 [JsonConverter(typeof(JsonStringEnumConverter<GoodNewsKind>))]
 public enum GoodNewsKind { TakeoverOffer, GuidanceRaise, DrugApproval, TrialSuccess, EarningsBeat, Upgrade, ContractWon, ShareBuyback }
 
-/// <summary>One good event of a stock: the first headline that reported it. It informs only and is never an order signal.</summary>
-public sealed record GoodNewsStory(string Symbol, GoodNewsKind Kind, bool IsSerious, string Headline, string? Source, DateTimeOffset PublishedAtUtc, DateTimeOffset ReceivedAtUtc, DateOnly CountsUntil);
+/// <summary>One good event of a stock: the first headline that reported it, with the address of its article. It informs only and is never an order signal.</summary>
+public sealed record GoodNewsStory(string Symbol, GoodNewsKind Kind, bool IsSerious, string Headline, string? Source, DateTimeOffset PublishedAtUtc, DateTimeOffset ReceivedAtUtc, DateOnly CountsUntil, string? Link = null);
 
-/// <summary>The good news that still counts, newest first, of the kinds that were checked on enough examples. Problem says why new headlines are not checked at the moment.</summary>
+/// <summary>Good news, newest first. NotShown names the kinds that were not checked on enough examples; only an answer that was asked for every kind contains them. Problem says why new headlines are not checked at the moment.</summary>
 public sealed record GoodNewsAnswer(IReadOnlyList<GoodNewsStory> Stories, IReadOnlyList<GoodNewsKind> NotShown, string? Problem);
 
 /// <summary>The sentence of an article with the clearest tone, judged by FinBERT, or null when none is clear.</summary>

@@ -23,6 +23,9 @@ public sealed record StrategyOnLists(AuthorizedRuntimeStrategy Strategy, string 
 
     /// <summary>Whether only <see cref="Symbols"/> are checked. The lists then only say whether the evening was saved.</summary>
     public bool IsForSymbolsOnly { get; init; }
+
+    /// <summary>Whether the desk shows a stock's catalyst beside the rules; the check itself does not read it.</summary>
+    public bool ShowsCatalyst { get; init; }
 }
 
 /// <summary>What one strategy says about one stock of its evening list.</summary>
@@ -299,6 +302,7 @@ public sealed class StrategySignalBook(DeskSources desk, StrategyArtifactCatalog
 
         return new(new(artifact.Identity, mode, artifact.ResolvedStrategy, artifact.AdmissionProfile), screens.First().GroupName,
             screens.Select(item => item.Screen).OfType<DeskSource>().ToArray()) { LostScreens = screens.Where(item => item.Screen is null).Select(item => item.Name).ToArray(),
-            Symbols = screens.SelectMany(item => item.Symbols).Distinct(StringComparer.Ordinal).ToArray(), IsForSymbolsOnly = screens.All(item => item.IsForSymbolsOnly) };
+            Symbols = screens.SelectMany(item => item.Symbols).Distinct(StringComparer.Ordinal).ToArray(), IsForSymbolsOnly = screens.All(item => item.IsForSymbolsOnly),
+            ShowsCatalyst = screens.Any(item => item.ShowsCatalyst) };
     }
 }

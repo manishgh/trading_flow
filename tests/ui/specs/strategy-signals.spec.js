@@ -10,10 +10,11 @@ const rules = [
 ];
 const signal = (state, label, tone, prices) => ({ strategy, name: 'Swing 1 · Bollinger squeeze 1.2.0', state, label, tone, detail: 'Close of 28 Dec 200.00.', direction: 'long', rules, ...prices });
 const signals = {
-  AAPL: [signal('signal', 'Signal long', 'good', { entry: 200, stop: 196, target: 212 })],
+  AAPL: [signal('signal', 'Signal long', 'good', { entry: 200, stop: 196, target: 212, showsCatalyst: true })],
   NVDA: [signal('near', 'Near long', 'warn', { entry: 204, stop: null, target: null })],
   META: [signal('waiting', 'Maybe long', 'warn', { entry: 300, stop: 290, target: 330 })],
-  TSLA: [signal('open', 'Rules open', 'neutral', { entry: null, stop: null, target: null })]
+  // On the lists of two strategies that both show the catalyst.
+  TSLA: [1, 2].map(() => signal('open', 'Rules open', 'neutral', { entry: null, stop: null, target: null, showsCatalyst: true }))
 };
 const source = { key: 'group:bollinger-squeeze', name: 'Swing 1 · Bollinger squeeze', group: 'Strategy lists', description: 'Fixture', isOnShortList: true };
 const days = Array.from({ length: 60 }, (_, index) => new Date(Date.parse('2026-10-01T00:00:00Z') + index * 86400000).toISOString().slice(0, 10)).filter(day => ![0, 6].includes(new Date(day).getUTCDay()));
@@ -44,8 +45,9 @@ test.beforeAll(async () => {
 test.afterAll(async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
 
 /** Opens the desk with the invented stocks and daily candles, and notes the marks and price lines the chart library gets. */
-async function openDesk(page, answer = marks) {
+async function openDesk(page, answer = marks, catalyst = { json: { lines: [] } }) {
   const asked = [];
+  await page.route('**/api/desk/catalyst/**', route => { asked.push(new URL(route.request().url())); return catalyst.answer ? catalyst.answer(route) : route.fulfill(catalyst); });
   await page.route('**/api/desk/sources', route => route.fulfill({ json: [source] }));
   await page.route('**/api/v1/desk/strategy-choices', route => route.fulfill({ json: [] }));
   await page.route('**/api/desk/signals/**', route => { asked.push(new URL(route.request().url())); return route.fulfill({ json: answer }); });
@@ -111,6 +113,58 @@ test('signals and near stocks have a badge, and the rules are named with what wa
   await expect(page.getByRole('button', { name: /buy signal/i })).toHaveCount(0);
 });
 
+test('the catalyst stands beside the rules of the strategies that ask for it', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  const asked = await openDesk(page, marks, { json: { lines: [
+    { title: 'EPS beat · 20 d', text: 'earnings per share 2.50, expected 2.00 (+25%)', detail: 'Reported on 15 Dec · finviz', link: null },
+    { title: 'Outlook raised · 12 d', text: 'It raises <b>its</b> outlook', detail: 'Newswire', link: 'https://example.com/a' }] } });
+  await page.getByRole('button', { name: 'AAPL', exact: true }).click();
+  const catalyst = page.locator('#watch-signals .watch-signal-catalyst');
+  await expect(catalyst.locator('p')).toHaveCount(2);
+  await expect(catalyst.locator('p').nth(0)).toContainText('EPS beat · 20 d: earnings per share 2.50');
+  await expect(catalyst.getByRole('link')).toHaveText('It raises <b>its</b> outlook');
+  await expect(catalyst.getByRole('link')).toHaveAttribute('href', 'https://example.com/a');
+  // A strategy without the setting neither shows it nor asks for it.
+  await page.getByRole('button', { name: 'NVDA', exact: true }).click();
+  await expect(page.locator('#watch-signals li')).toHaveCount(2);
+  await expect(catalyst).toHaveCount(0);
+  expect(new Set(asked.filter(address => address.pathname.includes('/catalyst/')).map(address => address.pathname))).toEqual(new Set(['/api/desk/catalyst/AAPL']));
+});
+
+test('a catalyst that cannot be read is said to be unread', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  await openDesk(page, marks, { status: 503, json: {} });
+  await page.getByRole('button', { name: 'AAPL', exact: true }).click();
+  await expect(page.locator('.watch-signal-catalyst')).toContainText('Catalyst not read');
+});
+
+test('a late catalyst never appears under another stock, and a stock on two lists shows it once', async ({ page }) => {
+  await page.setViewportSize({ width: 1600, height: 900 });
+  let release;
+  const held = new Promise(resolve => { release = resolve; });
+  const asked = await openDesk(page, marks, { answer: async route => {
+    const symbol = new URL(route.request().url()).pathname.split('/').at(-1);
+    if (symbol === 'AAPL') await held;
+    return route.fulfill({ json: { refreshSeconds: 600, lines: [{ title: 'Outlook raised', text: 'about ' + symbol, detail: 'Newswire', link: null }] } });
+  } });
+  const catalyst = page.locator('.watch-signal-catalyst');
+  await page.getByRole('button', { name: 'AAPL', exact: true }).click();
+  await expect(catalyst).toHaveText('Reading the catalyst…');
+  await page.getByRole('button', { name: 'TSLA', exact: true }).click();
+  await expect(catalyst).toHaveCount(1);
+  await expect(catalyst).toContainText('about TSLA');
+  const arrived = page.waitForResponse('**/api/desk/catalyst/AAPL');
+  release();
+  await arrived;
+  await page.waitForTimeout(200);
+  await expect(catalyst).toContainText('about TSLA');
+  await expect(catalyst).not.toContainText('about AAPL');
+  // Selecting the stock again uses the kept answer.
+  await page.getByRole('button', { name: 'AAPL', exact: true }).click();
+  await expect(catalyst).toContainText('about AAPL');
+  expect(asked.filter(address => address.pathname.endsWith('/catalyst/TSLA')).length).toBe(1);
+});
+
 test('the daily chart shows the lines of the signal and marks earlier signal days', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const asked = await openDesk(page);
@@ -120,8 +174,9 @@ test('the daily chart shows the lines of the signal and marks earlier signal day
   await expect.poll(() => page.evaluate(() => window.shownMarks.map(mark => mark.shape + ' ' + mark.position))).toEqual(['arrowUp belowBar']);
   await expect(page.locator('#watch-signal-marks')).toContainText('all rules were met');
   // The page asks for a stock's marks once (signing in opens the desk a first time).
-  expect(new Set(asked.map(address => address.pathname + ' ' + address.searchParams.get('strategy')))).toEqual(new Set(['/api/desk/signals/AAPL ' + strategy]));
-  expect(asked.length).toBeLessThanOrEqual(2);
+  const marksAsked = asked.filter(address => address.pathname.includes('/signals/'));
+  expect(new Set(marksAsked.map(address => address.pathname + ' ' + address.searchParams.get('strategy')))).toEqual(new Set(['/api/desk/signals/AAPL ' + strategy]));
+  expect(marksAsked.length).toBeLessThanOrEqual(2);
   // Only daily candles are what the rules judged.
   await page.locator('[data-quick-interval="5m"]').click();
   await expect.poll(() => page.evaluate(() => window.shownMarks.length)).toBe(0);

@@ -1,5 +1,6 @@
 using System.Net;
 using TradingFlow.Alpaca;
+using TradingFlow.MarketData;
 using TradingFlow.NewsService;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -25,6 +26,7 @@ builder.Services.ConfigureHttpClientDefaults(client => client.RemoveAllLoggers()
 builder.Services.AddSingleton(settings);
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<AlpacaCredentialProvider>();
+builder.Services.AddMarketDataPages(MarketDataPipeKind.News, NewsServiceSettings.UserSetting);
 builder.Services.AddSingleton(services => new ArticleStore(services.GetRequiredService<NewsServiceSettings>().DatabasePath));
 builder.Services.AddSingleton(services => new AlpacaMarketNewsReader(
     Client(services, "alpaca"), services.GetRequiredService<AlpacaCredentialProvider>(), TimeProvider.System));

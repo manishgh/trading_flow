@@ -6,7 +6,8 @@ namespace TradingFlow.Web.Services.Signals;
 /// <summary>One strategy's result for a stock in the words of the desk. Tone is "good", "warn" or "muted".</summary>
 /// <param name="Strategy">The strategy as "id@version", which the chart asks its marks for.</param>
 /// <param name="Entry">For a signal the close it appeared at or the price of its stop order; otherwise the price the day's close must pass.</param>
-public sealed record SignalView(string Strategy, string Name, string State, string Label, string Tone, string Detail, string Direction, decimal? Entry, decimal? Stop, decimal? Target, IReadOnlyList<StrategyRuleCheck> Rules);
+/// <param name="ShowsCatalyst">Whether the page also asks for the stock's last earnings and good news.</param>
+public sealed record SignalView(string Strategy, string Name, string State, string Label, string Tone, string Detail, string Direction, decimal? Entry, decimal? Stop, decimal? Target, IReadOnlyList<StrategyRuleCheck> Rules, bool ShowsCatalyst = false);
 
 /// <summary>Turns the nightly check of a stock into words. It describes rules and never says what to do; no order code uses it.</summary>
 public static class SignalPresenter
@@ -32,7 +33,7 @@ public static class SignalPresenter
         };
         // A same-day signal names its time, and its check words the details; the day is added, because the last trading day stays on the desk until the next one begins.
         if (check.Detail is { } words) (label, detail) = (state == "signal" ? $"{label} {OpeningRangeDayChecker.Clock(check.DecidedAtUtc!.Value)}" : label, $"{day}: {words}{(check.Missing is { } gap ? " " + gap : "")}");
-        return new(listed.Strategy.Key, name, state, label, tone, detail, side, check.Entry, check.Stop, check.Target, check.Rules);
+        return new(listed.Strategy.Key, name, state, label, tone, detail, side, check.Entry, check.Stop, check.Target, check.Rules, listed.Strategy.ShowsCatalyst);
     }
 
     /// <summary>

@@ -101,6 +101,14 @@ public sealed class GoodNewsTests : IDisposable
         // Once it is checked, both headlines are one event, found for each share class.
         var story = Assert.Single(finder.Read(["GOOG"], new HashSet<GoodNewsKind> { GoodNewsKind.GuidanceRaise }).Stories);
         Assert.Equal(("GOOG", true, "Alphabet raises its annual outlook"), (story.Symbol, story.IsSerious, story.Headline));
+
+        // Who asks for every kind gets old news too, and is told which kinds were not checked.
+        Save("3", "Nvidia wins $500 million contract from the army", Start.AddDays(-60), "NVDA", "https://example.com/3");
+        await finder.ReadNextAsync(default);
+        Assert.Empty(finder.Read(["NVDA"], new HashSet<GoodNewsKind> { GoodNewsKind.ContractWon }).Stories);
+        var every = finder.ReadEveryKind(["NVDA"]);
+        Assert.Equal((GoodNewsKind.ContractWon, "https://example.com/3"), (Assert.Single(every.Stories).Kind, every.Stories[0].Link));
+        Assert.Equal(hidden.NotShown, every.NotShown);
         Assert.Empty(store.CountFlags());
     }
 
@@ -108,8 +116,8 @@ public sealed class GoodNewsTests : IDisposable
     private async Task<IEnumerable<string>> FindAsync(string headline, string stocks) =>
         GoodNewsRules.Find(headline, stocks.Split(','), await companies.ReadNamesAsync(default)).Select(finding => $"{finding.Symbol} {finding.Kind}");
 
-    private void Save(string id, string headline, DateTimeOffset published) =>
-        store.Save("alpaca", new([new(new NewsArticle("alpaca", id, headline, published, ["GOOGL"]), Start)], null, null), false, "");
+    private void Save(string id, string headline, DateTimeOffset published, string stock = "GOOGL", string? link = null) =>
+        store.Save("alpaca", new([new(new NewsArticle("alpaca", id, headline, published, [stock], Url: link), Start)], null, null), false, "");
 
     private sealed class FixedClock : TimeProvider
     {

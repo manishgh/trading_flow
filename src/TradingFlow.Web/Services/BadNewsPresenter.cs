@@ -73,10 +73,10 @@ public static class BadNewsPresenter
         $" · counts until about {story.CountsUntil.ToString("d MMM", Text)}";
 
     // How long ago, in the largest fitting unit.
-    private static string Age(TimeSpan age) => age.TotalMinutes < 60 ? $"{Math.Max(0, (int)age.TotalMinutes)} min" : age.TotalHours < 48 ? $"{(int)age.TotalHours} h" : $"{(int)age.TotalDays} d";
+    internal static string Age(TimeSpan age) => age.TotalMinutes < 60 ? $"{Math.Max(0, (int)age.TotalMinutes)} min" : age.TotalHours < 48 ? $"{(int)age.TotalHours} h" : $"{(int)age.TotalDays} d";
 
     /// <summary>The words shown for a kind of good news.</summary>
-    private static string NameOf(GoodNewsKind kind) => kind switch
+    internal static string NameOf(GoodNewsKind kind) => kind switch
     {
         GoodNewsKind.TakeoverOffer => "Takeover offer",
         GoodNewsKind.GuidanceRaise => "Outlook raised",

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.AspNetCore.Connections.Features;
 using Microsoft.AspNetCore.Mvc;
+using TradingFlow.MarketData;
 
 namespace TradingFlow.CandleService;
 
@@ -16,6 +17,7 @@ public static class CandlePipe
     /// <summary>Adds the health page and the requests for files and datasets. Returns the pipe's group, so more requests can follow the same rules.</summary>
     public static RouteGroupBuilder MapCandleRequests(this WebApplication app)
     {
+        app.MapMarketDataPages();
         app.MapGet("/v1/health", (FileInventory inventory, [FromServices] CollectionState? collection) =>
             Results.Json(ServiceHealth.Read(inventory, collection?.Read()), CandleFiles.Json));
         var pipe = app.MapGroup("/v1").AddEndpointFilter(AnswerOnPipeAsync);

@@ -1,5 +1,6 @@
 using System.Net;
 using TradingFlow.Alpaca;
+using TradingFlow.MarketData;
 using TradingFlow.CandleService;
 using TradingFlow.Engine.Abstractions;
 using TradingFlow.Engine.Configuration;
@@ -30,6 +31,7 @@ builder.Services.ConfigureHttpClientDefaults(client => client.RemoveAllLoggers()
     new SocketsHttpHandler { AutomaticDecompression = DecompressionMethods.All, PooledConnectionLifetime = TimeSpan.FromMinutes(10) })
     .ConfigureHttpClient(http => http.Timeout = TimeSpan.FromSeconds(30)));
 builder.Services.AddSingleton<AlpacaCredentialProvider>();
+builder.Services.AddMarketDataPages(MarketDataPipeKind.Candle);
 builder.Services.AddSingleton(services => new AlpacaBarReader(Client(services, "candles"), services.GetRequiredService<AlpacaCredentialProvider>(), TimeProvider.System));
 builder.Services.AddSingleton<IMarketSessionScheduleProvider>(services =>
 {

@@ -489,6 +489,8 @@ public sealed class BadNewsTests : IDisposable
             "TradingFlow.Web/Services/LocalServices/HeldStock", "TradingFlow.Engine/Indicators/PriceTurns.cs", "TradingFlow.Research/Signals/PriceTurnStudy.cs", "TradingFlow.Cli/PriceTurnStudyCommand.cs", "TradingFlow.Web/TradingApiV1Endpoints.cs",
             // The record of what prices did afterwards, and its page.
             "TradingFlow.Domain/News/NewsPriceMove.cs", "TradingFlow.Data/Signals/SqliteStrategySignalStore", "TradingFlow.Domain/Signals/HeldTurn.cs", "TradingFlow.Web/Services/Signals/NewsPriceMove", "TradingFlow.Web/Pages/NewsRecord",
+            // Information beside a signal, read for the page only.
+            "TradingFlow.Web/Services/Signals/CatalystReader.cs",
             // Shows only whether the check itself works.
             "TradingFlow.Web/Services/LocalServices/LocalServiceStatusReader.cs", "TradingFlow.Web/Services/RuntimeHostedServiceRegistration.cs"];
         var users = Directory.EnumerateFiles(source, "*.cs", SearchOption.AllDirectories).Select(path => (Path: path, Name: Path.GetRelativePath(source, path).Replace('\\', '/')))
