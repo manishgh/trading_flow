@@ -151,6 +151,31 @@ public sealed class AlpacaNewsProviderTests : IDisposable
         Assert.Equal(2, analyzer.CallCount);
     }
 
+    /// <summary>The whole article is asked for, and the scorer gets all of its text without HTML, as far as FinBERT accepts it.</summary>
+    [Fact]
+    public async Task TheArticleText_IsRequested_AndScoredWithoutHtml()
+    {
+        var (content, query) = await ScoredContentAsync("full-text", "<p>It cut its forecast.</p><ul><li>Weak orders &amp; costs</li></ul>" + String.Concat(Enumerable.Repeat("<p>More.</p>", 9)) + "<p>The chief leaves.</p>");
+        Assert.Contains("include_content=true", query);
+        Assert.Equal("It cut its forecast. Weak orders & costs" + String.Concat(Enumerable.Repeat(" More.", 9)) + " The chief leaves.", content);
+        Assert.Equal(NewsSentimentAnalyzer.MaximumTextLength - 4 - "ACME reports".Length, (await ScoredContentAsync("long-text", new string('x', 20_000))).Content!.Length);
+        Assert.Null((await ScoredContentAsync("no-text", "")).Content);
+        Assert.Null((await ScoredContentAsync("null-text", null)).Content);
+        Assert.Null((await ScoredContentAsync("only-tags", "<p> </p>")).Content);
+    }
+
+    // Lets the provider read one article and returns the text its scorer received, with the request's query.
+    private async Task<(string? Content, string Query)> ScoredContentAsync(string id, string? content)
+    {
+        var payload = System.Text.Json.JsonSerializer.Serialize(new { news = new[] { new { id, headline = "ACME reports", content, created_at = "2026-06-09T13:30:00Z", symbols = new[] { "ACME" } } } });
+        var handler = new QueueHttpMessageHandler(new HttpResponseMessage(HttpStatusCode.OK) { Content = JsonContent(payload) });
+        var analyzer = new DeterministicSentimentAnalyzer();
+        var provider = new AlpacaNewsProvider(new HttpClient(handler), AlpacaOptions.Create(TradingFlow.Engine.Configuration.ProductionProfile.Paper) with { KeyId = "key", SecretKey = "secret" },
+            CreateArchiveWriter(), sentimentAnalyzer: analyzer);
+        Assert.Single(await provider.GetCatalystsAsync("ACME", DateTimeOffset.Parse("2026-06-09T13:00:00Z"), DateTimeOffset.Parse("2026-06-09T15:00:00Z"), CancellationToken.None));
+        return (analyzer.LastArticle!.Content, Assert.Single(handler.Requests).RequestUri!.Query);
+    }
+
     [Fact]
     public async Task GetCatalystsAsync_UsesCachedSentimentForRepeatedArticle()
     {
@@ -354,11 +379,14 @@ public sealed class AlpacaNewsProviderTests : IDisposable
     {
         public int CallCount { get; private set; }
 
+        public NewsArticle? LastArticle { get; private set; }
+
         public string AnalyzerName => "test";
 
         public Task<SentimentResult> AnalyzeAsync(NewsArticle article, CancellationToken cancellationToken)
         {
             CallCount++;
+            LastArticle = article;
             var score = article.Headline.Contains("pulls back", StringComparison.OrdinalIgnoreCase) ? -0.7m : 0.8m;
             return Task.FromResult(new SentimentResult(score, score < 0 ? "negative" : "positive", AnalyzerName, 0.9m));
         }

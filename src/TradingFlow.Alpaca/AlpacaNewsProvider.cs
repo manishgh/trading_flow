@@ -192,7 +192,7 @@ public sealed class AlpacaNewsProvider : ICatalystEvidenceProvider
                 return BuildCatalystEvent(ticker, article, cachedSentiment, receivedArticle.FirstSeenAt);
             }
 
-            var sentiment = await _sentimentAnalyzer.AnalyzeAsync(article, cancellationToken);
+            var sentiment = await _sentimentAnalyzer.AnalyzeAsync(ForScoring(article), cancellationToken);
             var assessed = new CachedArticleSentiment(
                 sentiment.Score,
                 sentiment.AnalyzerName,
@@ -206,6 +206,8 @@ public sealed class AlpacaNewsProvider : ICatalystEvidenceProvider
         }
     }
 
+    // Alpaca sends the article text as HTML. The scorer gets it without tags and no longer than FinBERT accepts; a longer text would be refused and scored by VADER.
+    private static NewsArticle ForScoring(NewsArticle article) => NewsSentimentAnalyzer.Shorten(article with { Content = ArticleTextFetcher.WithoutHtml(article.Content) });
 
     private static CatalystEvent BuildCatalystEvent(
         string ticker,
@@ -254,7 +256,7 @@ public sealed class AlpacaNewsProvider : ICatalystEvidenceProvider
     private static string BuildNewsUrl(string ticker, string startStr, string endStr, string? pageToken)
     {
         var symbol = Uri.EscapeDataString(AlpacaSymbolMapper.ToProviderSymbol(ticker));
-        var url = $"/v1beta1/news?symbols={symbol}&start={Uri.EscapeDataString(startStr)}&end={Uri.EscapeDataString(endStr)}&limit={PageLimit}&include_content=false&exclude_contentless=false";
+        var url = $"/v1beta1/news?symbols={symbol}&start={Uri.EscapeDataString(startStr)}&end={Uri.EscapeDataString(endStr)}&limit={PageLimit}&include_content=true&exclude_contentless=false";
         return String.IsNullOrWhiteSpace(pageToken)
             ? url
             : $"{url}&page_token={Uri.EscapeDataString(pageToken)}";

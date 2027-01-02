@@ -4,9 +4,11 @@ The one standing handoff for TradingFlow work. Update it after every verified st
 what changed, what is true on disk now, what is running, and the exact next action. Never record unrun tests or
 unverified results as done. Dated handoff and review notes are not kept; the longer history of this file is in git.
 
-**Last updated:** 30 December 2026, 23:50 Europe/Berlin.
+**Last updated:** 2 January 2027, 17:40 Europe/Berlin.
 
 ## Current state
+
+**Alpaca news with the full article text** (user, 2 January 2027): the requests for single stocks (backtests, paper runs, strategy checks on the Desk) use `include_content=true` too; the news service already did. The news score now reads the article text without HTML, as far as FinBERT accepts it. Only the 21-EMA trend pullback 3.1.0 decides by this score (it sells on very bad news), so a new backtest of it can differ from the published one. 236 news tests pass; two short reviews, findings worked in. FinBERT needs at most 1.5 seconds for four long articles at once; the limit is 3. Copy of the site from before: `bin-before-full-news-text-20270102`.
 
 **No fixed test period in TradingFlow any more** (user, 30 December): the signal study, the price-turn study, the screen builder and the stock preview take every period the user chooses, and the chart marks cover the last two years instead of starting on 1 November 2025. A backtest that is registered with its own held-back period still keeps that period itself. Two independent reviews, their findings worked in; 193 tests of the changed parts pass. Installed at 23:45 Berlin; copy from before: `bin-before-free-test-periods-20261230`. The two-year marks were not opened on the site yet, because the check had no sign-in.
 

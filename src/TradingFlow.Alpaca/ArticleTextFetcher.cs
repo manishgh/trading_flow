@@ -109,17 +109,12 @@ public sealed partial class ArticleTextFetcher
             return Clamp(paragraphText);
         }
 
-        var text = ScriptAndStyleRegex().Replace(html, " ");
-        text = HtmlTagRegex().Replace(text, " ");
-        text = WebUtility.HtmlDecode(text);
-        text = WhitespaceRegex().Replace(text, " ").Trim();
-        if (text.Length == 0)
-        {
-            return null;
-        }
-
-        return Clamp(text);
+        return WithoutHtml(html) is { } text ? Clamp(text) : null;
     }
+
+    /// <summary>The whole text without its HTML, or null when nothing is left.</summary>
+    internal static string? WithoutHtml(string? html) =>
+        html is null || NormalizeText(HtmlTagRegex().Replace(ScriptAndStyleRegex().Replace(html, " "), " ")) is not { Length: > 0 } text ? null : text;
 
     private static string? ExtractJsonLdArticleBody(string html)
     {
